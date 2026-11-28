@@ -684,9 +684,6 @@ impl Snapshot {
                         pitch,
                     },
                     push: push(wire.push)?,
-                    resolved_push: super::super::piston_reactions::CachedReaction::new(push(
-                        wire.push,
-                    )?),
                     instrument: wire.instrument,
                     shape: wire.shape,
                     collision_offset: wire.collision_offset,
@@ -787,7 +784,7 @@ impl Snapshot {
             }
         }
         let potted_by_content = super::potted_by_content(&blocks, &table);
-        let behaviours = Behaviours {
+        let shared = Arc::new(super::super::BehaviourTables {
             table,
             props,
             named,
@@ -804,12 +801,8 @@ impl Snapshot {
             liquid_blocks,
             dynamic,
             occlusion_cache: Default::default(),
-            growth: Default::default(),
-            block_maps: Default::default(),
-            fluid_interactions: Default::default(),
-        };
-        behaviours.install_vanilla_fluid_interactions();
-        Ok(behaviours)
+        });
+        Ok(Behaviours::from_shared_tables(shared))
     }
 }
 

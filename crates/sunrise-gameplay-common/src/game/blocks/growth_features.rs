@@ -11,9 +11,24 @@ pub fn build_live_features(
     source: &sunrise_assets::resource_source::ResourceSource,
     overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
 ) -> std::result::Result<Option<LiveFeatures>, String> {
-    let data =
-        vanillagen::shared_data_from(&resources.join("worldgen"), overrides, registry, source)
-            .map_err(|e| e.to_string())?;
+    build_live_features_with_behaviours(resources, registry, source, overrides, None)
+}
+
+fn build_live_features_with_behaviours(
+    resources: &std::path::Path,
+    registry: &'static sunrise_world::registry::BlockRegistry,
+    source: &sunrise_assets::resource_source::ResourceSource,
+    overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
+    behaviours: Option<Arc<sunrise_world::level::BehaviourTables>>,
+) -> std::result::Result<Option<LiveFeatures>, String> {
+    let data = vanillagen::shared_data_from_with_behaviours(
+        &resources.join("worldgen"),
+        overrides,
+        registry,
+        source,
+        behaviours,
+    )
+    .map_err(|e| e.to_string())?;
     LiveFeatures::new(&data).map_err(|e| e.to_string())
 }
 
@@ -33,6 +48,7 @@ pub(in crate::game) static LAST_BUILT: std::sync::Mutex<Option<Built>> =
 pub(in crate::game) fn live_features_for(
     options: &super::Options,
     pack: &super::PackResources,
+    res: &super::Resources,
     overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
 ) -> std::result::Result<Option<Arc<LiveFeatures>>, String> {
     let mut last = LAST_BUILT
@@ -44,11 +60,12 @@ pub(in crate::game) fn live_features_for(
     {
         return Ok(Some(features.clone()));
     }
-    let built = build_live_features(
+    let built = build_live_features_with_behaviours(
         &options.resources,
         pack.assets.registry,
         &pack.data_changes,
         overrides,
+        Some(res.behaviours().shared_tables()),
     )?
     .map(Arc::new);
     if let Some(features) = &built {
@@ -72,7 +89,7 @@ pub fn install_live_features(
     overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
 ) {
     let started = std::time::Instant::now();
-    match live_features_for(options, pack, overrides) {
+    match live_features_for(options, pack, res, overrides) {
         Ok(Some(features)) => {
             res.behaviours().set_live_features(features);
             log::info!("Sunrise: live features ready in {:?}", started.elapsed());

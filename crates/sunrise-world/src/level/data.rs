@@ -67,7 +67,6 @@ pub struct StateFacts {
     pub placement_sound: BlockSound,
     /// Original properties reaction, retained when a reload removes an override.
     pub push: PushReaction,
-    pub(crate) resolved_push: super::piston_reactions::CachedReaction,
     pub instrument: u8,
     /// Index into `Behaviours::shapes`, or -1 for an uncached (dynamic) shape.
     pub shape: i32,
@@ -909,7 +908,6 @@ fn build_with_gameplay<G: GameplayStateSource>(
             _ => PushReaction::PushPull,
         };
         facts.push(StateFacts {
-            resolved_push: super::piston_reactions::CachedReaction::new(push),
             flags,
             sturdy: int(0) as u32,
             weak: int(5) as u32,
@@ -949,12 +947,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         }
         let mut classes = ClassSet::default();
         let mut chain = Vec::new();
-        for java in json["class"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for java in block_class_chain(json)? {
             if let Some(c) = Class::from_java(java) {
                 classes.insert(c);
                 chain.push(c);
@@ -1159,7 +1152,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
             }
         }
     }
-    let behaviours = Behaviours {
+    let shared = Arc::new(super::BehaviourTables {
         table,
         props,
         named,
@@ -1176,12 +1169,26 @@ fn build_with_gameplay<G: GameplayStateSource>(
         liquid_blocks,
         dynamic,
         occlusion_cache: Default::default(),
-        growth: Default::default(),
-        block_maps: Default::default(),
-        fluid_interactions: Default::default(),
-    };
-    behaviours.install_vanilla_fluid_interactions();
-    Ok(behaviours)
+    });
+    Ok(Behaviours::from_shared_tables(shared))
+}
+
+/// Validate and extract the Java class hierarchy list of one `block-behaviours.json`
+/// entry. Shared by both the full [`Behaviours`] loader and worldgen's standalone
+/// `double_plant_blocks` loader so malformed class chains fail identically on both paths.
+pub(crate) fn block_class_chain(block: &Value) -> io::Result<Vec<&str>> {
+    let entries = block
+        .get("class")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("block without class array"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .ok_or_else(|| fail("block class chain contains non-string entry"))
+        })
+        .collect()
 }
 
 pub(super) fn potted_by_content(
@@ -1267,7 +1274,7 @@ fn load_fluid_tags(root: &Path) -> io::Result<FluidTags> {
 
 /// Minimal in-memory behaviour tables for an unsupported plant carried by a piston.
 #[cfg(test)]
-pub(super) fn inert_support_fixture() -> Behaviours {
+pub(crate) fn inert_support_fixture() -> Behaviours {
     use serde_json::{Map, json};
 
     let mut states = Vec::new();
@@ -1358,13 +1365,12 @@ pub(super) fn inert_support_fixture() -> Behaviours {
                 pitch: 0.0,
             },
             push: PushReaction::PushPull,
-            resolved_push: super::piston_reactions::CachedReaction::new(PushReaction::PushPull),
             instrument: 0,
             shape: -1,
             collision_offset: None,
         })
         .collect();
-    Behaviours {
+    let shared = Arc::new(super::BehaviourTables {
         table,
         props,
         named,
@@ -1381,10 +1387,8 @@ pub(super) fn inert_support_fixture() -> Behaviours {
         liquid_blocks: FluidBlockBindings::new(&registry).unwrap(),
         dynamic: HashMap::new(),
         occlusion_cache: Default::default(),
-        growth: Default::default(),
-        block_maps: Default::default(),
-        fluid_interactions: Default::default(),
-    }
+    });
+    Behaviours::from_shared_tables(shared)
 }
 
 impl GameplayStateSource for Value {

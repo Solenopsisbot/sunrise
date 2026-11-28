@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use sunrise_core::{LevelKey, identifier::Identifier};
 use sunrise_level::chunk::{ExtraLevel, ExtraLevels, LevelShape};
-use sunrise_sim::vanillagen::{TerrainResources, shared_biome_source_data, shared_resource_data};
+use sunrise_sim::vanillagen::{
+    TerrainResources, shared_biome_source_data, shared_resource_data_with_behaviours,
+};
 use sunrise_world::{
     dimension_type::DimensionFacts,
     worldgen::{
@@ -736,7 +738,7 @@ impl crate::game::ServerGame<'_> {
                     return Err(RuntimeLevelError::UnknownBiomeSource);
                 }
                 if runs_stages {
-                    let data = shared_resource_data(
+                    let data = shared_resource_data_with_behaviours(
                         TerrainResources {
                             data: Some(&self.common.pack.data_changes),
                             dir: &dir,
@@ -745,6 +747,7 @@ impl crate::game::ServerGame<'_> {
                             item_data: &self.common.res.core.item_data,
                         },
                         overrides,
+                        Some(self.common.res.behaviours().shared_tables()),
                     )
                     .map_err(|e| {
                         log::warn!("runtime level worldgen registries are unavailable: {e}");

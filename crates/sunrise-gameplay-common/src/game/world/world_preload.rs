@@ -34,6 +34,7 @@ pub fn preload_world_data(
     resources: &std::path::Path,
     data_source: &sunrise_assets::resource_source::ResourceSource,
     registry: &'static sunrise_world::registry::BlockRegistry,
+    behaviours: Option<Arc<sunrise_world::level::BehaviourTables>>,
 ) {
     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
     match &mut *preload {
@@ -47,11 +48,12 @@ pub fn preload_world_data(
                 .spawn(move || {
                     sunrise_threads::behind_server();
                     // Errors are left for the world opening to report.
-                    if let Ok(data) = sunrise_sim::vanillagen::shared_data_from(
+                    if let Ok(data) = sunrise_sim::vanillagen::shared_data_from_with_behaviours(
                         &resources.join("worldgen"),
                         &Default::default(),
                         registry,
                         &data_source,
+                        behaviours,
                     ) {
                         // The Overworld's feature decoration, which every
                         // seed shares: about 140 ms off opening the world.

@@ -681,11 +681,12 @@ impl crate::game::ServerGame<'_> {
         } else {
             // This bundle can be unavailable independently of the resource tables.
             // Terrain preparation owns the existing diagnostics for it.
-            sunrise_sim::vanillagen::shared_data_from(
+            sunrise_sim::vanillagen::shared_data_from_with_behaviours(
                 &root.join("worldgen"),
                 &biomes.overrides,
                 self.common.pack.assets.registry,
                 stack.content.source(),
+                Some(self.common.res.behaviours().shared_tables()),
             )
             .ok()
         };

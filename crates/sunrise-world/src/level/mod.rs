@@ -1550,8 +1550,10 @@ pub trait GameplayStateSource {
     ) -> std::io::Result<data::BlockSound>;
 }
 
-/// Immutable vanilla block-behaviour tables. Build once with [`Behaviours::load`].
-pub struct Behaviours {
+/// Immutable vanilla block-behaviour tables loaded from prepared resources.
+/// Shared by the live server's [`Behaviours`] and worldgen's detached instances
+/// so chunk decoration never observes live data-map reloads or installed features.
+pub struct BehaviourTables {
     pub table: StateTable,
     pub props: Props,
     pub named: Named,
@@ -1569,6 +1571,20 @@ pub struct Behaviours {
     /// Uncached (position- or block-entity-dependent) collision shapes.
     dynamic: HashMap<BlockStateId, crate::dynamic_support::DynamicSupport>,
     occlusion_cache: RwLock<HashMap<(i32, i32, u8), bool>>,
+}
+
+impl BehaviourTables {
+    pub fn block_data(&self, block: BlockId) -> &BlockData {
+        &self.blocks[block.0 as usize]
+    }
+}
+
+/// Vanilla block-behaviour tables paired with per-world mutable runtime slots
+/// (installed live features, NeoForge block data maps, fluid interactions and
+/// resolved piston reactions). Build once with [`Behaviours::load`].
+pub struct Behaviours {
+    shared: Arc<BehaviourTables>,
+    resolved_push: Vec<piston_reactions::CachedReaction>,
     growth: growth::Growth,
     /// The open world's NeoForge block data maps.
     block_maps: block_maps::Slot,
@@ -1576,7 +1592,48 @@ pub struct Behaviours {
     fluid_interactions: fluid_interactions::Slot,
 }
 
+impl std::ops::Deref for Behaviours {
+    type Target = BehaviourTables;
+    #[inline]
+    fn deref(&self) -> &BehaviourTables {
+        &self.shared
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for Behaviours {
+    fn deref_mut(&mut self) -> &mut BehaviourTables {
+        Arc::get_mut(&mut self.shared).expect("unique BehaviourTables for test mutation")
+    }
+}
+
 impl Behaviours {
+    /// Share the immutable tables loaded from prepared resources, without any
+    /// live world slots (data maps, fluid interactions, or installed features).
+    pub fn shared_tables(&self) -> Arc<BehaviourTables> {
+        self.shared.clone()
+    }
+
+    /// Construct a detached [`Behaviours`] over already-loaded immutable tables
+    /// with fresh vanilla runtime slots (empty data maps, no installed live
+    /// features, vanilla fluid interactions, and declared piston reactions).
+    pub fn from_shared_tables(shared: Arc<BehaviourTables>) -> Self {
+        let resolved_push = shared
+            .facts
+            .iter()
+            .map(|fact| piston_reactions::CachedReaction::new(fact.push))
+            .collect();
+        let behaviours = Self {
+            shared,
+            resolved_push,
+            growth: Default::default(),
+            block_maps: Default::default(),
+            fluid_interactions: Default::default(),
+        };
+        behaviours.install_vanilla_fluid_interactions();
+        behaviours
+    }
+
     /// Registered fluid state definitions from the prepared behavior data.
     pub fn fluid_definitions(&self) -> &HashMap<String, crate::fluid_definitions::FluidDefinition> {
         &self.fluid_definitions
@@ -1616,6 +1673,12 @@ impl Behaviours {
     }
     pub fn block_data(&self, block: BlockId) -> &BlockData {
         &self.blocks[block.0 as usize]
+    }
+    #[cfg(test)]
+    pub(crate) fn block_data_mut(&mut self, block: BlockId) -> &mut BlockData {
+        &mut Arc::get_mut(&mut self.shared)
+            .expect("unique BehaviourTables for test mutation")
+            .blocks[block.0 as usize]
     }
     pub fn data(&self, state: BlockStateId) -> &BlockData {
         self.block_data(self.table.block(state))
