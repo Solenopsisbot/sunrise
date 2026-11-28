@@ -157,8 +157,9 @@ mod travel;
 pub use fluids::{
     BubbleColumn, FluidClip, FluidRayProvider, FluidResources, FluidTags, LAVA, PlayerFluids,
     RiddenBoat, SwimEntry, WATER, bubble_column_at, bubble_column_push, bubble_column_push_over,
-    bubble_column_surfaces, clip_world_with_fluids,
+    bubble_column_surfaces, bubble_column_surfaces_into, clip_world_with_fluids,
 };
+pub(crate) use fluids::{fill_chunk_fluid_sections, interaction_box_sy_range};
 pub(crate) use surface::ModBlockFactors;
 #[cfg(any(test, feature = "test-dry-side"))]
 pub use surface::dry_side;
@@ -3971,7 +3972,7 @@ mod tests {
                 resources,
                 health: &resources.health,
             };
-            sunrise_world::entity_fluid_tick::EntityFluidTickWorld::water_splash(&mut w).unwrap();
+            w.do_water_splash().unwrap();
             assert_eq!(w.player.events.is_empty(), spectator);
         }
     }

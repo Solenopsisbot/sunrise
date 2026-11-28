@@ -480,6 +480,7 @@ impl ItemEntity {
         let block = if on_fire { 15 } else { light & 15 };
         (u32::from(light >> 4) * 16) | ((u32::from(block) * 16) << 8)
     }
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         let h = Self::WIDTH / 2.0;
         let vanilla = Aabb::new(
@@ -916,6 +917,7 @@ impl ExperienceOrb {
     }
     /// `EntityType.EXPERIENCE_ORB.getDimensions()`: width, height and eye height.
     pub const DIMENSIONS: [f32; 3] = [0.5, 0.5, 0.425];
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         crate::pose::SizeAnswer::sized_box(
             self.size_answer,
@@ -2382,6 +2384,7 @@ impl ArmorStand {
         }
     }
     /// EntityType.ARMOR_STAND dimensions (0.5 x 1.975F, half for small).
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         let s = if self.small { 0.5 } else { 1.0 };
         // EntityDimensions.makeBoundingBox adds the float height, widened

@@ -424,6 +424,9 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         splash: &mut impl FnMut(sunrise_sim::entities::ItemSplash),
     ) -> (bool, bool) {
         let no_physics = escape_speed.is_some();
+        let pos_before_fluid = item.core.position;
+        let size_before_fluid = item.size_answer;
+        let rev_before_fluid = self.world.revision;
         let before = item.core.velocity;
         let heights =
             item.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
@@ -537,8 +540,16 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &side,
         );
         let before = item.core.velocity;
-        let (water, _) =
-            item.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context);
+        let water = if heights == (0.0, 0.0)
+            && item.core.position == pos_before_fluid
+            && item.size_answer == size_before_fluid
+            && self.world.revision == rev_before_fluid
+        {
+            0.0
+        } else {
+            item.push_by_fluid(&self.world, &self.res.motion().fluids, &self.loop_context)
+                .0
+        };
         item.water_entry(water > 0.0, false, before, splash);
         (alive, false)
     }

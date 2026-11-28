@@ -50,18 +50,21 @@ impl<'w> crate::game::ServerGame<'w> {
 
 impl ItemTables<'_> {
     /// `ItemEntity.tick` up to its move's vertical contact: the fluids, the water splash, the move
-    /// (pushed out at `escape_speed` when inside a block) and its fall.
+    /// (pushed out at `escape_speed` when inside a block) and its fall. Also returns whether the
+    /// initial fluid scan found zero fluid at `(position, size_answer)` so `settle_item` can skip
+    /// an identical dry rescan when the item did not move.
     pub(in crate::game::server_side) fn move_item(
         &self,
         item: &mut ItemEntity,
         escape_speed: Option<f32>,
         entity_boxes: &[Aabb],
         splash: &mut impl FnMut(ItemSplash),
-    ) -> Option<ItemStep> {
+    ) -> Option<(ItemStep, bool)> {
         // Entity.baseTick splashes before moving, except on the first tick, at
         // the motion before the currents push it.
         let before = item.core.velocity;
         let heights = item.push_by_fluid(self.world, &self.motion.fluids, self.context);
+        let dry_before = heights == (0.0, 0.0);
         item.water_entry(heights.0 > 0.0, item.ticks == 0, before, splash);
         item.lava_fall(item.ticks > 0 && heights.1 > 0.0);
         let mut step = item.tick_move_before_block_effects(
@@ -107,7 +110,7 @@ impl ItemTables<'_> {
             }
             item.core.velocity = response.velocity;
         }
-        Some(step)
+        Some((step, dry_before))
     }
     /// The rest of the move after its vertical contact: block effects, bubble columns, settling
     /// and the water entry. Whether the item lives on.
@@ -116,6 +119,7 @@ impl ItemTables<'_> {
         item: &mut ItemEntity,
         no_physics: bool,
         step: ItemStep,
+        skip_dry_fluid_rescan: bool,
         splash: &mut impl FnMut(ItemSplash),
     ) -> bool {
         if !no_physics {
@@ -141,7 +145,12 @@ impl ItemTables<'_> {
         );
         // ItemEntity.tick refreshes immersion and splashes on water entry.
         let before = item.core.velocity;
-        let (water, _) = item.push_by_fluid(self.world, &self.motion.fluids, self.context);
+        let water = if skip_dry_fluid_rescan {
+            0.0
+        } else {
+            item.push_by_fluid(self.world, &self.motion.fluids, self.context)
+                .0
+        };
         item.water_entry(water > 0.0, false, before, splash);
         alive
     }
@@ -186,8 +195,11 @@ fn move_alone(
     let no_physics = item.inside_block(tables.world, tables.collision, near, Some(tables.border));
     // `moveTowardsClosestSpace` draws the speed from the item's own random.
     let escape_speed = no_physics.then(|| item.random.next_float() * 0.2 + 0.1);
+    let pos_before_fluid = item.core.position;
+    let size_before_fluid = item.size_answer;
     let mut splashes = Vec::new();
-    let step = tables.move_item(item, escape_speed, near, &mut |s| splashes.push(s))?;
+    let (step, dry_before) =
+        tables.move_item(item, escape_speed, near, &mut |s| splashes.push(s))?;
     if step.vertical_contact.is_some() && item.stack.count == 0 {
         return Some((no_physics, false, true, splashes));
     }
@@ -214,7 +226,12 @@ fn move_alone(
             return None;
         }
     }
-    let alive = tables.settle_item(item, no_physics, step, &mut |s| splashes.push(s));
+    let skip_dry_fluid_rescan = dry_before
+        && item.core.position == pos_before_fluid
+        && item.size_answer == size_before_fluid;
+    let alive = tables.settle_item(item, no_physics, step, skip_dry_fluid_rescan, &mut |s| {
+        splashes.push(s)
+    });
     Some((no_physics, alive, false, splashes))
 }
 

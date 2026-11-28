@@ -388,12 +388,23 @@ pub fn bubble_column_surfaces(
     bounds: Aabb,
 ) -> Vec<BlockPos> {
     let mut surfaces = Vec::new();
+    bubble_column_surfaces_into(world, registry, facts, collision, bounds, &mut surfaces);
+    surfaces
+}
+/// Append [`bubble_column_surfaces`] into `surfaces` without allocating a temporary vector.
+pub fn bubble_column_surfaces_into(
+    world: &World,
+    registry: &sunrise_world::registry::BlockRegistry,
+    facts: &crate::blocks::BlockFacts,
+    collision: &sunrise_world::block_collision::BlockCollisionRegistry<'_>,
+    bounds: Aabb,
+    surfaces: &mut Vec<BlockPos>,
+) {
     bubble_columns_touching(world, registry, facts, collision, bounds, |pos, column| {
         if column.surface {
             surfaces.push(pos);
         }
     });
-    surfaces
 }
 /// Every bubble column block the box touches (`Entity.getInsideBlockPoints`).
 fn bubble_columns_touching(
@@ -410,15 +421,104 @@ fn bubble_columns_touching(
         f64::from(1.0e-5f32),
     ));
     let (lo, hi) = (b.min_position(), b.max_position());
-    for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
-        for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
-            for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
+    let (min_x, max_x) = (lo.x.floor() as i32, hi.x.ceil() as i32 - 1);
+    let (min_y, max_y) = (lo.y.floor() as i32, hi.y.ceil() as i32 - 1);
+    let (min_z, max_z) = (lo.z.floor() as i32, hi.z.ceil() as i32 - 1);
+    if min_x > max_x || min_y > max_y || min_z > max_z {
+        return;
+    }
+    let layout = world.layout();
+    let min_sy = layout.min_y() >> 4;
+    let section_count = layout.sections();
+    let mut may_have_bubble = false;
+    'check: for cx in (min_x >> 4)..=(max_x >> 4) {
+        for cz in (min_z >> 4)..=(max_z >> 4) {
+            let Some(chunk) = world.chunks.get(&(cx, cz)) else {
+                continue;
+            };
+            for sy in (min_y >> 4)..=(max_y >> 4) {
+                let idx = sy.wrapping_sub(min_sy);
+                if idx >= 0 && (idx as usize) < section_count {
+                    let blocks = &chunk.sections[idx as usize].blocks;
+                    if blocks.is_global()
+                        || blocks.maybe_has(|v| {
+                            let fact = facts.get(BlockStateId(v));
+                            fact.fluid != crate::blocks::Fluid::None
+                                && &*fact.name == "minecraft:bubble_column"
+                        })
+                    {
+                        may_have_bubble = true;
+                        break 'check;
+                    }
+                }
+            }
+        }
+    }
+    if !may_have_bubble {
+        return;
+    }
+    for x in min_x..=max_x {
+        for y in min_y..=max_y {
+            for z in min_z..=max_z {
                 let pos = BlockPos::new(x, y, z);
                 if let Some(column) = bubble_column_at(world, registry, facts, collision, pos) {
                     each(pos, column);
                 }
             }
         }
+    }
+}
+/// Whether `section` may contain any non-empty fluid state (`maybeHas`).
+/// Global palettes conservatively report `true`.
+#[inline]
+fn section_may_have_fluid(section: &crate::chunk::Section, fluids: &FluidResources) -> bool {
+    if section.blocks.is_global() {
+        return true;
+    }
+    section
+        .blocks
+        .maybe_has(|v| fluids.fluid(BlockStateId(v)).kind() != FluidKind::Empty)
+}
+/// Inclusive section Y range covered by a finite fluid interaction box.
+#[inline]
+pub(crate) fn interaction_box_sy_range(b: Aabb) -> Option<(i32, i32)> {
+    let (a, c) = (b.min_position(), b.max_position());
+    if !a.y.is_finite() || !c.y.is_finite() {
+        return None;
+    }
+    let lo = a.y.floor() as i32;
+    let hi = (c.y.ceil() as i32).wrapping_sub(1);
+    Some((lo >> 4, hi >> 4))
+}
+/// Populate `out[..layout.sections()]` for the overlapped section range of `chunk`.
+#[inline]
+pub(crate) fn fill_chunk_fluid_sections<'a>(
+    chunk: &crate::chunk::Chunk,
+    layout: crate::chunk::ColumnLayout,
+    fluids: &FluidResources,
+    sy_range: Option<(i32, i32)>,
+    out: &'a mut [bool; crate::section_mask::SectionMask::CAPACITY],
+) -> FluidSections<'a> {
+    let min_sy = layout.min_y() >> 4;
+    let count = layout.sections();
+    let (lo_idx, hi_idx) = match sy_range {
+        Some((lo, hi)) => {
+            if lo > hi || hi < min_sy || lo >= min_sy + count as i32 {
+                (count, 0)
+            } else {
+                let lo_i = (lo - min_sy).max(0) as usize;
+                let hi_i = (hi - min_sy).min(count as i32 - 1) as usize;
+                (lo_i, hi_i + 1)
+            }
+        }
+        None => (0, count),
+    };
+    for idx in lo_idx..hi_idx {
+        out[idx] = section_may_have_fluid(&chunk.sections[idx], fluids);
+    }
+    FluidSections {
+        minimum_section_y: min_sy,
+        has_fluid: &out[..count],
     }
 }
 /// A bubble column block as `BubbleColumnBlock.entityInside` sees it: whether
@@ -561,11 +661,25 @@ impl MotionWorld<'_, '_, '_> {
         }
         self.player.fluids.first_tick = false;
     }
+    /// `Player.doWaterSplashEffect`: spectators skip the effect (and its random draws).
+    pub(super) fn do_water_splash(&mut self) -> Result<()> {
+        if self.player.spectator {
+            return Ok(());
+        }
+        water_splash::water_splash(self, 1_000_000).map_err(|e| e.to_string())?;
+        Ok(())
+    }
     /// `Entity.updateFluidInteraction`: immersion heights, then touching water
     /// resets the fall and splashes on entry, then the currents push.
     pub fn update_fluids(&mut self) -> Result<bool> {
         let mut interaction = std::mem::take(&mut self.player.fluids.interaction);
-        let result = entity_fluid_tick::update(&mut interaction, self, WATER, LAVA, 1_000_000);
+        let mut world = MotionFluidWorld {
+            inner: self,
+            sy_range: None,
+            has_fluid: [false; crate::section_mask::SectionMask::CAPACITY],
+        };
+        let result =
+            entity_fluid_tick::update(&mut interaction, &mut world, WATER, LAVA, 1_000_000);
         self.player.fluids.interaction = interaction;
         result.map_err(|e| e.to_string().into())
     }
@@ -585,115 +699,139 @@ impl MotionWorld<'_, '_, '_> {
         Ok(shape.clip(from, to, p).is_some())
     }
 }
-impl FluidMembership for MotionWorld<'_, '_, '_> {
+struct MotionFluidWorld<'a, 'p, 'w, 'r> {
+    inner: &'a mut MotionWorld<'p, 'w, 'r>,
+    sy_range: Option<(i32, i32)>,
+    has_fluid: [bool; crate::section_mask::SectionMask::CAPACITY],
+}
+impl FluidMembership for MotionFluidWorld<'_, '_, '_, '_> {
     fn fluid_in_tag(&self, kind: FluidKind, tag: FluidTagId) -> bool {
         is_tagged(kind, tag)
     }
 }
-impl CurrentTarget for MotionWorld<'_, '_, '_> {
+impl CurrentTarget for MotionFluidWorld<'_, '_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
     fn is_player_class(&self) -> bool {
         true
     }
     fn velocity(&mut self) -> Result<Vec3> {
-        Ok(self.player.velocity)
+        Ok(self.inner.player.velocity)
     }
     fn add_delta_movement(&mut self, delta: Vec3) -> Result<()> {
         // Entity.addDeltaMovement and setDeltaMovement keep only finite values.
-        let v = self.player.velocity;
+        let v = self.inner.player.velocity;
         let sum = Vec3::new(v.x + delta.x, v.y + delta.y, v.z + delta.z);
         if delta.is_finite() && sum.is_finite() {
-            self.player.velocity = sum;
+            self.inner.player.velocity = sum;
         }
         Ok(())
     }
 }
-impl FluidInteractionWorld for MotionWorld<'_, '_, '_> {
+impl FluidInteractionWorld for MotionFluidWorld<'_, '_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
-    type Chunk = ();
+    type Chunk = (i32, i32);
     fn interaction_box(&mut self) -> Result<Option<Aabb>> {
         // Entity.getFluidInteractionBox: the box less 0.001, then the vehicle's
         // say (`AbstractBoat.modifyPassengerFluidInteractionBox`).
-        let b = self.player.bounds().deflate(Vec3::new(0.001, 0.001, 0.001));
-        let Some(boat) = self.player.fluids.boat.filter(|boat| !boat.under_water) else {
-            return Ok(Some(b));
+        let b = self
+            .inner
+            .player
+            .bounds()
+            .deflate(Vec3::new(0.001, 0.001, 0.001));
+        let box_opt = match self
+            .inner
+            .player
+            .fluids
+            .boat
+            .filter(|boat| !boat.under_water)
+        {
+            None => Some(b),
+            Some(boat) => {
+                let (lo, hi) = (b.min_position(), b.max_position());
+                // A boat that reaches the passenger's head shelters all of it; else
+                // only what lies above the boat's top counts.
+                if boat.max_y >= hi.y {
+                    None
+                } else {
+                    Some(Aabb::new(Vec3::new(lo.x, lo.y.max(boat.max_y), lo.z), hi))
+                }
+            }
         };
-        let (lo, hi) = (b.min_position(), b.max_position());
-        // A boat that reaches the passenger's head shelters all of it; else
-        // only what lies above the boat's top counts.
-        if boat.max_y >= hi.y {
-            return Ok(None);
-        }
-        Ok(Some(Aabb::new(
-            Vec3::new(lo.x, lo.y.max(boat.max_y), lo.z),
-            hi,
-        )))
+        self.sy_range = box_opt.and_then(interaction_box_sy_range);
+        Ok(box_opt)
     }
-    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>> {
-        Ok(self.scene.chunks.contains_key(&(x, z)).then_some(()))
+    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<(i32, i32)>> {
+        Ok(self
+            .inner
+            .scene
+            .chunks
+            .contains_key(&(x, z))
+            .then_some((x, z)))
     }
-    fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>> {
-        // Resident sections keep no fluid count: scanning the box finds no
-        // fluid where a section without fluid would have skipped it.
-        let layout = self.scene.layout();
-        Ok(FluidSections {
-            minimum_section_y: layout.min_y() >> 4,
-            has_fluid: crate::chunk::every_section(layout),
-        })
+    fn chunk_sections(&mut self, coords: (i32, i32)) -> Result<FluidSections<'_>> {
+        let layout = self.inner.scene.layout();
+        let Some(chunk) = self.inner.scene.chunks.get(&coords) else {
+            return Ok(FluidSections {
+                minimum_section_y: layout.min_y() >> 4,
+                has_fluid: &[],
+            });
+        };
+        Ok(fill_chunk_fluid_sections(
+            chunk,
+            layout,
+            &self.inner.resources.fluids,
+            self.sy_range,
+            &mut self.has_fluid,
+        ))
     }
     fn bounding_box_min_y(&self) -> f64 {
-        self.player.bounds().min_position().y
+        self.inner.player.bounds().min_position().y
     }
     fn block_x(&self) -> i32 {
-        self.player.position.x.floor() as i32
+        self.inner.player.position.x.floor() as i32
     }
     fn eye_y(&mut self) -> Result<f64> {
-        Ok(self.player.position.y + f64::from(self.player.dimensions.eye_height))
+        Ok(self.inner.player.position.y + f64::from(self.inner.player.dimensions.eye_height))
     }
     fn block_z(&self) -> i32 {
-        self.player.position.z.floor() as i32
+        self.inner.player.position.z.floor() as i32
     }
     fn fluid_state(&mut self, p: BlockPos) -> Result<FluidState> {
-        Ok(self.fluid_at(p))
+        Ok(self.inner.fluid_at(p))
     }
     fn fluid_height(&mut self, f: FluidState, p: BlockPos) -> Result<f32> {
-        f.height_at(self, [p.x, p.y, p.z])
+        f.height_at(self.inner, [p.x, p.y, p.z])
     }
     fn camera_height(&mut self, f: FluidState, p: BlockPos) -> Result<f32> {
-        f.camera_height_at(self, [p.x, p.y, p.z])
+        f.camera_height_at(self.inner, [p.x, p.y, p.z])
     }
     fn flow(&mut self, f: FluidState, p: BlockPos) -> Result<Vec3> {
-        super::pushing_flow(self.loop_context, self, f, p)
+        super::pushing_flow(self.inner.loop_context, self.inner, f, p)
     }
 }
-impl EntityFluidTickWorld for MotionWorld<'_, '_, '_> {
+impl EntityFluidTickWorld for MotionFluidWorld<'_, '_, '_, '_> {
     /// `Player.isPushedByFluid`: not while flying.
     fn is_pushed_by_fluid(&mut self) -> Result<bool> {
-        Ok(!self.player.flying)
+        Ok(!self.inner.player.flying)
     }
     fn reset_fall_distance(&mut self) -> Result<()> {
-        self.player.reset_fall_distance();
+        self.inner.player.reset_fall_distance();
         Ok(())
     }
     fn was_touching_water(&self) -> bool {
-        self.player.fluids.was_touching_water
+        self.inner.player.fluids.was_touching_water
     }
     fn first_tick(&self) -> bool {
-        self.player.fluids.first_tick
+        self.inner.player.fluids.first_tick
     }
     fn water_splash(&mut self) -> Result<()> {
-        // `Player.doWaterSplashEffect`: spectators skip the effect (and its random draws).
-        if self.player.spectator {
-            return Ok(());
-        }
-        water_splash::water_splash(self, 1_000_000).map_err(|e| e.to_string())?;
-        Ok(())
+        self.inner.do_water_splash()
     }
     fn set_was_touching_water(&mut self, value: bool) {
-        self.player.fluids.was_touching_water = value;
+        self.inner.player.fluids.was_touching_water = value;
     }
     fn fast_lava(&mut self) -> Result<bool> {
-        Ok(self.player.fluids.fast_lava)
+        Ok(self.inner.player.fluids.fast_lava)
     }
 }
 impl FluidHeightWorld for MotionWorld<'_, '_, '_> {

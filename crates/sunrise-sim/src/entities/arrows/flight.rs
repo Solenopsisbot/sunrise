@@ -556,7 +556,12 @@ impl Ticker<'_, '_, '_, '_> {
         }
         self.st.was_eye_in_water = self.st.fluids.is_eye_in_fluid(&Tags, WATER);
         let mut fluids = std::mem::take(&mut self.st.fluids);
-        let _ = entity_fluid_tick::update(&mut fluids, self, WATER, LAVA, 1_000_000);
+        let mut fluid_world = ArrowFluidWorld {
+            inner: self,
+            sy_range: None,
+            has_fluid: [false; crate::section_mask::SectionMask::CAPACITY],
+        };
+        let _ = entity_fluid_tick::update(&mut fluids, &mut fluid_world, WATER, LAVA, 1_000_000);
         self.st.fluids = fluids;
         if self.client {
             self.st.clear_fire();
@@ -1201,92 +1206,106 @@ impl FluidMembership for Tags {
     }
 }
 type Error = Box<dyn std::error::Error>;
-impl FluidMembership for Ticker<'_, '_, '_, '_> {
+struct ArrowFluidWorld<'t, 'p, 's, 'a, 'r> {
+    inner: &'t mut Ticker<'p, 's, 'a, 'r>,
+    sy_range: Option<(i32, i32)>,
+    has_fluid: [bool; crate::section_mask::SectionMask::CAPACITY],
+}
+impl FluidMembership for ArrowFluidWorld<'_, '_, '_, '_, '_> {
     fn fluid_in_tag(&self, kind: FluidKind, tag: FluidTagId) -> bool {
         Tags.fluid_in_tag(kind, tag)
     }
 }
-impl CurrentTarget for Ticker<'_, '_, '_, '_> {
+impl CurrentTarget for ArrowFluidWorld<'_, '_, '_, '_, '_> {
     type Error = Error;
     fn is_player_class(&self) -> bool {
         false
     }
     fn velocity(&mut self) -> Result<Vec3, Error> {
-        Ok(self.p.core.velocity)
+        Ok(self.inner.p.core.velocity)
     }
     fn add_delta_movement(&mut self, delta: Vec3) -> Result<(), Error> {
-        let v = self.p.core.velocity;
+        let v = self.inner.p.core.velocity;
         let sum = Vec3::new(v.x + delta.x, v.y + delta.y, v.z + delta.z);
         if delta.is_finite() && sum.is_finite() {
-            self.p.core.velocity = sum;
+            self.inner.p.core.velocity = sum;
         }
         Ok(())
     }
 }
-impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
+impl<'a> FluidInteractionWorld for ArrowFluidWorld<'_, '_, '_, 'a, '_> {
     type Error = Error;
-    type Chunk = ();
+    type Chunk = &'a crate::chunk::Chunk;
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Error> {
-        Ok(Some(
-            bounds(self.p.core.position).deflate(Vec3::new(0.001, 0.001, 0.001)),
+        let b = bounds(self.inner.p.core.position).deflate(Vec3::new(0.001, 0.001, 0.001));
+        self.sy_range = crate::motion::interaction_box_sy_range(b);
+        Ok(Some(b))
+    }
+    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<Self::Chunk>, Error> {
+        Ok(self
+            .inner
+            .scene
+            .world
+            .chunks
+            .get(&(x, z))
+            .map(|c| c.as_ref()))
+    }
+    fn chunk_sections(&mut self, chunk: Self::Chunk) -> Result<FluidSections<'_>, Error> {
+        let layout = self.inner.scene.world.layout();
+        Ok(crate::motion::fill_chunk_fluid_sections(
+            chunk,
+            layout,
+            self.inner.scene.fluids,
+            self.sy_range,
+            &mut self.has_fluid,
         ))
     }
-    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.scene.world.chunks.contains_key(&(x, z)).then_some(()))
-    }
-    fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
-        let layout = self.scene.world.layout();
-        Ok(FluidSections {
-            minimum_section_y: layout.min_y() >> 4,
-            has_fluid: crate::chunk::every_section(layout),
-        })
-    }
     fn bounding_box_min_y(&self) -> f64 {
-        self.p.core.position.y
+        self.inner.p.core.position.y
     }
     fn block_x(&self) -> i32 {
-        self.p.core.position.x.floor() as i32
+        self.inner.p.core.position.x.floor() as i32
     }
     fn eye_y(&mut self) -> Result<f64, Error> {
-        Ok(self.p.core.position.y + f64::from(EYE_HEIGHT))
+        Ok(self.inner.p.core.position.y + f64::from(EYE_HEIGHT))
     }
     fn block_z(&self) -> i32 {
-        self.p.core.position.z.floor() as i32
+        self.inner.p.core.position.z.floor() as i32
     }
     fn fluid_state(&mut self, p: BlockPos) -> Result<FluidState, Error> {
-        Ok(self.scene.fluids.fluid(self.scene.block(p)))
+        Ok(self.inner.scene.fluids.fluid(self.inner.scene.block(p)))
     }
     fn fluid_height(&mut self, f: FluidState, p: BlockPos) -> Result<f32, Error> {
-        f.height_at(self, [p.x, p.y, p.z])
+        f.height_at(self.inner, [p.x, p.y, p.z])
     }
     fn camera_height(&mut self, f: FluidState, p: BlockPos) -> Result<f32, Error> {
-        f.camera_height_at(self, [p.x, p.y, p.z])
+        f.camera_height_at(self.inner, [p.x, p.y, p.z])
     }
     fn flow(&mut self, f: FluidState, p: BlockPos) -> Result<Vec3, Error> {
-        crate::motion::pushing_flow(self.scene.loop_context, self, f, p)
+        crate::motion::pushing_flow(self.inner.scene.loop_context, self.inner, f, p)
     }
 }
-impl EntityFluidTickWorld for Ticker<'_, '_, '_, '_> {
+impl EntityFluidTickWorld for ArrowFluidWorld<'_, '_, '_, '_, '_> {
     /// `AbstractArrow.isPushedByFluid`: not when stuck.
     fn is_pushed_by_fluid(&mut self) -> Result<bool, Error> {
-        Ok(!self.st.in_ground)
+        Ok(!self.inner.st.in_ground)
     }
     fn reset_fall_distance(&mut self) -> Result<(), Error> {
-        self.st.fall_distance = 0.0;
+        self.inner.st.fall_distance = 0.0;
         Ok(())
     }
     fn was_touching_water(&self) -> bool {
-        self.st.was_touching_water
+        self.inner.st.was_touching_water
     }
     fn first_tick(&self) -> bool {
-        self.st.first_tick
+        self.inner.st.first_tick
     }
     fn water_splash(&mut self) -> Result<(), Error> {
-        water_splash::water_splash(self, 1_000_000).map_err(|e| e.to_string())?;
+        water_splash::water_splash(self.inner, 1_000_000).map_err(|e| e.to_string())?;
         Ok(())
     }
     fn set_was_touching_water(&mut self, value: bool) {
-        self.st.was_touching_water = value;
+        self.inner.st.was_touching_water = value;
     }
     fn fast_lava(&mut self) -> Result<bool, Error> {
         Ok(false)

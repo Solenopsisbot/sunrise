@@ -10,6 +10,7 @@ use sunrise_sim::{entities::ItemCells, join_seq::JoinList};
 /// row order. `cells` is refilled lazily (reusing map and bucket capacities) only when a merge
 /// pass actually queries it, so `give_items_back` compacts `items` before any callback runs
 /// without rebuilding `ItemCells` per expiry.
+#[derive(Default)]
 pub(in crate::game::server_side) struct ItemPass {
     removed: Vec<bool>,
     cells: ItemCells,
@@ -18,7 +19,22 @@ pub(in crate::game::server_side) struct ItemPass {
     pending_left: Vec<u32>,
 }
 
+/// Reusable scratch buffers for `tick_dropped_items` across ticks.
+#[derive(Default)]
+pub(in crate::game::server_side) struct ItemTickScratch {
+    pass: ItemPass,
+    nearby: Vec<Aabb>,
+    bubble_tops: Vec<BlockPos>,
+}
+
 impl ItemPass {
+    fn reset(&mut self, len: usize) {
+        self.removed.clear();
+        self.removed.resize(len, false);
+        self.cells_dirty = true;
+        self.any_removed = false;
+        self.pending_left.clear();
+    }
     fn mark_removed(&mut self, index: usize, id: u32, at: Vec3, record_leave: bool) {
         if self.removed[index] {
             return;
@@ -60,22 +76,22 @@ impl crate::game::ServerGame<'_> {
         let mut items = self.common.entities.dropped.lift();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
-        let mut pass = ItemPass {
-            removed: vec![false; items.len()],
-            cells: ItemCells::default(),
-            cells_dirty: true,
-            any_removed: false,
-            pending_left: Vec::new(),
-        };
+        let mut scratch = std::mem::take(&mut self.server.item_tick_scratch);
+        scratch.pass.reset(items.len());
+        scratch.nearby.clear();
+        scratch.bubble_tops.clear();
+        let ItemTickScratch {
+            mut pass,
+            mut nearby,
+            mut bubble_tops,
+        } = scratch;
+        let mut destroyed: Vec<(ItemStack, Vec3)> = Vec::new();
         // A LAN or server guest only shows the host's items.
         let merging = self.common.is_logical_server();
         // `Entity.checkBelowWorld`: below `Level.getMinY() - 64`.
         let void = f64::from(self.common.world.shape.min_y - 64);
         let mut obstacles =
             sunrise_sim::entities::ObstacleGrid::new(self.entity_collisions(Mover::Passive));
-        let mut nearby = Vec::new();
-        let mut bubble_tops = Vec::new();
-        let mut destroyed = Vec::new();
         let mut moves = ahead::Moves::work_out(self, &items, &obstacles, round, |item| {
             item.stack.count > 0
                 && &*item.stack.item != "minecraft:air"
@@ -297,13 +313,14 @@ impl crate::game::ServerGame<'_> {
                 // Entity.handleOnAboveBubbleColumn: the server sends the particles of
                 // the surface of a bubble column the item is at the top of.
                 if merging {
-                    bubble_tops.extend(sunrise_sim::motion::bubble_column_surfaces(
+                    sunrise_sim::motion::bubble_column_surfaces_into(
                         &self.common.world,
                         self.common.pack.assets.registry,
                         self.common.res.facts(),
                         self.common.collision,
                         item.bounds(),
-                    ));
+                        &mut bubble_tops,
+                    );
                 }
                 // ItemEntity.tick: merge every 2 ticks while moving between
                 // blocks, every 40 otherwise, before the lifetime check.
@@ -490,7 +507,7 @@ impl crate::game::ServerGame<'_> {
                 (items, next) = (given.items, given.next);
             }
         }
-        for pos in bubble_tops {
+        for pos in bubble_tops.drain(..) {
             self.bubble_column_particles(pos);
         }
         if pass.any_removed {
@@ -502,41 +519,46 @@ impl crate::game::ServerGame<'_> {
             });
         }
         if !pass.pending_left.is_empty() {
+            let mut left = std::mem::take(&mut pass.pending_left);
             items = self.hand_back_dropped(items, |game| {
-                for id in pass.pending_left {
+                for &id in &left {
                     game.native_entity_left(id);
                 }
                 game.native_item_removals_flush(|_| {});
             });
+            left.clear();
+            pass.pending_left = left;
         }
-        let Some(p) = self.common.player.as_ref() else {
-            self.common.put_back_dropped(items);
-            self.spawn_destroyed_contents(destroyed);
-            return;
-        };
-        if p.health.dead_or_dying() || self.common.spectator() {
-            self.common.put_back_dropped(items);
-            self.spawn_destroyed_contents(destroyed);
-            return;
+        if let Some(p) = self.common.player.as_ref()
+            && !p.health.dead_or_dying()
+            && !self.common.spectator()
+        {
+            let w = f64::from(p.dimensions.width) / 2.0;
+            let (min, max) = (
+                [
+                    p.position.x - w - 1.0,
+                    p.position.y - 0.5,
+                    p.position.z - w - 1.0,
+                ],
+                [
+                    p.position.x + w + 1.0,
+                    p.position.y + f64::from(p.dimensions.height) + 0.5,
+                    p.position.z + w + 1.0,
+                ],
+            );
+            let feet = [p.position.x, p.position.y, p.position.z];
+            let own = self.common.level.ensure_player_uuid();
+            self.native_player_pickups(&mut items, (min, max), feet, own);
         }
-        let w = f64::from(p.dimensions.width) / 2.0;
-        let (min, max) = (
-            [
-                p.position.x - w - 1.0,
-                p.position.y - 0.5,
-                p.position.z - w - 1.0,
-            ],
-            [
-                p.position.x + w + 1.0,
-                p.position.y + f64::from(p.dimensions.height) + 0.5,
-                p.position.z + w + 1.0,
-            ],
-        );
-        let feet = [p.position.x, p.position.y, p.position.z];
-        let own = self.common.level.ensure_player_uuid();
-        self.native_player_pickups(&mut items, (min, max), feet, own);
         self.common.put_back_dropped(items);
-        self.spawn_destroyed_contents(destroyed);
+        self.server.item_tick_scratch = ItemTickScratch {
+            pass,
+            nearby,
+            bubble_tops,
+        };
+        if !destroyed.is_empty() {
+            self.spawn_destroyed_contents(destroyed);
+        }
     }
     #[inline(always)]
     fn hand_back_dropped(

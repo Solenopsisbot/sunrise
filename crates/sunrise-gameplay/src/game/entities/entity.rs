@@ -1194,7 +1194,9 @@ impl crate::game::ServerGame<'_> {
             original: None,
         };
         let mut visited = std::mem::take(&mut inside.game.server.inside_visited_scratch);
-        visited.clear();
+        if !visited.is_empty() {
+            visited.clear();
+        }
         let _ = sunrise_sim::block_contact::sweep_movements(
             &mut inside,
             &[movement],
@@ -1202,7 +1204,9 @@ impl crate::game::ServerGame<'_> {
             &mut effects,
         );
         let ItemInside { game, item } = inside;
-        visited.clear();
+        if !visited.is_empty() {
+            visited.clear();
+        }
         game.server.inside_visited_scratch = visited;
         // `applyAndClear`: the queued effects and callbacks apply in the
         // collector's order, in this item's tick, until it is destroyed.
@@ -1213,9 +1217,10 @@ impl crate::game::ServerGame<'_> {
         };
         effects.apply_and_clear(&mut access);
         let at = access.item.core.position;
-        if access
-            .game
-            .rain_falls_on(at, access.item.bounds().max_position().y)
+        if access.item.fire_ticks > 0
+            && access
+                .game
+                .rain_falls_on(at, access.item.bounds().max_position().y)
         {
             access.item.fire_ticks = access.item.fire_ticks.min(0);
         }

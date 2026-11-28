@@ -604,6 +604,44 @@ pub fn sweep_movements<W: InsideWalk>(
     visited: &mut crate::fast_hash::FxHashSet<i64>,
     effects: &mut W::Effects,
 ) -> Result<(), W::Error> {
+    if let [movement] = movements
+        && movement.from.is_finite()
+        && movement.to.is_finite()
+        && (movement.from == movement.to
+            || (movement.original.is_none()
+                && movement.to.subtract(movement.from).length_squared()
+                    < (1.0e-5_f32 * 1.0e-5_f32) as f64))
+    {
+        let epsilon = Vec3::new(W::DEFLATE, W::DEFLATE, W::DEFLATE);
+        let deflated = walk.bounds_at(movement.to).deflate(epsilon);
+        if deflated.min_position().is_finite() && deflated.max_position().is_finite() {
+            if let Ok(blocks) = BlockPos::between_closed_box(deflated) {
+                for p in blocks {
+                    if !walk.is_alive() {
+                        break;
+                    }
+                    let state = walk.block(p);
+                    if walk.is_air(state) {
+                        continue;
+                    }
+                    let contact = contact_at(walk, state, p, movement.from, movement.to);
+                    if !contact.any() || !visited.insert(p.pack()) {
+                        continue;
+                    }
+                    if contact.block {
+                        let precise = deflated.intersects(Aabb::block(p));
+                        effects.advance_step(0);
+                        walk.entity_inside(p, state, 0, precise, effects)?;
+                    }
+                    if contact.fluid {
+                        effects.advance_step(0);
+                        walk.fluid_inside(p, 0, effects)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
     MovementSweep::default().run(walk, movements, visited, effects, |_| false)?;
     Ok(())
 }
@@ -1349,6 +1387,39 @@ mod tests {
                 .any(|&(_, p, _)| (16..20).contains(&p[0])),
             "nothing between the budget and the target is visited"
         );
+    }
+
+    #[test]
+    fn stationary_sweep_reports_step_zero_block_and_fluid_contacts() {
+        let mut grid = Grid {
+            alive: true,
+            ..Grid::default()
+        };
+        for pos in [[0, 64, 0], [1, 64, 0], [0, 64, 1], [1, 64, 1]] {
+            let fluid = pos[0] == 1;
+            grid.cell(pos, InsideShape::Full, fluid);
+        }
+        let movement = [sunrise_world::entity_move::MovementRecord {
+            from: Vec3::new(1.0, 64.0, 1.0),
+            to: Vec3::new(1.0, 64.0, 1.0),
+            original: None,
+        }];
+        let mut visited = crate::fast_hash::FxHashSet::default();
+        let mut effects = mod_api::InsideEffects::default();
+        sweep_movements(&mut grid, &movement, &mut visited, &mut effects).unwrap();
+        // `BlockPos::between_closed_box` iterates Y outer, then Z, then X.
+        assert_eq!(
+            grid.visits,
+            vec![
+                (0, [0, 64, 0], "precise"),
+                (0, [1, 64, 0], "precise"),
+                (0, [1, 64, 0], "fluid"),
+                (0, [0, 64, 1], "precise"),
+                (0, [1, 64, 1], "precise"),
+                (0, [1, 64, 1], "fluid"),
+            ]
+        );
+        assert_eq!(visited.len(), 4);
     }
 
     #[test]

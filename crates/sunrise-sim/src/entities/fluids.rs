@@ -28,6 +28,9 @@ struct EntityFluidWorld<'a> {
     world: &'a World,
     fluids: &'a FluidResources,
     context: &'a LoopContext,
+    sy_range: Option<(i32, i32)>,
+    has_fluid: [bool; crate::section_mask::SectionMask::CAPACITY],
+    cached_chunk: Option<((i32, i32), &'a crate::chunk::Chunk)>,
 }
 /// `Entity.move`'s fall-reset ray along a move from `from`, up to 8 blocks:
 /// `ClipContext.Fluid.WATER` (the water's shape) and
@@ -151,13 +154,13 @@ pub fn scan_entity_fluids(
         world,
         fluids,
         context,
+        sy_range: None,
+        has_fluid: [false; crate::section_mask::SectionMask::CAPACITY],
+        cached_chunk: None,
     };
-    if interaction
-        .update(&mut scene, false, fluid_query_budget(bounds))
-        .is_err()
-    {
+    let Ok(true) = interaction.update(&mut scene, false, fluid_query_budget(bounds)) else {
         return Fluids::default();
-    }
+    };
     let water_height = interaction.fluid_height(&scene, WATER);
     let lava_height = interaction.fluid_height(&scene, LAVA);
     // `updateFluidOnEyes`'s answer, kept by the interaction's trackers:
@@ -301,21 +304,35 @@ impl CurrentTarget for EntityFluidWorld<'_> {
         Ok(())
     }
 }
-impl FluidInteractionWorld for EntityFluidWorld<'_> {
+impl<'a> FluidInteractionWorld for EntityFluidWorld<'a> {
     type Error = Error;
-    type Chunk = ();
+    type Chunk = &'a crate::chunk::Chunk;
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Error> {
-        Ok(Some(self.bounds.deflate(Vec3::new(0.001, 0.001, 0.001))))
+        let b = self.bounds.deflate(Vec3::new(0.001, 0.001, 0.001));
+        self.sy_range = crate::motion::interaction_box_sy_range(b);
+        Ok(Some(b))
     }
-    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
-        Ok(self.world.chunks.contains_key(&(x, z)).then_some(()))
+    fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<Self::Chunk>, Error> {
+        if let Some((coords, chunk)) = self.cached_chunk
+            && coords == (x, z)
+        {
+            return Ok(Some(chunk));
+        }
+        let found = self.world.chunks.get(&(x, z)).map(|c| c.as_ref());
+        if let Some(chunk) = found {
+            self.cached_chunk = Some(((x, z), chunk));
+        }
+        Ok(found)
     }
-    fn chunk_sections(&mut self, _: ()) -> Result<FluidSections<'_>, Error> {
+    fn chunk_sections(&mut self, chunk: Self::Chunk) -> Result<FluidSections<'_>, Error> {
         let layout = self.world.layout();
-        Ok(FluidSections {
-            minimum_section_y: layout.min_y() >> 4,
-            has_fluid: crate::chunk::every_section(layout),
-        })
+        Ok(crate::motion::fill_chunk_fluid_sections(
+            chunk,
+            layout,
+            self.fluids,
+            self.sy_range,
+            &mut self.has_fluid,
+        ))
     }
     fn bounding_box_min_y(&self) -> f64 {
         self.position.y
@@ -330,7 +347,18 @@ impl FluidInteractionWorld for EntityFluidWorld<'_> {
         self.position.z.floor() as i32
     }
     fn fluid_state(&mut self, p: BlockPos) -> Result<FluidState, Error> {
-        Ok(self.fluids.fluid(self.world.block(p.x, p.y, p.z)))
+        let coords = (p.x >> 4, p.z >> 4);
+        let state = if let Some((cached, chunk)) = self.cached_chunk
+            && cached == coords
+        {
+            chunk.block(p.x & 15, p.y, p.z & 15)
+        } else if let Some(chunk) = self.world.chunks.get(&coords) {
+            self.cached_chunk = Some((coords, chunk.as_ref()));
+            chunk.block(p.x & 15, p.y, p.z & 15)
+        } else {
+            self.world.block(p.x, p.y, p.z)
+        };
+        Ok(self.fluids.fluid(state))
     }
     fn fluid_height(&mut self, f: FluidState, p: BlockPos) -> Result<f32, Error> {
         f.height_at(&mut self.fluid_level(), [p.x, p.y, p.z])

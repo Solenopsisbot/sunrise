@@ -173,6 +173,7 @@ impl SizeAnswer {
     /// its kind makes for its vanilla size `vanilla`, unless `answer` resized it and still
     /// holds for that size. Then `EntityDimensions.makeBoundingBox` of the answer, on the same
     /// bottom (a wind charge's sits below its position).
+    #[inline]
     pub fn sized_box(
         answer: Option<Self>,
         vanilla: [f32; 3],
