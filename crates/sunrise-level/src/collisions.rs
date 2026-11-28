@@ -569,6 +569,7 @@ impl SceneCollisions<'_, '_> {
 
     /// Whether every block a section's palette holds has an empty collision shape (air, plants);
     /// false for a palette of the whole registry or a section outside the column.
+    #[inline]
     fn section_blocks_all_empty(&self, chunk: &crate::chunk::Chunk, section_y: i32) -> bool {
         let blocks = usize::try_from(section_y - (chunk.min_y() >> 4))
             .ok()
@@ -586,6 +587,7 @@ impl SceneCollisions<'_, '_> {
 
     /// `may_reach_out`: whether a section's palette holds a block that reaches out of
     /// its cell; a global palette, or a section outside the column, may.
+    #[inline]
     fn section_reaches_out(&self, chunk: &crate::chunk::Chunk, section_y: i32) -> bool {
         let blocks = usize::try_from(section_y - (chunk.min_y() >> 4))
             .ok()
@@ -600,19 +602,23 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     type Error = io::Error;
     /// The resident column, looked up once per chunk the scan enters.
     type Chunk = &'w crate::chunk::Chunk;
+    #[inline]
     fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<Self::Chunk>> {
         Ok(self.world.chunks.get(&(p.x, p.z)).map(|chunk| &**chunk))
     }
+    #[inline]
     fn collision_block(&mut self, chunk: Self::Chunk, p: BlockPos) -> io::Result<CollisionBlock> {
         self.binding.collision_block(chunk.block(p.x, p.y, p.z))
     }
     /// From the section's palette, without reading its blocks; a palette
     /// of the whole registry reads every cell.
+    #[inline]
     fn may_reach_out(&mut self, chunk: Self::Chunk, section_y: i32) -> io::Result<bool> {
         Ok(self.section_reaches_out(chunk, section_y))
     }
     /// From the section's palette: every block it can hold has an empty shape (air, plants).
     /// A palette of the whole registry, or a section outside the column, is read cell by cell.
+    #[inline]
     fn section_is_empty(&mut self, chunk: Self::Chunk, section_y: i32) -> io::Result<bool> {
         Ok(self.section_blocks_all_empty(chunk, section_y))
     }
@@ -1305,6 +1311,12 @@ mod published_shape_tests {
     /// `test:bus` and `test:other` may publish shapes in place of their declared cubes.
     /// `test:plain` declares the same cube and may not publish.
     fn binding(registry: &BlockRegistry) -> BlockCollisionRegistry<'_> {
+        binding_with_cached_shapes(registry, vec![1, 0, 0, 0, 0])
+    }
+    fn binding_with_cached_shapes(
+        registry: &BlockRegistry,
+        cached_shapes: Vec<i32>,
+    ) -> BlockCollisionRegistry<'_> {
         let empty = VoxelShape::empty();
         let (min, max) = empty.discrete_bounds();
         let axes = empty.cube_coordinate_axes();
@@ -1347,7 +1359,7 @@ mod published_shape_tests {
                 ("DataVersion", Tag::Int(DATA_VERSION)),
                 ("states", Tag::List(states())),
                 ("shapes", Tag::List(vec![cube, air])),
-                ("cached_shapes", Tag::IntArray(vec![1, 0, 0, 0, 0])),
+                ("cached_shapes", Tag::IntArray(cached_shapes)),
                 ("published_shapes", Tag::IntArray(vec![1, 3, 4])),
             ]),
             registry,
@@ -1766,5 +1778,75 @@ mod published_shape_tests {
         // `Some`: the cube replaces it for the query.
         *answer.borrow_mut() = Some(VoxelShape::block());
         assert!(fall(&world, &binding).abs() < 1e-9);
+    }
+
+    #[test]
+    fn activating_a_collision_part_updates_scans_without_changing_the_palette() {
+        let registry = registry();
+        // State 2 (`test:plain`) starts with an empty shape (index 1) so the section's
+        // list palette `{0, 2}` is initially all-empty and non-reaching.
+        let binding = binding_with_cached_shapes(&registry, vec![1, 0, 1, 0, 0]);
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        world.set(6, 64, 1, BlockStateId(2)).unwrap();
+
+        let inside_cell = Aabb::new(Vec3::new(6.2, 64.2, 1.2), Vec3::new(6.8, 64.8, 1.8));
+        let above_cell = Aabb::new(Vec3::new(6.2, 65.1, 1.2), Vec3::new(6.8, 65.4, 1.8));
+        let ctx = CollisionContext::empty(false);
+
+        // Before part activation: empty and non-reaching for both queries.
+        let mut scene = SceneCollisions {
+            world: &world,
+            binding: &binding,
+            subject: None,
+        };
+        assert!(scene.cells_without_collision(inside_cell));
+        assert!(
+            !sunrise_world::block_collision_scan::BlockCollisionScan::any_collision(
+                &mut scene,
+                ctx,
+                inside_cell,
+                false,
+                10_000,
+            )
+            .unwrap()
+        );
+        assert!(
+            !sunrise_world::block_collision_scan::BlockCollisionScan::any_collision(
+                &mut scene, ctx, above_cell, false, 10_000,
+            )
+            .unwrap()
+        );
+
+        // Activate a collision part on state 2 returning a 1.5-tall shape without
+        // modifying the chunk or its palette.
+        binding.set_part_states([BlockStateId(2)]);
+        let tall = VoxelShape::from_box(Aabb::new(Vec3::ZERO, Vec3::new(1.0, 1.5, 1.0))).unwrap();
+        let parts = rule(move |_, _| Some(tall.clone()));
+        let _in = sunrise_world::part_collision::InParts::enter(parts);
+
+        let mut scene = SceneCollisions {
+            world: &world,
+            binding: &binding,
+            subject: None,
+        };
+        assert!(!scene.cells_without_collision(inside_cell));
+        assert!(!scene.cells_without_collision(above_cell));
+        assert!(
+            sunrise_world::block_collision_scan::BlockCollisionScan::any_collision(
+                &mut scene,
+                ctx,
+                inside_cell,
+                false,
+                10_000,
+            )
+            .unwrap()
+        );
+        assert!(
+            sunrise_world::block_collision_scan::BlockCollisionScan::any_collision(
+                &mut scene, ctx, above_cell, false, 10_000,
+            )
+            .unwrap()
+        );
     }
 }

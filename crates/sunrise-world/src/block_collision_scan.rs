@@ -154,6 +154,17 @@ struct SectionFacts {
     reaches: bool,
 }
 
+/// Fast-path state when a scan's entire padded box lies within 1–2 non-reaching
+/// sections of one chunk: outer padded cells cannot match, so only inner cells
+/// (`1..size-1` on each axis) are visited.
+#[derive(Clone, Copy)]
+struct InnerOnly<C: Copy> {
+    chunk: C,
+    sy0: i32,
+    empty0: bool,
+    empty1: bool,
+}
+
 /// Entries of the per-thread cache of moved full cubes.
 const MOVED_BLOCKS: usize = 256;
 type MovedBlocks = [Option<(BlockPos, VoxelShape)>; MOVED_BLOCKS];
@@ -215,6 +226,8 @@ pub struct BlockCollisionScan<'w, 'c, W: BlockCollisionWorld> {
     sections_next: usize,
     /// `missing_chunks_stay_missing`, asked once.
     missing_stays: bool,
+    /// Active single-column inner-only fast path, if entered at `index == 0`.
+    inner_only: Option<InnerOnly<W::Chunk>>,
     failed: bool,
 }
 impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
@@ -251,6 +264,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             sections: [None; REACH_SECTIONS],
             sections_next: 0,
             missing_stays,
+            inner_only: None,
             failed: false,
         })
     }
@@ -412,7 +426,212 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         }
     }
 
+    /// Test a non-empty candidate block's collision shape against `self.bounds`.
+    fn test_solid_block(
+        &mut self,
+        block: CollisionBlock,
+        p: BlockPos,
+    ) -> Result<Option<BlockCollisionHit>, CollisionScanError<W::Error>> {
+        let shape = self
+            .world
+            .context_shape(block, p, &self.context)
+            .map_err(CollisionScanError::World)?;
+        let offset = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
+        let moved = if shape.is_block() {
+            // Native adds one in floating point, including at i32::MAX.
+            let top = Vec3::new(offset.x + 1.0, offset.y + 1.0, offset.z + 1.0);
+            if !self.bounds.intersects_corners(offset, top) {
+                return Ok(None);
+            }
+            if self.skip_full_cube_translation {
+                shape
+            } else {
+                moved_block(p, offset, &shape)
+            }
+        } else {
+            // Shapes whose bounds miss the box share no volume with it:
+            // joinIsNotEmpty(AND) is false without moving them.
+            if !shape
+                .bounds()
+                .is_some_and(|b| b.move_by(offset).intersects(self.bounds))
+            {
+                return Ok(None);
+            }
+            let moved = shape.moved(offset);
+            let entity_shape = match &self.entity_shape {
+                Some(shape) => shape,
+                None => self
+                    .entity_shape
+                    .insert(VoxelShape::from_box(self.bounds).map_err(CollisionScanError::Shape)?),
+            };
+            if moved.is_empty()
+                || !moved
+                    .join_is_not_empty(entity_shape, ShapeOp::AND)
+                    .map_err(CollisionScanError::Shape)?
+            {
+                return Ok(None);
+            }
+            moved
+        };
+        Ok(Some(BlockCollisionHit {
+            position: p,
+            shape: moved,
+        }))
+    }
+
+    /// Test a single candidate block at `p` in `chunk` (outer layer count `kind`).
+    #[inline(always)]
+    fn test_block(
+        &mut self,
+        chunk: W::Chunk,
+        p: BlockPos,
+        kind: usize,
+    ) -> Result<Option<BlockCollisionHit>, CollisionScanError<W::Error>> {
+        let block = self
+            .world
+            .collision_block(chunk, p)
+            .map_err(CollisionScanError::World)?;
+        if self.only_suffocating
+            && !self
+                .world
+                .is_suffocating(chunk, block, p)
+                .map_err(CollisionScanError::World)?
+        {
+            return Ok(None);
+        }
+        if kind == 1 && !block.large_collision_shape || kind == 2 && !block.moving_piston {
+            return Ok(None);
+        }
+        if block.empty_shape {
+            return Ok(None);
+        }
+        self.test_solid_block(block, p)
+    }
+
+    /// When a scan's padded box fits in 1–2 sections of a single column and
+    /// `missing_chunks_stay_missing()` with `count <= budget`, check the chunk
+    /// and section facts once: empty/missing scans finish with zero cell reads,
+    /// and non-reaching scans skip all outer padded cells.
+    fn try_enter_inner_only(&mut self) -> Result<bool, CollisionScanError<W::Error>> {
+        let [width, height, depth] = self.sizes;
+        if width < 3 || height < 3 || depth < 3 {
+            return Ok(false);
+        }
+        let Some(end_x) = self.start.x.checked_add(width as i32 - 1) else {
+            return Ok(false);
+        };
+        let Some(end_y) = self.start.y.checked_add(height as i32 - 1) else {
+            return Ok(false);
+        };
+        let Some(end_z) = self.start.z.checked_add(depth as i32 - 1) else {
+            return Ok(false);
+        };
+        let start_chunk = self.start.chunk();
+        if start_chunk != ChunkPos::new(end_x >> 4, end_z >> 4) {
+            return Ok(false);
+        }
+        let sy0 = self.start.y >> 4;
+        let sy1 = end_y >> 4;
+        if sy1 - sy0 > 1 {
+            return Ok(false);
+        }
+        let Some(chunk) = self
+            .world
+            .collision_chunk(start_chunk)
+            .map_err(CollisionScanError::World)?
+        else {
+            self.index = self.count;
+            return Ok(true);
+        };
+        let f0 = self.section_facts(start_chunk, chunk, sy0)?;
+        // If the first section may reach out, the ordinary cursor tests outer
+        // cells in `sy0` on `z == 0` before entering `sy1`; bail before querying
+        // `sy1` so a first hit in `sy0` preserves lazy fallible-query order.
+        if f0.reaches {
+            self.here = Some((chunk, f0));
+            return Ok(false);
+        }
+        let f1 = if sy1 == sy0 {
+            f0
+        } else {
+            self.section_facts(start_chunk, chunk, sy1)?
+        };
+        if f0.empty && f1.empty {
+            self.index = self.count;
+            return Ok(true);
+        }
+        if !f1.reaches {
+            let inner_sy0 = (self.start.y + 1) >> 4;
+            let inner_sy1 = (end_y - 1) >> 4;
+            let sec_empty = |sy: i32| if sy == sy0 { f0.empty } else { f1.empty };
+            if sec_empty(inner_sy0) && sec_empty(inner_sy1) {
+                self.index = self.count;
+                return Ok(true);
+            }
+            self.inner_only = Some(InnerOnly {
+                chunk,
+                sy0,
+                empty0: f0.empty,
+                empty1: f1.empty,
+            });
+            self.cursor = [1, 1, 1];
+            self.index = 1;
+            return Ok(false);
+        }
+        self.here = Some((chunk, f0));
+        Ok(false)
+    }
+
     fn find_next(&mut self) -> Result<Option<BlockCollisionHit>, CollisionScanError<W::Error>> {
+        if self.index == 0
+            && self.count > 0
+            && self.missing_stays
+            && self.count <= self.budget
+            && self.try_enter_inner_only()?
+        {
+            return Ok(None);
+        }
+        if let Some(inner) = self.inner_only {
+            let [width, height, depth] = self.sizes;
+            let x_end = width - 1;
+            let y_end = height - 1;
+            let z_end = depth - 1;
+            while self.cursor[2] < z_end {
+                let relative = self.cursor;
+                let p =
+                    self.start
+                        .offset(relative[0] as i32, relative[1] as i32, relative[2] as i32);
+                let empty = if (p.y >> 4) == inner.sy0 {
+                    inner.empty0
+                } else {
+                    inner.empty1
+                };
+                if empty {
+                    self.cursor[0] = 1;
+                    self.cursor[1] += 1;
+                    if self.cursor[1] == y_end {
+                        self.cursor[1] = 1;
+                        self.cursor[2] += 1;
+                    }
+                    continue;
+                }
+                self.cursor[0] += 1;
+                if self.cursor[0] == x_end {
+                    self.cursor[0] = 1;
+                    self.cursor[1] += 1;
+                    if self.cursor[1] == y_end {
+                        self.cursor[1] = 1;
+                        self.cursor[2] += 1;
+                    }
+                }
+                if let Some(hit) = self.test_block(inner.chunk, p, 0)? {
+                    return Ok(Some(hit));
+                }
+            }
+            self.inner_only = None;
+            self.index = self.count;
+            return Ok(None);
+        }
         while self.index < self.count {
             if self.index >= self.budget {
                 return Err(CollisionScanError::VisitBudget);
@@ -488,69 +707,9 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
                 }
                 continue;
             }
-            let block = self
-                .world
-                .collision_block(chunk, p)
-                .map_err(CollisionScanError::World)?;
-            if self.only_suffocating
-                && !self
-                    .world
-                    .is_suffocating(chunk, block, p)
-                    .map_err(CollisionScanError::World)?
-            {
-                continue;
+            if let Some(hit) = self.test_block(chunk, p, kind)? {
+                return Ok(Some(hit));
             }
-            if kind == 1 && !block.large_collision_shape || kind == 2 && !block.moving_piston {
-                continue;
-            }
-            if block.empty_shape {
-                continue;
-            }
-            let shape = self
-                .world
-                .context_shape(block, p, &self.context)
-                .map_err(CollisionScanError::World)?;
-            let offset = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
-            let moved = if shape.is_block() {
-                // Native adds one in floating point, including at i32::MAX.
-                let top = Vec3::new(offset.x + 1.0, offset.y + 1.0, offset.z + 1.0);
-                if !self.bounds.intersects_corners(offset, top) {
-                    continue;
-                }
-                if self.skip_full_cube_translation {
-                    shape
-                } else {
-                    moved_block(p, offset, &shape)
-                }
-            } else {
-                // Shapes whose bounds miss the box share no volume with it:
-                // joinIsNotEmpty(AND) is false without moving them.
-                if !shape
-                    .bounds()
-                    .is_some_and(|b| b.move_by(offset).intersects(self.bounds))
-                {
-                    continue;
-                }
-                let moved = shape.moved(offset);
-                let entity_shape = match &self.entity_shape {
-                    Some(shape) => shape,
-                    None => self.entity_shape.insert(
-                        VoxelShape::from_box(self.bounds).map_err(CollisionScanError::Shape)?,
-                    ),
-                };
-                if moved.is_empty()
-                    || !moved
-                        .join_is_not_empty(entity_shape, ShapeOp::AND)
-                        .map_err(CollisionScanError::Shape)?
-                {
-                    continue;
-                }
-                moved
-            };
-            return Ok(Some(BlockCollisionHit {
-                position: p,
-                shape: moved,
-            }));
         }
         Ok(None)
     }

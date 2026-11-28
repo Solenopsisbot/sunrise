@@ -520,6 +520,95 @@ fn boolean_collision_scan_matches_first_hit_and_queries() {
             }
         }
     }
+
+    // Single-column two-section box where the first section hits on z == 0
+    // (a reaching block at the outer z face) and the second section's fact
+    // lookup fails: both iterator and boolean scan return Ok(true) lazily
+    // without querying the failing second section.
+    struct FailingSecondSection {
+        queried_second: bool,
+    }
+    impl BlockCollisionWorld for FailingSecondSection {
+        type Error = io::Error;
+        type Chunk = ChunkPos;
+        fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<ChunkPos>> {
+            Ok(Some(p))
+        }
+        fn collision_block(&mut self, _: ChunkPos, p: BlockPos) -> io::Result<CollisionBlock> {
+            let hit = p == BlockPos::new(5, 63, 4);
+            Ok(CollisionBlock {
+                state: BlockStateId(u32::from(hit)),
+                large_collision_shape: hit,
+                moving_piston: false,
+                empty_shape: !hit,
+            })
+        }
+        fn is_suffocating(
+            &mut self,
+            _: ChunkPos,
+            _: CollisionBlock,
+            _: BlockPos,
+        ) -> io::Result<bool> {
+            Ok(true)
+        }
+        fn context_shape(
+            &mut self,
+            _: CollisionBlock,
+            _: BlockPos,
+            _: &CollisionContext<'_>,
+        ) -> io::Result<VoxelShape> {
+            Ok(VoxelShape::from_box(Aabb::new(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.5))).unwrap())
+        }
+        fn section_is_empty(&mut self, _: ChunkPos, section_y: i32) -> io::Result<bool> {
+            if section_y >= 4 {
+                self.queried_second = true;
+                return Err(io::Error::other("second section unavailable"));
+            }
+            Ok(false)
+        }
+        fn may_reach_out(&mut self, _: ChunkPos, section_y: i32) -> io::Result<bool> {
+            if section_y >= 4 {
+                self.queried_second = true;
+                return Err(io::Error::other("second section unavailable"));
+            }
+            Ok(true)
+        }
+        fn missing_chunks_stay_missing(&self) -> bool {
+            true
+        }
+    }
+    let cross_section = Aabb::new(Vec3::new(5.1, 63.2, 5.1), Vec3::new(5.9, 64.8, 5.9));
+    let mut iter_world = FailingSecondSection {
+        queried_second: false,
+    };
+    let iter_hit = BlockCollisionScan::new(
+        &mut iter_world,
+        CollisionContext::empty(false),
+        cross_section,
+        false,
+        10_000,
+    )
+    .unwrap()
+    .next()
+    .transpose()
+    .unwrap()
+    .is_some();
+    assert!(iter_hit);
+    assert!(!iter_world.queried_second);
+
+    let mut bool_world = FailingSecondSection {
+        queried_second: false,
+    };
+    let bool_hit = BlockCollisionScan::any_collision(
+        &mut bool_world,
+        CollisionContext::empty(false),
+        cross_section,
+        false,
+        10_000,
+    )
+    .unwrap();
+    assert!(bool_hit);
+    assert!(!bool_world.queried_second);
 }
 
 /// The sweep of a far move is mostly sky and chunks that are not loaded: the scan asks about a
@@ -539,4 +628,126 @@ fn a_far_sweep_asks_once_per_row_segment() {
         passed_queries * 10 < walked_queries,
         "{passed_queries} of {walked_queries}"
     );
+}
+
+/// Single-column non-reaching scans visit only inner cells (and skip empty inner
+/// sections, e.g. an entity resting on y=64 above a solid section 3), producing
+/// identical hits in identical order while cutting block queries.
+#[test]
+fn single_column_inner_only_fast_path_matches_full_walk_and_cuts_queries() {
+    struct ColumnWorld {
+        hooks: bool,
+        reaches_sec3: bool,
+        block_queries: usize,
+    }
+    impl BlockCollisionWorld for ColumnWorld {
+        type Error = io::Error;
+        type Chunk = ChunkPos;
+        fn collision_chunk(&mut self, p: ChunkPos) -> io::Result<Option<ChunkPos>> {
+            Ok((p.x != 2).then_some(p))
+        }
+        fn collision_block(&mut self, _: ChunkPos, p: BlockPos) -> io::Result<CollisionBlock> {
+            self.block_queries += 1;
+            let solid = p.y < 64 && ((p.x + p.y + p.z) & 1 == 0);
+            let large = self.reaches_sec3 && p.y == 63 && p.x == 5 && p.z == 5;
+            Ok(CollisionBlock {
+                state: BlockStateId(u32::from(solid || large)),
+                large_collision_shape: large,
+                moving_piston: false,
+                empty_shape: !(solid || large),
+            })
+        }
+        fn is_suffocating(
+            &mut self,
+            _: ChunkPos,
+            block: CollisionBlock,
+            _: BlockPos,
+        ) -> io::Result<bool> {
+            Ok(block.state.0 != 0)
+        }
+        fn context_shape(
+            &mut self,
+            block: CollisionBlock,
+            _: BlockPos,
+            _: &CollisionContext<'_>,
+        ) -> io::Result<VoxelShape> {
+            if block.large_collision_shape {
+                Ok(VoxelShape::from_box(Aabb::new(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(1.0, 1.5, 1.0),
+                ))
+                .unwrap())
+            } else {
+                Ok(VoxelShape::block())
+            }
+        }
+        fn section_is_empty(&mut self, _: ChunkPos, section_y: i32) -> io::Result<bool> {
+            Ok(self.hooks && section_y >= 4)
+        }
+        fn may_reach_out(&mut self, _: ChunkPos, section_y: i32) -> io::Result<bool> {
+            Ok(!self.hooks || (section_y == 3 && self.reaches_sec3))
+        }
+        fn missing_chunks_stay_missing(&self) -> bool {
+            self.hooks
+        }
+    }
+
+    let run = |hooks: bool, reaches_sec3: bool, bounds: Aabb, suffocating: bool| {
+        let mut world = ColumnWorld {
+            hooks,
+            reaches_sec3,
+            block_queries: 0,
+        };
+        let hits: Vec<BlockPos> = BlockCollisionScan::new(
+            &mut world,
+            CollisionContext::empty(false),
+            bounds,
+            suffocating,
+            100_000,
+        )
+        .unwrap()
+        .map(|h| h.unwrap().position)
+        .collect();
+        (hits, world.block_queries)
+    };
+
+    let cases = [
+        // Item above y=64 (section 3 solid, section 4 empty): 0 block queries when !reaches.
+        Aabb::new(
+            Vec3::new(5.375, 64.0 + 1e-6, 5.375),
+            Vec3::new(5.625, 64.25 - 1e-6, 5.625),
+        ),
+        // Item inside solid section 3 (single inner cell of 27 padded cells).
+        Aabb::new(
+            Vec3::new(5.375, 50.1, 5.375),
+            Vec3::new(5.625, 50.35, 5.625),
+        ),
+        // Item at exact 1e-7 f64 boundary on y=64.
+        Aabb::new(
+            Vec3::new(5.375, 64.0 + 1e-7, 5.375),
+            Vec3::new(5.625, 64.25 - 1e-7, 5.625),
+        ),
+        // Mob spanning y=63..65 across sections 3 and 4 inside one chunk.
+        Aabb::new(Vec3::new(4.7, 63.2, 4.7), Vec3::new(5.3, 65.0, 5.3)),
+        // Multi-cell box inside solid section 3 (multiple hits in x->y->z order).
+        Aabb::new(Vec3::new(3.2, 52.2, 3.2), Vec3::new(6.8, 55.8, 6.8)),
+        // Box inside missing column x=2.
+        Aabb::new(Vec3::new(35.2, 52.2, 3.2), Vec3::new(35.8, 53.0, 3.8)),
+    ];
+    for bounds in cases {
+        for reaches in [false, true] {
+            for suffocating in [false, true] {
+                let (walked, walked_q) = run(false, reaches, bounds, suffocating);
+                let (fast, fast_q) = run(true, reaches, bounds, suffocating);
+                assert_eq!(
+                    fast, walked,
+                    "bounds={bounds:?} reaches={reaches} suffocating={suffocating}"
+                );
+                assert!(fast_q <= walked_q);
+            }
+        }
+    }
+    // Resting on y=64 with !reaches does zero block queries; inside section 3 does 1 (not 27).
+    assert_eq!(run(true, false, cases[0], false).1, 0);
+    assert_eq!(run(true, false, cases[1], false).1, 1);
 }
