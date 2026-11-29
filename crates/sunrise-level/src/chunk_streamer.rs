@@ -907,12 +907,12 @@ impl GenerationScan {
                     x1 = x1.max(next_x1);
                 }
                 for x in x0..=x1 {
-                    if !input.ranges.requested(x, z, input.decorates)
-                        || input.world.chunks.contains_key(&(x, z))
+                    if input.world.chunks.contains_key(&(x, z))
                         || input.generating.contains(&(x, z))
                         || input.failed.contains(&(x, z))
                         || input.protos.contains_key(&(x, z))
                         || input.finishing.contains(&(x, z))
+                        || !input.ranges.requested(x, z, input.decorates)
                     {
                         continue;
                     }
@@ -951,12 +951,12 @@ impl GenerationScan {
                     for dz in -req_reach..=req_reach {
                         for dx in -req_reach..=req_reach {
                             let (x, z) = (rx + dx, rz + dz);
-                            if !input.ranges.requested(x, z, input.decorates)
-                                || input.world.chunks.contains_key(&(x, z))
+                            if input.world.chunks.contains_key(&(x, z))
                                 || input.generating.contains(&(x, z))
                                 || input.failed.contains(&(x, z))
                                 || input.protos.contains_key(&(x, z))
                                 || input.finishing.contains(&(x, z))
+                                || !input.ranges.requested(x, z, input.decorates)
                             {
                                 continue;
                             }
