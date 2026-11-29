@@ -832,14 +832,40 @@ impl Hub {
         ticking: Option<&crate::ticket_levels::Levels>,
     ) {
         // What became ready to send (`Ready`), or full past the view (`Loaded`), this poll.
+        let events = world.chunks.take_send_ready();
+        let stamp = world.chunks.tracking_send_ready().then(|| {
+            (
+                world.chunks.membership_revision(),
+                streaming.map(sunrise_level::chunk_streamer::ChunkState::readiness_revision),
+                ticking.map(crate::ticket_levels::Levels::revision),
+            )
+        });
+        let unchanged = events.is_empty()
+            && stamp.is_some()
+            && self.last_poll_stamp.get(&self.config.dimension).copied() == stamp;
+        if unchanged
+            && self
+                .guests
+                .iter()
+                .all(|g| !self.watches(g) || g.recheck_chunks.is_empty())
+        {
+            return;
+        }
         let mut became = Vec::new();
         let mut waiting = self.held.remove(&self.config.dimension).unwrap_or_default();
-        let events = world.chunks.take_send_ready();
-        arrivals(&mut waiting, &mut became, &events, |key, later| {
-            readiness_before(world, streaming, ticking, key, later)
-        });
+        if !unchanged {
+            arrivals(&mut waiting, &mut became, &events, |key, later| {
+                readiness_before(world, streaming, ticking, key, later)
+            });
+            if let Some(stamp) = stamp {
+                self.last_poll_stamp
+                    .insert(self.config.dimension.clone(), stamp);
+            }
+        }
         for i in 0..self.guests.len() {
-            if !self.watches(&self.guests[i]) {
+            if !self.watches(&self.guests[i])
+                || (became.is_empty() && self.guests[i].recheck_chunks.is_empty())
+            {
                 continue;
             }
             let held = &mut waiting;

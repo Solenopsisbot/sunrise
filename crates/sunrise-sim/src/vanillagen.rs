@@ -109,6 +109,7 @@ impl VanillaTerrain {
                 *slot = Box::new(VanillaProto::Ready(Box::new(ResidentProto {
                     terrain_chunk: chunk,
                     saved_biomes,
+                    non_air: std::sync::OnceLock::new(),
                 })));
             }
         } else {
@@ -180,6 +181,7 @@ enum VanillaProto {
 struct ResidentProto {
     terrain_chunk: ProtoChunk,
     saved_biomes: Option<SavedBiomeCells>,
+    non_air: std::sync::OnceLock<crate::section_mask::SectionMask>,
 }
 struct SavedBiomeCells {
     min_y: i32,
@@ -209,6 +211,7 @@ impl std::ops::Deref for ResidentProto {
 }
 impl std::ops::DerefMut for ResidentProto {
     fn deref_mut(&mut self) -> &mut ProtoChunk {
+        let _ = self.non_air.take();
         &mut self.terrain_chunk
     }
 }
@@ -1225,6 +1228,7 @@ impl ChunkGenerator for VanillaTerrain {
             Ok(chunk) => Box::new(VanillaProto::Ready(Box::new(ResidentProto {
                 terrain_chunk: chunk,
                 saved_biomes: None,
+                non_air: std::sync::OnceLock::new(),
             }))),
             Err(e) => {
                 log::warn!("Sunrise: generating chunk {x} {z} failed: {e}");
@@ -1347,19 +1351,21 @@ impl ChunkGenerator for VanillaTerrain {
         let Some(VanillaProto::Ready(chunk)) = proto.downcast_ref::<VanillaProto>() else {
             return None;
         };
-        // The proto's sections from its own minimum Y; the column's from the
-        // layout's.
-        let layout = self.layout();
-        let below = (chunk.terrain.min_y() - layout.min_y()) >> 4;
-        let mut mask = crate::section_mask::SectionMask::EMPTY;
-        for i in chunk.terrain.filled_sections() {
-            if let Ok(i) = usize::try_from(i as i32 + below)
-                && i < layout.sections()
-            {
-                mask.insert(i);
+        Some(*chunk.non_air.get_or_init(|| {
+            // The proto's sections from its own minimum Y; the column's from the
+            // layout's.
+            let layout = self.layout();
+            let below = (chunk.terrain.min_y() - layout.min_y()) >> 4;
+            let mut mask = crate::section_mask::SectionMask::EMPTY;
+            for i in chunk.terrain.filled_sections() {
+                if let Ok(i) = usize::try_from(i as i32 + below)
+                    && i < layout.sections()
+                {
+                    mask.insert(i);
+                }
             }
-        }
-        Some(mask)
+            mask
+        }))
     }
     fn saved_proto(&self, proto: &Proto) -> Option<SavedProto> {
         let Some(VanillaProto::Ready(chunk)) = proto.downcast_ref::<VanillaProto>() else {

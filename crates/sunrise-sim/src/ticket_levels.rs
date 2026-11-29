@@ -147,6 +147,12 @@ impl ViewedTicket {
     }
 }
 
+static NEXT_LEVELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_levels_revision() -> u64 {
+    NEXT_LEVELS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Each chunk's (loading, simulation) level, for the chunks where either is
 /// block ticking or lower; `None` ticks everywhere (a game with no server and
 /// no player: the headless fixtures). With them sits the box
@@ -157,6 +163,7 @@ pub struct Levels(
     Option<Arc<Map>>,
     Option<(i32, i32, i32, i32)>,
     Option<Arc<[(i32, i32)]>>,
+    u64,
 );
 
 /// The levels by chunk: a grid over the tickets' bounding box while it is
@@ -423,6 +430,12 @@ impl Tiled {
 }
 
 impl Levels {
+    /// Monotonic revision that changes whenever `ChunkTickets::update` builds
+    /// a new levels map.
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.3
+    }
     /// Chunk coordinates.
     fn get(&self, x: i32, z: i32) -> Option<(u8, u8)> {
         Some(self.0.as_ref()?.get(x, z))
@@ -558,9 +571,10 @@ impl ChunkTickets {
                     Some(map),
                     Some(random_bounds(s).unwrap_or((1, 1, 0, 0))),
                     Some(keys),
+                    next_levels_revision(),
                 )
             }
-            None => Levels(None, None, None),
+            None => Levels(None, None, None, next_levels_revision()),
         };
         if self.recording {
             self.changes
@@ -1039,11 +1053,13 @@ mod tests {
                         Some(Arc::clone(&map_a)),
                         random_bounds(&s),
                         Some(map_a.random_tick_keys()),
+                        1,
                     );
                     let b = Levels(
                         Some(Arc::clone(&map_b)),
                         random_bounds(&s),
                         Some(map_b.random_tick_keys()),
+                        2,
                     );
                     assert_eq!(a.random_tick_bounds(), b.random_tick_bounds());
                     assert_eq!(a.random_tick_keys(), b.random_tick_keys());

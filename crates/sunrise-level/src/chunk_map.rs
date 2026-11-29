@@ -647,6 +647,11 @@ impl ChunkMap {
             became: Default::default(),
         });
     }
+    /// Whether `track_send_ready(true)` is active on this map.
+    #[inline]
+    pub fn tracking_send_ready(&self) -> bool {
+        self.send_ready.is_some()
+    }
     /// The columns that came in lit (or were lit in place of an unlit one) since the last call, in the
     /// order they did (empty while not kept).
     pub fn take_send_ready(&self) -> Vec<Key> {

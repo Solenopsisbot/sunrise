@@ -400,6 +400,11 @@ pub struct Hub {
     /// level not ticking), with where they stood when last asked: asked again at each of that
     /// level's polls (`poll_ready`), never against another level's columns.
     pub(super) held: crate::fast_hash::FxHashMap<String, Waiters>,
+    /// Last `(membership_revision, streaming_readiness_revision, levels_revision)`
+    /// at which `poll_ready` scanned `held` for each level: when `events` is empty
+    /// and the stamp is unchanged, no waiter's readiness can change.
+    pub(super) last_poll_stamp:
+        crate::fast_hash::FxHashMap<String, (u64, Option<u64>, Option<u64>)>,
     /// Kicks waiting for the game thread to notify native mods.
     pending_kicks: Vec<HostEvent>,
     /// The player who left whose logout the mods are hearing (`player_logged_out`), by
@@ -920,6 +925,17 @@ fn arrivals(
     events: &[(i32, i32)],
     stands: impl Fn((i32, i32), &dyn Fn((i32, i32)) -> bool) -> Readiness,
 ) {
+    if events.is_empty() {
+        if waiting.is_empty() {
+            return;
+        }
+        let mut held: Vec<_> = waiting.keys().copied().collect();
+        held.sort_unstable();
+        for key in held {
+            ask(waiting, became, key, stands(key, &|_| false));
+        }
+        return;
+    }
     let at: crate::fast_hash::FxHashMap<(i32, i32), usize> = events
         .iter()
         .enumerate()
@@ -1111,6 +1127,7 @@ impl Hub {
             native_menu_events: Vec::new(),
             chunk_watches: ChunkWatchLog::default(),
             held: Default::default(),
+            last_poll_stamp: Default::default(),
             packet_drain: None,
             pending_kicks: Vec::new(),
             departing: None,

@@ -615,6 +615,10 @@ pub struct ChunkState {
     /// decorated key, a finished column, the swept area, or a proto save came
     /// or went. Light and mesh results do not set it.
     decoration_changed: bool,
+    /// Monotonic revision bumped whenever `decorated` or `protos` changes so
+    /// downstream chunk-readiness caches (`Hub::poll_ready`) know when
+    /// `proto_sections` could return a different answer.
+    readiness_revision: u64,
     /// `World::chunks` membership when the last decoration pass ran: a column
     /// that arrives or leaves outside streaming (a server's packet, a far
     /// teleport) can make a proto ready too.
@@ -1313,6 +1317,7 @@ impl ChunkState {
         world: &mut World,
     ) {
         self.decoration_changed = true;
+        self.bump_readiness();
         self.generation_scan.exhausted = false;
         self.decorating -= 1;
         for i in &finals {
@@ -1358,6 +1363,7 @@ impl ChunkState {
     /// the next `update`.
     fn receive_saved(&mut self, protos: Vec<((i32, i32), Proto)>) {
         self.decoration_changed = true;
+        self.bump_readiness();
         self.generation_scan.exhausted = false;
         self.saving -= 1;
         for (key, proto) in protos {
@@ -1367,10 +1373,15 @@ impl ChunkState {
     }
     /// Check out proto chunks without submitting them yet.
     fn checkout_protos(&mut self, keys: impl IntoIterator<Item = (i32, i32)>) -> Vec<ProtoSave> {
-        checkout_protos(&mut self.protos, &mut self.light_views, keys)
+        let out = checkout_protos(&mut self.protos, &mut self.light_views, keys);
+        if !out.is_empty() {
+            self.bump_readiness();
+        }
+        out
     }
     fn receive_generated(&mut self, mut chunk: Chunk, world: &mut World) -> Option<Chunk> {
         self.decoration_changed = true;
+        self.bump_readiness();
         self.generation_scan.exhausted = false;
         let key = (chunk.x, chunk.z);
         self.generating.remove(&key);
@@ -1485,6 +1496,7 @@ impl ChunkState {
     /// `light_views` for the light jobs that asked for it.
     fn receive_light_view(&mut self, x: i32, z: i32, proto: Proto, view: Option<Chunk>) {
         self.decoration_changed = true;
+        self.bump_readiness();
         self.viewing.remove(&(x, z));
         self.protos.insert((x, z), Some(proto));
         if let Some(view) = view {
@@ -1622,6 +1634,20 @@ impl ChunkState {
                 .dirty_light
                 .iter()
                 .any(|&(x, z)| self.light_region_ready(world, x, z))
+    }
+    /// Monotonic revision bumped whenever `decorated` or `protos` changes.
+    #[inline]
+    pub fn readiness_revision(&self) -> u64 {
+        self.readiness_revision
+    }
+    #[inline]
+    fn next_readiness_revision() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[inline]
+    fn bump_readiness(&mut self) {
+        self.readiness_revision = Self::next_readiness_revision();
     }
     /// The non-air sections of a column that is a decorated proto chunk
     /// here (vanilla's INITIALIZE_LIGHT and on), if it is one: a level
@@ -1769,6 +1795,7 @@ impl ChunkState {
         let mut sweep_far = HashSet::new();
         if plan.sweep {
             self.decoration_changed = true;
+            self.bump_readiness();
             let far = &mut plan.far;
             removed = commit_unloads(world, far);
             for key in far.iter() {
@@ -1889,20 +1916,29 @@ impl ChunkState {
     /// membership ring cannot replay the changes.
     fn reconcile_decorated(&mut self, world: &World) {
         let Some(changes) = world.chunks.deltas_since(self.decoration_revision) else {
+            let before = self.decorated.len();
             let (protos, finishing, chunks) = (&self.protos, &self.finishing, &world.chunks);
             self.decorated.retain(|key| {
                 protos.contains_key(key) || finishing.contains(key) || chunks.contains_key(key)
             });
+            if self.decorated.len() != before {
+                self.bump_readiness();
+            }
             return;
         };
+        let mut removed = false;
         for (_, change) in changes {
             if let ChunkMembershipDelta::Removed(key) = change
                 && !self.protos.contains_key(&key)
                 && !self.finishing.contains(&key)
                 && !world.chunks.contains_key(&key)
+                && self.decorated.remove(&key)
             {
-                self.decorated.remove(&key);
+                removed = true;
             }
+        }
+        if removed {
+            self.bump_readiness();
         }
     }
     /// Drain the ordered edit queue, completing resend markers at their recorded prefixes
@@ -2502,6 +2538,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             order_area: None,
             decoration_order_dirty: false,
             decoration_changed: false,
+            readiness_revision: ChunkState::next_readiness_revision(),
             decoration_revision: 0,
             decoration_basis: None,
             queue_basis: Default::default(),
@@ -2581,6 +2618,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
         }
         if !gone.is_empty() {
             self.state.decoration_changed = true;
+            self.state.bump_readiness();
         }
         if self.state.lighting.is_empty() {
             self.state.light_log.clear();
@@ -2655,6 +2693,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                             Some(view.clone())
                         } else {
                             let proto = self.state.protos.get_mut(&n)?.take()?;
+                            self.state.bump_readiness();
                             self.state.viewing.insert(n);
                             self.submit(Some((x, z)), 0, Job::LightView(n.0, n.1, proto));
                             complete = false;
@@ -2789,6 +2828,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                     // decorated (or gone): the next commit finalizes and decorates.
                     if !matches!(&done, Done::Lit(..)) {
                         self.state.decoration_changed = true;
+                        self.state.bump_readiness();
                     }
                     match done {
                         Done::Proto(x, z, mut proto, decorated, saved) => {
@@ -3083,6 +3123,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                         z,
                     );
                     self.state.decorating += 1;
+                    self.state.bump_readiness();
                     self.state
                         .decorating_finals
                         .extend(finals.iter().map(|(i, _)| keys[*i]));
@@ -3092,6 +3133,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                     // These became decorated after this call's finalize pass:
                     // the next commit must look at the protos they unblock.
                     self.state.decoration_changed = true;
+                    self.state.bump_readiness();
                 }
                 for key in initialized {
                     ChunkState::publish_proto_light_support(
@@ -3336,6 +3378,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                 for proto in protos {
                     self.state.protos.insert(proto.pos, Some(proto.proto));
                 }
+                self.state.bump_readiness();
             }
         } else {
             self.submit_protos(protos);
