@@ -4,15 +4,17 @@
 //! palette may hold a portal state. The answer only changes when a chunk's
 //! blocks change, so it is kept per chunk until the weak handle stops matching.
 use crate::{
-    chunk::Chunk,
+    chunk::{Chunk, Section},
     fast_hash::{FxHashMap, FxHashSet},
     section_mask::SectionMask,
 };
 use std::sync::{Arc, Weak};
-use sunrise_level::chunk_map::ChunkMap;
+use sunrise_level::chunk_map::{ChunkMap, ContentRevision};
 
 struct Cached {
     chunk: Weak<Chunk>,
+    /// The section each bit of `sections` was read from.
+    read: Vec<Weak<Section>>,
     /// The sections whose palette may hold a portal.
     sections: SectionMask,
 }
@@ -27,14 +29,14 @@ pub struct PortalSections {
     /// Resident chunks whose cached `SectionMask` is non-empty.
     non_empty: FxHashSet<(i32, i32)>,
     /// `ChunkMap::content_revision` this `non_empty` summary was last synced to.
-    synced_revision: u64,
+    synced_revision: ContentRevision,
 }
 
 impl PortalSections {
     pub fn clear(&mut self) {
         self.chunks.clear();
         self.non_empty.clear();
-        self.synced_revision = 0;
+        self.synced_revision = ContentRevision::default();
     }
     pub fn remove(&mut self, key: &(i32, i32)) {
         self.chunks.remove(key);
@@ -42,7 +44,8 @@ impl PortalSections {
     }
     /// The sections of `chunk` whose palette may hold a portal, by index
     /// (`MIN_Y`'s section is 0). `portal` is only called while
-    /// (re)building an entry, so an unchanged chunk scans its palette once.
+    /// (re)building an entry, so an unchanged chunk scans its palette once,
+    /// and a single-section edit skips unchanged sections.
     pub fn get(
         &mut self,
         key: (i32, i32),
@@ -51,17 +54,26 @@ impl PortalSections {
     ) -> SectionMask {
         let cached = self.chunks.entry(key).or_insert_with(|| Cached {
             chunk: Weak::new(),
+            read: Vec::new(),
             sections: SectionMask::EMPTY,
         });
         if cached.chunk.as_ptr() != Arc::as_ptr(chunk) {
-            // Preserve maybe_has, including unused entries and global palettes.
-            cached.sections = chunk
-                .sections
-                .iter()
-                .enumerate()
-                .filter(|(_, section)| section.blocks.maybe_has(&mut portal))
-                .map(|(i, _)| i)
-                .collect();
+            if cached.read.len() != chunk.sections.len() {
+                cached.read = chunk.sections.iter().map(|_| Weak::new()).collect();
+                cached.sections = SectionMask::EMPTY;
+            }
+            for (i, (section, read)) in chunk.sections.iter().zip(&mut cached.read).enumerate() {
+                if read.as_ptr() == Arc::as_ptr(section) {
+                    continue;
+                }
+                // Preserve maybe_has, including unused entries and global palettes.
+                if section.blocks.maybe_has(&mut portal) {
+                    cached.sections.insert(i);
+                } else {
+                    cached.sections.remove(i);
+                }
+                *read = Arc::downgrade(section);
+            }
             cached.chunk = Arc::downgrade(chunk);
             if cached.sections.is_empty() {
                 self.non_empty.remove(&key);
@@ -194,7 +206,7 @@ mod tests {
         // Unchanged map does not touch any chunk or predicate.
         assert!(!cache.level_may_hold(&map, |_| panic!("unchanged map rescanned")));
 
-        // Editing one chunk scans only that chunk and flips the answer to true.
+        // Editing one section of one chunk scans only that section (skipping its 23 siblings).
         Arc::make_mut(map.get_mut(&(3, 0)).unwrap()).set(0, MIN_Y, 0, 42);
         let mut scanned = 0usize;
         assert!(cache.level_may_hold(&map, |id| {
@@ -202,8 +214,22 @@ mod tests {
             id == 42
         }));
         assert!(
-            scanned > 0 && scanned < 64,
-            "only the edited chunk was scanned"
+            scanned > 0 && scanned <= 2,
+            "only the edited section's palette entries should be scanned, got {scanned}"
+        );
+
+        // Many consecutive edits to one chunk coalesce without overflowing the delta ring.
+        for x in 0..10_000 {
+            Arc::make_mut(map.get_mut(&(2, 0)).unwrap()).set(x & 15, MIN_Y, 0, 1);
+        }
+        let mut coalesced_scanned = 0usize;
+        assert!(cache.level_may_hold(&map, |id| {
+            coalesced_scanned += 1;
+            id == 42
+        }));
+        assert!(
+            coalesced_scanned <= 2,
+            "consecutive edits to one chunk should not trigger a full rescan, got {coalesced_scanned}"
         );
 
         // Removing the portal chunk clears the level answer without rescanning siblings.

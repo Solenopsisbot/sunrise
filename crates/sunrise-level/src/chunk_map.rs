@@ -101,7 +101,15 @@ fn next_revision() -> u64 {
 const MAX_RECENT_DELTAS: usize = 256;
 /// The content/membership changes kept for per-tick incremental chunk scanners
 /// (such as `PortalSections::level_may_hold`).
-const MAX_RECENT_CONTENT_CHANGES: usize = 1024;
+const MAX_RECENT_CONTENT_CHANGES: usize = 8192;
+
+/// Process-unique token for a [`ChunkMap`]'s content/membership revision.
+/// Comparing tokens detects both map swaps and per-map mutations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentRevision {
+    map_id: u64,
+    rev: u64,
+}
 
 /// One membership change of one `ChunkMap`, stamped with the revision it
 /// brought the map to.
@@ -139,7 +147,10 @@ pub struct ChunkMap {
     /// the other maps (a server thread's, another dimension's), which say
     /// nothing about this one's keys.
     recent_deltas: VecDeque<(u64, ChunkMembershipDelta)>,
-    /// Monotonic process-wide revision bumped on any visible column addition,
+    /// Process-unique identity for this map, so a swapped map invalidates
+    /// [`ContentRevision`] tokens without hitting a global atomic on every `get_mut`.
+    map_id: u64,
+    /// Monotonic per-map revision bumped on any visible column addition,
     /// removal, replacement, or mutable borrow (`get_mut`/`values_mut`).
     content_revision: u64,
     content_min_valid_revision: u64,
@@ -185,8 +196,9 @@ impl Default for ChunkMap {
             revision,
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
-            content_revision: revision,
-            content_min_valid_revision: revision,
+            map_id: revision,
+            content_revision: 1,
+            content_min_valid_revision: 1,
             recent_content_changes: VecDeque::new(),
             fresh: FxHashSet::default(),
             attachment_observer: None,
@@ -452,10 +464,13 @@ impl ChunkMap {
     pub fn membership_revision(&self) -> u64 {
         self.revision
     }
-    /// Monotonic process-wide revision bumped whenever a visible column is added,
+    /// Monotonic revision bumped whenever a visible column is added,
     /// removed, replaced, or mutably borrowed.
-    pub fn content_revision(&self) -> u64 {
-        self.content_revision
+    pub fn content_revision(&self) -> ContentRevision {
+        ContentRevision {
+            map_id: self.map_id,
+            rev: self.content_revision,
+        }
     }
     fn push_content_change(
         content_revision: &mut u64,
@@ -463,7 +478,17 @@ impl ChunkMap {
         recent_content_changes: &mut VecDeque<(u64, Option<Key>)>,
         change: Option<Key>,
     ) {
-        *content_revision = next_revision();
+        *content_revision += 1;
+        // Consecutive writes to the same column (lighting, fluid spreads, tree
+        // placement) coalesce into one ring slot, keeping the window from
+        // overflowing during heavy ticks.
+        if change.is_some()
+            && let Some(back) = recent_content_changes.back_mut()
+            && back.1 == change
+        {
+            back.0 = *content_revision;
+            return;
+        }
         if recent_content_changes.len() >= MAX_RECENT_CONTENT_CHANGES
             && let Some((evicted, _)) = recent_content_changes.pop_front()
         {
@@ -480,7 +505,7 @@ impl ChunkMap {
         );
     }
     fn reset_content_changes(&mut self) {
-        self.content_revision = next_revision();
+        self.content_revision += 1;
         self.recent_content_changes.clear();
         self.recent_content_changes
             .push_back((self.content_revision, None));
@@ -491,25 +516,20 @@ impl ChunkMap {
     /// map swap, clear/`values_mut`, or ring overflow).
     pub fn content_changes_since(
         &self,
-        last_revision: u64,
+        last_revision: ContentRevision,
     ) -> Option<impl Iterator<Item = Key> + '_> {
-        if last_revision == 0
-            || last_revision < self.content_min_valid_revision
-            || last_revision > self.content_revision
+        if last_revision.map_id != self.map_id
+            || last_revision.rev < self.content_min_valid_revision
+            || last_revision.rev > self.content_revision
         {
             return None;
         }
-        let range = if last_revision == self.content_revision {
+        let range = if last_revision.rev == self.content_revision {
             0..0
         } else {
             let pos = self
                 .recent_content_changes
-                .partition_point(|(rev, _)| *rev <= last_revision);
-            let is_own_revision = last_revision == self.content_min_valid_revision
-                || (pos > 0 && self.recent_content_changes[pos - 1].0 == last_revision);
-            if !is_own_revision {
-                return None;
-            }
+                .partition_point(|(rev, _)| *rev <= last_revision.rev);
             let len = self.recent_content_changes.len();
             if self
                 .recent_content_changes
