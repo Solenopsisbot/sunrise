@@ -249,6 +249,7 @@ impl Hub {
                 ctx.world.connection_group_log = None;
                 let _ = ctx.world.light_log.take();
                 ctx.world.chunks.track_send_ready(false);
+                self.last_poll_stamp.remove(&self.config.dimension);
                 ctx.world.bulk_log.clear();
                 ctx.world.chunk_resends.clear();
             }
@@ -787,6 +788,10 @@ impl Hub {
                             waiters(&mut self.held, &self.config.dimension)
                                 .entry(key)
                                 .or_insert(Readiness::Held);
+                            // A newly queued waiter (including a Loaded column stored as
+                            // Held) must be asked on the next poll_ready even when no
+                            // world/streaming/ticket revision moved.
+                            self.last_poll_stamp.remove(&self.config.dimension);
                         }
                         Some(_) => {}
                         None => g.recheck_chunks.push(key),
@@ -862,6 +867,7 @@ impl Hub {
                     .insert(self.config.dimension.clone(), stamp);
             }
         }
+        let mut added_waiter = false;
         for i in 0..self.guests.len() {
             if !self.watches(&self.guests[i])
                 || (became.is_empty() && self.guests[i].recheck_chunks.is_empty())
@@ -893,12 +899,18 @@ impl Hub {
                             g.pending_chunks.insert(&packed);
                         }
                         Readiness::Loaded | Readiness::Held => {
-                            held.entry(key).or_insert(Readiness::Held);
+                            held.entry(key).or_insert_with(|| {
+                                added_waiter = true;
+                                Readiness::Held
+                            });
                         }
                         _ => {}
                     }
                 }
             });
+        }
+        if added_waiter {
+            self.last_poll_stamp.remove(&self.config.dimension);
         }
         if !waiting.is_empty() {
             self.held.insert(self.config.dimension.clone(), waiting);

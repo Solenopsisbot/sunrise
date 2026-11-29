@@ -925,26 +925,22 @@ fn arrivals(
     events: &[(i32, i32)],
     stands: impl Fn((i32, i32), &dyn Fn((i32, i32)) -> bool) -> Readiness,
 ) {
-    if events.is_empty() {
-        if waiting.is_empty() {
-            return;
-        }
-        let mut held: Vec<_> = waiting.keys().copied().collect();
-        held.sort_unstable();
-        for key in held {
-            ask(waiting, became, key, stands(key, &|_| false));
-        }
+    if events.is_empty() && waiting.is_empty() {
         return;
     }
-    let at: crate::fast_hash::FxHashMap<(i32, i32), usize> = events
-        .iter()
-        .enumerate()
-        .map(|(i, &key)| (key, i))
-        .collect();
+    let at: crate::fast_hash::FxHashMap<(i32, i32), usize> = if events.is_empty() {
+        Default::default()
+    } else {
+        events
+            .iter()
+            .enumerate()
+            .map(|(i, &key)| (key, i))
+            .collect()
+    };
     let mut held: Vec<_> = waiting
         .keys()
         .copied()
-        .filter(|&(x, z)| !square(x, z).any(|n| at.contains_key(&n)))
+        .filter(|&(x, z)| at.is_empty() || !square(x, z).any(|n| at.contains_key(&n)))
         .collect();
     held.sort_unstable();
     for key in held {
@@ -7401,6 +7397,122 @@ pub(super) mod tests {
             let order: Vec<_> = hub.guests[0].pending_chunks.stream().map(unpack).collect();
             assert_eq!(order, vec![first, second]);
         }
+    }
+
+    #[test]
+    fn held_loaded_waiter_is_offered_on_next_poll_without_revision_change() {
+        // World has a full, lit 3x3 around (0, 0) already present before tracking starts,
+        // and a ticket map with no tickets near (0, 0) makes readiness((0, 0)) == Loaded.
+        let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let mut chunk = crate::chunk::Chunk::empty(dx, dz);
+                chunk.lit = true;
+                world.chunks.insert((dx, dz), std::sync::Arc::new(chunk));
+            }
+        }
+        world.chunks.track_send_ready(true);
+        let mut tickets = crate::ticket_levels::ChunkTickets::default();
+        tickets.update(Some(crate::ticket_levels::Sources {
+            players: vec![(100, 100)],
+            view_distance: 2,
+            simulation_distance: 2,
+            ..Default::default()
+        }));
+        let ticking = tickets.levels();
+
+        let (mut hub, _rx) = hub_with_a_guest();
+        let r = hub.guests[0].view_distance;
+        // Guest 0 is a placed player whose initial poll records the stamp while `held` is empty.
+        hub.guests.update(0, |g| {
+            g.position = [16.0 * 50.0, g.position[1], 8.0];
+            g.center = Some((50, 0));
+            g.tracked_view = Some(((50, 0), r));
+        });
+        // Prime `last_poll_stamp` and drain send-ready events.
+        hub.poll_ready(&world, None, Some(&ticking));
+        assert!(world.chunks.take_send_ready().is_empty());
+
+        // Now move guest 0 so (0, 0) enters its view; guest 0 is placed (not eligible for
+        // Loaded), so `update_view` inserts (0, 0) into `self.held` as `Readiness::Held`.
+        hub.guests.update(0, |g| {
+            g.position = [8.0, g.position[1], 8.0];
+        });
+        hub.update_view(0, Some(&|k| readiness(&world, None, Some(&ticking), k)));
+        assert_eq!(
+            hub.held
+                .get(&hub.config.dimension)
+                .and_then(|w| w.get(&(0, 0))),
+            Some(&Readiness::Held)
+        );
+        // Guest 0 becomes a held arrival (`held && !placed`) eligible for Loaded columns,
+        // without any world, streaming, or ticket revision changing.
+        hub.guests.update(0, |g| {
+            g.held = true;
+            g.placed = false;
+        });
+
+        hub.poll_ready(&world, None, Some(&ticking));
+        assert!(
+            hub.guests[0].pending_chunks.contains(&pack((0, 0))),
+            "held Loaded waiter must be offered on the next poll even when no revision changed"
+        );
+    }
+
+    #[test]
+    fn poll_ready_unchanged_stamp_matches_full_scan_pending_order() {
+        let mut world_cached = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let mut world_full = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let (mut hub_cached, _rx1) = hub_with_a_guest();
+        let (mut hub_full, _rx2) = hub_with_a_guest();
+
+        for (hub, world) in [
+            (&mut hub_cached, &mut world_cached),
+            (&mut hub_full, &mut world_full),
+        ] {
+            hub.guests.update(0, |g| {
+                g.position = [8.0, g.position[1], 8.0];
+                g.center = None;
+            });
+            hub.update_view(0, Some(&|_| Readiness::NotYet));
+            world.chunks.track_send_ready(true);
+        }
+
+        // Insert partial neighbours first (held waiters), then complete them, interleaved with
+        // no-op polls where stamps do not change.
+        let batches: &[&[(i32, i32)]] = &[
+            &[(0, 0), (1, 1), (-1, -1)],
+            &[],
+            &[],
+            &[(1, 0), (-1, 0), (0, 1), (0, -1)],
+            &[],
+            &[(1, -1), (-1, 1)],
+            &[],
+        ];
+        for batch in batches {
+            lit_columns(&mut world_cached, batch.iter().copied());
+            lit_columns(&mut world_full, batch.iter().copied());
+
+            hub_cached.poll_ready(&world_cached, None, None);
+            hub_full.last_poll_stamp.clear();
+            hub_full.poll_ready(&world_full, None, None);
+
+            let got: Vec<_> = hub_cached.guests[0]
+                .pending_chunks
+                .stream()
+                .map(unpack)
+                .collect();
+            let want: Vec<_> = hub_full.guests[0]
+                .pending_chunks
+                .stream()
+                .map(unpack)
+                .collect();
+            assert_eq!(
+                got, want,
+                "pending_chunks order diverged after batch {batch:?}"
+            );
+        }
+        assert!(hub_cached.guests[0].pending_chunks.contains(&pack((0, 0))));
     }
 
     /// `PlayerChunkSender.collectChunksToSend` on a memory connection (single player's own

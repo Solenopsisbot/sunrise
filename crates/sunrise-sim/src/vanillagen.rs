@@ -178,8 +178,8 @@ enum VanillaProto {
 }
 /// Generator terrain plus the resident biome cells read from disk. The cells use
 /// the world's shared biome table, so even names absent from generator data survive.
-struct ResidentProto {
-    terrain_chunk: ProtoChunk,
+struct ResidentProto<T = ProtoChunk> {
+    terrain_chunk: T,
     saved_biomes: Option<SavedBiomeCells>,
     non_air: std::sync::OnceLock<crate::section_mask::SectionMask>,
 }
@@ -203,16 +203,24 @@ impl SavedBiomeCells {
         }
     }
 }
-impl std::ops::Deref for ResidentProto {
-    type Target = ProtoChunk;
-    fn deref(&self) -> &ProtoChunk {
+impl<T> std::ops::Deref for ResidentProto<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
         &self.terrain_chunk
     }
 }
-impl std::ops::DerefMut for ResidentProto {
-    fn deref_mut(&mut self) -> &mut ProtoChunk {
+impl<T> std::ops::DerefMut for ResidentProto<T> {
+    fn deref_mut(&mut self) -> &mut T {
         let _ = self.non_air.take();
         &mut self.terrain_chunk
+    }
+}
+impl<T> ResidentProto<T> {
+    fn cached_non_air(
+        &self,
+        compute: impl FnOnce(&T) -> crate::section_mask::SectionMask,
+    ) -> crate::section_mask::SectionMask {
+        *self.non_air.get_or_init(|| compute(&self.terrain_chunk))
     }
 }
 impl ResidentProto {
@@ -1351,7 +1359,7 @@ impl ChunkGenerator for VanillaTerrain {
         let Some(VanillaProto::Ready(chunk)) = proto.downcast_ref::<VanillaProto>() else {
             return None;
         };
-        Some(*chunk.non_air.get_or_init(|| {
+        Some(chunk.cached_non_air(|chunk| {
             // The proto's sections from its own minimum Y; the column's from the
             // layout's.
             let layout = self.layout();
@@ -1548,6 +1556,48 @@ mod default_block_entity_tests {
             (out.block_entities.len(), raw.len()),
             (2, 0),
             "a placed block entity is kept, not doubled"
+        );
+    }
+
+    #[test]
+    fn resident_proto_non_air_cache_invalidates_on_deref_mut() {
+        let mut proto = ResidentProto {
+            terrain_chunk: vec![1usize],
+            saved_biomes: None,
+            non_air: std::sync::OnceLock::new(),
+        };
+        let mut builds = 0usize;
+        let mask_of = |sections: &Vec<usize>| {
+            let mut mask = crate::section_mask::SectionMask::EMPTY;
+            for &i in sections {
+                mask.insert(i);
+            }
+            mask
+        };
+        let first = proto.cached_non_air(|s| {
+            builds += 1;
+            mask_of(s)
+        });
+        let cached = proto.cached_non_air(|s| {
+            builds += 1;
+            mask_of(s)
+        });
+        assert_eq!(first, crate::section_mask::SectionMask::single(1));
+        assert_eq!(cached, first);
+        assert_eq!(builds, 1, "second read must hit OnceLock cache");
+
+        // Writing through DerefMut must drop the cached mask.
+        proto.push(4);
+        let updated = proto.cached_non_air(|s| {
+            builds += 1;
+            mask_of(s)
+        });
+        let mut expected = crate::section_mask::SectionMask::single(1);
+        expected.insert(4);
+        assert_eq!(updated, expected);
+        assert_eq!(
+            builds, 2,
+            "DerefMut write must invalidate cached non_air mask"
         );
     }
 }

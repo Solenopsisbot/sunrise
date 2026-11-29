@@ -1316,8 +1316,7 @@ impl ChunkState {
         writes: FinalWrites,
         world: &mut World,
     ) {
-        self.decoration_changed = true;
-        self.bump_readiness();
+        self.mark_decoration_changed();
         self.generation_scan.exhausted = false;
         self.decorating -= 1;
         for i in &finals {
@@ -1362,8 +1361,7 @@ impl ChunkState {
     /// Saved proto chunks come back; those now out of range are dropped by
     /// the next `update`.
     fn receive_saved(&mut self, protos: Vec<((i32, i32), Proto)>) {
-        self.decoration_changed = true;
-        self.bump_readiness();
+        self.mark_decoration_changed();
         self.generation_scan.exhausted = false;
         self.saving -= 1;
         for (key, proto) in protos {
@@ -1380,8 +1378,7 @@ impl ChunkState {
         out
     }
     fn receive_generated(&mut self, mut chunk: Chunk, world: &mut World) -> Option<Chunk> {
-        self.decoration_changed = true;
-        self.bump_readiness();
+        self.mark_decoration_changed();
         self.generation_scan.exhausted = false;
         let key = (chunk.x, chunk.z);
         self.generating.remove(&key);
@@ -1495,8 +1492,7 @@ impl ChunkState {
     /// A proto chunk back from its light view: the view waits in
     /// `light_views` for the light jobs that asked for it.
     fn receive_light_view(&mut self, x: i32, z: i32, proto: Proto, view: Option<Chunk>) {
-        self.decoration_changed = true;
-        self.bump_readiness();
+        self.mark_decoration_changed();
         self.viewing.remove(&(x, z));
         self.protos.insert((x, z), Some(proto));
         if let Some(view) = view {
@@ -1636,6 +1632,8 @@ impl ChunkState {
                 .any(|&(x, z)| self.light_region_ready(world, x, z))
     }
     /// Monotonic revision bumped whenever `decorated` or `protos` changes.
+    /// Process-wide so replacing a dimension's `ChunkState` cannot reuse an
+    /// earlier stamp cached in `Hub::last_poll_stamp`.
     #[inline]
     pub fn readiness_revision(&self) -> u64 {
         self.readiness_revision
@@ -1648,6 +1646,14 @@ impl ChunkState {
     #[inline]
     fn bump_readiness(&mut self) {
         self.readiness_revision = Self::next_readiness_revision();
+    }
+    /// Marks decoration state dirty and advances `readiness_revision` together
+    /// so every path that changes `decorated` or `protos` invalidates downstream
+    /// readiness stamps in one place.
+    #[inline]
+    fn mark_decoration_changed(&mut self) {
+        self.decoration_changed = true;
+        self.bump_readiness();
     }
     /// The non-air sections of a column that is a decorated proto chunk
     /// here (vanilla's INITIALIZE_LIGHT and on), if it is one: a level
@@ -1794,8 +1800,7 @@ impl ChunkState {
         let mut proto_saves = Vec::new();
         let mut sweep_far = HashSet::new();
         if plan.sweep {
-            self.decoration_changed = true;
-            self.bump_readiness();
+            self.mark_decoration_changed();
             let far = &mut plan.far;
             removed = commit_unloads(world, far);
             for key in far.iter() {
@@ -2617,8 +2622,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             world.entities_pending.remove(&(x, z));
         }
         if !gone.is_empty() {
-            self.state.decoration_changed = true;
-            self.state.bump_readiness();
+            self.state.mark_decoration_changed();
         }
         if self.state.lighting.is_empty() {
             self.state.light_log.clear();
@@ -2827,8 +2831,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                     // Any result but light or a mesh can leave a proto or column
                     // decorated (or gone): the next commit finalizes and decorates.
                     if !matches!(&done, Done::Lit(..)) {
-                        self.state.decoration_changed = true;
-                        self.state.bump_readiness();
+                        self.state.mark_decoration_changed();
                     }
                     match done {
                         Done::Proto(x, z, mut proto, decorated, saved) => {
@@ -3132,8 +3135,7 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
                 if !initialized.is_empty() {
                     // These became decorated after this call's finalize pass:
                     // the next commit must look at the protos they unblock.
-                    self.state.decoration_changed = true;
-                    self.state.bump_readiness();
+                    self.state.mark_decoration_changed();
                 }
                 for key in initialized {
                     ChunkState::publish_proto_light_support(
@@ -5897,6 +5899,146 @@ mod tests {
         let unloaded = commit_unloads(&mut world, &mut planned);
         assert_eq!(unloaded.len(), 3);
         assert!(world.chunks.is_empty());
+    }
+
+    #[test]
+    fn readiness_revision_bumps_on_decorated_and_proto_changes() {
+        struct NoopGen;
+        impl ChunkGenerator for NoopGen {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Result<Proto, String> {
+                Ok(Box::new(SectionMask::EMPTY))
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+        }
+        let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let light_tables = Arc::new(crate::light::tests::tables());
+        let mut state = ChunkState {
+            spawn_height: 64,
+            non_air_sections: Arc::new(|proto| proto.downcast_ref::<SectionMask>().copied()),
+            proto_bytes: Arc::new(|_| ([0; 6], [0; 16])),
+            caches: Arc::new(Vec::new),
+            workers: 1,
+            order: 0,
+            scan_age: 0,
+            scan_area: ((i32::MIN, i32::MIN), i32::MIN),
+            generating: Default::default(),
+            failed: Default::default(),
+            generation_scan: GenerationScan::default(),
+            protos: Default::default(),
+            light_views: Default::default(),
+            decorated: Default::default(),
+            dropped_new: Default::default(),
+            decorating: 0,
+            decorating_finals: HashSet::new(),
+            saving: 0,
+            viewing: Default::default(),
+            decoration_order: DecorationOrder::default(),
+            order_area: None,
+            decoration_order_dirty: false,
+            decoration_changed: false,
+            readiness_revision: ChunkState::next_readiness_revision(),
+            decoration_revision: 0,
+            decoration_basis: None,
+            queue_basis: Default::default(),
+            finishing: Default::default(),
+            decorates: true,
+            saves_beside_final: false,
+            lighting: Default::default(),
+            lit: Default::default(),
+            written: Default::default(),
+            saves: Arc::new(NoopGen),
+            light_scratch: Vec::new(),
+            gone_scratch: Vec::new(),
+            finalize_scratch: Vec::new(),
+            sequence: 0,
+            center: (0, 0),
+            radius: 4,
+            forced: HashSet::new(),
+            commanded: HashSet::new(),
+            ordered_commanded: BTreeSet::new(),
+            mod_tickets: ModTickets::default(),
+            paused: false,
+            sky_light: true,
+            biome_zoom: BiomeZoom::new(0),
+            light_tables,
+            light_log: Vec::new(),
+            light_edit_sequence: 0,
+            generated_total: 0,
+            remote: false,
+            relight_resent: false,
+            extra: Vec::new(),
+            unknown: Vec::new(),
+            recent_full: std::cell::Cell::new([None; 4]),
+            cover: None,
+            cover_current: false,
+            forced_cover: None,
+            band: None,
+            band_ranked: None,
+            async_requests: HashSet::new(),
+            async_request_cover: None,
+            dirty_visibility_on_load: false,
+        };
+
+        let mut rev = state.readiness_revision();
+
+        // receive_saved returns a proto to `protos`.
+        state.saving = 1;
+        state.protos.insert((0, 0), None);
+        state.receive_saved(vec![((0, 0), Box::new(SectionMask::single(0)))]);
+        assert!(
+            state.readiness_revision() > rev,
+            "receive_saved must bump readiness"
+        );
+        rev = state.readiness_revision();
+
+        // checkout_protos removes a proto from `protos`.
+        let checked = state.checkout_protos([(0, 0)]);
+        assert_eq!(checked.len(), 1);
+        assert!(
+            state.readiness_revision() > rev,
+            "checkout_protos must bump readiness"
+        );
+        rev = state.readiness_revision();
+
+        // receive_light_view returns a proto.
+        state.viewing.insert((0, 0));
+        state.receive_light_view(0, 0, Box::new(SectionMask::single(1)), None);
+        assert!(
+            state.readiness_revision() > rev,
+            "receive_light_view must bump readiness"
+        );
+        rev = state.readiness_revision();
+
+        // receive_generated installs a finished column.
+        state.receive_generated(Chunk::empty(1, 0), &mut world);
+        assert!(
+            state.readiness_revision() > rev,
+            "receive_generated must bump readiness"
+        );
+        rev = state.readiness_revision();
+
+        // receive_decorated marks the centre decorated and returns protos.
+        state.decorating = 1;
+        let region: [Proto; 9] = std::array::from_fn(|_| Box::new(SectionMask::EMPTY) as Proto);
+        state.receive_decorated(
+            0,
+            0,
+            region,
+            Vec::new(),
+            FinalWrites {
+                blocks: Vec::new(),
+                block_entities: Vec::new(),
+            },
+            &mut world,
+        );
+        assert!(
+            state.readiness_revision() > rev,
+            "receive_decorated must bump readiness"
+        );
     }
 
     /// A server player's area (`lan_update_streaming`: the server view

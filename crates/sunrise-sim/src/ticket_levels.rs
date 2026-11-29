@@ -147,6 +147,9 @@ impl ViewedTicket {
     }
 }
 
+// Process-wide monotonic counter so replacing a dimension's `ChunkTickets`
+// or `Levels` instance cannot collide with an earlier stamp cached in
+// `Hub::last_poll_stamp`.
 static NEXT_LEVELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_levels_revision() -> u64 {
