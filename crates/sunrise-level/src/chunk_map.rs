@@ -100,7 +100,9 @@ fn next_revision() -> u64 {
 /// every tick (`TickChunkMembership.synchronize`); older ones are dropped.
 const MAX_RECENT_DELTAS: usize = 256;
 /// The content/membership changes kept for per-tick incremental chunk scanners
-/// (such as `PortalSections::level_may_hold`).
+/// (such as `PortalSections::level_may_hold`). Sized at 8192 (~128 KiB): 60-bot
+/// ticks touch ~1–2k distinct columns across block ticks, relighting, and chunk
+/// streaming, so 8192 with consecutive-key coalescing avoids ring overflow.
 const MAX_RECENT_CONTENT_CHANGES: usize = 8192;
 
 /// Process-unique token for a [`ChunkMap`]'s content/membership revision.
@@ -109,6 +111,14 @@ const MAX_RECENT_CONTENT_CHANGES: usize = 8192;
 pub struct ContentRevision {
     map_id: u64,
     rev: u64,
+}
+
+impl ContentRevision {
+    /// Process-unique identity of the [`ChunkMap`] this token belongs to.
+    #[inline]
+    pub fn map_id(self) -> u64 {
+        self.map_id
+    }
 }
 
 /// One membership change of one `ChunkMap`, stamped with the revision it
@@ -154,9 +164,8 @@ pub struct ChunkMap {
     /// removal, replacement, or mutable borrow (`get_mut`/`values_mut`).
     content_revision: u64,
     content_min_valid_revision: u64,
-    /// Recent content/membership changes (`Some(key)` for one column, `None`
-    /// for a bulk reset or `values_mut`).
-    recent_content_changes: VecDeque<(u64, Option<Key>)>,
+    /// Recent content/membership changes per visible column.
+    recent_content_changes: VecDeque<(u64, Key)>,
     /// The resident chunks generation has not placed its animals in yet.
     fresh: FxHashSet<Key>,
     attachment_observer: Option<Arc<dyn AttachmentObserver>>,
@@ -450,7 +459,7 @@ impl ChunkMap {
                 &mut self.content_revision,
                 &mut self.content_min_valid_revision,
                 &mut self.recent_content_changes,
-                Some(*key),
+                *key,
             );
             return Some(chunk);
         }
@@ -475,16 +484,15 @@ impl ChunkMap {
     fn push_content_change(
         content_revision: &mut u64,
         content_min_valid_revision: &mut u64,
-        recent_content_changes: &mut VecDeque<(u64, Option<Key>)>,
-        change: Option<Key>,
+        recent_content_changes: &mut VecDeque<(u64, Key)>,
+        key: Key,
     ) {
         *content_revision += 1;
         // Consecutive writes to the same column (lighting, fluid spreads, tree
         // placement) coalesce into one ring slot, keeping the window from
         // overflowing during heavy ticks.
-        if change.is_some()
-            && let Some(back) = recent_content_changes.back_mut()
-            && back.1 == change
+        if let Some(back) = recent_content_changes.back_mut()
+            && back.1 == key
         {
             back.0 = *content_revision;
             return;
@@ -494,21 +502,19 @@ impl ChunkMap {
         {
             *content_min_valid_revision = evicted;
         }
-        recent_content_changes.push_back((*content_revision, change));
+        recent_content_changes.push_back((*content_revision, key));
     }
     fn record_content_change(&mut self, key: Key) {
         Self::push_content_change(
             &mut self.content_revision,
             &mut self.content_min_valid_revision,
             &mut self.recent_content_changes,
-            Some(key),
+            key,
         );
     }
     fn reset_content_changes(&mut self) {
         self.content_revision += 1;
         self.recent_content_changes.clear();
-        self.recent_content_changes
-            .push_back((self.content_revision, None));
         self.content_min_valid_revision = self.content_revision;
     }
     /// Visible column keys added, removed, replaced, or mutably borrowed since
@@ -530,21 +536,9 @@ impl ChunkMap {
             let pos = self
                 .recent_content_changes
                 .partition_point(|(rev, _)| *rev <= last_revision.rev);
-            let len = self.recent_content_changes.len();
-            if self
-                .recent_content_changes
-                .range(pos..len)
-                .any(|(_, k)| k.is_none())
-            {
-                return None;
-            }
-            pos..len
+            pos..self.recent_content_changes.len()
         };
-        Some(
-            self.recent_content_changes
-                .range(range)
-                .filter_map(|&(_, k)| k),
-        )
+        Some(self.recent_content_changes.range(range).map(|&(_, k)| k))
     }
     fn record_delta(&mut self, delta: ChunkMembershipDelta) {
         if self.recent_deltas.len() >= MAX_RECENT_DELTAS
@@ -820,7 +814,7 @@ impl ChunkMap {
             &mut self.content_revision,
             &mut self.content_min_valid_revision,
             &mut self.recent_content_changes,
-            Some(*key),
+            *key,
         );
         Some(chunk)
     }
@@ -1393,5 +1387,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn content_changes_since_ring_eviction_reset_hidden_and_foreign() {
+        let mut map = ChunkMap::default();
+        let mut other = ChunkMap::default();
+        other.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+
+        // Foreign map token returns None.
+        assert!(
+            map.content_changes_since(other.content_revision())
+                .is_none()
+        );
+
+        // Hidden then shown column is reported on both transitions.
+        let _ = map.set_client_chunk_range(ClientChunkRange::new((0, 0), 2));
+        map.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let rev_visible = map.content_revision();
+        let (hidden, shown) = map.set_client_chunk_range(ClientChunkRange::new((20, 0), 2));
+        assert_eq!(hidden, vec![(0, 0)]);
+        assert!(shown.is_empty());
+        let after_hide: Vec<_> = map
+            .content_changes_since(rev_visible)
+            .expect("hide must replay")
+            .collect();
+        assert_eq!(after_hide, vec![(0, 0)]);
+
+        let rev_hidden = map.content_revision();
+        let (hidden, shown) = map.set_client_chunk_range(ClientChunkRange::new((0, 0), 2));
+        assert!(hidden.is_empty());
+        assert_eq!(shown, vec![(0, 0)]);
+        let after_show: Vec<_> = map
+            .content_changes_since(rev_hidden)
+            .expect("show must replay")
+            .collect();
+        assert_eq!(after_show, vec![(0, 0)]);
+
+        // values_mut and clear both force None for earlier cursors.
+        let rev_before_values_mut = map.content_revision();
+        let _ = map.values_mut();
+        assert!(map.content_changes_since(rev_before_values_mut).is_none());
+
+        let rev_before_clear = map.content_revision();
+        map.clear();
+        assert!(map.content_changes_since(rev_before_clear).is_none());
+
+        // Ring overflow returns None for a dropped cursor, while a cursor equal
+        // to the minimum valid revision still replays cleanly.
+        let _ = map.set_client_chunk_range(ClientChunkRange::new((0, 0), 2));
+        map.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        map.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
+        let stale_rev = map.content_revision();
+        // Alternating two distinct keys fills every ring slot without coalescing.
+        let mut min_valid_rev = stale_rev;
+        for i in 0..(MAX_RECENT_CONTENT_CHANGES + 1) {
+            let key = if i % 2 == 0 { (0, 0) } else { (1, 0) };
+            let _ = map.get_mut(&key);
+            if i == 0 {
+                // After the very first change, this revision is evicted by the
+                // (MAX_RECENT_CONTENT_CHANGES + 1)-th change and becomes min_valid_revision.
+                min_valid_rev = map.content_revision();
+            }
+        }
+        assert!(
+            map.content_changes_since(stale_rev).is_none(),
+            "overflowed cursor must return None"
+        );
+        let replayed: Vec<_> = map
+            .content_changes_since(min_valid_rev)
+            .expect("cursor at content_min_valid_revision must still replay")
+            .collect();
+        assert_eq!(replayed.len(), MAX_RECENT_CONTENT_CHANGES);
     }
 }
