@@ -3,8 +3,13 @@
 //! `Game::find_entity_portals` asks the same sections every tick whether their
 //! palette may hold a portal state. The answer only changes when a chunk's
 //! blocks change, so it is kept per chunk until the weak handle stops matching.
-use crate::{chunk::Chunk, fast_hash::FxHashMap, section_mask::SectionMask};
+use crate::{
+    chunk::Chunk,
+    fast_hash::{FxHashMap, FxHashSet},
+    section_mask::SectionMask,
+};
 use std::sync::{Arc, Weak};
+use sunrise_level::chunk_map::ChunkMap;
 
 struct Cached {
     chunk: Weak<Chunk>,
@@ -19,14 +24,21 @@ struct Cached {
 #[derive(Default)]
 pub struct PortalSections {
     chunks: FxHashMap<(i32, i32), Cached>,
+    /// Resident chunks whose cached `SectionMask` is non-empty.
+    non_empty: FxHashSet<(i32, i32)>,
+    /// `ChunkMap::content_revision` this `non_empty` summary was last synced to.
+    synced_revision: u64,
 }
 
 impl PortalSections {
     pub fn clear(&mut self) {
         self.chunks.clear();
+        self.non_empty.clear();
+        self.synced_revision = 0;
     }
     pub fn remove(&mut self, key: &(i32, i32)) {
         self.chunks.remove(key);
+        self.non_empty.remove(key);
     }
     /// The sections of `chunk` whose palette may hold a portal, by index
     /// (`MIN_Y`'s section is 0). `portal` is only called while
@@ -51,8 +63,49 @@ impl PortalSections {
                 .map(|(i, _)| i)
                 .collect();
             cached.chunk = Arc::downgrade(chunk);
+            if cached.sections.is_empty() {
+                self.non_empty.remove(&key);
+            } else {
+                self.non_empty.insert(key);
+            }
         }
         cached.sections
+    }
+    /// Whether any resident section in `chunks` has a portal state in its palette.
+    /// Synchronizes incrementally against `ChunkMap::content_changes_since` so
+    /// steady-state ticks inspect only chunks added, removed, or mutated since the
+    /// previous call instead of scanning every loaded column.
+    pub fn level_may_hold(
+        &mut self,
+        chunks: &ChunkMap,
+        mut portal: impl FnMut(u32) -> bool,
+    ) -> bool {
+        let rev = chunks.content_revision();
+        if self.synced_revision != rev {
+            if let Some(changed) = chunks.content_changes_since(self.synced_revision) {
+                for key in changed {
+                    match chunks.get(&key) {
+                        Some(chunk) => {
+                            self.get(key, chunk, &mut portal);
+                        }
+                        None => {
+                            self.remove(&key);
+                        }
+                    }
+                }
+            } else {
+                self.non_empty.clear();
+                self.chunks.retain(|k, _| chunks.contains_key(k));
+                for (&key, chunk) in chunks.iter() {
+                    let sections = self.get(key, chunk, &mut portal);
+                    if !sections.is_empty() {
+                        self.non_empty.insert(key);
+                    }
+                }
+            }
+            self.synced_revision = rev;
+        }
+        !self.non_empty.is_empty()
     }
 }
 
@@ -128,5 +181,44 @@ mod tests {
             cache.get((0, 0), &chunk, |id| id == 40000),
             SectionMask::from_iter([0, 9, SECTIONS - 1])
         );
+    }
+
+    #[test]
+    fn level_may_hold_tracks_loads_edits_unloads_resets_and_map_swaps_incrementally() {
+        let mut map = ChunkMap::default();
+        for x in 0..8 {
+            map.insert((x, 0), Arc::new(Chunk::empty(x, 0)));
+        }
+        let mut cache = PortalSections::default();
+        assert!(!cache.level_may_hold(&map, |id| id == 42));
+        // Unchanged map does not touch any chunk or predicate.
+        assert!(!cache.level_may_hold(&map, |_| panic!("unchanged map rescanned")));
+
+        // Editing one chunk scans only that chunk and flips the answer to true.
+        Arc::make_mut(map.get_mut(&(3, 0)).unwrap()).set(0, MIN_Y, 0, 42);
+        let mut scanned = 0usize;
+        assert!(cache.level_may_hold(&map, |id| {
+            scanned += 1;
+            id == 42
+        }));
+        assert!(
+            scanned > 0 && scanned < 64,
+            "only the edited chunk was scanned"
+        );
+
+        // Removing the portal chunk clears the level answer without rescanning siblings.
+        map.remove(&(3, 0));
+        assert!(!cache.level_may_hold(&map, |_| panic!("removal should not rescan siblings")));
+
+        // Swapping to another map forces a resync even if its revision is higher.
+        let mut other = ChunkMap::default();
+        let mut portal_chunk = Chunk::empty(0, 0);
+        portal_chunk.set(0, MIN_Y, 0, 42);
+        other.insert((0, 0), Arc::new(portal_chunk));
+        assert!(cache.level_may_hold(&other, |id| id == 42));
+
+        // Clearing the map resets the answer to false.
+        other.clear();
+        assert!(!cache.level_may_hold(&other, |id| id == 42));
     }
 }

@@ -99,6 +99,9 @@ fn next_revision() -> u64 {
 /// The membership changes one map keeps for the consumers that read them
 /// every tick (`TickChunkMembership.synchronize`); older ones are dropped.
 const MAX_RECENT_DELTAS: usize = 256;
+/// The content/membership changes kept for per-tick incremental chunk scanners
+/// (such as `PortalSections::level_may_hold`).
+const MAX_RECENT_CONTENT_CHANGES: usize = 1024;
 
 /// One membership change of one `ChunkMap`, stamped with the revision it
 /// brought the map to.
@@ -136,6 +139,13 @@ pub struct ChunkMap {
     /// the other maps (a server thread's, another dimension's), which say
     /// nothing about this one's keys.
     recent_deltas: VecDeque<(u64, ChunkMembershipDelta)>,
+    /// Monotonic process-wide revision bumped on any visible column addition,
+    /// removal, replacement, or mutable borrow (`get_mut`/`values_mut`).
+    content_revision: u64,
+    content_min_valid_revision: u64,
+    /// Recent content/membership changes (`Some(key)` for one column, `None`
+    /// for a bulk reset or `values_mut`).
+    recent_content_changes: VecDeque<(u64, Option<Key>)>,
     /// The resident chunks generation has not placed its animals in yet.
     fresh: FxHashSet<Key>,
     attachment_observer: Option<Arc<dyn AttachmentObserver>>,
@@ -175,6 +185,9 @@ impl Default for ChunkMap {
             revision,
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
+            content_revision: revision,
+            content_min_valid_revision: revision,
+            recent_content_changes: VecDeque::new(),
             fresh: FxHashSet::default(),
             attachment_observer: None,
             group_residency: None,
@@ -421,6 +434,12 @@ impl ChunkMap {
     /// Light is owned by the level, not by the block cache's current view.
     pub fn resident_get_mut(&mut self, key: &Key) -> Option<&mut Arc<Chunk>> {
         if let Some(chunk) = self.columns.get_mut(key) {
+            Self::push_content_change(
+                &mut self.content_revision,
+                &mut self.content_min_valid_revision,
+                &mut self.recent_content_changes,
+                Some(*key),
+            );
             return Some(chunk);
         }
         if self.hidden.is_empty() {
@@ -432,6 +451,80 @@ impl ChunkMap {
 
     pub fn membership_revision(&self) -> u64 {
         self.revision
+    }
+    /// Monotonic process-wide revision bumped whenever a visible column is added,
+    /// removed, replaced, or mutably borrowed.
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+    fn push_content_change(
+        content_revision: &mut u64,
+        content_min_valid_revision: &mut u64,
+        recent_content_changes: &mut VecDeque<(u64, Option<Key>)>,
+        change: Option<Key>,
+    ) {
+        *content_revision = next_revision();
+        if recent_content_changes.len() >= MAX_RECENT_CONTENT_CHANGES
+            && let Some((evicted, _)) = recent_content_changes.pop_front()
+        {
+            *content_min_valid_revision = evicted;
+        }
+        recent_content_changes.push_back((*content_revision, change));
+    }
+    fn record_content_change(&mut self, key: Key) {
+        Self::push_content_change(
+            &mut self.content_revision,
+            &mut self.content_min_valid_revision,
+            &mut self.recent_content_changes,
+            Some(key),
+        );
+    }
+    fn reset_content_changes(&mut self) {
+        self.content_revision = next_revision();
+        self.recent_content_changes.clear();
+        self.recent_content_changes
+            .push_back((self.content_revision, None));
+        self.content_min_valid_revision = self.content_revision;
+    }
+    /// Visible column keys added, removed, replaced, or mutably borrowed since
+    /// `last_revision`, or `None` when a full rescan is required (first call,
+    /// map swap, clear/`values_mut`, or ring overflow).
+    pub fn content_changes_since(
+        &self,
+        last_revision: u64,
+    ) -> Option<impl Iterator<Item = Key> + '_> {
+        if last_revision == 0
+            || last_revision < self.content_min_valid_revision
+            || last_revision > self.content_revision
+        {
+            return None;
+        }
+        let range = if last_revision == self.content_revision {
+            0..0
+        } else {
+            let pos = self
+                .recent_content_changes
+                .partition_point(|(rev, _)| *rev <= last_revision);
+            let is_own_revision = last_revision == self.content_min_valid_revision
+                || (pos > 0 && self.recent_content_changes[pos - 1].0 == last_revision);
+            if !is_own_revision {
+                return None;
+            }
+            let len = self.recent_content_changes.len();
+            if self
+                .recent_content_changes
+                .range(pos..len)
+                .any(|(_, k)| k.is_none())
+            {
+                return None;
+            }
+            pos..len
+        };
+        Some(
+            self.recent_content_changes
+                .range(range)
+                .filter_map(|&(_, k)| k),
+        )
     }
     fn record_delta(&mut self, delta: ChunkMembershipDelta) {
         if self.recent_deltas.len() >= MAX_RECENT_DELTAS
@@ -521,6 +614,8 @@ impl ChunkMap {
         }
         if previous.is_none() {
             self.add_visible(key);
+        } else {
+            self.record_content_change(key);
         }
         self.recheck_send_ready(key);
         previous
@@ -541,6 +636,7 @@ impl ChunkMap {
         }
         self.revision = next_revision();
         self.record_delta(ChunkMembershipDelta::Added(key));
+        self.record_content_change(key);
     }
     fn remove_visible(&mut self, key: Key) {
         self.ordered.remove(&key);
@@ -560,6 +656,7 @@ impl ChunkMap {
         }
         self.revision = next_revision();
         self.record_delta(ChunkMembershipDelta::Removed(key));
+        self.record_content_change(key);
     }
     pub fn remove(&mut self, key: &Key) -> Option<Arc<Chunk>> {
         self.fresh.remove(key);
@@ -611,6 +708,7 @@ impl ChunkMap {
             self.recent_deltas
                 .push_back((self.revision, ChunkMembershipDelta::Reset));
             self.min_valid_revision = self.revision;
+            self.reset_content_changes();
         }
     }
     /// Resident columns in lexical (x, z) order, independently of hash iteration.
@@ -697,9 +795,17 @@ impl ChunkMap {
         self.fresh.remove(key);
     }
     pub fn get_mut(&mut self, key: &Key) -> Option<&mut Arc<Chunk>> {
-        self.columns.get_mut(key)
+        let chunk = self.columns.get_mut(key)?;
+        Self::push_content_change(
+            &mut self.content_revision,
+            &mut self.content_min_valid_revision,
+            &mut self.recent_content_changes,
+            Some(*key),
+        );
+        Some(chunk)
     }
     pub fn values_mut(&mut self) -> ValuesMut<'_, Key, Arc<Chunk>> {
+        self.reset_content_changes();
         self.columns.values_mut()
     }
 }
