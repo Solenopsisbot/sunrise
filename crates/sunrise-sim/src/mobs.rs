@@ -3249,11 +3249,21 @@ impl<'a> MobWorld<'a> {
         self.variant_tables
     }
 }
-/// The read-only decision from a registered effect's native tick Parts.
+/// The answer a content mod effect's tick gave without needing the mob.
 pub struct ModEffectTick {
     /// False ends the effect before its countdown, after applying its actions.
     pub keep: bool,
     pub actions: Vec<MobEffectAction>,
+}
+
+/// What `MobEffectInstance.tickServer` learns from a content mod's effect Parts.
+pub enum ModEffectAnswer {
+    /// The game answered without the mob: keep the effect and apply these writes.
+    Answered(ModEffectTick),
+    /// The effect's Parts dispatch with a writable host, so the pass pauses here and
+    /// the owning game answers (see [`ai::ModEffectPause`]). A pass that cannot pause
+    /// keeps the effect untouched.
+    NeedsHost,
 }
 
 /// A write to the ticking mob, with damage resolved by the owning registry.
@@ -3265,7 +3275,10 @@ pub enum MobEffectAction {
 
 /// `MobEffectInstance.tickServer` for a content mod's effect: its
 /// `shouldApplyEffectTickThisTick` and `applyEffectTick`, which the game's
-/// native mods answer. The mob's tick applies their queued actions.
+/// native mods answer. A mob's Parts tick with the mob handed back to the
+/// game, so [`ModEffectAnswer::NeedsHost`] pauses the effect pass; a pass
+/// without an owner (a mob ticked outside the game) only takes
+/// [`ModEffectAnswer::Answered`].
 pub trait ModEffectTicks {
     fn tick_mod_effect(
         &self,
@@ -3273,7 +3286,7 @@ pub trait ModEffectTicks {
         mob: &Mob,
         tick_count: i32,
         amplifier: i32,
-    ) -> ModEffectTick;
+    ) -> ModEffectAnswer;
     /// `MobEffectEvent.Expired`: `mob`'s `effect` (`amplifier` from 0)
     /// counted down to nothing. A mod that cancels refuses the expiry: the
     /// effect stays at no ticks and asks again next tick.

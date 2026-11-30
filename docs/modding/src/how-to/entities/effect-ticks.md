@@ -21,15 +21,20 @@ Implement the Part with `#[mod_api::sunrise_part]`. Its methods are:
 - `should_apply_effect_tick_this_tick` receives the resolved `effect` key, remaining
   duration (`tick_count`, or the holder's tick count for an infinite effect), and
   amplifier. Set `event.apply = true` to run the effect now; it starts false.
-- `apply_effect_tick` runs only when this Part's own cadence method says to apply. It receives the
-  holder's `LivingRef`, dimension, health, maximum health and optional `PlayerFood`.
-  Queue `heal`, `hurt`, `eat` or `add_exhaustion` changes through the event. These
-  apply after every Part returns, in Part order. On a mob, each queued `hurt`
-  finishes its damage, including death or protection and `living_damage_post`, before
-  the next change runs. Clear `event.keep` to end the effect after its accepted changes,
-  before its duration counts down, and skip later Parts.
+- `apply_effect_tick` runs only when this Part's own cadence method says to apply. It is the
+  effect's action, vanilla's `MobEffect.applyEffectTick(ServerLevel, LivingEntity, int
+  amplifier)`, and it receives a writable `&mut dyn ServerHost`: write the level and the
+  holder through it exactly as vanilla's effect writes them (blocks, explosions, entity
+  data, position, hurt, removal), and those writes are the tick's own, so later effects of
+  the same pass see them. It also receives the holder's `LivingRef`, dimension, health,
+  maximum health and optional `PlayerFood`.
+  Queue `heal`, `hurt`, `eat` or `add_exhaustion` changes through the event when the
+  write belongs to the effect pass itself. These apply after every Part returns, in Part
+  order. On a mob, each queued `hurt` finishes its damage, including death or protection
+  and `living_damage_post`, before the next change runs. Clear `event.keep` to end the
+  effect after its accepted changes, before its duration counts down, and skip later Parts.
 
-The tick methods are version 4 and `on_effect_added` is version 2; all are scoped to `effect` and keyed by `effect`; there are no
+The tick methods are version 5 and `on_effect_added` is version 2; all are scoped to `effect` and keyed by `effect`; there are no
 corresponding global `Hooks` methods. Each Part has its own `apply`, starting false,
 so one package's cadence never drives another package's action. The owning package's
 Parts (the declaring package's, or the serving native host's for an effect declared by a
@@ -58,24 +63,29 @@ which fires after `canBeAffected` / `mob_effect_applicable` and before active-ef
 mutation with `entity`, `old_effect`, `new_effect` and optional `source` (including
 reapplications and unchanged updates; non-cancellable).
 
-## Reading the holder
+## Reading and writing the holder
 
-The ticking holder may be borrowed out of the read-only Host, so do not depend on
-resolving its live entity storage through the handle during this callback. Use the
-provided health and food snapshots and `event.has_effect(key)` instead. The
-`active_effects: &[EffectKey]` snapshot reflects the holder's active list at this
-point in the pass, including changes earlier in that pass. It is borrowed only
-for the call: copy a key if you need to keep it.
+`event.holder` resolves during the call. A player's effects tick with the player in
+the game, and a mob's effect pass pauses so the game hands the mob back before this
+callback, so the holder, its effects and its level are live: write them through the
+host (adding, removing or changing an effect, moving, hurting or killing it). The
+pass re-finds this effect by identity afterwards and drops it if it is gone; a
+structural change to the holder's effects ends the pass at this effect, as vanilla's
+iterator does. The provided health, food and maximum-health values are the snapshot
+taken before the Parts ran, and `event.has_effect(key)` reads the
+`active_effects: &[EffectKey]` snapshot, which reflects the holder's active list at
+this point in the pass, including changes earlier in that pass. The snapshot is
+borrowed only for the call: copy a key if you need to keep it.
 
 For example, an effect that heals every 80 ticks can set `apply` when
 `event.tick_count % 80 == 0`, then skip healing when
 `event.has_effect(regeneration_key)` or when a player's saturation is positive.
 A mob has `event.food == None` and can still heal.
 
-The level remains readable. Obtain it with `host.level(event.dimension)` and use
-`level.game_rule(host, "minecraft:natural_health_regeneration")` to read vanilla's
-natural-regeneration rule. This read works while a mob's entity storage is
-borrowed for its tick.
+The level is readable and writable. Obtain it with `host.level(event.dimension)`, read
+vanilla's natural-regeneration rule with
+`level.game_rule(host, "minecraft:natural_health_regeneration")`, and write a block with
+`level.set_block(host, pos, state, flags)`.
 
 `event.add_exhaustion(amount)` follows vanilla's `FoodData.addExhaustion` on players:
 it adds the amount and caps the result at 40, without a lower clamp. Negative

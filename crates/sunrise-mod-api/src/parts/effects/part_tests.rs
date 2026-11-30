@@ -18,7 +18,7 @@ impl<const PERIOD: i32> MobEffectPart for Cadence<PERIOD> {
         assert!(!event.apply);
         event.apply = event.tick_count % PERIOD == 0;
     }
-    fn apply_effect_tick(&self, _: &dyn Host, event: &mut ApplyEffectTickEvent<'_>) {
+    fn apply_effect_tick(&self, _: &mut dyn ServerHost, event: &mut ApplyEffectTickEvent<'_>) {
         assert!(event.has_effect(event.effect));
         self.trace
             .lock()
@@ -255,6 +255,8 @@ fn registration_refuses_malformed_effect_key_distinctly_from_duplicate() {
 struct World;
 impl Host for World {}
 crate::impl_host_areas!(World);
+impl ServerHost for World {}
+crate::impl_server_host_areas!(World);
 
 fn install(mods: &[ModEntry]) -> EffectKey {
     install_parts(mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
@@ -347,30 +349,24 @@ fn effect_owner_runs_first_even_when_the_dependent_dispatches_first() {
                     trace.lock().unwrap().clear();
                     let mut changes = Vec::new();
                     let mut keep = true;
-                    let prepared = std::cell::Cell::new(false);
+                    let mut world = World;
                     mod_vocab::__private::dispatch_mob_effect_tick(
-                        &World,
+                        &mut world,
                         ticks,
-                        effect,
-                        amplifier,
-                        |effect, amplifier| {
-                            prepared.set(true);
-                            mod_vocab::__private::ApplyEffectTickCall {
-                                effect,
-                                dimension: "minecraft:overworld",
-                                entity: Some(7),
-                                amplifier,
-                                holder: LivingRef::new(EntityRef::new(WorldEpoch::new(1), 7)),
-                                health: 10.0,
-                                max_health: 20.0,
-                                food: None,
-                                active_effects: &active_effects,
-                                changes: &mut changes,
-                                keep: &mut keep,
-                            }
+                        mod_vocab::__private::ApplyEffectTickCall {
+                            effect,
+                            dimension: "minecraft:overworld",
+                            entity: Some(7),
+                            amplifier,
+                            holder: LivingRef::new(EntityRef::new(WorldEpoch::new(1), 7)),
+                            health: 10.0,
+                            max_health: 20.0,
+                            food: None,
+                            active_effects: &active_effects,
+                            changes: &mut changes,
+                            keep: &mut keep,
                         },
                     );
-                    assert_eq!(prepared.get(), !expected_trace.is_empty());
                     assert_eq!(changes, expected);
                     assert_eq!(*trace.lock().unwrap(), expected_trace);
                     assert_eq!(keep, expected_keep);

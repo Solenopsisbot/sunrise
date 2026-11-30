@@ -1761,7 +1761,7 @@ pub mod tests {
 
             fn apply_effect_tick(
                 &self,
-                _: &dyn mod_api::Host,
+                _: &mut dyn mod_api::ServerHost,
                 event: &mut mod_api::ApplyEffectTickEvent<'_>,
             ) {
                 self.trace.lock().unwrap().push((self.package, "action"));
@@ -1833,16 +1833,15 @@ pub mod tests {
                     let mut changes = Vec::new();
                     let mut keep = true;
                     let active_effects = [effect];
+                    let mut host = mod_platform::testing::FakeHost::new();
                     mod_api::__private::dispatch_mob_effect_tick(
-                        &mod_platform::testing::FakeHost::new(),
+                        &mut host,
                         6,
-                        effect,
-                        0,
-                        |effect, amplifier| mod_api::__private::ApplyEffectTickCall {
+                        mod_api::__private::ApplyEffectTickCall {
                             effect,
                             dimension: "minecraft:overworld",
                             entity: Some(7),
-                            amplifier,
+                            amplifier: 0,
                             holder: mod_api::LivingRef::new(mod_api::EntityRef::new(
                                 mod_api::WorldEpoch::new(1),
                                 7,

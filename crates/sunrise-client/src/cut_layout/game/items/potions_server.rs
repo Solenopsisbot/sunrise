@@ -53,7 +53,11 @@ pub(crate) mod tests {
             ) {
                 event.apply = true;
             }
-            fn apply_effect_tick(&self, _: &dyn Host, event: &mut ApplyEffectTickEvent<'_>) {
+            fn apply_effect_tick(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut ApplyEffectTickEvent<'_>,
+            ) {
                 self.0.fetch_add(1, Relaxed);
                 match event.amplifier {
                     0 => {
@@ -871,6 +875,261 @@ pub(crate) mod tests {
                 });
             },
         );
+    }
+}
+
+/// `MobEffectPart::apply_effect_tick` ticks with a writable server host (#7563): a mod's
+/// `applyEffectTick` writes its level and its holder through the host, for a player and
+/// for a mob, and the effect pass survives the holder going or its effects changing.
+#[cfg(test)]
+pub(crate) mod host_write_effect_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    use sunrise_core::geometry::Vec3;
+    use sunrise_level::chunk::Chunk;
+    use sunrise_sim::motion::PlayerMotion;
+
+    use super::super::native_entity_refs::tests;
+
+    /// What the tick does to its holder after writing the level, by the effect's amplifier.
+    const END_EFFECT: i32 = 0;
+    const CLEAR_EFFECTS: i32 = 1;
+    const KILL_HOLDER: i32 = 2;
+
+    /// The block the tick writes: four above the holder, inside the loaded origin chunk.
+    const WRITE: [i32; 3] = [0, 68, 0];
+
+    #[derive(Clone)]
+    struct HostWriter(Arc<AtomicUsize>);
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for HostWriter {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            let key = r.effect_key("test:host-write");
+            r.mob_effect_part(&key, HostWriter(self.0.clone())).unwrap();
+        }
+    }
+
+    #[mod_api::sunrise_part]
+    impl mod_api::MobEffectPart for HostWriter {
+        fn should_apply_effect_tick_this_tick(
+            &self,
+            _: &dyn mod_api::Host,
+            event: &mut mod_api::ShouldApplyEffectTickThisTickEvent,
+        ) {
+            event.apply = true;
+        }
+
+        fn apply_effect_tick(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::ApplyEffectTickEvent<'_>,
+        ) {
+            self.0.fetch_add(1, Relaxed);
+            let holder = event.holder;
+            let at = holder
+                .entity()
+                .block_position(host)
+                .expect("the holder ticks in its own level");
+            assert_eq!(at, [0, 64, 0], "the fixture ticks at the origin");
+            let level = host.level(event.dimension).expect("the tick's level");
+            let stone = host.block_state_id("minecraft:stone").expect("stone");
+            assert_eq!(
+                level.set_block(host, WRITE, stone, mod_api::BlockUpdateFlags::NEIGHBORS),
+                Ok(true),
+                "an effect tick writes its level through the host"
+            );
+            assert_eq!(
+                level.block_state(host, WRITE),
+                Some(stone),
+                "the tick's own write is the state it reads back"
+            );
+            match event.amplifier {
+                END_EFFECT => event.keep = false,
+                CLEAR_EFFECTS => assert!(holder.remove_all_effects(host)),
+                KILL_HOLDER => assert_eq!(
+                    holder
+                        .entity()
+                        .hurt(host, "minecraft:magic", 1000.0, None, None),
+                    Some(true),
+                    "the holder takes the tick's damage"
+                ),
+                other => panic!("unexpected amplifier {other}"),
+            }
+        }
+    }
+
+    /// Register `test:host-write` with its Part for this process.
+    fn install() {
+        assert!(brewing::register_mod_effects([brewing::ModEffect::new(
+            "test:host-write",
+            0,
+            brewing::Category::Neutral,
+            "host-write",
+        )]));
+    }
+
+    fn with_host_writer(ticks: Arc<AtomicUsize>, run: impl FnOnce()) {
+        mod_platform::testing::with_mods(
+            Arc::from([mod_api::ModEntry::new(
+                "host-write",
+                Box::new(HostWriter(ticks)),
+            )]),
+            run,
+        );
+    }
+
+    fn case(flag: &str) -> i32 {
+        match std::env::var(flag).expect("a fresh case").as_str() {
+            "end" => END_EFFECT,
+            "clear" => CLEAR_EFFECTS,
+            "kill" => KILL_HOLDER,
+            other => panic!("unexpected case {other}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_player_effect_tick_writes_the_world_through_the_host() {
+        const CASE: &str = "SUNRISE_EFFECT_HOST_PLAYER_CASE";
+        if tests::run_fresh_cases(
+            "cut_layout::game::server_side::potions_server::host_write_effect_tests::a_player_effect_tick_writes_the_world_through_the_host",
+            CASE,
+            &["end", "clear", "kill"],
+        ) {
+            return;
+        }
+        let amplifier = case(CASE);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        with_host_writer(ticks.clone(), || {
+            install();
+            tests::with_game(|game| {
+                game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
+                // The tick's holder handle resolves against the game's entity table.
+                tests::bind_local_player(game, 20, 123);
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let id = brewing::effect("test:host-write").unwrap().id;
+                game.potions
+                    .effects
+                    .add(EffectInstance::new(id, 40, amplifier));
+                game.tick_mob_effects();
+
+                assert_eq!(ticks.load(Relaxed), 1, "the effect ticked once");
+                let stone = game
+                    .common
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .expect("stone");
+                assert_eq!(
+                    game.world.block(WRITE[0], WRITE[1], WRITE[2]),
+                    stone,
+                    "the tick's block write outlives the pass"
+                );
+                match amplifier {
+                    // `keep = false` and the removal both go, and the pass resumes.
+                    END_EFFECT | CLEAR_EFFECTS => {
+                        assert!(
+                            game.potions.effects.get(id).is_none(),
+                            "the tick ended or cleared its own effect"
+                        );
+                        assert!(!game.player.as_ref().unwrap().health.dead_or_dying());
+                    }
+                    KILL_HOLDER => {
+                        assert!(
+                            game.player.as_ref().unwrap().health.dead_or_dying(),
+                            "the tick killed its holder through the host"
+                        );
+                        // A dead player's effects go on the next tick's death pass, as in vanilla.
+                        game.tick_mob_effects();
+                        assert!(
+                            game.potions.effects.get(id).is_none(),
+                            "the dead holder's effects left on the next pass"
+                        );
+                    }
+                    other => panic!("unexpected amplifier {other}"),
+                }
+            });
+        });
+    }
+
+    /// A mob's pass pauses at its Parts' effect tick so they run with the game as their
+    /// writable host: the write lands, and removing or killing the mob mid-tick leaves the
+    /// pass and the mob's own tick consistent.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_effect_tick_writes_the_world_and_survives_its_holder_going() {
+        const CASE: &str = "SUNRISE_EFFECT_HOST_MOB_CASE";
+        if tests::run_fresh_cases(
+            "cut_layout::game::server_side::potions_server::host_write_effect_tests::a_mob_effect_tick_writes_the_world_and_survives_its_holder_going",
+            CASE,
+            &["end", "clear", "kill"],
+        ) {
+            return;
+        }
+        let amplifier = case(CASE);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        with_host_writer(ticks.clone(), || {
+            install();
+            tests::with_game(|game| {
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                let mut mob = Mob::new(7, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                mob.no_ai = true;
+                let id = brewing::effect("test:host-write").unwrap().id;
+                mob.add_effect(id, 40, amplifier);
+                // After the paused effect: an effect the pass reaches next.
+                mob.add_effect("minecraft:speed", 40, 0);
+                game.entities.mobs.push(mob);
+                game.tick_creature_entities().unwrap();
+
+                assert_eq!(ticks.load(Relaxed), 1, "the effect ticked once");
+                let stone = game
+                    .common
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .expect("stone");
+                assert_eq!(
+                    game.world.block(WRITE[0], WRITE[1], WRITE[2]),
+                    stone,
+                    "the tick's block write outlives the pass"
+                );
+                let mob = &game.entities.mobs[0];
+                match amplifier {
+                    // The effect ended: the pass resumed at the next effect, which counted down.
+                    END_EFFECT => {
+                        assert!(!mob.has_effect(id), "the tick ended its own effect");
+                        assert_eq!(
+                            mob.extra
+                                .effects
+                                .iter()
+                                .find(|effect| effect.id == "minecraft:speed")
+                                .map(|effect| effect.duration),
+                            Some(39),
+                            "the pass went on to the next effect"
+                        );
+                    }
+                    // The write cleared the effect list under the pass: vanilla's iterator stops.
+                    CLEAR_EFFECTS => {
+                        assert!(mob.extra.effects.is_empty(), "the tick cleared its effects");
+                    }
+                    KILL_HOLDER => {
+                        assert!(!mob.alive(), "the tick killed its holder through the host");
+                    }
+                    other => panic!("unexpected amplifier {other}"),
+                }
+            });
+        });
     }
 }
 

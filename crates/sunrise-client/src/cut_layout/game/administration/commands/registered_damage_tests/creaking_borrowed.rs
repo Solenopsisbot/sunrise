@@ -63,7 +63,7 @@ impl MobEffectPart for FinalHurt {
         event.apply = event.tick_count == 1;
     }
 
-    fn apply_effect_tick(&self, _: &dyn Host, event: &mut ApplyEffectTickEvent<'_>) {
+    fn apply_effect_tick(&self, _: &mut dyn ServerHost, event: &mut ApplyEffectTickEvent<'_>) {
         event.hurt("minecraft:magic", 1.0);
     }
 }
