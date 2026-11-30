@@ -2,8 +2,8 @@
 //! registry queries with no level, so they answer anywhere a host is given.
 
 pub use mod_api::{
-    BlockEntityTypeKey, BlockKey, EffectKey, EnchantmentKey, EntityTypeKey, FluidKey, FluidState,
-    ItemKey, MenuKey, RegistryName, StateConstraint, StateMatchError,
+    BlockEntityTypeKey, BlockKey, DamageTypeKey, EffectKey, EnchantmentKey, EntityTypeKey,
+    FluidKey, FluidState, ItemKey, MenuKey, RegistryName, StateConstraint, StateMatchError,
 };
 pub use std::sync::{Arc, Mutex};
 pub use sunrise_command::{Reader, args::Registries, block};
@@ -42,6 +42,11 @@ impl crate::game::CommonGame<'_> {
     /// The canonical effect id retained by the load-owned registration slot.
     pub fn effect_key_id(&self, key: EffectKey) -> Option<&str> {
         mod_api::__private::effect_key_id(key)
+    }
+    /// The canonical damage-type id retained by the load-owned registration slot; a slot no
+    /// mod requested has none.
+    pub fn damage_type_key_id(&self, key: DamageTypeKey) -> Option<&str> {
+        mod_api::__private::parts_installation::damage_type_name(key)
     }
 
     /// The canonical fluid id retained by the completed registry.

@@ -7,8 +7,9 @@ what the server made of them, so a server pack can rebalance a mod's numbers wit
 
 Describe the map once with `DataMap`: its id, the registry its entries are in (`Entry`: an
 `ItemKey`, `BlockKey`, `FluidKey`, `EffectKey`, `EntityTypeKey`, `EnchantmentKey`,
-`BlockEntityTypeKey`, `ProfessionKey`, `BiomeKey`, `GameEventKey`, or a custom static registry's
-`EntryKey<T>` where `T: CustomRegistryEntry`), how a value decodes, and optional `sync`,
+`BlockEntityTypeKey`, `ProfessionKey`, `BiomeKey`, `GameEventKey`, `DamageTypeKey`, or a custom
+static registry's `EntryKey<T>` where `T: CustomRegistryEntry`), how a value decodes, and optional
+`sync`,
 `network_value`, `merge`, `remove_partial`, and `supports_tags` policies. Values arrive as the NBT
 form of the JSON a file held: a whole number is an `Int`, or a `Long` past `i32`, a fraction a
 `Double`, a boolean a `Byte`, an object a `Compound` and an array a `List`. Integer tokens must fit
@@ -254,3 +255,16 @@ or `GameEventKeyError`; unknown slots return `InvalidKey` rather than panicking.
 `neoforge:vibration_frequencies` (canonical NBT compound with an `Int` `frequency` field). Missing values return
 `Ok(None)`; reads before data installation (or on a client before synced data maps arrive) return
 `DataMapError::Unavailable`. Invalid keys return `DataMapError::InvalidKey`.
+
+Damage types use `DamageTypeKey`, the key `Registrar::damage_type_key("minecraft:fall")` returns
+at registration; it names the same canonical registry id `HurtSource::damage_type` reports for a
+hit. A `DataMap` whose `Entry` is
+`DamageTypeKey` reads `minecraft:damage_type`, so its files are
+`data/<namespace>/data_maps/damage_type/<map>.json`; `#minecraft:is_fire` entries take the
+value of the registered damage types in that tag. `key.data(host, &map)` returns `Ok(None)` where
+the map gives the type no value. A read before any data load returns
+`DataMapError::Unavailable`, a map this side did not register returns
+`DataMapError::UnknownType`, and a key slot no mod requested returns
+`DataMapError::InvalidKey`. Nothing is added per tick: a read is one lookup of the slot's
+retained name, as for the other typed keys. `DamageTypeKey::id(host)` borrows that id as
+`Option<&str>`, `None` for a slot no mod requested.

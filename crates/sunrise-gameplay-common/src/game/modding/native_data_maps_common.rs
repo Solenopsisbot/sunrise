@@ -14,7 +14,7 @@ use sunrise_sim::neoforge_mob_maps::{BuiltinMap, NeoForgeMobMaps};
 
 /// The registries mods read through a typed key (`DataMapEntry`): always
 /// known, even where the command registries list no ids.
-const TYPED: [&str; 9] = [
+const TYPED: [&str; 10] = [
     "minecraft:item",
     "minecraft:block",
     "minecraft:fluid",
@@ -24,6 +24,7 @@ const TYPED: [&str; 9] = [
     "minecraft:block_entity_type",
     "minecraft:villager_profession",
     "minecraft:worldgen/biome",
+    "minecraft:damage_type",
 ];
 
 /// The registries a data load resolves maps against.
@@ -588,6 +589,79 @@ mod tests {
         assert_eq!(
             run(vec!["minecraft:stick".into(), "minecraft:coal".into()]),
             (Some(Tag::Int(1)), Some(Tag::Int(2)))
+        );
+    }
+
+    /// #7571: `minecraft:damage_type` is a typed registry, so a map over it loads from the
+    /// world's candidate ids and bound `damage_type/` tag directory without the command
+    /// registries listing them; an unregistered damage type and a stale tag member are skipped.
+    #[test]
+    fn a_damage_type_map_uses_the_candidate_ids_and_the_bound_tag_directory() {
+        let view = super::super::load_conditions::RegistryView {
+            ids: [(
+                "minecraft:damage_type".to_owned(),
+                ["minecraft:fall", "minecraft:in_fire", "minecraft:on_fire"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            )]
+            .into_iter()
+            .collect(),
+            tags: Default::default(),
+        };
+        let mut pack_tags = PackTags::default();
+        pack_tags.insert(
+            "damage_type".to_owned(),
+            [(
+                "minecraft:is_fire".to_owned(),
+                ["minecraft:in_fire", "minecraft:on_fire", "minecraft:stale"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let files = vec![(
+            "data_maps/test:damage_type/absorption".to_owned(),
+            vec![
+                br##"{"values":{"minecraft:fall":4,"#minecraft:is_fire":5,"minecraft:magic":6}}"##
+                    .to_vec(),
+            ],
+        )];
+        let overlay = sunrise_world::loot::PackOverlay {
+            files: &files,
+            ..sunrise_world::loot::PackOverlay::default()
+        };
+        let items = sunrise_items::items::Items::empty();
+        let registries = WorldRegistries::new([], None, &items, std::path::Path::new(""), &overlay)
+            .with_candidate(&view, &pack_tags);
+        assert!(registries.known("minecraft:damage_type"));
+        let reg = Arc::new(mod_api::__private::RegisteredDataMap::from_raw(
+            "test",
+            Identifier::parse_namespaced("minecraft:damage_type").unwrap(),
+            Identifier::parse_namespaced("test:absorption").unwrap(),
+            mod_api::RawDataMap::new("minecraft:damage_type", "test:absorption"),
+        ));
+        let published = DataMaps::load(&[reg], &overlay, &registries);
+        assert_eq!(published.registries(), ["minecraft:damage_type"]);
+        let value =
+            |entry: &str| published.value("minecraft:damage_type", "test:absorption", entry);
+        assert_eq!(value("minecraft:fall"), Ok(Some(&Tag::Int(4))));
+        assert_eq!(value("minecraft:in_fire"), Ok(Some(&Tag::Int(5))));
+        assert_eq!(value("minecraft:on_fire"), Ok(Some(&Tag::Int(5))));
+        // An id the registry does not hold is skipped, and so is a tag member it lost.
+        assert_eq!(value("minecraft:magic"), Ok(None));
+        assert_eq!(value("minecraft:stale"), Ok(None));
+        assert_eq!(
+            published
+                .entries("minecraft:damage_type", "test:absorption")
+                .unwrap(),
+            &[
+                ("minecraft:fall".to_owned(), Tag::Int(4)),
+                ("minecraft:in_fire".to_owned(), Tag::Int(5)),
+                ("minecraft:on_fire".to_owned(), Tag::Int(5)),
+            ]
         );
     }
 }

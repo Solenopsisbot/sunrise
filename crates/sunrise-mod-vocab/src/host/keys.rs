@@ -151,4 +151,8 @@ pub trait KeysBackend {
     /// Returns [`crate::DataMapError::Unavailable`] if no profession table is installed,
     /// or [`crate::DataMapError::InvalidKey`] if the profession is not registered there.
     fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError>;
+    /// Side: both.
+    /// Borrows the canonical damage-type id from the registration slot that retained it.
+    /// `None` for a slot no mod requested.
+    fn damage_type_key_id(&self, key: DamageTypeKey) -> Option<&str>;
 }

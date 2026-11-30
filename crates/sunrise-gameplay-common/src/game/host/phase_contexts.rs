@@ -156,6 +156,9 @@ macro_rules! impl_shared_phase_contexts {
             ) -> Result<&str, mod_api::DataMapError> {
                 <Self as mod_api::prelude::KeysBackend>::profession_key_id(self, key)
             }
+            fn damage_type_key_id(&self, key: mod_api::DamageTypeKey) -> Option<&str> {
+                <Self as mod_api::prelude::KeysBackend>::damage_type_key_id(self, key)
+            }
             fn dimension_key_id(&self, key: mod_api::DimensionKey) -> Option<&str> {
                 <Self as mod_api::prelude::LevelDimensionBackend>::dimension_key_id(self, key)
             }

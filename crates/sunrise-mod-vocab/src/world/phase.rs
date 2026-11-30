@@ -197,6 +197,11 @@ pub trait ReloadContext:
     fn profession_key_id(&self, _key: &crate::ProfessionKey) -> Result<&str, crate::DataMapError> {
         Err(crate::DataMapError::Unavailable)
     }
+    /// Borrow the canonical damage-type id for `key` from the registration slot that retained it.
+    /// `None` for a slot no mod requested, which a data map read reports as `InvalidKey`.
+    fn damage_type_key_id(&self, _key: crate::DamageTypeKey) -> Option<&str> {
+        None
+    }
     /// Borrow the canonical dimension id for `key`.
     fn dimension_key_id(&self, _key: crate::DimensionKey) -> Option<&str> {
         None

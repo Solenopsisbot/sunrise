@@ -1,9 +1,9 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    Backend, BiomeKey, BiomeView, BlockEntityTypeKey, BlockKey, CustomRegistryEntry, EffectKey,
-    EnchantmentKey, EntityTypeKey, EntryKey, FluidKey, Host, Identifier, ItemKey, NoBackend,
-    ProfessionKey, RegistryName, Tag,
+    Backend, BiomeKey, BiomeView, BlockEntityTypeKey, BlockKey, CustomRegistryEntry, DamageTypeKey,
+    EffectKey, EnchantmentKey, EntityTypeKey, EntryKey, FluidKey, Host, Identifier, ItemKey,
+    NoBackend, ProfessionKey, RegistryName, Tag,
 };
 use entry::EntryName;
 use std::sync::{
@@ -590,6 +590,7 @@ mod entry {
         fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> Option<&str>;
         fn biome_key_id(&self, key: &BiomeKey) -> Result<&str, crate::BiomeKeyError>;
         fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError>;
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Option<&str>;
     }
 
     impl DataMapReader for &(dyn Backend + '_) {
@@ -634,6 +635,9 @@ mod entry {
         fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError> {
             crate::prelude::KeysBackend::profession_key_id(*self, key)
         }
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Option<&str> {
+            crate::prelude::KeysBackend::damage_type_key_id(*self, key)
+        }
     }
 
     impl DataMapReader for &(dyn crate::ReloadContext + '_) {
@@ -677,6 +681,9 @@ mod entry {
         }
         fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError> {
             crate::ReloadContext::profession_key_id(*self, key)
+        }
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Option<&str> {
+            crate::ReloadContext::damage_type_key_id(*self, key)
         }
     }
 
@@ -758,6 +765,7 @@ typed_entries! {
     EntityTypeKey => "minecraft:entity_type", entity_type_key_id;
     EnchantmentKey => "minecraft:enchantment", enchantment_key_id;
     BlockEntityTypeKey => "minecraft:block_entity_type", block_entity_type_key_id;
+    DamageTypeKey => "minecraft:damage_type", damage_type_key_id;
 }
 impl DataMapEntry for BiomeKey {}
 impl entry::Entry for BiomeKey {
@@ -1410,6 +1418,9 @@ mod tests {
                     .find(|known| *known == id)
                     .ok_or(DataMapError::InvalidKey)
             }
+            fn damage_type_key_id(&self, key: crate::DamageTypeKey) -> Option<&str> {
+                (key.0 == 0).then_some("minecraft:fall")
+            }
         }
         impl Host for Builtins {
             fn backend(&self) -> Option<crate::BackendRef<'_>> {
@@ -1568,5 +1579,109 @@ mod tests {
             ItemKey(0).data(&host, &VillagerCompostables),
             Ok(Some(true))
         );
+    }
+
+    /// #7571: a data map over `minecraft:damage_type` reads through the key's registration
+    /// slot name: a value, an absent value, an unknown slot, an unregistered map, a host with
+    /// no game, and the whole map listed.
+    #[test]
+    fn a_damage_type_key_reads_its_data_map() {
+        struct DamageTypes {
+            fall: Tag,
+            rows: [(String, Tag); 1],
+        }
+        impl crate::host::data_maps::DataMapsBackend for DamageTypes {
+            fn data_map_value(
+                &self,
+                registry: &str,
+                entry: &str,
+                map: &str,
+            ) -> Result<Option<&Tag>, DataMapError> {
+                if registry != "minecraft:damage_type" || map != "test:absorption" {
+                    return Err(DataMapError::UnknownType);
+                }
+                Ok((entry == "minecraft:fall").then_some(&self.fall))
+            }
+            fn data_map_entries(
+                &self,
+                registry: &str,
+                map: &str,
+            ) -> Result<&[(String, Tag)], DataMapError> {
+                if registry != "minecraft:damage_type" || map != "test:absorption" {
+                    return Err(DataMapError::UnknownType);
+                }
+                Ok(&self.rows)
+            }
+        }
+        impl crate::host::keys::KeysBackend for DamageTypes {
+            fn damage_type_key_id(&self, key: crate::DamageTypeKey) -> Option<&str> {
+                match key.0 {
+                    0 => Some("minecraft:fall"),
+                    1 => Some("minecraft:in_fire"),
+                    _ => None,
+                }
+            }
+        }
+        impl Host for DamageTypes {
+            fn backend(&self) -> Option<crate::BackendRef<'_>> {
+                Some(crate::BackendRef::of(self))
+            }
+        }
+        crate::impl_host_areas!(DamageTypes);
+        crate::impl_backend_areas!(DamageTypes, except(data_maps, keys));
+        impl Backend for DamageTypes {}
+
+        struct Absorption;
+        impl DataMap for Absorption {
+            type Entry = crate::DamageTypeKey;
+            type Value = i32;
+            fn id(&self) -> &str {
+                "test:absorption"
+            }
+            fn decode(&self, value: &Tag) -> Option<i32> {
+                match value {
+                    Tag::Int(amount) => Some(*amount),
+                    _ => None,
+                }
+            }
+        }
+        struct Unregistered;
+        impl DataMap for Unregistered {
+            type Entry = crate::DamageTypeKey;
+            type Value = i32;
+            fn id(&self) -> &str {
+                "test:burn"
+            }
+            fn decode(&self, value: &Tag) -> Option<i32> {
+                Absorption.decode(value)
+            }
+        }
+
+        let host = DamageTypes {
+            fall: Tag::Int(4),
+            rows: [("minecraft:fall".to_owned(), Tag::Int(4))],
+        };
+        let fall = crate::DamageTypeKey(0);
+        let in_fire = crate::DamageTypeKey(1);
+        assert_eq!(fall.data(&host, &Absorption), Ok(Some(4)));
+        // A registered type the map gives no value.
+        assert_eq!(in_fire.data(&host, &Absorption), Ok(None));
+        // A slot no mod requested has no name.
+        assert_eq!(
+            crate::DamageTypeKey(9).data(&host, &Absorption),
+            Err(DataMapError::InvalidKey)
+        );
+        // A map this host does not hold.
+        assert_eq!(
+            fall.data(&host, &Unregistered),
+            Err(DataMapError::UnknownType)
+        );
+        // No game behind the host.
+        assert_eq!(
+            fall.data(&Bare, &Absorption),
+            Err(DataMapError::Unavailable)
+        );
+        let rows: Vec<_> = Absorption.entries(&host).unwrap().collect();
+        assert_eq!(rows, [("minecraft:fall", Ok(4))]);
     }
 }

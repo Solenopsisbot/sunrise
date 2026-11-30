@@ -177,17 +177,26 @@ mod tests {
     }
     impl MapRegistries for Fixture {
         fn known(&self, registry: &str) -> bool {
-            ["minecraft:item", "minecraft:block", "minecraft:entity_type"].contains(&registry)
+            [
+                "minecraft:item",
+                "minecraft:block",
+                "minecraft:entity_type",
+                "minecraft:damage_type",
+            ]
+            .contains(&registry)
         }
         fn contains(&self, registry: &str, entry: &str) -> bool {
-            registry != "minecraft:entity_type"
-                || [
+            match registry {
+                "minecraft:entity_type" => [
                     "minecraft:pig",
                     "minecraft:stray",
                     "minecraft:skeleton",
                     "minecraft:cow",
                 ]
-                .contains(&entry)
+                .contains(&entry),
+                "minecraft:damage_type" => ["minecraft:fall", "minecraft:in_fire"].contains(&entry),
+                _ => true,
+            }
         }
         fn tag(&self, registry: &str, tag: &str) -> Vec<String> {
             self.tags
@@ -363,6 +372,47 @@ mod tests {
         );
         assert!(std::ptr::eq(pig, &entries[0].1));
         assert_eq!(maps.registries(), ["minecraft:entity_type"]);
+    }
+
+    /// #7571: a map over the built-in `minecraft:damage_type` datapack registry expands a
+    /// `#minecraft:is_fire` key over the tag's registered members and skips an unregistered type.
+    #[test]
+    fn a_damage_type_map_expands_tagnames_and_skips_unregistered_types() {
+        let registries = Fixture::with(&[(
+            "minecraft:damage_type",
+            "minecraft:is_fire",
+            &["minecraft:in_fire"],
+        )]);
+        let f = files(&[(
+            "data_maps/test:damage_type/absorption",
+            &[json!({"values": {
+                "minecraft:fall": 4,
+                "#minecraft:is_fire": 5,
+                "minecraft:magic": 6
+            }})],
+        )]);
+        let maps = DataMaps::load(
+            &[ty("test:absorption", "minecraft:damage_type")],
+            &sunrise_world::loot::PackOverlay {
+                files: &f,
+                ..sunrise_world::loot::PackOverlay::default()
+            },
+            &registries,
+        );
+        let value = |entry| maps.value("minecraft:damage_type", "test:absorption", entry);
+        assert_eq!(value("minecraft:fall"), Ok(Some(&Tag::Int(4))));
+        assert_eq!(value("minecraft:in_fire"), Ok(Some(&Tag::Int(5))));
+        // Not a registered damage type: the row is skipped.
+        assert_eq!(value("minecraft:magic"), Ok(None));
+        assert_eq!(
+            maps.entries("minecraft:damage_type", "test:absorption")
+                .unwrap(),
+            &[
+                ("minecraft:fall".to_owned(), Tag::Int(4)),
+                ("minecraft:in_fire".to_owned(), Tag::Int(5)),
+            ]
+        );
+        assert_eq!(maps.registries(), ["minecraft:damage_type"]);
     }
 
     /// A mod-declared datapack registry the command ids do not list is checked
