@@ -2374,6 +2374,86 @@ impl ChunkState {
     pub fn mark_unlit_for_test(&mut self, key: (i32, i32)) {
         self.lit.remove(&key);
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn empty_for_test() -> Self {
+        struct NoopGen;
+        impl ChunkGenerator for NoopGen {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Result<Proto, String> {
+                Ok(Box::new(SectionMask::EMPTY))
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+        }
+        Self {
+            spawn_height: 64,
+            non_air_sections: Arc::new(|proto| proto.downcast_ref::<SectionMask>().copied()),
+            proto_bytes: Arc::new(|_| ([0; 6], [0; 16])),
+            caches: Arc::new(Vec::new),
+            workers: 1,
+            order: 0,
+            scan_age: 0,
+            scan_area: ((i32::MIN, i32::MIN), i32::MIN),
+            generating: Default::default(),
+            failed: Default::default(),
+            generation_scan: GenerationScan::default(),
+            protos: Default::default(),
+            light_views: Default::default(),
+            decorated: Default::default(),
+            dropped_new: Default::default(),
+            decorating: 0,
+            decorating_finals: HashSet::new(),
+            saving: 0,
+            viewing: Default::default(),
+            decoration_order: DecorationOrder::default(),
+            order_area: None,
+            decoration_order_dirty: false,
+            decoration_changed: false,
+            readiness_revision: Self::next_readiness_revision(),
+            decoration_revision: 0,
+            decoration_basis: None,
+            queue_basis: Default::default(),
+            finishing: Default::default(),
+            decorates: true,
+            saves_beside_final: false,
+            lighting: Default::default(),
+            lit: Default::default(),
+            written: Default::default(),
+            saves: Arc::new(NoopGen),
+            light_scratch: Vec::new(),
+            gone_scratch: Vec::new(),
+            finalize_scratch: Vec::new(),
+            sequence: 0,
+            center: (0, 0),
+            radius: 4,
+            forced: HashSet::new(),
+            commanded: HashSet::new(),
+            ordered_commanded: BTreeSet::new(),
+            mod_tickets: ModTickets::default(),
+            paused: false,
+            sky_light: true,
+            biome_zoom: BiomeZoom::new(0),
+            light_tables: Arc::new(crate::light::tests::tables()),
+            light_log: Vec::new(),
+            light_edit_sequence: 0,
+            generated_total: 0,
+            remote: false,
+            relight_resent: false,
+            extra: Vec::new(),
+            unknown: Vec::new(),
+            recent_full: std::cell::Cell::new([None; 4]),
+            cover: None,
+            cover_current: false,
+            forced_cover: None,
+            band: None,
+            band_ranked: None,
+            async_requests: HashSet::new(),
+            async_request_cover: None,
+            dirty_visibility_on_load: false,
+        }
+    }
 }
 
 impl ChunkStreamer<NoAuxiliary> {
@@ -5903,85 +5983,8 @@ mod tests {
 
     #[test]
     fn readiness_revision_bumps_on_decorated_and_proto_changes() {
-        struct NoopGen;
-        impl ChunkGenerator for NoopGen {
-            type Worker = ();
-            fn worker(&self) {}
-            fn proto(&self, _: &mut (), _: i32, _: i32) -> Result<Proto, String> {
-                Ok(Box::new(SectionMask::EMPTY))
-            }
-            fn finish(&self, _: Proto) -> Chunk {
-                Chunk::empty(0, 0)
-            }
-        }
         let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
-        let light_tables = Arc::new(crate::light::tests::tables());
-        let mut state = ChunkState {
-            spawn_height: 64,
-            non_air_sections: Arc::new(|proto| proto.downcast_ref::<SectionMask>().copied()),
-            proto_bytes: Arc::new(|_| ([0; 6], [0; 16])),
-            caches: Arc::new(Vec::new),
-            workers: 1,
-            order: 0,
-            scan_age: 0,
-            scan_area: ((i32::MIN, i32::MIN), i32::MIN),
-            generating: Default::default(),
-            failed: Default::default(),
-            generation_scan: GenerationScan::default(),
-            protos: Default::default(),
-            light_views: Default::default(),
-            decorated: Default::default(),
-            dropped_new: Default::default(),
-            decorating: 0,
-            decorating_finals: HashSet::new(),
-            saving: 0,
-            viewing: Default::default(),
-            decoration_order: DecorationOrder::default(),
-            order_area: None,
-            decoration_order_dirty: false,
-            decoration_changed: false,
-            readiness_revision: ChunkState::next_readiness_revision(),
-            decoration_revision: 0,
-            decoration_basis: None,
-            queue_basis: Default::default(),
-            finishing: Default::default(),
-            decorates: true,
-            saves_beside_final: false,
-            lighting: Default::default(),
-            lit: Default::default(),
-            written: Default::default(),
-            saves: Arc::new(NoopGen),
-            light_scratch: Vec::new(),
-            gone_scratch: Vec::new(),
-            finalize_scratch: Vec::new(),
-            sequence: 0,
-            center: (0, 0),
-            radius: 4,
-            forced: HashSet::new(),
-            commanded: HashSet::new(),
-            ordered_commanded: BTreeSet::new(),
-            mod_tickets: ModTickets::default(),
-            paused: false,
-            sky_light: true,
-            biome_zoom: BiomeZoom::new(0),
-            light_tables,
-            light_log: Vec::new(),
-            light_edit_sequence: 0,
-            generated_total: 0,
-            remote: false,
-            relight_resent: false,
-            extra: Vec::new(),
-            unknown: Vec::new(),
-            recent_full: std::cell::Cell::new([None; 4]),
-            cover: None,
-            cover_current: false,
-            forced_cover: None,
-            band: None,
-            band_ranked: None,
-            async_requests: HashSet::new(),
-            async_request_cover: None,
-            dirty_visibility_on_load: false,
-        };
+        let mut state = ChunkState::empty_for_test();
 
         let mut rev = state.readiness_revision();
 

@@ -7461,58 +7461,117 @@ pub(super) mod tests {
 
     #[test]
     fn poll_ready_unchanged_stamp_matches_full_scan_pending_order() {
-        let mut world_cached = World::new(sunrise_world::registry::BlockStateId(0), 0);
-        let mut world_full = World::new(sunrise_world::registry::BlockStateId(0), 0);
-        let (mut hub_cached, _rx1) = hub_with_a_guest();
-        let (mut hub_full, _rx2) = hub_with_a_guest();
+        let mut tickets = crate::ticket_levels::ChunkTickets::default();
+        tickets.update(Some(crate::ticket_levels::Sources {
+            players: vec![(0, 0)],
+            view_distance: 6,
+            simulation_distance: 6,
+            ..Default::default()
+        }));
+        let ticking = tickets.levels();
 
-        for (hub, world) in [
-            (&mut hub_cached, &mut world_cached),
-            (&mut hub_full, &mut world_full),
+        // Two 3x3 blocks inside the guest's view whose centres (-1, -1) and (1, 1) collide
+        // in the same slot of an empty 32-slot LongOpenHashSet, so `pending_chunks.stream()`
+        // directly exposes their exact readiness order. Only (-1, -1) and (1, 1) have full
+        // 3x3 neighbourhoods in the union (-2..=0)^2 U (0..=2)^2:
+        // - waiter (-1, -1) misses (-2, -2) initially
+        // - waiter ( 1,  1) misses ( 2,  2) initially
+        let mut partial = Vec::new();
+        for (cx, missing) in [((-1, -1), (-2, -2)), ((1, 1), (2, 2))] {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let key = (cx.0 + dx, cx.1 + dz);
+                    if key != missing && !partial.contains(&key) {
+                        partial.push(key);
+                    }
+                }
+            }
+        }
+
+        // Run both completion orders so the test pins arrival order rather than key order.
+        for (unlocks, expected) in [
+            ([(2, 2), (-2, -2)], vec![(1, 1), (-1, -1)]),
+            ([(-2, -2), (2, 2)], vec![(-1, -1), (1, 1)]),
         ] {
-            hub.guests.update(0, |g| {
-                g.position = [8.0, g.position[1], 8.0];
-                g.center = None;
-            });
-            hub.update_view(0, Some(&|_| Readiness::NotYet));
-            world.chunks.track_send_ready(true);
-        }
+            let mut world_cached = World::new(sunrise_world::registry::BlockStateId(0), 0);
+            let mut world_full = World::new(sunrise_world::registry::BlockStateId(0), 0);
+            let streaming_cached = sunrise_level::chunk_streamer::ChunkState::empty_for_test();
+            let streaming_full = sunrise_level::chunk_streamer::ChunkState::empty_for_test();
+            let (mut hub_cached, _rx1) = hub_with_a_guest();
+            let (mut hub_full, _rx2) = hub_with_a_guest();
 
-        // Insert partial neighbours first (held waiters), then complete them, interleaved with
-        // no-op polls where stamps do not change.
-        let batches: &[&[(i32, i32)]] = &[
-            &[(0, 0), (1, 1), (-1, -1)],
-            &[],
-            &[],
-            &[(1, 0), (-1, 0), (0, 1), (0, -1)],
-            &[],
-            &[(1, -1), (-1, 1)],
-            &[],
-        ];
-        for batch in batches {
-            lit_columns(&mut world_cached, batch.iter().copied());
-            lit_columns(&mut world_full, batch.iter().copied());
+            for (hub, world) in [
+                (&mut hub_cached, &mut world_cached),
+                (&mut hub_full, &mut world_full),
+            ] {
+                hub.guests.update(0, |g| {
+                    g.view_distance = 6;
+                    g.position = [8.0, g.position[1], 8.0];
+                    g.center = None;
+                });
+                hub.update_view(0, Some(&|_| Readiness::NotYet));
+                world.chunks.track_send_ready(true);
+            }
 
-            hub_cached.poll_ready(&world_cached, None, None);
+            let pending_order = |hub: &Hub| -> Vec<(i32, i32)> {
+                hub.guests[0].pending_chunks.stream().map(unpack).collect()
+            };
+
+            // Batch 1: insert 8 of 9 neighbours for both (-1, -1) and (1, 1).
+            // With streaming active, neither chunk can send yet and both wait as Held.
+            lit_columns(&mut world_cached, partial.iter().copied());
+            lit_columns(&mut world_full, partial.iter().copied());
+            hub_cached.poll_ready(&world_cached, Some(&streaming_cached), Some(&ticking));
             hub_full.last_poll_stamp.clear();
-            hub_full.poll_ready(&world_full, None, None);
+            hub_full.poll_ready(&world_full, Some(&streaming_full), Some(&ticking));
+            assert_eq!(pending_order(&hub_cached), Vec::<(i32, i32)>::new());
+            assert_eq!(pending_order(&hub_full), Vec::<(i32, i32)>::new());
+            for key in [(-1, -1), (1, 1)] {
+                assert_eq!(
+                    hub_cached
+                        .held
+                        .get(&hub_cached.config.dimension)
+                        .and_then(|w| w.get(&key)),
+                    Some(&Readiness::Held),
+                    "waiter {key:?} must be Held while missing a neighbour"
+                );
+            }
 
-            let got: Vec<_> = hub_cached.guests[0]
-                .pending_chunks
-                .stream()
-                .map(unpack)
-                .collect();
-            let want: Vec<_> = hub_full.guests[0]
-                .pending_chunks
-                .stream()
-                .map(unpack)
-                .collect();
-            assert_eq!(
-                got, want,
-                "pending_chunks order diverged after batch {batch:?}"
-            );
+            // Batch 2: unchanged polls (no events, no revision changes) must keep both Held.
+            for _ in 0..2 {
+                hub_cached.poll_ready(&world_cached, Some(&streaming_cached), Some(&ticking));
+                hub_full.last_poll_stamp.clear();
+                hub_full.poll_ready(&world_full, Some(&streaming_full), Some(&ticking));
+                assert_eq!(pending_order(&hub_cached), Vec::<(i32, i32)>::new());
+                assert_eq!(pending_order(&hub_full), Vec::<(i32, i32)>::new());
+                for key in [(-1, -1), (1, 1)] {
+                    assert_eq!(
+                        hub_cached
+                            .held
+                            .get(&hub_cached.config.dimension)
+                            .and_then(|w| w.get(&key)),
+                        Some(&Readiness::Held),
+                        "waiter {key:?} must stay Held across unchanged polls"
+                    );
+                }
+            }
+
+            // Batch 3: deliver both missing neighbours in a single batch and pin exact send order.
+            lit_columns(&mut world_cached, unlocks);
+            lit_columns(&mut world_full, unlocks);
+            hub_cached.poll_ready(&world_cached, Some(&streaming_cached), Some(&ticking));
+            hub_full.last_poll_stamp.clear();
+            hub_full.poll_ready(&world_full, Some(&streaming_full), Some(&ticking));
+            assert_eq!(pending_order(&hub_cached), expected);
+            assert_eq!(pending_order(&hub_full), expected);
+
+            // Batch 4: subsequent unchanged poll preserves the exact pending order.
+            hub_cached.poll_ready(&world_cached, Some(&streaming_cached), Some(&ticking));
+            hub_full.last_poll_stamp.clear();
+            hub_full.poll_ready(&world_full, Some(&streaming_full), Some(&ticking));
+            assert_eq!(pending_order(&hub_cached), expected);
+            assert_eq!(pending_order(&hub_full), expected);
         }
-        assert!(hub_cached.guests[0].pending_chunks.contains(&pack((0, 0))));
     }
 
     /// `PlayerChunkSender.collectChunksToSend` on a memory connection (single player's own
