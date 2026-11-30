@@ -382,8 +382,8 @@ fn move_first(
         };
         let want = from.amount(host, index);
         let ends = Ends {
-            from,
-            to,
+            from: Some(from.owner_str()),
+            to: Some(to.owner_str()),
             at: &index,
         };
         let moved = move_once(
