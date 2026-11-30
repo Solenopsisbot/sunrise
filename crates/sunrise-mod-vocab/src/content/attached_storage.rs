@@ -146,7 +146,7 @@ impl<R: StackedResource> AttachedStacks<R> {
         if !self.is_valid(host, index, resource) {
             return ControlFlow::Break(());
         }
-        let room = self.capacity(host, index, Some(resource));
+        let room = resource.limit(host, self.capacity);
         let have = match self.with_entry(host, index, Clone::clone) {
             Some((held, _)) if held != *resource => return ControlFlow::Continue(0),
             Some((_, have)) => have,
@@ -194,17 +194,19 @@ impl<R: StackedResource> ResourceHandler<R> for AttachedStacks<R> {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R> {
         self.with_entry(host, index, |(resource, _)| resource.clone())
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.with_entry(host, index, |(_, amount)| *amount)
-            .unwrap_or(0)
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+        u64::from(
+            self.with_entry(host, index, |(_, amount)| *amount)
+                .unwrap_or(0),
+        )
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u64 {
         // The physical limit of an in-range index; capacity is not permission to insert
         // (`is_valid` is), and extraction does not look at it.
         if index < self.size {
-            resource.map_or(self.capacity, |resource| {
+            u64::from(resource.map_or(self.capacity, |resource| {
                 resource.limit(host, self.capacity)
-            })
+            }))
         } else {
             0
         }
@@ -304,6 +306,12 @@ impl AttachedEnergy {
             max_extract,
         }
     }
+    /// Reads the stored energy from the attachment, or 0 when absent.
+    fn held(&self, host: &mut dyn ServerHost) -> u32 {
+        self.attachment
+            .get_existing(host, self.holder, |value| value.copied().unwrap_or(0))
+            .unwrap_or(0)
+    }
     /// Sets the energy: `moved` when the write went through, else 0.
     fn write(&self, host: &mut dyn ServerHost, energy: u32, moved: u32) -> u32 {
         match self.attachment.set(host, self.holder, energy) {
@@ -314,13 +322,11 @@ impl AttachedEnergy {
 }
 
 impl EnergyHandler for AttachedEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-        self.attachment
-            .get_existing(host, self.holder, |value| value.copied().unwrap_or(0))
-            .unwrap_or(0)
+    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+        u64::from(self.held(host))
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-        self.capacity
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::from(self.capacity)
     }
     fn insert(
         &self,
@@ -331,7 +337,7 @@ impl EnergyHandler for AttachedEnergy {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        let held = self.amount(host);
+        let held = self.held(host);
         Ok(
             match amount
                 .min(self.max_insert)
@@ -351,7 +357,7 @@ impl EnergyHandler for AttachedEnergy {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        let held = self.amount(host);
+        let held = self.held(host);
         Ok(match amount.min(self.max_extract).min(held) {
             0 => 0,
             came => self.write(host, held - came, came),

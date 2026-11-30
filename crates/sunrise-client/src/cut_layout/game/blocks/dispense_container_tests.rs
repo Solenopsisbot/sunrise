@@ -60,7 +60,7 @@ impl ItemPart for DetachedReply {
 
 #[derive(Debug, PartialEq, Eq)]
 struct PickupSnapshot {
-    pub second_slot_count: u32,
+    pub second_slot_count: u64,
     next_random: i32,
 }
 
@@ -220,10 +220,10 @@ impl ResourceHandler<FluidResource> for Jug {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<FluidResource> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&FluidResource>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&FluidResource>) -> u64 {
         1000
     }
     fn insert_at(
@@ -273,10 +273,10 @@ impl ResourceHandler<FluidResource> for MultiStepJug {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<FluidResource> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&FluidResource>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&FluidResource>) -> u64 {
         1000
     }
     fn insert_at(

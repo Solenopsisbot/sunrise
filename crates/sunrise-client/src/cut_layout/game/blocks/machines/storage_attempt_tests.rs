@@ -40,7 +40,7 @@ struct Rules {
     replace_source_on_notice: bool,
     forward_to_vanilla: bool,
     external: Vec<Option<mod_api::ItemStack>>,
-    source_seen: Vec<(u32, u32)>,
+    source_seen: Vec<(u64, u64)>,
 }
 
 #[derive(Clone)]
@@ -75,10 +75,10 @@ impl ResourceHandler<ItemResource> for Storage {
     fn resource(&self, host: &mut dyn ServerHost, slot: usize) -> Option<ItemResource> {
         self.stack(host, slot).as_ref().map(ItemResource::of)
     }
-    fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> u32 {
-        self.stack(host, slot).map_or(0, |stack| stack.count())
+    fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> u64 {
+        u64::from(self.stack(host, slot).map_or(0, |stack| stack.count()))
     }
-    fn capacity(&self, _: &mut dyn ServerHost, slot: usize, _: Option<&ItemResource>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, slot: usize, _: Option<&ItemResource>) -> u64 {
         if self.probe.rules.lock().unwrap().zero_capacity_slot == Some(slot) {
             0
         } else {

@@ -171,7 +171,7 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
         fn capacity(
@@ -179,7 +179,7 @@ pub mod tests {
             host: &mut dyn ServerHost,
             _: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> u64 {
             self.downstream(host)
                 .map_or(0, |next| next.capacity(host, 0, resource))
         }
@@ -217,7 +217,7 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
         fn capacity(
@@ -225,7 +225,7 @@ pub mod tests {
             host: &mut dyn ServerHost,
             index: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> u64 {
             Pipe(self.0).capacity(host, index, resource)
         }
         fn insert_at(
@@ -313,15 +313,15 @@ pub mod tests {
         fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
             (self.amount(host, index) > 0).then(|| ItemResource::of(&stick()))
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u32 {
-            self.0.with_stack(host, |pouch| pouch.damage()).unwrap_or(0)
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u64 {
+            u64::from(self.0.with_stack(host, |pouch| pouch.damage()).unwrap_or(0))
         }
         fn capacity(
             &self,
             _: &mut dyn ServerHost,
             _: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> u64 {
             if resource.is_none_or(|item| item.matches(&stick())) {
                 64
             } else {
@@ -371,16 +371,16 @@ pub mod tests {
             let held = self.0.with_stack(host, |stack| stack.damage())?;
             (held > 0).then(|| ItemResource::of(&stack("test:pouch", 1, held - 1)))
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-            u32::from(self.resource(host, index).is_some())
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+            u64::from(self.resource(host, index).is_some())
         }
         fn capacity(
             &self,
             _: &mut dyn ServerHost,
             _: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
-            u32::from(resource.is_none_or(|item| item.item() == fixture_item_key("test:pouch")))
+        ) -> u64 {
+            u64::from(resource.is_none_or(|item| item.item() == fixture_item_key("test:pouch")))
         }
         fn insert_at(
             &self,
@@ -442,15 +442,15 @@ pub mod tests {
             let item = ["minecraft:diamond", "minecraft:stick"][index];
             (self.held(host, index) > 0).then(|| ItemResource::of(&stack(item, 1, 0)))
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-            self.held(host, index)
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+            u64::from(self.held(host, index))
         }
         fn capacity(
             &self,
             _: &mut dyn ServerHost,
             index: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> u64 {
             let item = ["minecraft:diamond", "minecraft:stick"][index];
             if resource.is_none_or(|resource| resource.item() == fixture_item_key(item)) {
                 99
@@ -567,10 +567,10 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
             0
         }
         fn insert_at(
@@ -951,27 +951,27 @@ pub mod tests {
             });
             resource
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
             let mut count = 0;
             if let Some(backend) = backend_of(&*host) {
                 backend
                     .lend_container_stack(on(SHELF, None), index, &mut |view| count = view.count());
             }
-            count
+            u64::from(count)
         }
         fn capacity(
             &self,
             host: &mut dyn ServerHost,
             index: usize,
             resource: Option<&ItemResource>,
-        ) -> u32 {
-            backend_of(&*host).map_or(0, |backend| {
+        ) -> u64 {
+            u64::from(backend_of(&*host).map_or(0, |backend| {
                 backend.container_capacity(
                     on(SHELF, None),
                     index,
                     resource.map(ItemResource::as_stack),
                 )
-            })
+            }))
         }
         fn insert_at(
             &self,
@@ -1046,10 +1046,10 @@ pub mod tests {
         }
     }
     impl EnergyHandler for Cell {
-        fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-            self.0.with_stack(host, |cell| cell.damage()).unwrap_or(0)
+        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+            u64::from(self.0.with_stack(host, |cell| cell.damage()).unwrap_or(0))
         }
-        fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
             1000
         }
         fn insert(
@@ -1058,7 +1058,7 @@ pub mod tests {
             tx: &TransactionContext,
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
-            let held = self.amount(host);
+            let held = self.amount(host) as u32;
             match amount.min(1000 - held) {
                 0 => Ok(0),
                 went => self.rewrite(host, tx, held + went, went),
@@ -1070,7 +1070,7 @@ pub mod tests {
             tx: &TransactionContext,
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
-            let held = self.amount(host);
+            let held = self.amount(host) as u32;
             match amount.min(held) {
                 0 => Ok(0),
                 came => self.rewrite(host, tx, held - came, came),
@@ -1286,10 +1286,10 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
             64
         }
         fn insert_at(
@@ -1745,11 +1745,11 @@ pub mod tests {
                 let n = self.0.with_stack(host, |stack| stack.damage())?;
                 (n > 0).then(|| ItemResource::of(&stack("test:bag", 1, n - 1)))
             }
-            fn amount(&self, host: &mut dyn ServerHost, i: usize) -> u32 {
-                u32::from(self.resource(host, i).is_some())
+            fn amount(&self, host: &mut dyn ServerHost, i: usize) -> u64 {
+                u64::from(self.resource(host, i).is_some())
             }
-            fn capacity(&self, _: &mut dyn ServerHost, _: usize, r: Option<&ItemResource>) -> u32 {
-                u32::from(r.is_none_or(|item| item.item() == fixture_item_key("test:bag")))
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, r: Option<&ItemResource>) -> u64 {
+                u64::from(r.is_none_or(|item| item.item() == fixture_item_key("test:bag")))
             }
             fn insert_at(
                 &self,

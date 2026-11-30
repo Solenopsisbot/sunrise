@@ -1,0 +1,10 @@
+ids = [
+    "method:ResourceHandler::amount",
+    "method:ResourceHandler::capacity",
+    "method:EnergyHandler::amount",
+    "method:EnergyHandler::amount_int",
+    "method:EnergyHandler::capacity",
+    "method:EnergyHandler::capacity_int",
+]
+why = "Match NeoForge 26.3's 64-bit ResourceHandler and EnergyHandler read queries (getAmountAsLong/getCapacityAsLong and their clamped getAmountAsInt/getCapacityAsInt defaults), so large buffers and creative tanks report 64-bit amounts and capacities without truncating at u32::MAX while per-call insert/extract remain u32 (Part of #5456)."
+migrate = "Change ResourceHandler::amount, ResourceHandler::capacity, EnergyHandler::amount and EnergyHandler::capacity implementations to return u64 (and u64::MAX for unknown or unbounded limits). Call amount_int or capacity_int when an i32 clamped at i32::MAX is needed. Rebuild native mods against the updated SDK."

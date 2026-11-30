@@ -7,10 +7,11 @@ Use `level.capability(host, &ENERGY, pos, side)` to look up a block's
 retried with the accepted amount.
 
 `ENERGY` corresponds to NeoForge's `Capabilities.Energy.BLOCK`. An `EnergyHandler`
-reports an amount and a capacity, without a resource identity. Its `insert` and
-`extract` methods receive the innermost `&TransactionContext` and return
-`Result<u32, TransactionError<Overanswered>>` with the amount transferred (or
-`TransactionError::InvalidContext` for a mismatched transaction loan).
+reports a 64-bit `amount` and `capacity` (`amount_int` and `capacity_int` cap at
+`i32::MAX`), without a resource identity. Its `insert` and `extract` methods receive
+the innermost `&TransactionContext` and return `Result<u32, TransactionError<Overanswered>>`
+with the amount transferred (or `TransactionError::InvalidContext` for a mismatched
+transaction loan).
 
 ## Block providers
 

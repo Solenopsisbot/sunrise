@@ -32,13 +32,15 @@ pub mod tests {
         pub(crate) lie: Lie,
     }
     impl EnergyHandler for ModBattery {
-        fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-            crate::backend_of(host)
-                .and_then(|backend| backend.energy_amount(self.at))
-                .unwrap_or(0)
+        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+            u64::from(
+                crate::backend_of(host)
+                    .and_then(|backend| backend.energy_amount(self.at))
+                    .unwrap_or(0),
+            )
         }
-        fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
-            crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.at))
+        fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
+            u64::from(crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.at)))
         }
         fn insert(
             &self,

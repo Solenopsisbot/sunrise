@@ -90,6 +90,13 @@ impl ItemComponentEnergy {
             max_extract,
         }
     }
+    /// The stored energy in the component, or 0 when absent or negative.
+    fn held(&self, host: &mut dyn ServerHost) -> u32 {
+        match self.item.read(host) {
+            Some(Tag::Int(energy)) => u32::try_from(energy).unwrap_or(0),
+            _ => 0,
+        }
+    }
     /// Rewrites the item as holding `energy`: `moved` when that goes through, else 0.
     fn rewrite(
         &self,
@@ -109,14 +116,11 @@ impl ItemComponentEnergy {
 }
 
 impl EnergyHandler for ItemComponentEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-        match self.item.read(host) {
-            Some(Tag::Int(energy)) => u32::try_from(energy).unwrap_or(0),
-            _ => 0,
-        }
+    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+        u64::from(self.held(host))
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-        self.capacity
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::from(self.capacity)
     }
     fn insert(
         &self,
@@ -127,7 +131,7 @@ impl EnergyHandler for ItemComponentEnergy {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        let held = self.amount(host);
+        let held = self.held(host);
         let room = self.capacity.saturating_sub(held);
         match amount.min(self.max_insert).min(room) {
             0 => Ok(0),
@@ -143,7 +147,7 @@ impl EnergyHandler for ItemComponentEnergy {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
-        let held = self.amount(host);
+        let held = self.held(host);
         match amount.min(self.max_extract).min(held) {
             0 => Ok(0),
             came => self.rewrite(host, tx, held - came, came),
@@ -256,13 +260,19 @@ impl ResourceHandler<FluidResource> for ItemComponentFluidTank {
         let held = self.held(host).filter(|_| index == 0)?;
         Some(FluidResource::of(&held))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.held(host)
-            .filter(|_| index == 0)
-            .map_or(0, |held| held.amount)
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+        u64::from(
+            self.held(host)
+                .filter(|_| index == 0)
+                .map_or(0, |held| held.amount),
+        )
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> u32 {
-        if index == 0 { self.capacity } else { 0 }
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> u64 {
+        if index == 0 {
+            u64::from(self.capacity)
+        } else {
+            0
+        }
     }
     fn insert_at(
         &self,

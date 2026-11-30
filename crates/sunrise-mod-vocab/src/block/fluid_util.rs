@@ -356,7 +356,7 @@ pub fn first_stack_contained(host: &mut dyn ServerHost, place: &ItemPlace) -> Op
     let mut indices = 0..item.size(host);
     while let Some(index) = advance_transfer_index(&item, host, &mut indices, None) {
         if let Some(fluid) = item.resource(host, index) {
-            let amount = item.amount(host, index);
+            let amount = item.amount(host, index).min(u64::from(u32::MAX)) as u32;
             if amount > 0 {
                 return Some(fluid.to_stack(amount));
             }
@@ -380,7 +380,7 @@ fn move_first(
         let Some(fluid) = from.resource(host, index) else {
             continue;
         };
-        let want = from.amount(host, index);
+        let want = from.amount(host, index).min(u64::from(u32::MAX)) as u32;
         let ends = Ends {
             from,
             to,
