@@ -132,6 +132,7 @@ test-support = [
     "sunrise-gameplay/test-support",
     "sunrise-gameplay-common/test-support",
     "sunrise-level/test-support",
+    "sunrise-sim/test-support",
     "dep:tempfile",
 ]
 # Per-level-tick state digest for determinism checks (game/world/state_digest.rs).

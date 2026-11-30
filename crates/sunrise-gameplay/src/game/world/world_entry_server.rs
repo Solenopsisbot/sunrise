@@ -280,6 +280,42 @@ impl crate::game::ServerGame<'_> {
         self.common.res.set_transformers(Arc::new(transformers));
     }
 
+    /// The resource root's own `sulfur_cube_archetype` files as the world's table, for tests that
+    /// boot a game without opening a world: published for the calling thread only, so a parallel
+    /// test's world open cannot replace them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_root_sulfur_cube_archetypes(&self) {
+        let dir = self
+            .common
+            .options
+            .resources
+            .join("data/minecraft/sulfur_cube_archetype");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let files: Vec<_> = entries
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                (path.extension().and_then(|e| e.to_str()) == Some("json")).then(|| {
+                    let id = format!("minecraft:{}", path.file_stem().unwrap().to_string_lossy());
+                    let value =
+                        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap())
+                            .unwrap();
+                    (id, value)
+                })
+            })
+            .collect();
+        sunrise_sim::mobs::sulfur_cube::install_for_test_thread(
+            sunrise_sim::mobs::sulfur_cube::build(
+                &files
+                    .iter()
+                    .map(|(id, value)| (id.clone(), value))
+                    .collect::<Vec<_>>(),
+                &self.common.res.items().item_tags,
+            ),
+        );
+    }
+
     /// Publishes every level's dimension type overrides and the world's `minecraft:timeline`
     /// table to `Environment::set_level_attributes` so `EnvironmentAttributeSystem` reads
     /// pack timelines for built-in and custom levels alike.

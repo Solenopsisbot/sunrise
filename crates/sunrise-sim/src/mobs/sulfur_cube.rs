@@ -349,15 +349,22 @@ pub fn install(archetypes: Vec<Arc<Archetype>>) {
     *TABLE.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(archetypes));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// The table a unit fixture published for its own test thread, read before [`TABLE`].
+    /// The table a fixture published for its own test thread, read before [`TABLE`].
     static TEST_TABLE: std::cell::RefCell<Option<Arc<Vec<Arc<Archetype>>>>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// Publish the archetypes a fixture owns on the calling thread, leaving the process-wide
+/// [`TABLE`] alone: a parallel test's world open cannot replace them.
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_for_test_thread(archetypes: Vec<Arc<Archetype>>) {
+    TEST_TABLE.with(|table| *table.borrow_mut() = Some(Arc::new(archetypes)));
+}
+
 fn installed() -> Option<Arc<Vec<Arc<Archetype>>>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(table) = TEST_TABLE.with(|t| t.borrow().clone()) {
         return Some(table);
     }

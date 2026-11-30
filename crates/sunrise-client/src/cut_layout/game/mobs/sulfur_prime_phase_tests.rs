@@ -46,6 +46,7 @@ fn game<'a>(
     )
     .unwrap();
     game.build_registries();
+    game.install_root_sulfur_cube_archetypes();
     game.set_allow_commands(true);
     game.world
         .chunks
