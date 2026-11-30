@@ -147,6 +147,11 @@ pub trait KeysBackend {
     /// Returns `None` if the host has no backend or no name for the slot.
     fn enchantment_key_id(&self, key: EnchantmentKey) -> Option<RegistryName>;
     /// Side: both.
+    /// Borrows the canonical damage type id from the installed damage-type registry.
+    /// Returns [`crate::DataMapError::Unavailable`] if no damage-type registry is installed,
+    /// or [`crate::DataMapError::InvalidKey`] if the key is unknown or not registered there.
+    fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError>;
+    /// Side: both.
     /// Borrows the canonical villager profession id from the installed profession table.
     /// Returns [`crate::DataMapError::Unavailable`] if no profession table is installed,
     /// or [`crate::DataMapError::InvalidKey`] if the profession is not registered there.

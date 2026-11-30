@@ -285,6 +285,15 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
         keys.id(view)
     }
 
+    fn damage_type_key_id(
+        &self,
+        key: mod_api::DamageTypeKey,
+    ) -> std::result::Result<&str, mod_api::DataMapError> {
+        self.side_damage_type_id(mod_api::__private::parts_installation::damage_type_name(
+            key,
+        ))
+    }
+
     fn profession_key_id(
         &self,
         key: &mod_api::ProfessionKey,

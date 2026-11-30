@@ -14,7 +14,7 @@ use sunrise_sim::neoforge_mob_maps::{BuiltinMap, NeoForgeMobMaps};
 
 /// The registries mods read through a typed key (`DataMapEntry`): always
 /// known, even where the command registries list no ids.
-const TYPED: [&str; 9] = [
+const TYPED: [&str; 10] = [
     "minecraft:item",
     "minecraft:block",
     "minecraft:fluid",
@@ -22,6 +22,7 @@ const TYPED: [&str; 9] = [
     "minecraft:entity_type",
     "minecraft:enchantment",
     "minecraft:block_entity_type",
+    "minecraft:damage_type",
     "minecraft:villager_profession",
     "minecraft:worldgen/biome",
 ];

@@ -150,6 +150,12 @@ macro_rules! impl_shared_phase_contexts {
             ) -> Result<&str, mod_api::BiomeKeyError> {
                 <Self as mod_api::prelude::KeysBackend>::biome_view(self, key).map(|view| view.id())
             }
+            fn damage_type_key_id(
+                &self,
+                key: mod_api::DamageTypeKey,
+            ) -> Result<&str, mod_api::DataMapError> {
+                <Self as mod_api::prelude::KeysBackend>::damage_type_key_id(self, key)
+            }
             fn profession_key_id(
                 &self,
                 key: &mod_api::ProfessionKey,
