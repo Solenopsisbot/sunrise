@@ -511,7 +511,20 @@ impl<'g> ServerGame<'g> {
         } else {
             self.server.side_parked_block_shapes(level.dimension())?
         };
-        Some(self.visit_state_shape(world, shulkers, state, pos, kind, visit))
+        let dimension = self
+            .common
+            .dimension_key_id(level.dimension())
+            .unwrap_or(self.common.dim.id());
+        Some(self.visit_state_shape_in_level(
+            world,
+            Some(level),
+            dimension,
+            shulkers,
+            state,
+            pos,
+            kind,
+            visit,
+        ))
     }
 
     #[cfg(any(test, feature = "test-support"))]

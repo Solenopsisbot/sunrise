@@ -10,6 +10,17 @@ pub trait ClipRayGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         reach: f64,
         fluids: bool,
     ) -> Option<Hit> {
+        self.clip_ray_fluids_with_query(origin, dir, reach, fluids, None)
+    }
+
+    fn clip_ray_fluids_with_query(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        reach: f64,
+        fluids: bool,
+        query_override: Option<&mod_api::CollisionQuery>,
+    ) -> Option<Hit> {
         let mut pos = origin.map(|v| v.floor() as i32);
         let step = dir.map(|d| if d > 0.0 { 1 } else { -1 });
         let delta = dir.map(|d| {
@@ -47,8 +58,20 @@ pub trait ClipRayGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         while t <= reach {
             let state = self.world.block(pos[0], pos[1], pos[2]);
             let f = self.res.facts().get(state);
-            if self.collision.cached_shapes().has_context_shapes(state) {
-                if let Some(hit) = self.clip_declared_outline(state, pos, origin, dir, reach) {
+            if self.collision.cached_shapes().has_context_shapes(state)
+                || crate::game::api_values::block_state::block_listens(
+                    mod_api::HookId::OutlineShape,
+                    state,
+                )
+            {
+                if let Some(hit) = self.clip_declared_outline_with_query(
+                    state,
+                    pos,
+                    origin,
+                    dir,
+                    reach,
+                    query_override,
+                ) {
                     return Some(hit);
                 }
             } else if !self.res.facts().is_air(state)

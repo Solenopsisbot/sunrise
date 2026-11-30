@@ -76,9 +76,10 @@ pub trait LevelCollisionBackend {
     ///
     /// `context` is the collision context block shapes answer to: `CollisionContext::Empty` is
     /// `CollisionContext.empty()`, `CollisionContext::Entity(entity)` is
-    /// `CollisionContext.of(entity)`, so scaffolding, powder snow and a mod's
-    /// `BlockPart::collision_shape` answer for that entity. Collider mode reads dynamic collision
-    /// shapes too (bamboo, shulker boxes, moving pistons, published block-entity shapes).
+    /// `CollisionContext.of(entity)`, so scaffolding, powder snow, `BlockPart::collision_shape`
+    /// (in collider mode), and `BlockPart::outline_shape` (in outline mode) answer for that entity.
+    /// Collider mode reads dynamic collision shapes too (bamboo, shulker boxes, moving pistons,
+    /// published block-entity shapes).
     ///
     /// Reads the named resident world and loads nothing. Cells above or below build height read
     /// as air (`BlockGetter.getBlockState`). A cell in a column that is not loaded stops the
@@ -86,8 +87,9 @@ pub trait LevelCollisionBackend {
     /// air. This holds on a client (including a viewed level from `host.level`) and on a
     /// server (including a parked level). Collider mode uses the full collision registry;
     /// visual mode reads `BlockState.getVisualShape` (see `ClipBlock::Visual`): a block that
-    /// keeps vanilla's default clips as in collider mode, a block whose visual shape is its
-    /// outline as in outline mode.
+    /// keeps vanilla's default clips as in collider mode, and a block whose visual shape is its
+    /// outline clips against its published/declared outline without invoking
+    /// `BlockPart::outline_shape`.
     ///
     /// `Err(ClipError::NonFiniteRay)` when an endpoint is NaN or infinite.
     /// `Err(ClipError::StaleLevel)` for a stale or unreadable level or a stale entity in

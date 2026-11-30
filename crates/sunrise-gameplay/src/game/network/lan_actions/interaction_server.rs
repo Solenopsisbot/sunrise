@@ -148,11 +148,12 @@ impl crate::game::ServerGame<'_> {
         Some((lo, hi, at(row.core.position)))
     }
 
-    /// Whether a block outline occludes the straight line from `eye` to `point`.
+    /// Whether a block outline occludes `eye` to `point`, using a captured guest query when given.
     pub(in crate::game::server_side) fn block_between(
         &self,
         eye: [f64; 3],
         point: [f64; 3],
+        query: Option<&mod_api::CollisionQuery>,
     ) -> bool {
         let d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -160,15 +161,16 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let dir = [d[0] / dist, d[1] / dist, d[2] / dist];
-        self.clip_ray(eye, dir, dist).is_some_and(|h| {
-            let hd = [
-                h.point[0] - eye[0],
-                h.point[1] - eye[1],
-                h.point[2] - eye[2],
-            ];
-            let hit_dist = (hd[0] * hd[0] + hd[1] * hd[1] + hd[2] * hd[2]).sqrt();
-            hit_dist < dist - 1e-6
-        })
+        self.clip_ray_with_query(eye, dir, dist, query)
+            .is_some_and(|h| {
+                let hd = [
+                    h.point[0] - eye[0],
+                    h.point[1] - eye[1],
+                    h.point[2] - eye[2],
+                ];
+                let hit_dist = (hd[0] * hd[0] + hd[1] * hd[1] + hd[2] * hd[2]).sqrt();
+                hit_dist < dist - 1e-6
+            })
     }
     /// `ServerGamePacketListenerImpl.handleAttack` for guest `conn` (at `gi`) hitting
     /// entity `id`: the border and the attack range, the native mods' `attack_entity`, then
@@ -905,6 +907,17 @@ impl crate::game::ServerGame<'_> {
             .find(|&(_, &knot)| knot as i32 == id)
             .map(|(&fence, _)| fence)
     }
+    /// Captures a LAN guest's `CollisionQuery` before `as_guest_at` swaps their body and inventory.
+    pub(in crate::game::server_side) fn guest_outline_query(
+        &self,
+        gi: usize,
+    ) -> Option<mod_api::CollisionQuery> {
+        let g = &self.server.lan.as_ref()?.hub.guests[gi];
+        let acting = (self.server.lan_acting == Some(g.conn))
+            .then_some((&self.common.inventory[..], self.common.selected));
+        Some(outline_query_for_guest(g, acting, self.common.dim.id()))
+    }
+
     /// Aim the swapped-in player at an entity; returns where it aims and the
     /// eye. A boat, minecart, armor stand, item frame or painting is aimed at
     /// the point the client hit (the interact packet's location) when that
@@ -919,6 +932,7 @@ impl crate::game::ServerGame<'_> {
             let g = &self.server.lan.as_ref()?.hub.guests[gi];
             [g.position[0], g.position[1] + g.eye_height(), g.position[2]]
         };
+        let guest_query = self.guest_outline_query(gi)?;
         let object = || {
             let (lo, hi, origin) = self.server_object_target(id)?;
             let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
@@ -957,7 +971,9 @@ impl crate::game::ServerGame<'_> {
                 ([mn.x, mn.y, mn.z], [mx.x, mx.y, mx.z])
             });
         let centre = match mob_box {
-            Some((lo, hi)) => visible_aim_point(eye, lo, hi, |p| self.block_between(eye, p)),
+            Some((lo, hi)) => visible_aim_point(eye, lo, hi, |p| {
+                self.block_between(eye, p, Some(&guest_query))
+            }),
             None if self.server_object_target(id).is_some() => object()?,
             // A dragon part or an end crystal (game/mobs/dragon.rs).
             None => {
@@ -978,6 +994,29 @@ impl crate::game::ServerGame<'_> {
         });
         Some((centre, eye))
     }
+}
+
+/// Builds an `outline_shape` query from a LAN guest record and optional swapped-in inventory.
+fn outline_query_for_guest(
+    guest: &sunrise_sim::lan::guest::Guest,
+    acting_inventory: Option<(&[Option<ItemStack>], usize)>,
+    dimension: &str,
+) -> mod_api::CollisionQuery {
+    let (inventory, selected) = acting_inventory.unwrap_or((&guest.inventory[..], guest.selected));
+    let held_item = inventory
+        .get(selected)
+        .and_then(Option::as_ref)
+        .filter(|stack| stack.count > 0)
+        .map(|stack| &*stack.item);
+    sunrise_gameplay_common::game::native_hooks::outline_shape::outline_query_from_parts(
+        (guest.entity_id != 0).then_some(guest.entity_id as u32),
+        sunrise_world::collision_context::EntityContextKind::Player,
+        Some(guest.position[1]),
+        guest.sneaking,
+        held_item,
+        dimension,
+        None,
+    )
 }
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
@@ -1027,6 +1066,46 @@ mod tests {
         // Both non-finite preserve both previous axes.
         snap_use_item_rotation(&mut yaw, &mut pitch, f32::NEG_INFINITY, f32::NAN);
         assert_eq!((yaw, pitch), (-180.0, -90.0));
+    }
+
+    #[test]
+    fn outline_query_for_guest_uses_guest_identity_sneak_and_held_item() {
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use sunrise_sim::lan::{Joined, PlayerSender, guest::Guest};
+
+        let (tx, _rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 2,
+                uuid: 2,
+                name: "Guest".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(2),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:2".parse().unwrap(),
+                expected: false,
+            },
+            77,
+            [1.0, 65.5, 2.0],
+            2,
+        );
+        guest.sneaking = true;
+        guest.selected = 1;
+        guest.inventory[1] = Some(ItemStack::new("minecraft:blaze_rod", 1));
+
+        let query = outline_query_for_guest(&guest, None, "minecraft:overworld");
+        assert_eq!(query.entity(), Some(77));
+        assert!(query.is_descending());
+        assert!(query.is_holding_item("minecraft:blaze_rod"));
+        assert!(!query.is_holding_item("minecraft:stick"));
+        assert_eq!(query.dimension(), Some("minecraft:overworld"));
+
+        let swapped_inv = [Some(ItemStack::new("minecraft:diamond_sword", 1))];
+        let swapped = outline_query_for_guest(&guest, Some((&swapped_inv, 0)), "minecraft:the_end");
+        assert!(swapped.is_holding_item("minecraft:diamond_sword"));
+        assert_eq!(swapped.dimension(), Some("minecraft:the_end"));
     }
 
     #[test]

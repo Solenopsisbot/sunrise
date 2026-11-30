@@ -284,6 +284,15 @@ impl<'g, G: crate::game::SideGame<'g>> ReadLevel<'_, 'g, G> {
     }
 }
 
+impl<'g, G: crate::game::SideGame<'g>> crate::game::mod_api_host::SidedLevel
+    for ReadLevel<'_, 'g, G>
+{
+    #[inline]
+    fn client_side(&self) -> bool {
+        !self.game.is_logical_server()
+    }
+}
+
 impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
     #[inline]
     fn block_states(&self) -> mod_api::BlockStates<'_> {

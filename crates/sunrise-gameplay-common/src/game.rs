@@ -2536,14 +2536,34 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         dir: [f64; 3],
         reach: f64,
     ) -> Option<Hit> {
+        self.clip_declared_outline_with_query(state, pos, origin, dir, reach, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn clip_declared_outline_with_query(
+        &self,
+        state: BlockStateId,
+        pos: [i32; 3],
+        origin: [f64; 3],
+        dir: [f64; 3],
+        reach: f64,
+        query_override: Option<&mod_api::CollisionQuery>,
+    ) -> Option<Hit> {
         use std::borrow::Cow;
         use sunrise_core::geometry::{Aabb, Vec3};
         let facts = self.res.facts().get(state);
         let cached = self.collision.cached_shapes();
         use native_state_shapes::Outline;
-        let (outline, offset) =
-            self.selected_outline(&self.world, state, self.side_state().shulkers(), pos, true);
+        let (outline, offset) = self.selected_outline_with_query(
+            &self.world,
+            state,
+            self.side_state().shulkers(),
+            pos,
+            true,
+            query_override,
+        );
         let boxes: Cow<'_, [Aabb]> = match outline {
+            Outline::Part(shape) => Cow::Owned(shape.boxes().to_vec()),
             Outline::Published(shape) | Outline::Declared(shape, _) => Cow::Borrowed(shape.boxes()),
             Outline::Dynamic(b) => Cow::Owned(vec![Aabb::new(
                 Vec3::new(b[0], b[1], b[2]),
@@ -2603,7 +2623,18 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 
     /// The first block outline hit within `reach` along the unit `dir`.
     fn clip_ray(&self, origin: [f64; 3], dir: [f64; 3], reach: f64) -> Option<Hit> {
-        self.clip_ray_fluids(origin, dir, reach, false)
+        self.clip_ray_fluids_with_query(origin, dir, reach, false, None)
+    }
+
+    /// `clip_ray` with an explicit `outline_shape` query instead of the acting player's state.
+    fn clip_ray_with_query(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        reach: f64,
+        query: Option<&mod_api::CollisionQuery>,
+    ) -> Option<Hit> {
+        self.clip_ray_fluids_with_query(origin, dir, reach, false, query)
     }
     /// `LocalPlayer.moveTowardsClosestSpace` at the body's four corners
     /// (aiStep, unless a spectator or a passenger): a corner inside a

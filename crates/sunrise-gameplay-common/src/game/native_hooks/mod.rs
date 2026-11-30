@@ -492,6 +492,7 @@ pub mod on_dropped_by_player;
 pub mod on_item_use_first;
 pub mod on_sheared;
 pub mod on_stop_using;
+pub mod outline_shape;
 pub mod panel_recipes;
 pub mod permissions_changed;
 pub mod piston_carries_block_entity;

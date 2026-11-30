@@ -304,9 +304,14 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let world = self
             .native_level_view_world(level)
             .ok_or(ClipError::StaleLevel)?;
+        let dimension = self
+            .dimension_key_id(level.dimension())
+            .unwrap_or(self.dim.id());
         match context {
             CollisionContext::Empty => self.clip_in_world(
+                level,
                 world,
+                dimension,
                 (from, to),
                 (blocks, fluids),
                 ShapeContext::empty(false),
@@ -314,7 +319,15 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             ),
             CollisionContext::Entity(entity) => self
                 .with_clip_entity(entity, |shape_context, subject| {
-                    self.clip_in_world(world, (from, to), (blocks, fluids), shape_context, subject)
+                    self.clip_in_world(
+                        level,
+                        world,
+                        dimension,
+                        (from, to),
+                        (blocks, fluids),
+                        shape_context,
+                        subject,
+                    )
                 })
                 .ok_or(ClipError::StaleLevel)?,
             _ => Err(ClipError::StaleLevel),
@@ -357,9 +370,12 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     /// The ray itself, over `world` with `context` and the colliding entity's `subject`.
+    #[allow(clippy::too_many_arguments)]
     fn clip_in_world(
         &self,
+        level: LevelRef,
         world: &sunrise_level::world::World,
+        dimension: &str,
         (from, to): ([f64; 3], [f64; 3]),
         (blocks, fluids): (ClipBlock, ClipFluid),
         context: sunrise_world::collision_context::CollisionContext<'_>,
@@ -369,6 +385,7 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         use sunrise_sim::motion::clip_world_with_fluids;
         use sunrise_world::world_ray::{RayBlockMode, RayError, RayFluidMode};
         let tables = crate::game::native_block_tables::BlockTables::of(self.common());
+        let outline_level = crate::game::native_level_signals::ReadLevel::new(self, level, world);
         let rays = ColliderRays {
             scene: SceneCollisions {
                 world,
@@ -381,6 +398,7 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 behaviours: self.res.behaviours(),
                 tables: &tables,
                 registry: self.pack.assets.registry,
+                outline_parts: Some((&outline_level, dimension)),
             }),
             report_unloaded: true,
         };

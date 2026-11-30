@@ -505,6 +505,418 @@ fn an_aborted_publish_restores_the_shape_and_notifies_the_neighbours() {
     });
 }
 
+/// #7570: `BlockPart::outline_shape` reads its scoped `LevelSide` host and query facts across
+/// client selection/drawing, server `clip_ray`/`LevelRef::clip`, exact reach limits, striders,
+/// and LAN guest aiming rays, while leaving collision unchanged and unsubscribed blocks zero-cost.
+#[test]
+#[ignore = "daily"]
+fn outline_shape_part_targets_and_draws_for_held_configurator() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    if fresh("outline_shape_part_targets_and_draws_for_held_configurator") {
+        return;
+    }
+    const TRANSMITTER: &str = "shapes:transmitter";
+    const PLAIN: &str = "shapes:plain_bus";
+    const CONFIGURATOR: &str = "minecraft:blaze_rod";
+    const PART_BOX: [f64; 6] = [0.25, 0.25, 0.25, 0.75, 0.75, 0.75];
+    const NEIGHBOR_BOX: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 0.25, 1.0];
+    const STRIDER_BOX: [f64; 6] = [0.125, 0.0, 0.125, 0.875, 0.875, 0.875];
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static LAST_ENTITY: AtomicU32 = AtomicU32::new(0);
+    static LAST_HELD_CONFIG: AtomicBool = AtomicBool::new(false);
+    CALLS.store(0, Ordering::SeqCst);
+    LAST_ENTITY.store(0, Ordering::SeqCst);
+    LAST_HELD_CONFIG.store(false, Ordering::SeqCst);
+
+    struct TransmitterPart;
+    #[mod_api::sunrise_part]
+    impl mod_api::BlockPart for TransmitterPart {
+        fn outline_shape(
+            &self,
+            level: mod_api::LevelSide<'_>,
+            event: &mut mod_api::OutlineShapeEvent<'_>,
+        ) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            LAST_ENTITY.store(event.query.entity().unwrap_or(0), Ordering::SeqCst);
+            LAST_HELD_CONFIG.store(event.query.is_holding_item(CONFIGURATOR), Ordering::SeqCst);
+            let (mod_api::LevelSide::Server(host) | mod_api::LevelSide::Client(host)) = level;
+            let above = [event.pos.x, event.pos.y + 1, event.pos.z];
+            if host.block_state(above).and_then(|s| host.state_block(s)) == Some("minecraft:stone")
+            {
+                *event.shape = Some(mod_api::VoxelShape::try_from_boxes(&[NEIGHBOR_BOX]).unwrap());
+            } else if event
+                .query
+                .can_stand_on_fluid("minecraft:empty", "minecraft:lava")
+            {
+                *event.shape = Some(mod_api::VoxelShape::try_from_boxes(&[STRIDER_BOX]).unwrap());
+            } else if event.query.is_holding_item(CONFIGURATOR) {
+                *event.shape = Some(mod_api::VoxelShape::try_from_boxes(&[PART_BOX]).unwrap());
+            }
+        }
+    }
+
+    struct TransmitterMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for TransmitterMod {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.block_entity_type("bus")
+                .blocks(&[TRANSMITTER, PLAIN])
+                .build();
+            let key = r.block_key(TRANSMITTER);
+            r.block_part(key, TransmitterPart);
+        }
+        fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+            for id in [TRANSMITTER, PLAIN] {
+                let mut block = mod_api::Block::new(id, "minecraft:stone");
+                block.shapes_from_block_entity = true;
+                event.register(block).unwrap();
+            }
+        }
+    }
+
+    let mods: Mods = vec![ModEntry::new("shapes", Box::new(TransmitterMod))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        mod_api::__private::mark_game_thread();
+        let base = crate::prepared_test_root::prepared_root(&[]);
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
+
+        // Client side: selection raycast (`clip_ray`) and drawn outline (`outline_edges_iter`).
+        #[cfg(feature = "client")]
+        {
+            let expected_edges = |boxes: &[[f64; 6]], pos: [i32; 3]| -> Vec<[f64; 6]> {
+                let shape = mod_api::__private::voxel_shape_into_core(
+                    mod_api::VoxelShape::try_from_boxes(boxes).unwrap(),
+                );
+                shape
+                    .edges()
+                    .into_iter()
+                    .map(|e| std::array::from_fn(|i| f64::from(pos[i % 3]) + e[i]))
+                    .collect()
+            };
+            sunrise_client_gameplay::game::native_entity_refs::tests::with_game_role_client(
+                root.prepared().to_path_buf(),
+                sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
+                |game| {
+                    game.common
+                        .world
+                        .chunks
+                        .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+                    game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                        game.common.motion,
+                        Vec3::new(2.5, 66.0, 2.5),
+                    ));
+                    let tx_pos = [2, 64, 2];
+                    let plain_pos = [5, 64, 2];
+                    let tx_state = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state(TRANSMITTER)
+                        .unwrap();
+                    let plain_state = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state(PLAIN)
+                        .unwrap();
+                    let stone_state = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .unwrap();
+                    let air_state = game.common.world.air;
+                    game.common
+                        .world
+                        .set(tx_pos[0], tx_pos[1], tx_pos[2], tx_state)
+                        .unwrap();
+                    game.common
+                        .world
+                        .set(plain_pos[0], plain_pos[1], plain_pos[2], plain_state)
+                        .unwrap();
+                    let published = Arc::new(
+                        sunrise_level::chunk::block_entity::published_shapes::PublishedShapes::new(
+                            shapes(&[FULL], &[HALF]),
+                        )
+                        .unwrap(),
+                    );
+                    for pos in [tx_pos, plain_pos] {
+                        let mut be = sunrise_level::chunk::block_entity::ModBlockEntity::new(
+                            "shapes:bus".into(),
+                            Default::default(),
+                        );
+                        be.set_shapes(Some(Arc::clone(&published)));
+                        game.common.world.block_entities.insert(
+                            (pos[0], pos[1], pos[2]),
+                            sunrise_level::chunk::block_entity::BlockEntity::Mod(Box::new(be)),
+                        );
+                    }
+                    game.common.inventory[0] =
+                        Some(sunrise_items::items::ItemStack::new(CONFIGURATOR, 1));
+                    game.common.inventory[1] =
+                        Some(sunrise_items::items::ItemStack::new("minecraft:stick", 1));
+
+                    // Configurator in hand: targeted box and drawn outline both use PART_BOX.
+                    game.common.selected = 0;
+                    game.sync_main_hand();
+                    let center_hit = game
+                        .clip_ray([2.5, 66.0, 2.5], [0.0, -1.0, 0.0], 5.0)
+                        .expect("center hits part box");
+                    assert_eq!(center_hit.pos, tx_pos);
+                    assert_eq!(center_hit.point[1], 64.75);
+                    // Exact reach endpoint (y = 65.75 - 1.0 == 64.75) misses, matching VoxelShape::clip.
+                    assert!(
+                        game.clip_ray([2.5, 65.75, 2.5], [0.0, -1.0, 0.0], 1.0)
+                            .is_none(),
+                        "exact-endpoint ray misses part box"
+                    );
+                    assert!(
+                        game.clip_ray([2.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                            .is_none(),
+                        "corner outside part box misses while configurator is held"
+                    );
+                    let drawn: Vec<_> = game.outline_edges_iter(tx_state, tx_pos).collect();
+                    assert_eq!(drawn, expected_edges(&[PART_BOX], tx_pos));
+
+                    // Live level read via scoped LevelSide host on both selection and drawing.
+                    game.common.selected = 1;
+                    game.sync_main_hand();
+                    game.common
+                        .world
+                        .set(tx_pos[0], tx_pos[1] + 1, tx_pos[2], stone_state)
+                        .unwrap();
+                    let live_hit = game
+                        .clip_ray([1.5, 64.1, 2.5], [1.0, 0.0, 0.0], 2.0)
+                        .expect("side ray hits neighbor-driven box");
+                    assert_eq!(live_hit.pos, tx_pos);
+                    assert!(
+                        game.clip_ray([1.5, 64.4, 2.5], [1.0, 0.0, 0.0], 2.0)
+                            .is_none(),
+                        "above 0.25 misses neighbor-driven box"
+                    );
+                    let live_drawn: Vec<_> = game.outline_edges_iter(tx_state, tx_pos).collect();
+                    assert_eq!(live_drawn, expected_edges(&[NEIGHBOR_BOX], tx_pos));
+                    game.common
+                        .world
+                        .set(tx_pos[0], tx_pos[1] + 1, tx_pos[2], air_state)
+                        .unwrap();
+
+                    // Another item in hand: both targeting and drawn outline fall back to HALF.
+                    let corner_hit = game
+                        .clip_ray([2.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                        .expect("corner hits published half-box");
+                    assert_eq!(corner_hit.pos, tx_pos);
+                    assert_eq!(corner_hit.point[1], 64.5);
+                    let drawn_fallback: Vec<_> =
+                        game.outline_edges_iter(tx_state, tx_pos).collect();
+                    assert_eq!(drawn_fallback, expected_edges(&[HALF], tx_pos));
+
+                    // Plain block without an outline_shape part keeps its published shape at zero calls.
+                    game.common.selected = 0;
+                    game.sync_main_hand();
+                    let before = CALLS.load(Ordering::SeqCst);
+                    let plain_hit = game
+                        .clip_ray([5.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                        .expect("plain block hits published half-box");
+                    assert_eq!(plain_hit.pos, plain_pos);
+                    assert_eq!(plain_hit.point[1], 64.5);
+                    let plain_edges: Vec<_> =
+                        game.outline_edges_iter(plain_state, plain_pos).collect();
+                    assert_eq!(plain_edges, expected_edges(&[HALF], plain_pos));
+                    assert_eq!(
+                        CALLS.load(Ordering::SeqCst),
+                        before,
+                        "unsubscribed block never invokes outline_shape"
+                    );
+                },
+            );
+        }
+
+        // Server side: selection, LevelRef::clip (reach + strider + live level), and LAN guest aim.
+        with_game_at(root.prepared().to_path_buf(), |game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                Vec3::new(2.5, 66.0, 2.5),
+            ));
+            game.update_chunk_tickets();
+            let pos = [2, 64, 2];
+            let plain_pos = [5, 64, 2];
+            let entity = place(game, TRANSMITTER, pos);
+            assert_eq!(
+                game.block_entity_set_shapes(entity, Some(shapes(&[FULL], &[HALF]))),
+                Ok(true)
+            );
+            let plain_entity = place(game, PLAIN, plain_pos);
+            assert_eq!(
+                game.block_entity_set_shapes(plain_entity, Some(shapes(&[FULL], &[HALF]))),
+                Ok(true)
+            );
+            game.inventory[0] = Some(sunrise_items::items::ItemStack::new(CONFIGURATOR, 1));
+            game.inventory[1] = Some(sunrise_items::items::ItemStack::new("minecraft:stick", 1));
+            let level = game.level(game.dim.id()).unwrap();
+            let player_ref = game.entity(game.player.as_ref().unwrap().entity_id as u32);
+
+            // Exact-endpoint agreement between `clip_ray` and `LevelRef::clip(Outline)`.
+            game.selected = 0;
+            game.sync_main_hand();
+            let hit = game
+                .clip_ray([2.5, 66.0, 2.5], [0.0, -1.0, 0.0], 5.0)
+                .expect("server ray hits part box");
+            assert_eq!(hit.point[1], 64.75);
+            assert!(
+                game.clip_ray([2.5, 65.75, 2.5], [0.0, -1.0, 0.0], 1.0)
+                    .is_none(),
+                "server clip_ray misses exact endpoint"
+            );
+            if let Some(player_ref) = player_ref {
+                assert!(
+                    found(game.level_clip(
+                        level,
+                        [2.5, 65.75, 2.5],
+                        [2.5, 64.75, 2.5],
+                        ClipBlock::Outline,
+                        ClipFluid::None,
+                        CollisionContext::Entity(player_ref),
+                    ))
+                    .is_none(),
+                    "LevelRef::clip(Outline) misses exact endpoint"
+                );
+                assert_eq!(
+                    found(game.level_clip(
+                        level,
+                        [2.5, 65.75, 2.5],
+                        [2.5, 64.74, 2.5],
+                        ClipBlock::Outline,
+                        ClipFluid::None,
+                        CollisionContext::Entity(player_ref),
+                    ))
+                    .map(|h| h.location[1]),
+                    Some(64.75)
+                );
+            }
+            assert!(
+                game.clip_ray([2.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                    .is_none()
+            );
+
+            // Strider entity clip reports `can_stand_on_fluid("minecraft:lava") == true`.
+            let strider = game
+                .level_summon(
+                    level,
+                    "minecraft:strider",
+                    [2.5, 66.0, 2.5],
+                    Default::default(),
+                )
+                .expect("summon strider")
+                .expect("strider entity");
+            assert_eq!(
+                found(game.level_clip(
+                    level,
+                    [2.5, 66.0, 2.5],
+                    [2.5, 63.0, 2.5],
+                    ClipBlock::Outline,
+                    ClipFluid::None,
+                    CollisionContext::Entity(strider),
+                ))
+                .map(|h| h.location[1]),
+                Some(64.875),
+                "strider outline clip sees lava standability"
+            );
+
+            // Live level read via scoped LevelSide on server.
+            game.selected = 1;
+            game.sync_main_hand();
+            let stone_state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            let air_state = game.world.air;
+            game.level_set_block(
+                level,
+                [pos[0], pos[1] + 1, pos[2]],
+                stone_state,
+                BlockUpdateFlags::NONE,
+            )
+            .unwrap();
+            assert!(
+                game.clip_ray([1.5, 64.1, 2.5], [1.0, 0.0, 0.0], 2.0)
+                    .is_some()
+            );
+            assert!(
+                game.clip_ray([1.5, 64.4, 2.5], [1.0, 0.0, 0.0], 2.0)
+                    .is_none()
+            );
+            game.level_set_block(
+                level,
+                [pos[0], pos[1] + 1, pos[2]],
+                air_state,
+                BlockUpdateFlags::NONE,
+            )
+            .unwrap();
+
+            let before = CALLS.load(Ordering::SeqCst);
+            let plain_hit = game
+                .clip_ray([5.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                .expect("server plain block hits published half-box");
+            assert_eq!(plain_hit.pos, plain_pos);
+            assert_eq!(plain_hit.point[1], 64.5);
+            assert_eq!(CALLS.load(Ordering::SeqCst), before);
+            let collider = found(game.level_clip(
+                level,
+                [2.1, 66.0, 2.1],
+                [2.1, 63.0, 2.1],
+                ClipBlock::Collider,
+                ClipFluid::None,
+                CollisionContext::Empty,
+            ))
+            .map(|h| h.location[1]);
+            assert_eq!(
+                collider,
+                Some(65.0),
+                "collision stays on published FULL box"
+            );
+
+            let hit = game
+                .clip_ray([2.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
+                .expect("server ray falls back to published HALF box");
+            assert_eq!(hit.point[1], 64.5);
+
+            // LAN guest attack aiming ray uses guest's identity and held item, not host's.
+            let target_mob = game
+                .level_summon(level, "minecraft:pig", [4.5, 64.0, 2.5], Default::default())
+                .expect("summon pig")
+                .expect("pig entity");
+            let _rx = sunrise_gameplay::game::lan::world_spawn_sync_tests::host_for(game);
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.entity_id = 99;
+                g.position = [0.5, 63.0, 2.5];
+                g.dimension = "minecraft:overworld".into();
+                g.selected = 0;
+                g.inventory[0] = Some(sunrise_items::items::ItemStack::new(CONFIGURATOR, 1));
+            });
+            // Host holds stick (slot 1), guest holds configurator (slot 0).
+            game.selected = 1;
+            game.sync_main_hand();
+            LAST_ENTITY.store(0, Ordering::SeqCst);
+            LAST_HELD_CONFIG.store(false, Ordering::SeqCst);
+            let _ = game.guest_attack(1, 0, target_mob.id() as i32);
+            assert_eq!(LAST_ENTITY.load(Ordering::SeqCst), 99);
+            assert!(LAST_HELD_CONFIG.load(Ordering::SeqCst));
+        });
+    });
+}
+
 use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
 
 use sunrise_gameplay_common::game::native_block_entity_read::NativeBlockEntityReadGameExt1 as _;

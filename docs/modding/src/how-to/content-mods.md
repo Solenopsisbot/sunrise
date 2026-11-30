@@ -714,9 +714,9 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
 - **Every query.** A part is asked for every query that meets an opted-in state, as vanilla asks
   `getCollisionShape` for every block of every sweep. A step-up retry or a second sweep asks
   again, and a change to the mod's own state inside a tick is seen by the next query.
-- **Not the selection shape.** The outline a player targets is the declared shape or the one the
-  block entity publishes; this part is never asked for it, so a block can be solid and
-  unselectable, or passable and selectable.
+- **Separate collision and selection shapes.** `collision_shape` is never asked for the selection
+  outline, the interaction shape or the camera clip; `outline_shape` (below) answers selection
+  outlines independently, so a block can be solid and unselectable, or passable and selectable.
 - **No re-entry.** The query holds the entity's state from before the move, and a collision query
   made inside the callback gets the empty-context answer, never a nested call.
 - **No `Host`.** A move holds the level's collision data and cannot lend a `Host`, as for
@@ -737,6 +737,33 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
   returns an error to its caller without changing the answer.
 - **Cost.** Nothing for a block without such a part. An opted-in block costs one call per
   query that meets it.
+
+A block part can likewise answer a per-query selection outline shape, as vanilla's
+`BlockBehaviour.getShape(state, level, pos, context)` does: `BlockPart::outline_shape(level,
+event)` takes a scoped read-only `LevelSide` host for the queried level (`LevelSide::Server` or
+`LevelSide::Client`), the same `CollisionQuery` (carrying `entity()`, `kind()`,
+`is_holding_item(item)`, `is_descending()`, `is_above(...)`, `can_stand_on_fluid(...)`, and
+`dimension()`), and `shape: &mut Option<VoxelShape>`.
+
+- **Ordering and fallback.** `*event.shape = Some(shape)` replaces the block's selection outline
+  for this query; `None` keeps the block-entity-published, class-keyed (`outline_context_shapes`)
+  or declared outline.
+- **Scoped read host.** `level` reads live block states, fluids, light, tags, and resident block
+  entities on the side making the query without loading chunks. Keep the answer pure and consistent
+  between client and server.
+- **Who asks.** Selection ray traces on both client and server (`clip_ray`, client view raycast),
+  the drawn block highlight outline, `LevelRef::clip` with `ClipBlock::Outline`, and
+  `LevelRef::visit_block_shape` with `BlockShapeKind::Outline` (empty context). Cancelling the
+  highlight draw stays on `block_highlight`; `outline_shape` answers what is targeted and outlined,
+  not the draw pass.
+- **Unchanged channels.** Interaction shapes (`interaction_shapes`) and camera-clip / visual shapes
+  (`ClipBlock::Visual`, `BlockShapeKind::Visual`) keep their existing rules and never ask
+  `outline_shape`. Entity collision sweeps never ask `outline_shape` (those ask `collision_shape`).
+- **No re-entry and faults.** An outline query made inside the callback gets the empty-context
+  answer, never a nested call. A Part that panics loses only that invocation's answer without being
+  disabled; earlier answers stand and later Parts still run.
+- **Cost.** Nothing for a block without a subscribing part. An opted-in block costs one call per
+  selection or outline query, never per entity movement sweep.
 
 #### Items
 

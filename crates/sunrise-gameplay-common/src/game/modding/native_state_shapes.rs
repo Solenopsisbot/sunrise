@@ -47,8 +47,9 @@ pub fn try_collision_shape(
 }
 
 /// The geometry chosen by selection, before its column offset is applied.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Outline<'a> {
+    Part(VoxelShape),
     Published(&'a VoxelShape),
     Declared(&'a VoxelShape, EntityContextKind),
     Dynamic([f64; 6]),
@@ -84,6 +85,50 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     where
         '__sg: 'a,
     {
+        self.selected_outline_with_query(world, state, shulkers, pos, player_context, None)
+    }
+
+    fn selected_outline_with_query<'a>(
+        &'a self,
+        world: &'a World,
+        state: BlockStateId,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        pos: [i32; 3],
+        player_context: bool,
+        query_override: Option<&mod_api::CollisionQuery>,
+    ) -> (Outline<'a>, [f64; 3])
+    where
+        '__sg: 'a,
+    {
+        self.resolve_outline(
+            world,
+            None,
+            self.dim.id(),
+            state,
+            shulkers,
+            pos,
+            player_context,
+            query_override,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_outline<'a>(
+        &'a self,
+        world: &'a World,
+        level: Option<mod_api::LevelRef>,
+        dimension: &str,
+        state: BlockStateId,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        pos: [i32; 3],
+        player_context: bool,
+        query_override: Option<&mod_api::CollisionQuery>,
+        allow_part: bool,
+    ) -> (Outline<'a>, [f64; 3])
+    where
+        '__sg: 'a,
+    {
         let facts = self.res.facts().get(state);
         let default_offset = || {
             outline_offset(
@@ -94,15 +139,59 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 facts.outline_offset,
             )
         };
+        let nested = allow_part && crate::game::native_hooks::outline_shape::outline_shape_busy();
+        if allow_part
+            && !nested
+            && crate::game::api_values::block_state::block_listens(
+                mod_api::HookId::OutlineShape,
+                state,
+            )
+        {
+            let owned_query;
+            let query = match query_override {
+                Some(query) => query,
+                None => {
+                    owned_query = if player_context {
+                        crate::game::side_ops::presentation::PresentationSideGameExt::side_outline_query(
+                            self, dimension,
+                        )
+                    } else {
+                        crate::game::native_hooks::outline_shape::empty_outline_query(dimension)
+                    };
+                    &owned_query
+                }
+            };
+            let resolved_level = level
+                .or_else(|| self.level(dimension))
+                .or_else(|| self.native_current_level());
+            let outline_level = crate::game::native_hooks::outline_shape::OutlineReadLevel::new(
+                self,
+                resolved_level,
+                world,
+                dimension,
+            );
+            let mut answer = None;
+            crate::game::native_hooks::LevelView::new(&outline_level, world).native_outline_shape(
+                BlockPos::new(pos[0], pos[1], pos[2]),
+                state,
+                query,
+                &mut answer,
+            );
+            if let Some(shape) = answer {
+                return (Outline::Part(shape), default_offset());
+            }
+        }
+        let player_context = player_context && !nested;
         if let Some(shape) =
             sunrise_level::collisions::published_outline(world, self.collision, state, pos)
         {
-            // Published outlines already followed the template's outline offset before
-            // declarations added their own channels.
+            // Published outlines already followed the template's outline offset.
             return (Outline::Published(shape), default_offset());
         }
         let cached = self.collision.cached_shapes();
-        let kind = if player_context {
+        let kind = if nested {
+            EntityContextKind::None
+        } else if player_context {
             self.outline_context_kind()
         } else {
             EntityContextKind::Other
@@ -131,7 +220,29 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     where
         '__sg: 'a,
     {
-        let (outline, offset) = self.selected_outline(world, state, shulkers, pos, player_context);
+        self.outline_boxes_iter_with_query(world, state, shulkers, pos, player_context, None)
+    }
+
+    fn outline_boxes_iter_with_query<'a>(
+        &'a self,
+        world: &'a World,
+        state: BlockStateId,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        pos: [i32; 3],
+        player_context: bool,
+        query_override: Option<&mod_api::CollisionQuery>,
+    ) -> impl Iterator<Item = [f64; 6]> + 'a
+    where
+        '__sg: 'a,
+    {
+        let (outline, offset) = self.selected_outline_with_query(
+            world,
+            state,
+            shulkers,
+            pos,
+            player_context,
+            query_override,
+        );
         let base = std::array::from_fn(|i| f64::from(pos[i]) + offset[i]);
         outline_boxes(outline, base)
     }
@@ -145,9 +256,35 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         kind: BlockShapeKind,
         visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
+        self.visit_state_shape_in_level(
+            world,
+            None,
+            self.dim.id(),
+            shulkers,
+            state,
+            pos,
+            kind,
+            visit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_state_shape_in_level(
+        &self,
+        world: &World,
+        level: Option<mod_api::LevelRef>,
+        dimension: &str,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        state: BlockStateId,
+        pos: [i32; 3],
+        kind: BlockShapeKind,
+        visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         match kind {
             BlockShapeKind::Outline => {
-                let (outline, offset) = self.selected_outline(world, state, shulkers, pos, false);
+                let (outline, offset) = self.resolve_outline(
+                    world, level, dimension, state, shulkers, pos, false, None, true,
+                );
                 // Stay block-local; translating to world space and back loses precision.
                 outline_boxes(outline, offset).try_for_each(visit)
             }
@@ -157,15 +294,26 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .boxes()
             .try_for_each(visit),
             // `BlockStateBase.getVisualShape`, from the same table `ClipBlock::Visual` reads.
-            BlockShapeKind::Visual => {
-                let kind = match self.res.facts().get(state).visual_shape() {
-                    VisualShape::Collision => BlockShapeKind::Collision,
-                    VisualShape::Outline => BlockShapeKind::Outline,
-                    VisualShape::Empty => return ControlFlow::Continue(()),
-                    VisualShape::Block => return visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
-                };
-                self.visit_state_shape(world, shulkers, state, pos, kind, visit)
-            }
+            BlockShapeKind::Visual => match self.res.facts().get(state).visual_shape() {
+                VisualShape::Collision => self.visit_state_shape_in_level(
+                    world,
+                    level,
+                    dimension,
+                    shulkers,
+                    state,
+                    pos,
+                    BlockShapeKind::Collision,
+                    visit,
+                ),
+                VisualShape::Outline => {
+                    let (outline, offset) = self.resolve_outline(
+                        world, level, dimension, state, shulkers, pos, false, None, false,
+                    );
+                    outline_boxes(outline, offset).try_for_each(visit)
+                }
+                VisualShape::Empty => ControlFlow::Continue(()),
+                VisualShape::Block => visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            },
             _ => unreachable!("BlockShapeKind: unhandled variant"),
         }
     }
@@ -176,21 +324,27 @@ pub(in crate::game) fn outline_boxes(
     outline: Outline<'_>,
     base: [f64; 3],
 ) -> impl Iterator<Item = [f64; 6]> + '_ {
-    let (voxel, dynamic, defaults) = match outline {
-        Outline::Published(shape) | Outline::Declared(shape, _) => (shape.boxes(), None, &[][..]),
-        Outline::Dynamic(bounds) => (&[][..], Some(bounds), &[][..]),
-        Outline::Default(facts) => (&[][..], None, &facts.outline[..]),
+    let (owned_voxel, voxel, dynamic, defaults) = match outline {
+        Outline::Part(shape) => (shape.boxes().to_vec(), &[][..], None, &[][..]),
+        Outline::Published(shape) | Outline::Declared(shape, _) => {
+            (Vec::new(), shape.boxes(), None, &[][..])
+        }
+        Outline::Dynamic(bounds) => (Vec::new(), &[][..], Some(bounds), &[][..]),
+        Outline::Default(facts) => (Vec::new(), &[][..], None, &facts.outline[..]),
     };
-    voxel
-        .iter()
-        .map(|b| {
-            let min = b.min_position();
-            let max = b.max_position();
-            [min.x, min.y, min.z, max.x, max.y, max.z]
-        })
+    let to_array = |b: sunrise_core::geometry::Aabb| {
+        let min = b.min_position();
+        let max = b.max_position();
+        [min.x, min.y, min.z, max.x, max.y, max.z]
+    };
+    owned_voxel
+        .into_iter()
+        .map(to_array)
+        .chain(voxel.iter().copied().map(to_array))
         .chain(dynamic)
         .chain(defaults.iter().copied())
         .map(move |b| std::array::from_fn(|i| base[i % 3] + b[i]))
 }
 
 use crate::game::GameGameExt1 as _;
+use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
