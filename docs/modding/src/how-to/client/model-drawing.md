@@ -408,6 +408,95 @@ fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent)
 }
 ```
 
+## Per-position block tint data
+
+A block whose world colour comes from its block entity rather than its block state (a dyed chest,
+tinted glass, a painted pipe) publishes per-position `u32` values on the client with
+`host.set_block_tint_data(pos, &values)` and reads them inside its `BlockTintSource` (or
+`SectionGeometry`) callback with `level.block_tint_data(pos)`.
+
+Use a mutable-host callback such as `client_chunk_load` to populate initial values when a chunk
+arrives. For later block-entity sync packets, `block_entity_data_received` only lends a read-only
+`&dyn ClientHost` through `event.subject.host()`, so schedule the write on
+[`ClientExecutor::execute`](networking.md#moving-work-to-the-client-thread) and revalidate the
+level and block entity handle before writing:
+
+```rust,ignore
+use mod_api::{
+    BlockAndTintGetter, BlockEntityDataReceivedEvent, BlockMetadata, BlockState, BlockTintSource,
+    ClientChunkLoadEvent, ClientHost, Tag,
+};
+
+// Initial load: `client_chunk_load` provides `&mut dyn ClientHost` directly.
+fn client_chunk_load(&self, host: &mut dyn ClientHost, event: &mut ClientChunkLoadEvent<'_>) {
+    let Some(level) = host.level(event.dimension) else {
+        return;
+    };
+    for pos in self.tracked_positions_in_chunk(event.chunk) {
+        if let Some(entity) = host.block_entity(level, pos)
+            && let Some(data) = entity.data(host)
+            && let Some(Tag::Int(rgb)) = data.get(&"color".into())
+        {
+            let _ = host.set_block_tint_data(pos, &[*rgb as u32]);
+        }
+    }
+}
+
+// Later sync packets: `block_entity_data_received` lends `&dyn ClientHost`, so defer via `ClientExecutor`.
+fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+    let Some((level, handle, pos, rgb)) = event.subject.with_view(|view| {
+        let Some(Tag::Int(rgb)) = view.nbt().get(&"color".into()) else {
+            return None;
+        };
+        Some((view.level(), view.handle(), view.position(), *rgb as u32))
+    }).flatten() else {
+        return;
+    };
+    if let Some(exec) = event.subject.host().client_executor() {
+        exec.execute(Box::new(move |host| {
+            // Revalidate level and block entity in case the chunk unloaded or the block changed.
+            if host.block_entity(level, pos) == Some(handle) {
+                let _ = host.set_block_tint_data(pos, &[rgb]);
+            }
+        }));
+    }
+}
+
+// In the block's BlockTintSource (runs on meshing workers, no block-entity access needed):
+struct DyedChestTint;
+impl BlockTintSource for DyedChestTint {
+    fn color(&self, _: &BlockState, _: &dyn BlockMetadata) -> u32 {
+        0xFF_FFFF
+    }
+
+    fn color_in_world(
+        &self,
+        _: &BlockState,
+        _: &dyn BlockMetadata,
+        level: &dyn BlockAndTintGetter,
+        pos: [i32; 3],
+    ) -> u32 {
+        level.block_tint_data(pos).first().copied().unwrap_or(0xFF_FFFF)
+    }
+}
+```
+
+- `data` replaces the position's previous values; an empty slice clears them. Only a real change
+  schedules remeshing: the block's own section is dirtied, together with adjacent sections across
+  any 1-block section or chunk border that `pos` touches (if a tint source reads more than one
+  block across a section border, call `set_section_dirty` or `set_blocks_dirty`). Update values
+  when the colour changes, not every frame.
+- `NotLoaded` means the position is outside a resident column or the level's height; `Unavailable`
+  means the host cannot borrow a live client world (for example a restricted callback host such as
+  `entity_entering_section`). A refused call changes nothing. The reload and setup contexts do not
+  expose this setter.
+- Values are client-only, never saved or sent, and need no block entity. A resend of a resident
+  column preserves tint data at unchanged cells; unloading the column clears it (and dirties
+  adjacent border sections). A block state or level change also clears the affected cells.
+- `level.block_tint_data(pos)` returns an empty slice when no data was set for `pos` or when
+  `pos` is outside the mesher's 3×3 chunk region. `ClientHost::block_tint_color` and
+  `BlockTintSource::color_as_terrain_particle` read the same per-position values.
+
 ## Persistent groups
 
 Group methods take either the live client host or the scoped client setup or published

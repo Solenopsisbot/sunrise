@@ -1394,6 +1394,9 @@ pub(in crate::game) mod payload_transport;
 #[path = "game/modding/native_block_extra_models.rs"]
 mod native_block_extra_models;
 
+#[path = "game/modding/native_block_tint_data.rs"]
+mod native_block_tint_data;
+
 #[path = "game/modding/load_conditions.rs"]
 pub(in crate::game) mod load_conditions;
 

@@ -16,6 +16,7 @@ use sunrise_world::registry::BlockStateId;
 mod extra_models;
 mod path_type_cache;
 mod pending_entity;
+mod tint_data;
 pub use pending_entity::{EntityLoadReason, PendingEntity};
 
 mod modified;
@@ -1073,8 +1074,8 @@ impl World {
         self.capability_generations.unload_chunk(key);
         let chunk = self.chunks.remove(&key)?;
         self.chunk_resends.remove(&key);
-        // A surviving quad may join across any side or corner of the dropped column.
-        for &cell in chunk.connection_groups.keys() {
+        // A surviving quad or cross-border tint source may read any side or corner of the dropped column.
+        for &cell in chunk.connection_groups.keys().chain(chunk.tint_data.keys()) {
             let (x, y, z) = chunk.dynamic_cell_coords(cell);
             if x == 0 || x == 15 || z == 0 || z == 15 {
                 self.mark_remesh_at(

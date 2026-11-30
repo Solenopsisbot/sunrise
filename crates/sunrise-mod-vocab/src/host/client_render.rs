@@ -212,6 +212,13 @@ pub trait ClientRenderClientHost {
         pos: [i32; 3],
         models: &[ModelRef],
     ) -> Result<(), BlockExtraModelsError>;
+    /// Side: client. Replaces or clears (`&[]`) client-only per-position `u32` tint data at `pos` read via [`BlockAndTintGetter::block_tint_data`](crate::BlockAndTintGetter::block_tint_data), remeshing the section and adjacent 1-block border sections on change (use [`Self::set_section_dirty`] or [`Self::set_blocks_dirty`] for wider cross-section reads); call from mutable-host callbacks such as `client_chunk_load` or via [`ClientExecutor::execute`](crate::ClientExecutor::execute) (revalidating level and block entity) from read-only notices like `block_entity_data_received`; cleared on block-state change, unload, or level change and preserved on unchanged resent cells; refuses with [`BlockTintDataError::NotLoaded`] outside loaded columns/height or [`BlockTintDataError::Unavailable`] on restricted hosts (such as `entity_entering_section`).
+    #[decline_unavailable]
+    fn set_block_tint_data(
+        &mut self,
+        pos: [i32; 3],
+        data: &[u32],
+    ) -> Result<(), BlockTintDataError>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: what each resolved block state draws on its six sides, preserving
