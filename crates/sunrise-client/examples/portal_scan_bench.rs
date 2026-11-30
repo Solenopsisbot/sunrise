@@ -89,7 +89,7 @@ fn may_hold_portal_cached(
     (x0..=x1).any(|cx| {
         (z0..=z1).any(|cz| {
             world.get(&(cx, cz)).is_some_and(|chunk| {
-                let portals = cache.get((cx, cz), chunk, |v| {
+                let portals = cache.get(0, (cx, cz), chunk, |v| {
                     behaviours.portal_axis(BlockStateId(v)).is_some()
                 });
                 !(portals & y_mask).is_empty()

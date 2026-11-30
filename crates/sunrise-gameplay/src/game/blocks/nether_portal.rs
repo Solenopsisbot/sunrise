@@ -1342,10 +1342,12 @@ impl crate::game::ServerGame<'_> {
         }
         let y_mask = SectionMask::below(y1 as usize + 1).from(y0 as usize);
         let chunks = &self.common.world.chunks;
+        let map_id = chunks.content_revision().map_id();
         (x0..=x1).any(|cx| {
             (z0..=z1).any(|cz| {
                 chunks.get(&(cx, cz)).is_some_and(|chunk| {
-                    let portals = sections.get((cx, cz), chunk, |v| self.is_portal_state(v));
+                    let portals =
+                        sections.get(map_id, (cx, cz), chunk, |v| self.is_portal_state(v));
                     !(portals & y_mask).is_empty()
                 })
             })

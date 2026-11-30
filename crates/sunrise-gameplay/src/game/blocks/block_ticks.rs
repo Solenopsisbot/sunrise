@@ -357,9 +357,10 @@ impl crate::game::ServerGame<'_> {
         for &key in &added {
             self.register_chunk_ticks(key);
         }
+        let map_id = self.common.world.chunks.content_revision().map_id();
         for &key in self.server.tick_chunks.removed() {
             self.server.chunk_ticking.random_tick_sections.remove(&key);
-            self.common.portal_sections.remove(&key);
+            self.common.portal_sections.remove(map_id, &key);
             self.common
                 .block_ticks
                 .remove_chunk(sunrise_core::position::ChunkPos::new(key.0, key.1));
