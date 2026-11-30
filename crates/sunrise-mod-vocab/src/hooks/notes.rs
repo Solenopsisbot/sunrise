@@ -1542,7 +1542,7 @@ one, where vanilla gives the `by` one.
   cauldron's, through the [`FLUIDS` capability](../concepts/capabilities/block-fluids.md).
 
 - A content effect's own behaviour belongs to its [`MobEffectPart`](../how-to/entities/effect-ticks.md), not global listeners:
-  `MobEffectPart::on_effect_added` (`MobEffect.onEffectAdded`, version 2) runs after `LivingEntity.addEffect` inserts an instance of that effect the entity did not already have (never on reapplications, `forceAddEffect`, load or sync), and `should_apply_effect_tick_this_tick` / `apply_effect_tick` own its tick cadence and action.
+  `MobEffectPart::on_effect_added` (`MobEffect.onEffectAdded`, version 2) runs after `LivingEntity.addEffect` inserts an instance of that effect the entity did not already have (never on reapplications, `forceAddEffect`, load or sync), and `should_apply_effect_tick_this_tick` / `apply_effect_tick` (version 5, vanilla's `MobEffect.applyEffectTick`, with a writable `ServerHost` and, for a mob, the mob handed back so its writes land where vanilla's do) own its tick cadence and action.
   The four global `MobEffectEvent` hooks cover every effect, vanilla's included, and all name their entity as a `LivingRef` (the player's own included): `mob_effect_applicable`
   (NeoForge's `MobEffectEvent.Applicable`, vanilla's `canBeAffected`) answers whether an effect can land — the first
   mod to answer `Allow` or `Deny` overrides the vanilla tag check, and an unanswered hook falls

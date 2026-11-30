@@ -1159,6 +1159,9 @@ pub enum Pause {
     },
     /// A hit needs its owning level before the tick goes on.
     AfterDamage(DamageResume),
+    /// A content mod effect's `applyEffectTick` runs with a writable host: the game
+    /// answers it with the mob handed back, then the pass resumes at that effect.
+    ModEffect(ModEffectPause),
     /// A landing's farmland decision, before its superclass hurt.
     Trample(sunrise_world::block_landing::FarmlandTrample),
     /// A vehicle must propagate the selected fall before this move continues.
@@ -1213,6 +1216,45 @@ enum BreedingPhase {
 pub struct DamageResume {
     join: crate::join_seq::JoinSeq,
     tail: DamageTail,
+}
+
+/// What the owning game is told about a paused content mod effect tick: the effect
+/// (`minecraft:poison` or a mod's id, by registry index) on the mob, and the
+/// `MobEffectInstance.tickServer` inputs vanilla's `applyEffectTick` takes.
+#[derive(Clone, Copy, Debug)]
+pub struct ModEffectRequest {
+    /// The effect's resolved registry index (`StoredEffect::registry_index`).
+    pub effect: usize,
+    /// The remaining duration, or the mob's age for an infinite effect.
+    pub tick_count: i32,
+    pub amplifier: i32,
+}
+
+/// A content mod effect's tick, paused so its Parts dispatch with the mob handed back
+/// to the game and a writable [`ServerHost`](mod_api::ServerHost). The pass resumes at
+/// this effect after [`ModEffectPause::answered`] files the answer.
+#[derive(Debug)]
+pub struct ModEffectPause {
+    join: crate::join_seq::JoinSeq,
+    request: ModEffectRequest,
+    pass: EffectPass,
+    /// `Entity.computeSpeed`, read before the tick moved the mob.
+    known_speed: Vec3,
+}
+
+impl ModEffectPause {
+    /// What the game answers: the effect, its tick count and amplifier.
+    pub fn request(&self) -> ModEffectRequest {
+        self.request
+    }
+    /// File the answered tick: `keep` is vanilla's `applyEffectTick` return value
+    /// (false ends the effect before its countdown) and `actions` its queued writes.
+    pub fn answered(&mut self, keep: bool, actions: Vec<super::MobEffectAction>) {
+        if let Some(suspended) = self.pass.interrupted.as_mut() {
+            suspended.tick.expired = !keep;
+            suspended.tick.changes = actions.into_iter();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1455,6 +1497,7 @@ fn settle_hostless(
         | Pause::RegisterBehaviors { .. }
         | Pause::Breeding { .. } => unreachable!("a hostless tick cannot reach this pause"),
         Pause::InsideEffects(_) => unreachable!("hostless inside-block flush cannot pause"),
+        Pause::ModEffect(_) => unreachable!("a hostless pass keeps a mod effect that has no owner"),
     }
 }
 
@@ -1536,6 +1579,10 @@ fn finish_base_progress(
             join: m.core.join,
             tail: DamageTail::Base { next, known_speed },
         })),
+        BaseTick::ModEffect(mut paused) => {
+            paused.known_speed = known_speed;
+            TickProgress::Paused(Pause::ModEffect(paused))
+        }
     }
 }
 
@@ -1566,6 +1613,29 @@ pub fn resume_after_breathing(
         continue_base_tick(m, w, level, events, BaseStage::Effects)
     };
     finish_base_progress(m, w, level, events, progress, known_speed, movement)
+}
+
+/// Resume the effect pass after the owning game answered a content mod effect's
+/// `applyEffectTick` (`Pause::ModEffect`): the effect counts down from the answer,
+/// and the writes the answer made to the mob and its effects are the state it
+/// finishes in.
+pub(super) fn resume_after_mod_effect(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    paused: ModEffectPause,
+    movement: Option<&mut Option<MobMovement>>,
+) -> TickProgress {
+    if m.removed {
+        return TickProgress::Complete(false);
+    }
+    if m.core.join != paused.join {
+        return TickProgress::Complete(true);
+    }
+    hurt_teleports(m, w, events);
+    let progress = continue_base_tick(m, w, level, events, BaseStage::EffectCountdown(paused.pass));
+    finish_base_progress(m, w, level, events, progress, paused.known_speed, movement)
 }
 
 /// Continue the exact tick site after the owning game settled the hit.
@@ -3297,7 +3367,11 @@ fn make_oxygen_bonus(m: &mut Mob, w: &MobWorld) {
 enum BaseTick {
     Done,
     Air(AirPause),
-    AfterDamage { next: BaseStage },
+    AfterDamage {
+        next: BaseStage,
+    },
+    /// The effect pass stopped at a content mod effect that answers with a host.
+    ModEffect(ModEffectPause),
 }
 
 fn base_tick(
@@ -3544,7 +3618,7 @@ fn continue_base_tick(
                     }
                 };
                 // LivingEntity.baseTick runs tickEffects after the timers count down.
-                if let Some(cursor) = tick_effects_until_hurt(
+                if let Some(paused) = tick_effects_until_hurt(
                     m,
                     w.loop_context,
                     level,
@@ -3553,8 +3627,11 @@ fn continue_base_tick(
                     true,
                     cursor,
                 ) {
-                    return BaseTick::AfterDamage {
-                        next: BaseStage::EffectCountdown(cursor),
+                    return match paused {
+                        EffectPassPause::Hurt(cursor) => BaseTick::AfterDamage {
+                            next: BaseStage::EffectCountdown(cursor),
+                        },
+                        EffectPassPause::ModEffect(paused) => BaseTick::ModEffect(paused),
                     };
                 }
                 BaseStage::Finish
@@ -6204,7 +6281,8 @@ pub fn forgive_dead_player(m: &mut Mob) {
     }
 }
 /// Run the effect pass without pausing for a damage owner, for the effect tests.
-/// A hurt it deals leaves its teleport pending.
+/// A hurt it deals leaves its teleport pending, and a content mod effect that
+/// would answer with a host keeps its effect untouched.
 #[cfg(any(test, feature = "test-support"))]
 pub fn tick_effects(
     m: &mut Mob,
@@ -6224,7 +6302,7 @@ fn tick_effects_hurting(
     after_effect: &mut dyn FnMut(&mut Mob),
 ) {
     let pass = EffectPass::new(m);
-    tick_effects_until_hurt(m, context, level, mods, after_effect, false, pass);
+    let _ = tick_effects_until_hurt(m, context, level, mods, after_effect, false, pass);
 }
 
 #[derive(Debug)]
@@ -6307,6 +6385,14 @@ struct EffectTick {
     changes: std::vec::IntoIter<super::MobEffectAction>,
     detached_expiry: Option<(usize, i32)>,
 }
+
+/// Where the effect pass stopped for the owning game.
+enum EffectPassPause {
+    /// A hurt the pass dealt needs its owning level (`can_pause`).
+    Hurt(EffectPass),
+    /// A content mod effect's Parts answer with a writable host.
+    ModEffect(ModEffectPause),
+}
 /// `LivingEntity.tickEffects`: each active effect's `MobEffectInstance.tickServer`.
 /// `after_effect` runs after each effect's tick, before its countdown, so a
 /// hurt the tick dealt finishes there: `Enderman.hurtServer` teleports inside
@@ -6317,9 +6403,9 @@ fn tick_effects_until_hurt(
     level: &mut DamageLevel<'_>,
     mods: Option<&dyn super::ModEffectTicks>,
     after_effect: &mut dyn FnMut(&mut Mob),
-    pause_hurt: bool,
+    can_pause: bool,
     mut pass: EffectPass,
-) -> Option<EffectPass> {
+) -> Option<EffectPassPause> {
     // LivingEntity.tickEffects ticks each active effect with the mob's list
     // still in place: the damage a Poison or Wither tick deals reads the
     // list it finds (Resistance softens the hit, Infested spawns silverfish,
@@ -6461,9 +6547,41 @@ fn tick_effects_until_hurt(
                     if let Some(mods) = mods
                         && let Some(index) = m.extra.effects[i].registry_index
                     {
-                        let tick = mods.tick_mod_effect(index, m, count, amp);
-                        expired = !tick.keep;
-                        changes = tick.actions;
+                        match mods.tick_mod_effect(index, m, count, amp) {
+                            super::ModEffectAnswer::Answered(answer) => {
+                                expired = !answer.keep;
+                                changes = answer.actions;
+                            }
+                            // The game answers this effect's Parts with the mob handed
+                            // back, so `applyEffectTick` writes the world and the holder.
+                            super::ModEffectAnswer::NeedsHost if can_pause => {
+                                let suspended = EffectTick {
+                                    effect,
+                                    expired: false,
+                                    changes: Vec::new().into_iter(),
+                                    detached_expiry: None,
+                                };
+                                let pass = pass.suspend(m, i, first, suspended);
+                                return Some(EffectPassPause::ModEffect(ModEffectPause {
+                                    join: m.core.join,
+                                    request: ModEffectRequest {
+                                        effect: index,
+                                        tick_count: count,
+                                        amplifier: amp,
+                                    },
+                                    pass,
+                                    known_speed: Vec3::ZERO,
+                                }));
+                            }
+                            // A pass with no owning game to hand the mob back to keeps
+                            // the effect as it is.
+                            super::ModEffectAnswer::NeedsHost => {
+                                debug_assert!(
+                                    false,
+                                    "a content mod effect that answers with a host needs a pausing pass"
+                                );
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -6479,9 +6597,9 @@ fn tick_effects_until_hurt(
                     detached_if_expiring
                 },
             };
-            if pause_hurt && m.hurt_needs_owner() {
+            if can_pause && m.hurt_needs_owner() {
                 reconcile_tick_edit(m, &mut pass, &mut i, tick_edit);
-                return Some(pass.suspend(m, i, first, tick));
+                return Some(EffectPassPause::Hurt(pass.suspend(m, i, first, tick)));
             }
             tick
         };
@@ -6497,9 +6615,9 @@ fn tick_effects_until_hurt(
                 super::MobEffectAction::Hurt(kind, amount) => {
                     m.damage(level, amount, Damage::of(kind));
                     after_effect(m);
-                    if pause_hurt && m.hurt_needs_owner() {
+                    if can_pause && m.hurt_needs_owner() {
                         reconcile_tick_edit(m, &mut pass, &mut i, tick_edit);
-                        return Some(pass.suspend(
+                        return Some(EffectPassPause::Hurt(pass.suspend(
                             m,
                             i,
                             first,
@@ -6509,7 +6627,7 @@ fn tick_effects_until_hurt(
                                 changes,
                                 detached_expiry,
                             },
-                        ));
+                        )));
                     }
                 }
             }
@@ -11175,15 +11293,15 @@ mod hidden_speed_causal_tests {
                 m: &Mob,
                 count: i32,
                 amp: i32,
-            ) -> crate::mobs::ModEffectTick {
+            ) -> crate::mobs::ModEffectAnswer {
                 let (id, mob) = (m.extra.effects[0].id, m.core.id);
                 assert_eq!((id, mob, amp), ("h202:cancel", 202, 1));
                 assert!(count == 1 || count == 17);
                 self.0.set(self.0.get() + 1);
-                crate::mobs::ModEffectTick {
+                crate::mobs::ModEffectAnswer::Answered(crate::mobs::ModEffectTick {
                     keep: false,
                     actions: Vec::new(),
-                }
+                })
             }
         }
         for duration in [1, -1] {

@@ -786,6 +786,26 @@ pub fn resume_after_damage(
     })
 }
 
+/// Resume after the owning game answered a content mod effect's `applyEffectTick`.
+pub fn resume_after_mod_effect(
+    mobs: &mut JoinList<Mob>,
+    index: usize,
+    w: &MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    paused: super::ai::ModEffectPause,
+    events: &mut Vec<super::MobEvent>,
+    movement: &mut Option<super::ai::MobMovement>,
+) -> super::ai::TickProgress {
+    tick_with(mobs, index, w, level, events, |m, w, level, events| {
+        let progress =
+            super::ai::resume_after_mod_effect(m, w, level, events, paused, Some(movement));
+        if matches!(progress, super::ai::TickProgress::Complete(_)) {
+            super::neutral_anger::after_tick(m, w.game_time);
+        }
+        progress
+    })
+}
+
 /// Resume after the level applied (or refused) the paused landing.
 pub fn resume_movement(
     mobs: &mut JoinList<Mob>,

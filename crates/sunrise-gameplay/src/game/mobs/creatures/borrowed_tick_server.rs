@@ -107,6 +107,7 @@ fn refreshes_selection(pause: Option<&Pause>) -> bool {
         pause,
         Some(
             Pause::AfterDamage(_)
+                | Pause::ModEffect(_)
                 | Pause::Equipment { .. }
                 | Pause::RegisterBehaviors { .. }
                 | Pause::Stab { .. }
@@ -1055,6 +1056,17 @@ impl crate::game::ServerGame<'_> {
                                 &mut movement,
                             )
                         }
+                        Some(Pause::ModEffect(paused)) => {
+                            sunrise_sim::mobs::riders::resume_after_mod_effect(
+                                &mut mobs,
+                                i,
+                                &w,
+                                &mut level,
+                                paused,
+                                &mut events,
+                                &mut movement,
+                            )
+                        }
                         Some(Pause::Breeding { resume, .. }) => {
                             sunrise_sim::mobs::riders::resume_after_birth(
                                 &mut mobs,
@@ -1624,6 +1636,14 @@ impl crate::game::ServerGame<'_> {
                                         if let Some(event) = event.take() {
                                             game.deliver_breed(*event, true);
                                         }
+                                    }
+                                    Pause::ModEffect(pause) => {
+                                        // The mob is back in the game: its Parts tick with
+                                        // this game as their writable host, and their
+                                        // `keep` and queued writes resume the effect pass.
+                                        let (keep, actions) =
+                                            game.answer_mob_mod_effect(id, pause.request());
+                                        pause.answered(keep, actions);
                                     }
                                     Pause::AfterDamage(_) => {
                                         if game.common.entities.mobs[i].has_protected_hurt()

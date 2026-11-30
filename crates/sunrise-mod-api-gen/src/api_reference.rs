@@ -332,7 +332,8 @@ mod tests {
             enchant_row.contains("| — |"),
             "expected event-only hook get_enchantment_level to document `—` for Host, got: {enchant_row}"
         );
-        // MobEffectPart::apply_effect_tick uses the declaration-only effect target and takes &dyn Host.
+        // MobEffectPart::apply_effect_tick uses the declaration-only effect target and takes
+        // &mut dyn ServerHost, as vanilla's applyEffectTick writes its level and holder.
         let effect_section = page
             .split("### `MobEffectPart`")
             .nth(1)
@@ -343,8 +344,8 @@ mod tests {
             .find(|line| line.starts_with("| `apply_effect_tick` |"))
             .expect("apply_effect_tick row present");
         assert!(
-            effect_row.contains("| `&dyn Host` |"),
-            "expected MobEffectPart::apply_effect_tick to document `&dyn Host`, got: {effect_row}"
+            effect_row.contains("| `&mut dyn ServerHost` |"),
+            "expected MobEffectPart::apply_effect_tick to document `&mut dyn ServerHost`, got: {effect_row}"
         );
         // Host summaries preserve their full first-paragraph Markdown without cutting inline code.
         let host_section = page

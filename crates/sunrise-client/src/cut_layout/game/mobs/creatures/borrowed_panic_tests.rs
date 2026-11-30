@@ -153,7 +153,7 @@ impl mod_api::MobEffectPart for GoalPart {
     }
     fn apply_effect_tick(
         &self,
-        _: &dyn mod_api::Host,
+        _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::ApplyEffectTickEvent<'_>,
     ) {
         if self.0.family == Family::Knockback && event.entity == Some(72) {

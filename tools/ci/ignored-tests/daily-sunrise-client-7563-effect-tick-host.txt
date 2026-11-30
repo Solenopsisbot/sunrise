@@ -1,0 +1,6 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+# A content effect's tick writes the world through its server host, for a player and for a
+# mob whose effect pass hands the mob back (#7563). Each runs fresh child processes that need
+# the prepared root.
+sunrise-client cut_layout::game::server_side::potions_server::host_write_effect_tests::a_mob_effect_tick_writes_the_world_and_survives_its_holder_going lib daily child-process
+sunrise-client cut_layout::game::server_side::potions_server::host_write_effect_tests::a_player_effect_tick_writes_the_world_through_the_host lib daily child-process

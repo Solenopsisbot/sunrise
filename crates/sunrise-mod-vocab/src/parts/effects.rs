@@ -201,80 +201,90 @@ pub(crate) fn optional_provider_lost(
 
 /// Run each effect Part's cadence and action as one pair, sharing the holder snapshots.
 /// Queued writes remain deferred until this entire dispatch returns.
-pub fn dispatch_mob_effect_tick<'a>(
-    host: &dyn Host,
+///
+/// `host` is the tick's writable server host: a Part's `apply_effect_tick` writes the
+/// world and the holder through it as vanilla's `MobEffect.applyEffectTick` does.
+pub fn dispatch_mob_effect_tick(
+    host: &mut dyn crate::ServerHost,
     tick_count: i32,
-    effect: crate::EffectKey,
-    amplifier: i32,
-    make_call: impl FnOnce(crate::EffectKey, i32) -> crate::__private::ApplyEffectTickCall<'a>,
+    call: crate::__private::ApplyEffectTickCall<'_>,
 ) {
     let Some(resolved) = installed().and_then(|installed| installed.effect_ticks.0.get()) else {
         return;
     };
     let Some(attached) = resolved
         .ticks
-        .get(effect.0 as usize)
+        .get(call.effect.0 as usize)
         .filter(|parts| !parts.is_empty())
     else {
         return;
     };
-    let mut due = crate::entered_parts(
+    let crate::__private::ApplyEffectTickCall {
+        effect,
+        dimension,
+        entity,
+        amplifier,
+        holder,
+        health,
+        max_health,
+        food,
+        active_effects,
+        changes,
+        keep,
+    } = call;
+    for (mod_id, part) in crate::entered_parts(
         HookId::ShouldApplyEffectTickThisTick,
         attached,
         "should_apply_effect_tick_this_tick",
-    )
-    .filter(|&(mod_id, part)| {
+    ) {
         let mut should = crate::ShouldApplyEffectTickThisTickEvent {
             effect,
             tick_count,
             amplifier,
             apply: false,
         };
-        crate::runtime::invoke(
+        let apply = crate::runtime::invoke(
             HookId::ShouldApplyEffectTickThisTick,
             "should_apply_effect_tick_this_tick",
             mod_id,
             || {
-                part.should_apply_effect_tick_this_tick(host, &mut should);
+                part.should_apply_effect_tick_this_tick(&*host, &mut should);
                 should.apply
             },
         )
-        .unwrap_or_default()
-    });
-    let Some(first) = due.next() else {
-        return;
-    };
-    let call = make_call(effect, amplifier);
-    for (mod_id, part) in std::iter::once(first).chain(due) {
+        .unwrap_or_default();
+        if !apply {
+            continue;
+        }
         if crate::runtime::poisoned(HookId::ApplyEffectTick, mod_id) {
             continue;
         }
-        let changes_len = call.changes.len();
+        let changes_len = changes.len();
         match crate::runtime::invoke(HookId::ApplyEffectTick, "apply_effect_tick", mod_id, || {
             let mut event = crate::ApplyEffectTickEvent {
-                effect: call.effect,
-                dimension: call.dimension,
-                entity: call.entity,
-                amplifier: call.amplifier,
-                holder: call.holder,
-                health: call.health,
-                max_health: call.max_health,
-                food: call.food,
-                active_effects: call.active_effects,
-                changes: &mut *call.changes,
-                keep: *call.keep,
+                effect,
+                dimension,
+                entity,
+                amplifier,
+                holder,
+                health,
+                max_health,
+                food,
+                active_effects,
+                changes: &mut *changes,
+                keep: *keep,
             };
             part.apply_effect_tick(host, &mut event);
             event.keep
         }) {
-            Some(keep) => {
-                *call.keep = keep;
-                if !*call.keep {
+            Some(answered) => {
+                *keep = answered;
+                if !*keep {
                     break;
                 }
             }
             None => {
-                call.changes.truncate(changes_len);
+                changes.truncate(changes_len);
             }
         }
     }

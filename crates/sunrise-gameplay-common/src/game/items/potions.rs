@@ -45,7 +45,7 @@ pub mod tests {
         }
         fn apply_effect_tick(
             &self,
-            host: &dyn mod_api::Host,
+            host: &mut dyn mod_api::ServerHost,
             event: &mut mod_api::ApplyEffectTickEvent<'_>,
         ) {
             let level = host.level(event.dimension).unwrap();
@@ -98,7 +98,7 @@ pub mod tests {
         }
         fn apply_effect_tick(
             &self,
-            _: &dyn mod_api::Host,
+            _: &mut dyn mod_api::ServerHost,
             _: &mut mod_api::ApplyEffectTickEvent<'_>,
         ) {
             panic!("another mod's apply listener must not run");
