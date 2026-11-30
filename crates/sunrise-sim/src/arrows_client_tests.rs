@@ -497,3 +497,63 @@ fn a_client_arrow_hitting_stone_or_entering_water_plays_no_sound_itself() {
         );
     }
 }
+
+/// The fuzz scenario's dispensed arrow (issue #7484): a dispenser facing north
+/// fires one at the dispense position with `ProjectileItem.DispenseConfig`'s
+/// power 1.1 and uncertainty 6.0, from the arrow's own random. That random is
+/// vanilla's `generateUniqueSeed` stream for the scenario's synced uniquifier
+/// (147989803): `Entity`'s constructor draws the UUID's two longs, then
+/// `Projectile.shoot` draws the three triangular spreads. The arrow then ticks
+/// in the same server tick, one turn of `AbstractArrow.tick`: drag `0.99f` from
+/// `getAirDrag`, gravity `0.05` from `getDefaultGravity`, and its position moved
+/// by the shot's motion. Expected bits read from vanilla 26.3's own
+/// `/data get entity` for that arrow.
+#[test]
+fn a_dispensed_arrow_ticks_once_with_vanilla_263s_shot_and_drag() {
+    let rules = Rules {
+        mob_griefing: true,
+        owners: &(),
+        server: true,
+    };
+    let steps = run_in(&[], 1, false, rules, |p| {
+        // The arrow's own random after `Entity.<init>`, which drew the UUID's
+        // two longs (`Mth.createInsecureUUID`) from the synced seed.
+        let mut random = LegacyRandom::new(5_041_493_359_855_453_799);
+        let _uuid_most = random.next_long();
+        let _uuid_least = random.next_long();
+        p.random.0 = random;
+        // ProjectileDispenseBehavior: the dispenser's facing, and the registered behaviour's
+        // `DispenseConfig` defaults.
+        p.shoot_own([0.0, 0.0, -1.0], 1.1, 6.0);
+    });
+    let p = &steps[0];
+    // Motion after the spawn tick: the shot motion times `0.99f`, then -0.05.
+    assert_eq!(
+        [
+            p.core.velocity.x.to_bits(),
+            p.core.velocity.y.to_bits(),
+            p.core.velocity.z.to_bits()
+        ],
+        [
+            0xbf93_4c55_68b9_c685,
+            0xbfaa_81ff_48d3_7415,
+            0xbff2_25d5_5fe3_a1e8
+        ]
+    );
+    // Pos: the spawn point moved by the shot motion, in the tick that spawns it.
+    assert_eq!(
+        [
+            p.core.position.x.to_bits(),
+            p.core.position.y.to_bits(),
+            p.core.position.z.to_bits()
+        ],
+        [
+            0x3fde_c81c_3995_debe,
+            0x4032_7f8a_a0af_556d,
+            0xbfe4_a985_a9b0_774c
+        ]
+    );
+    assert_eq!(p.age, 1, "the arrow ticked on the tick its dispenser fired");
+    assert!(!p.stuck);
+    assert!(p.arrow.as_ref().unwrap().has_been_shot);
+}

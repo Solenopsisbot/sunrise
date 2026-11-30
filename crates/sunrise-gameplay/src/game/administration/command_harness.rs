@@ -606,15 +606,22 @@ impl ServerGame<'_> {
                             // no level tick, and `/execute if loaded` reads the refreshed levels.
                             g.update_chunk_tickets();
                             g.spawn_loaded_entities();
-                            if targets.iter().all(|&(x, z)| {
-                                g.world.chunks.contains_key(&(x, z))
-                                    && g.server.streaming.is_lit(x, z)
-                                    && !g
-                                        .world
-                                        .loaded_entities
-                                        .iter()
-                                        .any(|(key, _)| *key == (x, z))
-                            }) {
+                            // The target's own load is not the whole of what the wait settles:
+                            // the columns its tickets pull in for lighting carry saved entities
+                            // of their own (a world-generated chest minecart below the scenario
+                            // floor). Loading one after the script's next step would draw from
+                            // the thread's unseeded-random stream the script synced, so a
+                            // scenario read after it would not see the same stream the oracle
+                            // does. Wait for the streamer to finish everything it took on, then
+                            // apply every saved entity it brought in, before the wait returns.
+                            let settled =
+                                !g.server.streaming.busy() && g.world.loaded_entities.is_empty();
+                            if settled
+                                && targets.iter().all(|&(x, z)| {
+                                    g.world.chunks.contains_key(&(x, z))
+                                        && g.server.streaming.is_lit(x, z)
+                                })
+                            {
                                 // The oracle waits for `areEntitiesLoaded` too.
                                 g.world.entities_pending.clear();
                                 break;

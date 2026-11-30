@@ -1,0 +1,120 @@
+{
+  "name": "dispensed-arrow-first-tick",
+  "family": "spawn",
+  "origin_seed": 147989803,
+  "signature": "spawn|arrow|live|Motion[]",
+  "scenario": {
+    "family": "spawn",
+    "seed": 147989803,
+    "steps": [
+      {
+        "k": "block",
+        "block": "dispenser[facing=north]",
+        "at": [
+          7,
+          0,
+          7
+        ],
+        "nbt": {
+          "Items": "[{Slot:0b,id:\"minecraft:arrow\",count:2}]"
+        }
+      },
+      {
+        "k": "block",
+        "block": "redstone_block",
+        "at": [
+          7,
+          1,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 3
+      },
+      {
+        "k": "read_near",
+        "type": "arrow",
+        "at": [
+          7,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 1
+      },
+      {
+        "k": "read_near",
+        "type": "arrow",
+        "at": [
+          7,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 1
+      }
+    ]
+  },
+  "original": {
+    "family": "spawn",
+    "seed": 147989803,
+    "steps": [
+      {
+        "k": "block",
+        "block": "dispenser[facing=north]",
+        "at": [
+          7,
+          0,
+          7
+        ],
+        "nbt": {
+          "Items": "[{Slot:0b,id:\"minecraft:arrow\",count:2}]"
+        }
+      },
+      {
+        "k": "block",
+        "block": "redstone_block",
+        "at": [
+          7,
+          1,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 3
+      },
+      {
+        "k": "read_near",
+        "type": "arrow",
+        "at": [
+          7,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 1
+      },
+      {
+        "k": "read_near",
+        "type": "arrow",
+        "at": [
+          7,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "tick",
+        "n": 1
+      }
+    ]
+  }
+}
