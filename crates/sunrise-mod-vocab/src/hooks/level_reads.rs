@@ -45,6 +45,16 @@ world-wide: any current server level handle reaches them. `set_map_data(host, id
 repaints it pixel by pixel as `setColor` does, so the map saves, redraws and reaches players
 carrying or framing it. Markers are not part of either call.
 
+`update_map_data(host, id, player)` runs `MapItem.update` for that map and player, revealing
+the pixels around them a column at a time with the map's scale, its lock and dimension guard and
+each block's `map_color` part, and `tick_map_carried_by(host, id, player, stack, frame)` runs
+`MapItemSavedData.tickCarriedBy` for them: the player's marker and carried bookkeeping, a framed
+map's own marker when `frame` names the item frame it hangs in, the `stack`'s
+`minecraft:map_decorations`, and the map's pending update packet to that player. Both need the
+player in the handle's level; a pair of calls is how a mod carrying a custom map or atlas keeps
+it as vanilla's inventory tick would. Neither is part of an open transaction: a rolled-back
+transaction keeps the map's pixels, decorations and queued packet, as `set_map_data` does.
+
 `block_tick(host, pos)` runs the block's scheduled tick now through the path a due tick from the
 queue takes (the block's part first, then `BlockState.tick`), and `block_random_tick(host, pos)`
 random-ticks the position as `tickChunk` does, lava's fluid tick included. Both draw from the

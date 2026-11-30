@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::native_level_refs::tests::a_carried_map_ticks_and_queues_its_update_packet_to_that_player lib daily resources
+sunrise-client cut_layout::game::server_side::native_level_refs::tests::map_updates_follow_the_chosen_player_and_refuse_stale_inputs lib daily resources

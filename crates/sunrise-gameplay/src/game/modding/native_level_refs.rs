@@ -7,10 +7,11 @@ use core::ops::ControlFlow;
 use mod_api::world::mod_chunk_tickets::ModTicket;
 use mod_api::{
     BlockHit, BlockShapeKind, BlockTransformPreview, ChunkRef, ChunkStatus, ClipBlock, ClipFluid,
-    ClipOutcome, CollisionContext, GlobalPos, Hand, Identifier, LevelReadError, LevelRef, MapState,
-    PlayerRef, RespawnData, TicketController, TicketOwner,
+    ClipOutcome, CollisionContext, EntityRef, GlobalPos, Hand, Identifier, LevelReadError,
+    LevelRef, MapState, PlayerRef, RespawnData, TicketController, TicketOwner,
 };
 use sunrise_core::{geometry::Direction, position::BlockPos};
+use sunrise_gameplay_common::game::maps::{Framed, map_id};
 use sunrise_gameplay_common::game::native_level_refs_common::{block_pos, horizontal_in_bounds};
 use sunrise_gameplay_common::game::native_level_signals::ReadLevel;
 use sunrise_gameplay_common::game::native_state_shapes::NativeStateShapesGameExt1 as _;
@@ -880,6 +881,108 @@ impl<'g> ServerGame<'g> {
             .and_then(|map| map.paint(colors))
             .unwrap_or(false)
     }
+    /// The player `for_player` runs for, or None for a stale handle and a player who is not
+    /// here.
+    fn level_player_target(&self, player: PlayerRef) -> Option<super::commands::Target> {
+        self.player_handle_read(player)?;
+        self.native_entity_target(player.entity())
+    }
+    /// `MapItem.update(level, player, data)` for map `id`: reveal the map's pixels around
+    /// `player`. True when the update ran. False for a stale handle, a client, a map nothing
+    /// made, a player who is not here and a player in another level than the handle's. A locked
+    /// map and a map of another dimension change nothing, as vanilla's guard returns.
+    pub(in crate::game) fn level_update_map_data(
+        &mut self,
+        level: LevelRef,
+        id: i32,
+        player: PlayerRef,
+    ) -> bool {
+        if !self.native_world_data_allowed(level) {
+            return false;
+        }
+        let Some(target) = self.level_player_target(player) else {
+            return false;
+        };
+        self.for_player(target, |game| {
+            if game.common.dim.key() != level.dimension()
+                || game.common.player.is_none()
+                || game.map(id).is_none()
+            {
+                return false;
+            }
+            game.update_map(id);
+            true
+        })
+        .unwrap_or(false)
+    }
+    /// `MapItemSavedData.tickCarriedBy(player, stack, frame)` for map `id`, then the map's
+    /// pending update packet to that player. False for a stale handle, a client, a map nothing
+    /// made, a player who is not here, a player in another level than the handle's and a
+    /// `frame` that is not a live item frame in this level.
+    pub(in crate::game) fn level_tick_map_carried_by(
+        &mut self,
+        level: LevelRef,
+        id: i32,
+        player: PlayerRef,
+        stack: &ItemStack,
+        frame: Option<EntityRef>,
+    ) -> bool {
+        if !self.native_world_data_allowed(level) {
+            return false;
+        }
+        let Some(target) = self.level_player_target(player) else {
+            return false;
+        };
+        let uuid = player.uuid();
+        self.for_player(target, |game| {
+            if game.common.dim.key() != level.dimension() || game.map(id).is_none() {
+                return false;
+            }
+            let frame = match frame {
+                None => None,
+                Some(entity) => {
+                    let Some(super::commands::Target::Frame(found)) =
+                        game.native_entity_target(entity)
+                    else {
+                        return false;
+                    };
+                    let Some(item_frame) = game
+                        .common
+                        .entities
+                        .item_frames
+                        .iter()
+                        .find(|f| f.id == found)
+                    else {
+                        return false;
+                    };
+                    Some(Framed {
+                        pos: item_frame.pos,
+                        facing: item_frame.facing,
+                        id: item_frame.id as i32,
+                    })
+                }
+            };
+            let targets = super::maps_server::static_decorations(stack);
+            // tickCarriedBy's mapMatcher: same item and equal MAP_ID component (including None
+            // for custom map items that do not carry `minecraft:map_id`).
+            let stack_map_id = map_id(stack);
+            let carries = frame.is_none()
+                || game
+                    .common
+                    .inventory
+                    .iter()
+                    .chain(std::iter::once(&game.common.offhand))
+                    .flatten()
+                    .any(|s| s.item == stack.item && map_id(s) == stack_map_id);
+            if !game.tick_carried_map(id, targets, frame, carries) {
+                return false;
+            }
+            let who = game.server.lan_acting.unwrap_or(super::maps_server::HOST);
+            game.send_map_update_packet(id, uuid, who);
+            true
+        })
+        .unwrap_or(false)
+    }
     /// Queue the level to be saved at the start of the next server tick. False for a stale
     /// handle and on a client.
     pub(in crate::game) fn level_request_save(&mut self, level: LevelRef) -> bool {
@@ -1056,5 +1159,7 @@ use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt5 as _;
 
 use sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1 as _;

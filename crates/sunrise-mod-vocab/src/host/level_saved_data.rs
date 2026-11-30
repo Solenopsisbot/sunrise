@@ -70,6 +70,39 @@ pub trait LevelSavedDataBackendMut {
     /// another length, a stale handle, a client and a map id nothing made.
     fn level_set_map_data(&mut self, level: LevelRef, id: i32, colors: &[u8]) -> bool;
     /// Side: server.
+    /// `MapItem.update(level, player, data)` for map `id`: reveal the map's pixels around
+    /// `player`, a column of the map at a time, with the map's scale, the level's ceiling rule
+    /// (`has_ceiling` halves the radius), each block's `map_color` part consulted as vanilla
+    /// asks `BlockState.getMapColor`, banner markers checked, and the dithered edge. Chunks that
+    /// are not loaded are skipped, as vanilla skips them. A locked map, and a map whose
+    /// dimension is not this level's, change nothing (vanilla's guard). True when the update
+    /// ran, whether or not a pixel changed; the change reaches players carrying the map through
+    /// `tick_map_carried_by`, or that map's own next tick. False for a stale handle, a client, a
+    /// map id nothing made, a player who is not here, and a player in another level than the
+    /// handle's.
+    fn level_update_map_data(&mut self, level: LevelRef, id: i32, player: PlayerRef) -> bool;
+    /// Side: server.
+    /// `MapItemSavedData.tickCarriedBy(player, stack, frame)` for map `id`: record that
+    /// `player` still carries the map and whether they wear map invisibility gear, drop the
+    /// markers of holders that stopped, move or drop this player's marker while the map tracks
+    /// its dimension, add the `minecraft:map_decorations` entries of `stack`, and, with `frame`,
+    /// add a framed map's own marker (a player who no longer carries the map loses theirs).
+    /// Queues the map's pending update packet to `player`
+    /// (`MapItemSavedData.getUpdatePacket`), so what changed reaches them now rather than on
+    /// their next map tick. True when the tick ran. False for a stale handle, a client, a map id
+    /// nothing made, a player who is not here, a player in another level than the handle's, and
+    /// a `frame` that is not a live item frame in this level. Map data and the queued packet are
+    /// world state outside an open transaction: a rolled-back transaction keeps them, as
+    /// `set_map_data` does.
+    fn level_tick_map_carried_by(
+        &mut self,
+        level: LevelRef,
+        id: i32,
+        player: PlayerRef,
+        stack: &ItemStack,
+        frame: Option<EntityRef>,
+    ) -> bool;
+    /// Side: server.
     /// Ask for the level to be saved: its level data, chunks and entities, as the autosave and
     /// `/save-all` save a level. The save runs at the start of the next server tick, not inside
     /// the call; multiple requests before then save it once. True when the request was taken,

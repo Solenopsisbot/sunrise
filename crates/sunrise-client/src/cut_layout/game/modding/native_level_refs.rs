@@ -2696,6 +2696,192 @@ mod tests {
             assert_eq!(game.world.light_edits.len(), 1);
         });
     }
+
+    /// The handles' map update (`MapItem.update`) and carried tick
+    /// (`MapItemSavedData.tickCarriedBy`) for a chosen player: the scan asks the `map_color` part,
+    /// a locked or foreign-dimension map keeps its pixels, and a stale handle, map, player or
+    /// level refuses.
+    #[cfg(all(feature = "client", test))]
+    #[test]
+    #[ignore = "daily"]
+    fn map_updates_follow_the_chosen_player_and_refuse_stale_inputs() {
+        use std::sync::Arc;
+        use sunrise_core::geometry::Vec3;
+        use sunrise_gameplay_common::game::Dim;
+        use sunrise_gameplay_common::game::maps::MapData;
+        use sunrise_level::chunk::Chunk;
+        use sunrise_sim::motion::PlayerMotion;
+
+        // The fixture answers 18 for stone where its own colour is 11, so the pixel proves the
+        // update asks the block's `map_color` part.
+        mod_platform::__private::part_tests::map_color_game_thread();
+        with_game(|game| {
+            let level = game.level("minecraft:overworld").unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.set(0, 63, 0, stone).unwrap();
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
+            super::super::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            let epoch = game.native_lifecycle.epoch().unwrap();
+            let player =
+                mod_api::__private::game::player_ref(mod_api::EntityRef::new(epoch, 20), 123);
+
+            let id = game.new_map_id(MapData::fresh(0.5, 0.5, 0, "minecraft:overworld"));
+            // `MapItem.update` reveals one column of the map in sixteen per call.
+            for _ in 0..16 {
+                assert!(level.update_map_data(game, id, player));
+            }
+            assert_eq!(game.maps.data[&id].colors[64 + 64 * 128] >> 2, 18);
+
+            // A locked map keeps its pixels, and the call still runs.
+            game.maps.data.get_mut(&id).unwrap().locked = true;
+            game.maps.data.get_mut(&id).unwrap().colors[64 + 64 * 128] = 0;
+            assert!(level.update_map_data(game, id, player));
+            assert_eq!(game.maps.data[&id].colors[64 + 64 * 128], 0);
+            game.maps.data.get_mut(&id).unwrap().locked = false;
+
+            // A map of another dimension is left alone, as vanilla's own guard returns.
+            let foreign = game.new_map_id(MapData::fresh(0.5, 0.5, 0, "minecraft:the_nether"));
+            assert!(level.update_map_data(game, foreign, player));
+            assert_eq!(game.maps.data[&foreign].colors[64 + 64 * 128], 0);
+
+            // Another level's handle scans nothing for a player who is not in it.
+            game.enter_level(Dim::Nether).unwrap();
+            game.enter_level(Dim::Overworld).unwrap();
+            let nether = game.level("minecraft:the_nether").unwrap();
+            assert!(!nether.update_map_data(game, id, player));
+
+            // Refusals: a stale handle, an unknown map, a stale player and a client.
+            let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
+            assert!(!stale.update_map_data(game, id, player));
+            assert!(!level.update_map_data(game, i32::MAX, player));
+            let ghost =
+                mod_api::__private::game::player_ref(mod_api::EntityRef::new(epoch, 99), 999);
+            assert!(!level.update_map_data(game, id, ghost));
+            let server = game.options.execution_role;
+            game.options.execution_role =
+                sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
+            assert!(!level.update_map_data(game, id, player));
+            game.options.execution_role = server;
+        });
+    }
+
+    /// `tickCarriedBy` for a guest: their marker and carried bookkeeping follow the stack, a live
+    /// item frame puts its own marker on the map, the pending update reaches that guest, and a
+    /// non-frame, a stale frame and stale handles refuse.
+    #[cfg(all(feature = "client", test))]
+    #[test]
+    #[ignore = "daily"]
+    fn a_carried_map_ticks_and_queues_its_update_packet_to_that_player() {
+        use mod_api::{EntityRef, HostTransaction};
+        use sunrise_core::geometry::Vec3;
+        use sunrise_core::random::LegacyRandom;
+        use sunrise_gameplay_common::game::maps::{Key, MapData};
+        use sunrise_items::items::ItemStack;
+        use sunrise_protocol::packets::play::Clientbound;
+        use sunrise_sim::entities::ItemFrame;
+        use sunrise_sim::motion::PlayerMotion;
+
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
+            game.server.lan_acting = Some(7);
+            game.server.lan_acting_name = Some("Actor".into());
+            game.server.lan_acting_permission = Some(0);
+            super::super::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            for (id, pos) in [(900, [4, 70, 4]), (901, [6, 70, 4])] {
+                game.entities.item_frames.push(ItemFrame {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id,
+                    pos,
+                    facing: 3,
+                    glow: false,
+                    item: None,
+                    rotation: 0,
+                    drop_chance: 1.0,
+                    fixed: false,
+                    invisible: false,
+                    custom_name: None,
+                    random: LegacyRandom::new(0),
+                    check_interval: 0,
+                    ticks: 0,
+                });
+            }
+            sunrise_gameplay::game::native_entity_refs::tests::bind_acting_guest(game);
+            let player = game.native_acting_player().unwrap();
+            assert_eq!(player.uuid(), 123);
+            let level = game.level("minecraft:overworld").unwrap();
+            let id = game.new_map_id(MapData::fresh(0.5, 0.5, 0, "minecraft:overworld"));
+            let mut engine_stack = ItemStack::new("minecraft:filled_map", 1);
+            engine_stack.data_mut().map_id = Some(id);
+            let selected = game.common.selected;
+            game.common.inventory[selected] = Some(engine_stack.clone());
+            let stack = engine_stack.try_into_api().unwrap();
+
+            let before = game.server.guest_packets.len();
+            assert!(level.tick_map_carried_by(game, id, player, &stack, None));
+            assert!(
+                game.maps.data[&id]
+                    .decorations
+                    .iter()
+                    .any(|d| d.key == Key::Player(7)),
+                "the guest's own marker"
+            );
+            assert!(
+                game.server.guest_packets[before..].iter().any(|p| matches!(
+                    p,
+                    Clientbound::MapItemData(packet)
+                        if packet.map_id == id && packet.patch.is_some()
+                )),
+                "the map's pending update reaches the guest"
+            );
+
+            // The same map in a live item frame puts the frame's marker on it.
+            game.entities.item_frames[0].item = Some(engine_stack.clone());
+            let frame = game.entity(900).expect("the frame's handle");
+            assert!(level.tick_map_carried_by(game, id, player, &stack, Some(frame)));
+            assert!(
+                game.maps.data[&id]
+                    .decorations
+                    .iter()
+                    .any(|d| d.key == Key::Frame(900))
+            );
+            assert_eq!(game.maps.data[&id].frames.len(), 1);
+
+            // Map state is world data outside an open transaction: a scope that aborts keeps
+            // what a tick changed, as `set_map_data` does.
+            let second = game.entity(901).expect("the second frame's handle");
+            let aborted = (game as &mut dyn mod_api::ServerHost).transaction(|host, _| {
+                assert!(level.tick_map_carried_by(host, id, player, &stack, Some(second)));
+                Err::<(), ()>(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(
+                game.maps.data[&id].frames.len(),
+                2,
+                "a rolled-back transaction keeps the map's frame marker"
+            );
+
+            // A frame that is not an item frame, a stale frame, and stale handles refuse.
+            assert!(!level.tick_map_carried_by(game, id, player, &stack, Some(player.entity())));
+            let epoch = game.native_lifecycle.epoch().unwrap();
+            let stale_frame = EntityRef::new(WorldEpoch::new(epoch.get() + 1), 900);
+            assert!(!level.tick_map_carried_by(game, id, player, &stack, Some(stale_frame)));
+            let stale_level =
+                LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
+            assert!(!stale_level.tick_map_carried_by(game, id, player, &stack, None));
+            assert!(!level.tick_map_carried_by(game, i32::MAX, player, &stack, None));
+            let ghost = mod_api::__private::game::player_ref(EntityRef::new(epoch, 99), 999);
+            assert!(!level.tick_map_carried_by(game, id, ghost, &stack, None));
+        });
+    }
 }
 
 #[cfg(any(test, feature = "parity-fixtures"))]

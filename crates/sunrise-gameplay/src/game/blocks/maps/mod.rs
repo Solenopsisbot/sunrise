@@ -517,13 +517,44 @@ impl ServerGame<'_> {
             .flatten()
             .filter_map(|s| Some((map_id(s)?, static_decorations(s))))
             .collect();
-        let (yaw, dim) = (self.common.yaw, self.dimension_id());
-        let game_time = self.common.world.game_time;
-        let invisible = self.map_invisibility_worn(&self.common.armor);
+        for (id, targets) in carried {
+            self.tick_carried_map(id, targets, None, true);
+        }
+        for id in held {
+            self.update_map(id);
+        }
+    }
+    /// `MapItemSavedData.tickCarriedBy` for the player whose turn it is: map `id`, the
+    /// `minecraft:map_decorations` entries of the stack they carry (`targets`), and, with
+    /// `frame`, the item frame the map hangs in. It records that they still carry or see the
+    /// map, drops the markers of holders that stopped, moves or drops their player marker while
+    /// the map tracks this dimension, and adds a framed map's own marker. `carries` says whether
+    /// their inventory still holds the map (`mapMatcher`). False when the map is gone or no
+    /// player body is in place.
+    pub(in crate::game::server_side) fn tick_carried_map(
+        &mut self,
+        id: i32,
+        targets: Vec<StaticDecoration>,
+        frame: Option<Framed>,
+        carries: bool,
+    ) -> bool {
+        let (yaw, dim, game_time) = (
+            self.common.yaw,
+            self.dimension_id(),
+            self.common.world.game_time,
+        );
+        let Some(p) = self.common.player.as_ref().map(|p| p.position) else {
+            return false;
+        };
         // The guest whose turn it is, else the host.
         let me = self.server.lan_acting.unwrap_or(HOST);
-        for (id, targets) in carried {
-            let Some(m) = self.map(id) else { continue };
+        let invisible = self.map_invisibility_worn(&self.common.armor);
+        let Some(m) = self.map(id) else {
+            return false;
+        };
+        if let Some(frame) = frame {
+            m.tick_framed(me, game_time, carries, invisible, frame);
+        } else {
             let h = m.holder(me);
             h.carried = game_time;
             h.invisible = invisible;
@@ -543,11 +574,44 @@ impl ServerGame<'_> {
                 m.remove_decoration(Key::Player(me));
             }
             m.hide_invisible(me);
-            m.add_item_decorations(targets, game_time);
         }
-        for id in held {
-            self.update_map(id);
+        m.add_item_decorations(targets, game_time);
+        true
+    }
+    /// Queue map `id`'s pending patch to player `uuid`, held as `who`, as a
+    /// `ClientboundMapItemDataPacket` (`MapItemSavedData.getUpdatePacket`). False when nothing
+    /// changed or they have no connection here.
+    pub(in crate::game::server_side) fn send_map_update_packet(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        who: u32,
+    ) -> bool {
+        if self.map(id).is_none() {
+            return false;
         }
+        let Some(host) = self.server.lan.as_ref() else {
+            return false;
+        };
+        let kind = |name: &str| {
+            host.hub.registry_id(
+                "minecraft:map_decoration_type",
+                &format!("minecraft:{name}"),
+            )
+        };
+        let Some(packet) = self
+            .common
+            .maps
+            .data
+            .get_mut(&id)
+            .and_then(|m| m.update_packet(id, who, kind))
+        else {
+            return false;
+        };
+        self.native_send(
+            uuid,
+            sunrise_protocol::packets::play::Clientbound::MapItemData(packet),
+        )
     }
     /// `ServerPlayer.synchronizeSpecialItemUpdates` for each map the guest
     /// carries, and every 10 ticks (`ServerEntity.sendChanges`) for each map
