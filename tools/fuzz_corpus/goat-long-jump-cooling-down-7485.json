@@ -1,0 +1,62 @@
+{
+  "name": "goat-long-jump-cooling-down-7485",
+  "family": "persist",
+  "origin_seed": 147989808,
+  "signature": null,
+  "scenario": {
+    "family": "persist",
+    "seed": 147989808,
+    "steps": [
+      {
+        "k": "summon",
+        "type": "goat",
+        "at": [
+          7.5,
+          0,
+          7.5
+        ],
+        "n": 0,
+        "nbt": {}
+      },
+      {
+        "k": "reload"
+      },
+      {
+        "k": "tick",
+        "n": 2
+      },
+      {
+        "k": "read_entity",
+        "n": 0
+      }
+    ]
+  },
+  "original": {
+    "family": "persist",
+    "seed": 147989808,
+    "steps": [
+      {
+        "k": "summon",
+        "type": "goat",
+        "at": [
+          7.5,
+          0,
+          7.5
+        ],
+        "n": 0,
+        "nbt": {}
+      },
+      {
+        "k": "reload"
+      },
+      {
+        "k": "tick",
+        "n": 2
+      },
+      {
+        "k": "read_entity",
+        "n": 0
+      }
+    ]
+  }
+}

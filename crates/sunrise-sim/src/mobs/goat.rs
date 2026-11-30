@@ -33,6 +33,20 @@ enum Phase {
     RamStart,
     Ram,
 }
+
+/// `Brain.getActiveNonCoreActivity`: the first valid activity of
+/// `GoatAi.updateActivity`'s list, as the previous tick's `GoatAi.updateActivity`
+/// left it. A fresh brain has none (only `CORE` runs) until the end of its
+/// first tick, which is why a just-loaded goat starts no non-core behaviour on
+/// the tick it joins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Activity {
+    #[default]
+    None,
+    Ram,
+    LongJump,
+    Idle,
+}
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     start: [i32; 3],
@@ -55,6 +69,9 @@ pub struct State {
     time: i32,
     /// `LivingEntity.discardFriction`, set through the long jump.
     pub discard_friction: bool,
+    /// The non-core activity `GoatAi.updateActivity` chose at the end of the
+    /// previous tick.
+    activity: Activity,
 }
 
 pub fn register(m: &mut Mob) {
@@ -63,12 +80,21 @@ pub fn register(m: &mut Mob) {
     // ram activity and before the idle one.
     m.ai.goals.add(2, super::frog::LongJump::default());
 }
-/// The goat's long jump activity is the one in use: `GoatAi` tries the ram
-/// activity first, so the ram cooldown runs, and the long jump activity wants
-/// no tempting player, no breed target and no walk target (the navigation is
-/// idle).
+/// `GoatAi`'s long jump activity is the one in use: the ram cooldown is over,
+/// `GoatAi` tries the ram activity first, and the long jump activity wants no
+/// tempting player, no breed target and no walk target (the navigation is
+/// idle). The activity was chosen at the end of the previous tick, so the long
+/// jump never starts in the tick the ram prepare set its cooldown.
 pub(super) fn long_jump_activity(m: &Mob, w: &MobWorld) -> bool {
-    ram_cooldown(m) > 0 && m.ai.nav.is_done() && !tempted(m, w) && !breeding(m, w)
+    long_jump_active(m)
+        && crate::mobs::frog::jump_cooldown(m).is_none()
+        && !tempted(m, w)
+        && !breeding(m, w)
+        && m.ai.nav.is_done()
+}
+/// Whether `GoatAi.updateActivity` last chose the long jump activity.
+pub(super) fn long_jump_active(m: &Mob) -> bool {
+    m.extra.goat.activity == Activity::LongJump
 }
 /// `TemptingSensor.forAnimal`: a player within 10 blocks holds goat food.
 fn tempted(m: &Mob, w: &MobWorld) -> bool {
@@ -126,6 +152,36 @@ pub fn tick(m: &mut Mob) {
     }
     // `CountDownCooldownTicks(LONG_JUMP_COOLDOWN_TICKS)` of the core activity.
     super::frog::count_down_cooldown(m);
+}
+/// `Goat.customServerAiStep`: the core activity's countdowns and the lowered
+/// head, then `GoatAi.updateActivity`. The activity is chosen after this tick's
+/// behaviours, so the next tick runs what it picked.
+pub fn server_tick(m: &mut Mob, w: &MobWorld) {
+    tick(m);
+    update_activity(m, w);
+}
+/// `GoatAi.updateActivity`: `Brain.setActiveActivityToFirstValid` over `RAM`,
+/// `LONG_JUMP` and `IDLE`. With none valid it keeps the activity it had.
+fn update_activity(m: &mut Mob, w: &MobWorld) {
+    let choosing = !tempted(m, w) && !breeding(m, w);
+    choose_activity(m, choosing);
+}
+/// The memory half of `GoatAi.updateActivity`. `RAM` wants the ram cooldown
+/// over, `LONG_JUMP` wants its cooldown over and the navigation idle, and
+/// `IDLE` wants both cooldowns present.
+fn choose_activity(m: &mut Mob, choosing: bool) {
+    let ram = ram_cooldown(m) > 0;
+    let jump = crate::mobs::frog::jump_cooldown(m).is_some();
+    let next = if !ram && choosing {
+        Activity::Ram
+    } else if !jump && choosing && m.ai.nav.is_done() {
+        Activity::LongJump
+    } else if ram && jump {
+        Activity::Idle
+    } else {
+        return;
+    };
+    m.extra.goat.activity = next;
 }
 /// `RAM_COOLDOWN_TICKS`: 0 when absent.
 pub fn ram_cooldown(m: &Mob) -> i32 {
@@ -284,9 +340,13 @@ impl Goal for Ram {
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         // `GoatAi.initRamActivity`: the ram activity wants the cooldown over,
-        // no tempting player and no breed target, and `updateActivity` picks
-        // RAM before IDLE: a goat being fed or bred only follows.
-        ram_cooldown(m) <= 0 && !tempted(m, cx.w) && !breeding(m, cx.w)
+        // no tempting player and no breed target. `GoatAi.updateActivity`
+        // picked it at the end of the previous tick, and its behaviours start
+        // only while it is the active activity.
+        m.extra.goat.activity == Activity::Ram
+            && ram_cooldown(m) <= 0
+            && !tempted(m, cx.w)
+            && !breeding(m, cx.w)
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
@@ -639,6 +699,45 @@ pub fn read_nbt(m: &mut Mob, tag: &sunrise_core::nbt::Tag) {
 }
 
 #[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn goat() -> Mob {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let k = Arc::make_mut(&mut kind);
+        k.id = "minecraft:goat".into();
+        k.species = crate::mobs::Species::Goat;
+        Mob::new(7, kind, Vec3::new(0.5, 0.0, 0.5), 0.0)
+    }
+
+    /// #7485: `GoatAi.updateActivity` runs after the tick's behaviours, so a
+    /// ram prepare that sets `RAM_COOLDOWN_TICKS` does not make the long jump
+    /// run in that same tick: vanilla 26.3's `LongJumpToRandomPos` starts on
+    /// the next one.
+    #[test]
+    fn the_long_jump_activity_waits_for_the_tick_after_the_ram_cooldown() {
+        let mut m = goat();
+        // A fresh brain (`/summon ... {}`, and so a reloaded goat) has only the
+        // core activity until `GoatAi.updateActivity` runs at the end of its
+        // first tick.
+        assert!(!long_jump_active(&m));
+        choose_activity(&mut m, true);
+        assert_eq!(m.extra.goat.activity, Activity::Ram);
+        // `PrepareRamNearestTarget.stop` sets the ram cooldown during a tick.
+        set_ram_cooldown(&mut m, RAMS.0);
+        assert!(
+            !long_jump_active(&m),
+            "the activity is still the ram's for this tick"
+        );
+        // At the end of that tick RAM is invalid and LONG_JUMP is first valid.
+        choose_activity(&mut m, true);
+        assert_eq!(m.extra.goat.activity, Activity::LongJump);
+        assert!(long_jump_active(&m));
+    }
+}
+
+#[cfg(test)]
 mod long_jump_save_tests {
     use super::*;
     use crate::entity_nbt::{mob_from_nbt, mob_to_nbt};
@@ -764,6 +863,7 @@ mod ram_tests {
             let mut damage = crate::health::TestLevel::new(0);
             let mut events = Vec::new();
             let mut goat = Mob::new(7, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
+            update_activity(&mut goat, w);
             let mut due = |goat: &mut Mob, w: &MobWorld| {
                 Ram.can_use(
                     goat,

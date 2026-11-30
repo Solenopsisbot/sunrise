@@ -4582,6 +4582,53 @@ mod server_ai_brain_tests {
         assert_eq!((admire_disabled, anger), (Some(4), Some(4)));
     }
 
+    /// #7485: `/summon goat ... {}` passes an NBT argument, so vanilla's
+    /// `SummonCommand.createEntity` does not call `finalizeSpawn` and the goat
+    /// starts with an empty `Brain.memories`. The chunk was saved before its
+    /// first tick, so it reloads off the ground. Vanilla's `Brain.tick` runs
+    /// only `CORE` on the tick it joins and `GoatAi.updateActivity` chooses the
+    /// non-core activity after it: two ticks later `Brain.memories` is still
+    /// `{}`, because `LongJumpToRandomPos` has not run while the goat falls.
+    /// Sunrise made the long jump eligible in the tick the ram prepare set its
+    /// cooldown, so `LongJumpToRandomPos.checkExtraStartConditions` saw the
+    /// goat in the air and wrote `long_jump_cooling_down` (vanilla's read after
+    /// `summon; reload; tick 2` is `Brain: {memories: {}}`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_reloaded_goat_does_not_long_jump_its_cooldown_in_before_it_lands() {
+        let mut outcome = None;
+        let ran = with_test_world(&[], |w, types| {
+            let mut world = w.clone();
+            world.player = None;
+            // The fuzz harness's even entity id makes both short ticks full
+            // selector ticks (`force`).
+            let mut goat = Mob::new(
+                10_000_000,
+                Arc::new(types.types["minecraft:goat"].clone()),
+                Vec3::new(0.5, 300.0, 0.5),
+                0.0,
+            );
+            // Saved before its first tick: the loaded flag is still false.
+            goat.ground.on_ground = false;
+            let mut level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            for age in 1..=2 {
+                goat.age = age;
+                let _ = server_ai_step(&mut goat, &world, &mut level.level(), &mut events, false);
+            }
+            outcome = Some((
+                crate::mobs::frog::jump_cooldown(&goat),
+                crate::mobs::goat::ram_cooldown(&goat),
+            ));
+        });
+        assert!(ran, "vanilla data is missing");
+        assert_eq!(
+            outcome.unwrap(),
+            (None, 0),
+            "two ticks after the reload the brain is still empty"
+        );
+    }
+
     /// A mob of `name` at `at`, one tick from converting (`timeInOverworld` at 300), its
     /// sensors due this tick (`timeToTick` 1), a repellent remembered that isn't there, an
     /// `ANGRY_AT` with 3 ticks left and, for a piglin, a seen item's `ADMIRING_ITEM` with 3
@@ -5410,7 +5457,7 @@ fn species_ai_step(
         Species::Parrot => super::parrot::calculate_flapping(m),
         Species::Armadillo => super::armadillo::tick(m),
         Species::Frog => super::frog::tick(m),
-        Species::Goat => super::goat::tick(m),
+        Species::Goat => super::goat::server_tick(m, w),
         Species::Fox => super::fox::finish_ai_step(m, w, events),
         Species::Turtle => super::turtle::ai_step(m, w, events),
         Species::Sheep if m.extra.anim_ticks > 0 => {
