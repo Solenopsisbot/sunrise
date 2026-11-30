@@ -520,6 +520,7 @@ impl HurtWorld for Environment<'_> {
     }
     #[inline]
     fn broadcast_damage(&mut self, _: &mut State) -> io::Result<()> {
+        self.damage_broadcast = true;
         self.event(HealthEvent::DamageBroadcast {
             source: self.source.type_id(),
         });

@@ -32,8 +32,8 @@ pub type ReductionModifier = Box<dyn FnMut(&DamageContainer, f32) -> f32>;
 /// One hit's damage sequence from `hurtServer` to the health, as NeoForge's
 /// `DamageContainer` carries it: the damage that came in, what blocking, the cooldown and
 /// each reduction took, the damage `LivingDamageEvent.Pre` left and what the health lost.
-/// Numeric values are 0 until the step that sets them has run; side effects are false until
-/// `hurtServer` decides whether the hit is fresh.
+/// Numeric values are 0 until the step that sets them has run; side effects start true (as
+/// vanilla's fresh-hit flag) until the cooldown branch or a damage listener changes them.
 pub struct DamageContainer {
     state: DamageState,
     live_reductions: bool,
@@ -75,7 +75,7 @@ impl DamageContainer {
                 blocked: 0.0,
                 shield_damage: 0.0,
                 post_attack_invulnerability_ticks: 20,
-                should_cause_side_effects: false,
+                should_cause_side_effects: true,
                 reductions: [0.0; REDUCTIONS],
                 inflicted: 0.0,
                 health_damage: 0.0,
@@ -106,10 +106,11 @@ impl DamageContainer {
     pub fn record_post_attack_invulnerability_ticks(&mut self, ticks: i32) {
         self.state.post_attack_invulnerability_ticks = ticks;
     }
-    /// The damage sequence: `hurtServer`'s fresh-hit decision before the damage hooks run.
+    /// The damage sequence: set whether `hurtServer` performs fresh-hit side effects
+    /// (`DamageContainer.setShouldCauseSideEffects`).
     #[doc(hidden)]
-    pub fn record_should_cause_side_effects(&mut self, fresh: bool) {
-        self.state.should_cause_side_effects = fresh;
+    pub fn record_should_cause_side_effects(&mut self, side_effects: bool) {
+        self.state.should_cause_side_effects = side_effects;
     }
     /// The damage sequence: what blocking stopped.
     #[doc(hidden)]
@@ -274,10 +275,11 @@ impl DamageState {
     pub fn post_attack_invulnerability_ticks(&self) -> i32 {
         self.post_attack_invulnerability_ticks
     }
-    /// Whether `hurtServer` decided this hit was fresh (`shouldCauseSideEffects`), so it
-    /// causes hurt sounds, knockback and other fresh-hit effects. False for a stronger hit
-    /// inside the damage cooldown unless its source bypasses the cooldown. This is recorded
-    /// before `actuallyHurt`, independently of the final damage or modded cooldown ticks.
+    /// Whether `hurtServer` should perform fresh-hit side effects (`shouldCauseSideEffects`):
+    /// blocking effects or hurt-animation broadcast, motion sync (`markHurt`), knockback, and
+    /// hurt/death sounds. Starts `true`; a stronger hit inside the damage cooldown clears it to
+    /// `false` before `actuallyHurt`, and a listener in `living_incoming_damage` or
+    /// `living_damage_pre` may change it via `set_should_cause_side_effects`.
     pub fn should_cause_side_effects(&self) -> bool {
         self.should_cause_side_effects
     }

@@ -490,6 +490,7 @@ impl crate::game::ClientGame<'_> {
         m.head_pitch = -y_angle * 20.0;
         m.previous_head_pitch = m.head_pitch;
         m.hurt_time = 0;
+        m.hurt_animation_time = 0;
         m.death_time = 0;
         let camera = glam::DVec3::new(m.core.position.x, m.core.position.y, m.core.position.z);
         let atlas = &self.client.gui.atlas;

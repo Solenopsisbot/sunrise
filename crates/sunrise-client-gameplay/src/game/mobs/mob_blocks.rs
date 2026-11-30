@@ -405,7 +405,7 @@ impl ClientGame<'_> {
         let overlay = block_overlay(
             sunrise_sim::mobs::sulfur_cube::fuse(mob),
             alpha,
-            mob.hurt_time > 0 || mob.death_time > 0,
+            mob.hurt_animation_time > 0 || mob.death_time > 0,
         );
         if overlay != 0 {
             for vertex in &mut out[start..] {
@@ -478,7 +478,8 @@ impl ClientGame<'_> {
             * Mat4::from_scale(Vec3::new(0.625, -0.625, -0.625))
             * Mat4::from_translation(Vec3::splat(-0.5));
         // The hurt tint reaches these blocks as it does the body.
-        let overlay = sunrise_client::overlay::living(0.0, mob.hurt_time > 0 || mob.death_time > 0);
+        let overlay =
+            sunrise_client::overlay::living(0.0, mob.hurt_animation_time > 0 || mob.death_time > 0);
         let start = out.len();
         self.block_layer_vertices(state, 0, t, light, out);
         for vertex in &mut out[start..] {
@@ -537,7 +538,8 @@ impl ClientGame<'_> {
             head * at(0.0, -0.7, -0.2) * spin(-78.0) * flip * unit,
         ];
         // The hurt tint reaches these blocks as it does the body.
-        let overlay = sunrise_client::overlay::living(0.0, mob.hurt_time > 0 || mob.death_time > 0);
+        let overlay =
+            sunrise_client::overlay::living(0.0, mob.hurt_animation_time > 0 || mob.death_time > 0);
         for t in transforms {
             let start = out.len();
             self.block_layer_vertices(state, 0, t, light, out);

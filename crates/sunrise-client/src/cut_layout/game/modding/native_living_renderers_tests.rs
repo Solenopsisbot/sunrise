@@ -443,9 +443,9 @@ fn extracted_living_signs_death_time_and_hurt_overlay_are_literal() {
         assert!(living.is_upside_down);
         assert_eq!(living.death_time, 0.0);
         assert!(!living.has_red_overlay);
-        mob.hurt_time = 2;
+        mob.hurt_animation_time = 2;
         assert!(frame(&mob).has_red_overlay);
-        mob.hurt_time = 0;
+        mob.hurt_animation_time = 0;
         mob.death_time = 7;
         assert_eq!(frame(&mob).death_time, 7.5);
         assert!(frame(&mob).has_red_overlay);

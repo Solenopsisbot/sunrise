@@ -1177,7 +1177,7 @@ impl ClientGame<'_> {
                 blocks_sky: fog_effects.blindness.is_some() || fog_effects.darkness_blend.is_some(),
                 fog_effects,
                 hurt: Some(CameraHurt {
-                    hurt_time: d.hurt_time,
+                    hurt_time: d.hurt_animation_time,
                     hurt_duration: 10,
                     hurt_dir: 0.0,
                     death_time: dead,
@@ -1223,7 +1223,7 @@ impl ClientGame<'_> {
                 blocks_sky: fog_effects.blindness.is_some() || fog_effects.darkness_blend.is_some(),
                 fog_effects,
                 hurt: Some(CameraHurt {
-                    hurt_time: m.hurt_time,
+                    hurt_time: m.hurt_animation_time,
                     hurt_duration: 10,
                     hurt_dir: m.extra.hurt_dir,
                     death_time: dead,

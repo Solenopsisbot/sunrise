@@ -248,6 +248,7 @@ impl FoodWorld for TickWorld<'_> {
             blocking_item_used: false,
             fully_blocked: false,
             block_sound: false,
+            damage_broadcast: false,
             knocked: false,
             protection: None,
             canceled: false,
@@ -259,7 +260,9 @@ impl FoodWorld for TickWorld<'_> {
             environment
                 .events
                 .push_health(HealthEvent::StarvationDamage(amount));
-            *self.hurt_animation_time = self.hurt.hurt_time;
+            if environment.damage_broadcast {
+                *self.hurt_animation_time = 10;
+            }
         }
         Ok(())
     }
