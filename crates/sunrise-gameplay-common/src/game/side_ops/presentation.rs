@@ -117,6 +117,11 @@ pub trait PresentationSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     #[inline(always)]
+    fn side_outline_query(&self, dimension: &str) -> mod_api::CollisionQuery {
+        <Self::State as SideOps>::side_outline_query(self, dimension)
+    }
+
+    #[inline(always)]
     fn side_close_container(&mut self) {
         <Self::State as SideOps>::side_close_container(self)
     }
@@ -145,5 +150,6 @@ pub trait SideOps: Sized {
     fn side_live_remote_camera_id(game: &Self::Game<'_>) -> Option<u32>;
     fn side_is_pick_camera(game: &Self::Game<'_>, id: u32) -> bool;
     fn side_outline_camera_kind(game: &Self::Game<'_>) -> EntityContextKind;
+    fn side_outline_query(game: &Self::Game<'_>, dimension: &str) -> mod_api::CollisionQuery;
     fn side_close_container(game: &mut Self::Game<'_>);
 }

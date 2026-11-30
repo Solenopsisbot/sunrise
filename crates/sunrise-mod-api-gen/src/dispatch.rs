@@ -1689,9 +1689,9 @@ pub(super) fn emit<'a>(
         } else {
             ""
         };
-        // Collision shape answers fail only the invocation, with the same
+        // Collision and outline shape answers fail only the invocation, with the same
         // per-listener scope and output rollback as other hooks.
-        let transient_answer = name == "collision_shape";
+        let transient_answer = matches!(name, "collision_shape" | "outline_shape");
         let callback = if hook.independent_listener {
             format!("super::runtime::Callback::IndependentHook(HookId::{hook_id})")
         } else {

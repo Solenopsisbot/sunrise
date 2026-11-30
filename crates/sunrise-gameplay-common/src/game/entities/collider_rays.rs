@@ -19,6 +19,9 @@ pub struct ClipData<'a, 'r> {
     pub behaviours: &'a sunrise_world::level::Behaviours,
     pub tables: &'a crate::game::native_block_tables::BlockTables<'r>,
     pub registry: &'r sunrise_world::registry::BlockRegistry,
+    /// When present, `RayBlockMode::Outline` asks subscribing `BlockPart::outline_shape` parts
+    /// with this loop context and dimension id. Camera-clip visual rays leave this `None`.
+    pub outline_parts: Option<(&'a sunrise_world::native_load_context::LoopContext, &'a str)>,
 }
 
 /// A ray read a cell inside a column that is not loaded while [`ColliderRays::report_unloaded`]
@@ -45,6 +48,86 @@ pub struct ColliderRays<'a, 'r> {
     pub clip_data: Option<ClipData<'a, 'r>>,
     pub report_unloaded: bool,
 }
+impl ColliderRays<'_, '_> {
+    fn outline_shape(
+        &self,
+        state: BlockStateId,
+        p: BlockPos,
+        allow_part: bool,
+    ) -> io::Result<VoxelShape> {
+        let Some(data) = &self.clip_data else {
+            return Err(io::Error::other("outline ray shape unavailable"));
+        };
+        let at = [p.x, p.y, p.z];
+        let facts = data.facts.get(state);
+        let offset = crate::game::native_state_shapes::outline_offset(
+            data.facts,
+            state,
+            p.x,
+            p.z,
+            facts.outline_offset,
+        );
+        let offset = Vec3::new(offset[0], offset[1], offset[2]);
+        let nested = crate::game::native_hooks::outline_shape::outline_shape_busy();
+        if allow_part
+            && !nested
+            && let Some((loop_context, dimension)) = data.outline_parts
+            && let Some(shape) =
+                crate::game::native_hooks::outline_shape::ask_outline_shape_with_context(
+                    loop_context,
+                    dimension,
+                    p,
+                    state,
+                    &self.context,
+                )
+        {
+            return Ok(if offset == Vec3::ZERO {
+                shape
+            } else {
+                shape.moved(offset)
+            });
+        }
+        // A block entity's published shapes stand over the declared ones, a
+        // dynamic template's included (#1666): the collider below reads them
+        // through the binding, the outline here.
+        if let Some(shape) = sunrise_level::collisions::published_outline(
+            self.scene.world,
+            self.scene.binding,
+            state,
+            at,
+        ) {
+            return Ok(if offset == Vec3::ZERO {
+                shape.clone()
+            } else {
+                shape.moved(offset)
+            });
+        }
+        let cached = self.scene.binding.cached_shapes();
+        let kind = if nested {
+            sunrise_world::collision_context::EntityContextKind::Other
+        } else {
+            self.context.entity_kind()
+        };
+        if let Some(shape) = cached.context_outline_shape(state, kind) {
+            return Ok(cached.positioned_shape(
+                state,
+                sunrise_world::collision::ShapeChannel::ContextOutline,
+                at,
+                shape,
+            ));
+        }
+        if data.behaviours.data(state).dynamic_shape {
+            return Err(io::Error::other("dynamic outline shape unsupported"));
+        }
+        let shape = ray_shape_from_boxes(&facts.outline)?;
+        Ok(if offset == Vec3::ZERO {
+            shape
+        } else {
+            shape.moved(offset)
+        })
+    }
+}
+
 impl RayWorld for ColliderRays<'_, '_> {
     type Error = io::Error;
     type Block = BlockStateId;
@@ -75,64 +158,20 @@ impl RayWorld for ColliderRays<'_, '_> {
     ) -> io::Result<VoxelShape> {
         if mode == RayBlockMode::Visual {
             // `BlockStateBase.getVisualShape`: the overriding classes answer here,
-            // every other block falls through to its collision shape below.
+            // every other block falls through to its collision shape below. Camera-clip visual
+            // rays keep their existing rules without asking `BlockPart::outline_shape`.
             let Some(data) = &self.clip_data else {
                 return Err(io::Error::other("visual ray shape unavailable"));
             };
             match data.facts.get(state).visual_shape() {
                 VisualShape::Empty => return Ok(VoxelShape::empty()),
                 VisualShape::Block => return Ok(VoxelShape::block()),
-                VisualShape::Outline => return self.block_shape(state, p, RayBlockMode::Outline),
+                VisualShape::Outline => return self.outline_shape(state, p, false),
                 VisualShape::Collision => {}
             }
         }
         if mode == RayBlockMode::Outline {
-            let Some(data) = &self.clip_data else {
-                return Err(io::Error::other("outline ray shape unavailable"));
-            };
-            // A block entity's published shapes stand over the declared ones, a
-            // dynamic template's included (#1666): the collider below reads them
-            // through the binding, the outline here.
-            let at = [p.x, p.y, p.z];
-            let facts = data.facts.get(state);
-            let offset = crate::game::native_state_shapes::outline_offset(
-                data.facts,
-                state,
-                p.x,
-                p.z,
-                facts.outline_offset,
-            );
-            let offset = Vec3::new(offset[0], offset[1], offset[2]);
-            if let Some(shape) = sunrise_level::collisions::published_outline(
-                self.scene.world,
-                self.scene.binding,
-                state,
-                at,
-            ) {
-                return Ok(if offset == Vec3::ZERO {
-                    shape.clone()
-                } else {
-                    shape.moved(offset)
-                });
-            }
-            let cached = self.scene.binding.cached_shapes();
-            if let Some(shape) = cached.context_outline_shape(state, self.context.entity_kind()) {
-                return Ok(cached.positioned_shape(
-                    state,
-                    sunrise_world::collision::ShapeChannel::ContextOutline,
-                    at,
-                    shape,
-                ));
-            }
-            if data.behaviours.data(state).dynamic_shape {
-                return Err(io::Error::other("dynamic outline shape unsupported"));
-            }
-            let shape = ray_shape_from_boxes(&facts.outline)?;
-            return Ok(if offset == Vec3::ZERO {
-                shape
-            } else {
-                shape.moved(offset)
-            });
+            return self.outline_shape(state, p, true);
         }
         let binding = self.scene.binding;
         binding

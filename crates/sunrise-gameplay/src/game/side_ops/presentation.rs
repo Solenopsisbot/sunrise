@@ -64,6 +64,9 @@ impl SideOps for crate::game::server_side::ServerState {
     fn side_outline_camera_kind(game: &Self::Game<'_>) -> EntityContextKind {
         game.server_outline_camera_kind()
     }
+    fn side_outline_query(game: &Self::Game<'_>, dimension: &str) -> mod_api::CollisionQuery {
+        game.server_outline_query(dimension)
+    }
     fn side_close_container(game: &mut Self::Game<'_>) {
         {
             game.close_container_server();

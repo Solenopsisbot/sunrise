@@ -257,6 +257,7 @@ impl crate::game::ClientGame<'_> {
                 behaviours: self.common.res.behaviours(),
                 tables: &tables,
                 registry: self.common.pack.assets.registry,
+                outline_parts: None,
             }),
             report_unloaded: false,
         };

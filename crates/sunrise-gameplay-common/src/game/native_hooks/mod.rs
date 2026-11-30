@@ -493,6 +493,7 @@ pub mod on_dropped_by_player;
 pub mod on_item_use_first;
 pub mod on_sheared;
 pub mod on_stop_using;
+pub mod outline_shape;
 pub mod panel_recipes;
 pub mod permissions_changed;
 pub mod piston_carries_block_entity;
@@ -667,6 +668,8 @@ pub use map_decoration_types::native_map_decoration_types;
 pub use math::startup_math_profile;
 #[allow(unused_imports)]
 pub use menu_slot_take::native_menu_slot_take;
+#[allow(unused_imports)]
+pub use outline_shape::native_outline_shape;
 #[allow(unused_imports)]
 pub use piston_push_reaction::native_piston_push_reaction;
 #[allow(unused_imports)]

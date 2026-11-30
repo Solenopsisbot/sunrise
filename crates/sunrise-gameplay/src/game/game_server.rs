@@ -411,6 +411,13 @@ impl crate::game::ServerGame<'_> {
     ) -> sunrise_world::collision_context::EntityContextKind {
         sunrise_world::collision_context::EntityContextKind::Player
     }
+    pub(in crate::game) fn server_outline_query(&self, dimension: &str) -> mod_api::CollisionQuery {
+        sunrise_gameplay_common::game::native_hooks::outline_shape::player_outline_query(
+            &self.common,
+            self.server_own_entity_id(),
+            dimension,
+        )
+    }
     #[inline(always)]
     pub(in crate::game::server_side) fn clear_entities_server_missing_professions(&mut self) {
         self.server.missing_professions.clear();
