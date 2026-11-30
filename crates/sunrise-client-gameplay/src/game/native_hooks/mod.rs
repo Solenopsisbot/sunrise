@@ -150,10 +150,8 @@ pub(in crate::game) mod extract_block_screen_effect;
 
 pub(in crate::game) mod entity_outline;
 
-#[path = "cut_merged_customize_chat_overlay.rs"]
 pub mod customize_chat_overlay;
 
-#[path = "cut_merged_customize_boss_event_progress.rs"]
 pub mod customize_boss_event_progress;
 
 pub(in crate::game) mod contained_fluid;

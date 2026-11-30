@@ -554,6 +554,78 @@ pub struct BossBarPlace {
     pub increment: i32,
 }
 
+/// One boss bar's draws at its top-left corner `(x_left, y)`: its background, its
+/// progress and notches, then its title centred nine pixels above.
+fn boss_bar(bar: &BossBar, font: &Font, x_left: i32, y: i32) -> Vec<GuiDraw> {
+    let mut out = Vec::new();
+    let part = |out: &mut Vec<GuiDraw>, width: i32, kind: &str| {
+        let sprite = |name: String| GuiDraw::Sprite {
+            sprite: Cow::Owned(format!("boss_bar/{name}_{kind}")),
+            x: x_left,
+            y,
+            w: width,
+            h: 5,
+            region: Some([182, 5, 0, 0]),
+            color: crate::hud_layout::WHITE,
+            blend: crate::hud_layout::Blend::Textured,
+        };
+        out.push(sprite(BOSS_COLORS[bar.color].to_owned()));
+        if bar.overlay != 0 {
+            out.push(sprite(BOSS_OVERLAYS[bar.overlay].to_owned()));
+        }
+    };
+    part(&mut out, 182, "background");
+    let progress = crate::hud_layout::lerp_discrete(bar.progress, 0, 182);
+    if progress > 0 {
+        part(&mut out, progress, "progress");
+    }
+    let name = bar.name.resolve_legacy();
+    let width = width(font, &name);
+    // The title stays centred over the bar wherever it is moved. A mod may
+    // have written any i32, so saturate rather than overflow.
+    text(
+        &mut out,
+        name,
+        x_left.saturating_add(91).saturating_sub(width / 2),
+        y.saturating_sub(9),
+        crate::hud_layout::WHITE,
+        true,
+    );
+    out
+}
+
+/// `BossHealthOverlay.extractRenderState`. `place` is asked for each bar (its
+/// index in `bars`) and may move it or change the spacing to the next; it
+/// returns false to skip drawing it, the spacing still applied. `draw` then
+/// receives that bar's draws, so a caller can paint under it before the next
+/// bar's `place` runs.
+pub fn boss_overlay_each<B>(
+    w: i32,
+    h: i32,
+    bars: &[BossBar],
+    font: &Font,
+    mut place: impl FnMut(usize, &mut BossBarPlace) -> bool,
+    mut draw: B,
+) where
+    B: FnMut(Vec<GuiDraw>),
+{
+    let mut y_offset = 12;
+    for (index, bar) in bars.iter().enumerate() {
+        let mut at = BossBarPlace {
+            x: w / 2 - 91,
+            y: y_offset,
+            increment: 10 + 9,
+        };
+        if place(index, &mut at) {
+            draw(boss_bar(bar, font, at.x, at.y));
+        }
+        y_offset = y_offset.saturating_add(at.increment);
+        if y_offset >= h / 3 {
+            break;
+        }
+    }
+}
+
 /// `BossHealthOverlay.extractRenderState`: the bars in event order, 19 pixels
 /// apart from y = 12 until a third of the screen height. `place` is asked for
 /// each bar (its index in `bars`) and may move it or change the spacing to the
@@ -563,57 +635,10 @@ pub fn boss_overlay(
     h: i32,
     bars: &[BossBar],
     font: &Font,
-    mut place: impl FnMut(usize, &mut BossBarPlace) -> bool,
+    place: impl FnMut(usize, &mut BossBarPlace) -> bool,
 ) -> Vec<GuiDraw> {
     let mut out = Vec::new();
-    let mut y_offset = 12;
-    for (index, bar) in bars.iter().enumerate() {
-        let mut at = BossBarPlace {
-            x: w / 2 - 91,
-            y: y_offset,
-            increment: 10 + 9,
-        };
-        if place(index, &mut at) {
-            let (x_left, y) = (at.x, at.y);
-            let part = |out: &mut Vec<GuiDraw>, width: i32, kind: &str| {
-                let sprite = |name: String| GuiDraw::Sprite {
-                    sprite: Cow::Owned(format!("boss_bar/{name}_{kind}")),
-                    x: x_left,
-                    y,
-                    w: width,
-                    h: 5,
-                    region: Some([182, 5, 0, 0]),
-                    color: crate::hud_layout::WHITE,
-                    blend: crate::hud_layout::Blend::Textured,
-                };
-                out.push(sprite(BOSS_COLORS[bar.color].to_owned()));
-                if bar.overlay != 0 {
-                    out.push(sprite(BOSS_OVERLAYS[bar.overlay].to_owned()));
-                }
-            };
-            part(&mut out, 182, "background");
-            let progress = crate::hud_layout::lerp_discrete(bar.progress, 0, 182);
-            if progress > 0 {
-                part(&mut out, progress, "progress");
-            }
-            let name = bar.name.resolve_legacy();
-            let width = width(font, &name);
-            // The title stays centred over the bar wherever it is moved. A mod may
-            // have written any i32, so saturate rather than overflow.
-            text(
-                &mut out,
-                name,
-                x_left.saturating_add(91).saturating_sub(width / 2),
-                y.saturating_sub(9),
-                crate::hud_layout::WHITE,
-                true,
-            );
-        }
-        y_offset = y_offset.saturating_add(at.increment);
-        if y_offset >= h / 3 {
-            break;
-        }
-    }
+    boss_overlay_each(w, h, bars, font, place, |draws| out.extend(draws));
     out
 }
 
@@ -1474,6 +1499,28 @@ mod boss_overlay_tests {
             true
         });
         assert_eq!(backgrounds(&draws).len(), 3);
+    }
+
+    /// `boss_overlay_each` hands each drawn bar to `draw` in order, with the spacing the
+    /// previous bars set, and the collected draws are the ones `boss_overlay` returns.
+    #[test]
+    fn each_draws_a_bar_before_the_next_bar_is_placed() {
+        let font = font();
+        let place = |i: usize, at: &mut BossBarPlace| {
+            if i == 0 {
+                at.increment = 30;
+            }
+            i != 1
+        };
+        let collected = boss_overlay(400, 300, &bars(3), &font, place);
+        let mut per_bar = Vec::new();
+        let mut drawn = Vec::new();
+        boss_overlay_each(400, 300, &bars(3), &font, place, |draws| {
+            per_bar.push(backgrounds(&draws));
+            drawn.extend(draws);
+        });
+        assert_eq!(per_bar, [vec![(109, 12)], vec![(109, 61)]]);
+        assert_eq!(drawn, collected);
     }
 }
 

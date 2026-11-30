@@ -1,0 +1,3 @@
+ids = ["hook:customize_boss_event_progress", "hook:customize_chat_overlay", "method:Hooks::customize_chat_overlay", "type:CustomizeChatOverlayEvent"]
+why = "#1154: both overlay hooks lend the scaled GUI size, the frame's partial tick and a DrawContext, so a listener that moves or cancels a boss bar or the chat draws its replacement in place, under that bar or the chat. customize_chat_overlay now reads the client through a shared host, as every drawing hook does, and its event borrows that surface."
+migrate = "Add gui_width, gui_height, partial_tick and draw to customize_boss_event_progress, and partial_tick and draw to customize_chat_overlay, whose listener now takes a shared &dyn ClientHost. Rebuild native mods against the new SDK."

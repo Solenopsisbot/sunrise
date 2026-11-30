@@ -1383,6 +1383,7 @@ sunrise-client cut_layout::game::native_hooks::client_text::tests::plain_text_re
 sunrise-client cut_layout::game::native_hooks::client_text::tests::styled_text_reads_use_live_font_language_and_wrapping_outside_drawing lib daily resources
 sunrise-client cut_layout::game::native_hooks::client_visual_text::tests::visual_read_uses_live_translations_styles_and_bidi_outside_drawing lib daily child-process
 sunrise-client cut_layout::game::native_hooks::component_hover::component_hover_tests::a_mod_sees_each_hover_and_may_draw_its_own lib daily resources
+sunrise-client cut_layout::game::client_side::native_hooks_client::customize_boss_event_progress::customize_boss_event_progress_tests::a_client_mod_hides_and_spaces_boss_bars lib daily resources
 sunrise-client cut_layout::game::client_side::native_hooks_client::customize_chat_overlay::customize_chat_overlay_tests::a_client_mod_moves_the_chat lib daily resources
 sunrise-client cut_layout::game::native_hooks::death_source_tests::cancelled_body_reconstruction_keeps_the_hit_and_original_twenty_tick_deadline lib daily resources
 sunrise-client cut_layout::game::native_hooks::death_source_tests::cancelled_corpse_ordinary_saved_load_does_not_retry_death_or_restart_its_clock lib daily resources

@@ -204,16 +204,20 @@ pub trait Notes {
 
 - Where each boss bar is drawn through `customize_boss_event_progress` (NeoForge's
   `CustomizeGuiOverlayEvent.BossEventProgress`): once a frame per bar, in the order the server added them, `x` and
-  `y` come in as the bar's top-left corner (91 left of the centre; 12, then 19 lower for each bar) and `increment` as
-  the spacing to the next (19). The bar and its title are drawn where a mod moved them, and the next bar comes in
-  `increment` below where this one came in. A cancelled bar is not drawn and its increment still applies. Bars stop
-  once the next would start a third of the way down the screen. With no listener nothing is built per bar.
+  `y` come in as the bar's top-left corner (91 left of the centre; 12, then 19 lower for each bar), `increment` as
+  the spacing to the next (19), `gui_width` and `gui_height` as the scaled GUI size, and `partial_tick` as the
+  frame's partial tick. `draw` paints under that bar, before it and its title, so a mod that moves or cancels it can
+  draw its own replacement in place; the next bar's hook runs only after this bar's drawing. The bar and its title
+  are drawn where a mod moved them, and the next bar comes in `increment` below where this one came in. A cancelled
+  bar is not drawn and its increment still applies. Bars stop once the next would start a third of the way down the
+  screen. With no listener nothing is built per bar.
 
 - Where the in-game chat is drawn through `customize_chat_overlay` (NeoForge's `CustomizeGuiOverlayEvent.Chat`):
   each frame the chat layer draws, `x` and `y` come in as the chat's bottom-left corner (0 and the GUI height minus 40)
-  with the GUI size and whether the chat screen is open, and the chat is drawn shifted to where a mod moved them. Not
-  asked while the chat is hidden (F1 with the chat closed). Only the drawing moves; the input box and clicks on
-  messages stay in vanilla's place, as with NeoForge.
+  with the scaled GUI size, the frame's `partial_tick` and whether the chat screen is open, and the chat is drawn
+  shifted to where a mod moved them. `draw` paints under the chat, before its lines, so a mod that moves it can draw
+  its own replacement in place. Not asked while the chat is hidden (F1 with the chat closed). Only the drawing moves;
+  the input box and clicks on messages stay in vanilla's place, as with NeoForge.
 
 - `entity_interact` and `ItemPart::item_interact_mob` run on both sides with native `HostSide`,
   version 2, answering `Option<InteractionResult>`; the latter includes the interaction hand.

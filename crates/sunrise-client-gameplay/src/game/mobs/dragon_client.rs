@@ -113,34 +113,6 @@ pub(in crate::game) struct GuiDragonLook {
 }
 
 impl ClientGame<'_> {
-    /// The boss bars' draws on a `w` x `h` GUI.
-    pub fn boss_bar_draws(&self, w: i32, h: i32) -> Vec<hud_layout::GuiDraw> {
-        let now = sunrise_client::boss_overlay::now_millis();
-        let bars = self.client.boss_overlay.bars(now);
-        // NeoForge's `CustomizeGuiOverlayEvent.BossEventProgress`, asked per
-        // bar only while a mod listens.
-        let customized = mod_api::__private::listened(mod_api::HookId::CustomizeBossEventProgress);
-        hud_overlays::boss_overlay(w, h, &bars, &self.client.gui.atlas.font, |index, at| {
-            let Some(bar) = customized
-                .then(|| self.client.boss_overlay.mod_bar(index, now))
-                .flatten()
-            else {
-                return true;
-            };
-            let Ok(bar) = mod_bar_value(&bar) else {
-                return true;
-            };
-            let mut cancel = false;
-            self.native_customize_boss_event_progress(
-                &bar,
-                &mut at.x,
-                &mut at.y,
-                &mut at.increment,
-                &mut cancel,
-            );
-            !cancel
-        })
-    }
     /// `BossHealthOverlay.shouldPlayMusic`.
     pub(in crate::game::client_side) fn boss_music(&self) -> bool {
         self.client.boss_overlay.should_play_music()
@@ -764,9 +736,51 @@ impl ClientGame<'_> {
 
     /// `BossHealthOverlay.extractRenderState`: whatever `publish_boss_bars`
     /// (or a server's packets) put on this client's overlay.
-    pub(in crate::game) fn draw_boss_bars(&self, batch: &mut HudBatch) {
-        let draws = self.boss_bar_draws(batch.width as i32, batch.height as i32);
-        hud_layout::paint(batch, &self.client.gui.atlas, &draws);
+    pub fn draw_boss_bars(&self, batch: &mut HudBatch) {
+        let now = sunrise_client::boss_overlay::now_millis();
+        let bars = self.client.boss_overlay.bars(now);
+        let (w, h) = (batch.width as i32, batch.height as i32);
+        // NeoForge's `CustomizeGuiOverlayEvent.BossEventProgress`, asked per bar only
+        // while a mod listens: nothing is built per bar on the fast path.
+        if !mod_api::__private::listened(mod_api::HookId::CustomizeBossEventProgress) {
+            let draws =
+                hud_overlays::boss_overlay(w, h, &bars, &self.client.gui.atlas.font, |_, _| true);
+            hud_layout::paint(batch, &self.client.gui.atlas, &draws);
+            return;
+        }
+        let partial_tick = self.common.clock.fraction() as f32;
+        // The hook paints under its bar, so the placement and drawing stages share one batch.
+        let batch = std::cell::RefCell::new(batch);
+        hud_overlays::boss_overlay_each(
+            w,
+            h,
+            &bars,
+            &self.client.gui.atlas.font,
+            |index, at| {
+                let Some(bar) = self.client.boss_overlay.mod_bar(index, now) else {
+                    return true;
+                };
+                let Ok(bar) = mod_bar_value(&bar) else {
+                    return true;
+                };
+                let mut cancel = false;
+                self.native_customize_boss_event_progress(
+                    &bar,
+                    w,
+                    h,
+                    partial_tick,
+                    &mut at.x,
+                    &mut at.y,
+                    &mut at.increment,
+                    &mut batch.borrow_mut(),
+                    &mut cancel,
+                );
+                !cancel
+            },
+            |draws| {
+                hud_layout::paint(&mut batch.borrow_mut(), &self.client.gui.atlas, &draws);
+            },
+        );
     }
 
     /// `EnderDragonRenderer.submitRays`: untextured, additive death rays.

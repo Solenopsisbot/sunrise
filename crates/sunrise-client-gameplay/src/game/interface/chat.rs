@@ -1294,13 +1294,22 @@ impl crate::game::ClientGame<'_> {
         self.client.chat_ui.chat.hide_indicator = !self.client.settings.extras.chat_indicator;
         // The fractional tick makes the smooth chat extra's slide move every
         // frame; vanilla's fade reads it too.
-        let now = self.visual_ticks() as f32 + self.common.clock.fraction() as f32;
+        let partial_tick = self.common.clock.fraction() as f32;
+        let now = self.visual_ticks() as f32 + partial_tick;
         // NeoForge's `CustomizeGuiOverlayEvent.Chat`: a mod may move the chat's bottom-left
         // corner, and the chat is drawn shifted by as much (`Gui.renderChat`'s translate).
         let (width, height) = (batch.width as i32, batch.height as i32);
         let (home_x, home_y) = (0, height - 40);
         let (mut x, mut y) = (home_x, home_y);
-        self.native_customize_chat_overlay(width, height, focused, &mut x, &mut y);
+        self.native_customize_chat_overlay(
+            width,
+            height,
+            partial_tick,
+            focused,
+            &mut x,
+            &mut y,
+            batch,
+        );
         let offset = [(x - home_x) as f32, (y - home_y) as f32];
         self.client
             .chat_ui

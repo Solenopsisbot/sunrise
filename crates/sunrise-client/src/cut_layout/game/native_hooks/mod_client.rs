@@ -36,6 +36,9 @@ pub(crate) mod menu_extra_data;
 #[path = "hud_mode_client.rs"]
 pub(crate) mod hud_mode;
 
+#[path = "customize_boss_event_progress_client.rs"]
+pub(crate) mod customize_boss_event_progress;
+
 #[path = "customize_chat_overlay_client.rs"]
 pub(crate) mod customize_chat_overlay;
 
