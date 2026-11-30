@@ -113,9 +113,10 @@ pub trait RecipesClientHost {
     /// back button, tabs, and the recipes paged to the panel's height. `None`,
     /// or a page without recipes, shows the items again. The renderer's limits
     /// are cut, never refused: 256 recipes and 16 tabs a page, 27 slots, 4
-    /// results and 8 fluids each way a recipe, 64 stacks a slot. The same title
-    /// and tab again keep the page the player turned to. Clicks on its slots,
-    /// actions, page turns, the back button and tabs come back as `panel_event`.
+    /// results, 8 fluids each way and 8 extra wells each way a recipe, 64
+    /// stacks a slot. The same title and tab again keep the page the player
+    /// turned to. Clicks on its slots, extra wells, actions, page turns, the
+    /// back button and tabs come back as `panel_event`.
     fn panel_recipes(&mut self, mod_id: &str, page: Option<RecipePage>);
     /// Side: client.
     /// The open screen's vanilla recipe book state (`RecipeBookComponent.isVisible`,
