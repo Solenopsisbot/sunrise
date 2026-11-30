@@ -1066,6 +1066,15 @@ pub fn fluid_state(
     }
 }
 
+/// Parse a [`SizedFluidIngredient`] from JSON text against live fluid tags and registry keys.
+pub fn parse_runtime_fluid_ingredient(
+    json: &str,
+    tag_members: &dyn Fn(&str) -> Option<Vec<String>>,
+    fluid_key: &dyn Fn(&str) -> Option<crate::FluidKey>,
+) -> Result<Option<crate::SizedFluidIngredient>, crate::RecipeJsonError> {
+    crate::SizedFluidIngredient::parse_runtime_json(json, tag_members, fluid_key)
+}
+
 #[path = "__private/ingredient_parser.rs"]
 pub mod ingredient_parser;
 #[path = "__private/platform.rs"]

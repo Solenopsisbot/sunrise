@@ -118,7 +118,7 @@ Parsing returns `Result<FluidIngredient, FluidIngredientError>`. Invalid shapes,
 
 ### Required fluid amounts
 
-`SizedFluidIngredient::from_json` parses an ingredient and a positive amount in millibuckets:
+`SizedFluidIngredient::from_json` parses an ingredient and a positive amount in millibuckets during data load:
 
 ```json
 {"ingredient": "minecraft:water", "amount": 500}
@@ -127,3 +127,10 @@ Parsing returns `Result<FluidIngredient, FluidIngredientError>`. Invalid shapes,
 - Omit `amount` to require one bucket (1000 millibuckets).
 - Invalid input, including zero or a negative amount, returns `None`.
 - `test(&FluidStack)` requires both a matching fluid and at least the requested amount.
+
+To parse the same `SizedFluidIngredient` JSON after data load — for example while rebuilding a recipe cache in `tags_updated` or `recipes_received`, or anywhere you hold a `Host` or `ReloadContext` — call `host.recipe_fluid_ingredient(json)`:
+
+- `#tag` entries resolve through the current authoritative fluid tags (`Tags::fluids`), and fluid names resolve through `BlockStatesHost::fluid_key`.
+- An existing fluid tag that a reload emptied produces `Ok(Some(_))` with an empty fluid list whose `test` answers `false`.
+- Unknown fluid names, missing or unavailable tags, invalid shapes, custom kinds and non-positive amounts return `Ok(None)`.
+- Text that is not valid JSON returns `Err(RecipeJsonError::InvalidJson)`.
