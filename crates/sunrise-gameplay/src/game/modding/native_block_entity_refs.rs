@@ -602,6 +602,29 @@ impl ServerGame<'_> {
         Ok(true)
     }
 
+    /// `LevelChunk.updateBlockEntityTicker` / `LevelChunk.removeBlockEntityTicker`: start
+    /// or stop the entity's runtime ticker. Nothing is saved and no notice is sent; a
+    /// stopped ticker returns with its chunk's next load.
+    pub(in crate::game) fn block_entity_set_ticking(
+        &mut self,
+        entity: BlockEntityRef,
+        ticking: bool,
+    ) -> Result<bool, BlockEntityError> {
+        let key = self
+            .native_block_entity_write_key(entity)
+            .ok_or(BlockEntityError::Stale)?;
+        if !self.common.world.block_entities.has_states() {
+            self.bind_server_ticking_states();
+        }
+        if ticking {
+            let state = self.common.world.block(key.0, key.1, key.2);
+            if !self.common.world.block_entities.ticks_at(key, state.0) {
+                return Ok(false);
+            }
+        }
+        Ok(self.common.world.block_entities.set_ticking(key, ticking))
+    }
+
     /// Removes any resident block entity in place (`Level.removeBlockEntity`,
     /// `LevelChunk.removeBlockEntity`, `BlockEntity.setRemoved`), without changing its
     /// block or state and without running `pre_remove_side_effects`.

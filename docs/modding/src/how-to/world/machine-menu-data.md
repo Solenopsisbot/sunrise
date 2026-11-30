@@ -112,6 +112,14 @@ data slots. If a neighbor write must commit with the subject edit, use
 inputs fails. A read-only or no-op loan does not copy or journal storage. A type
 with no subscriber skips the tick entirely; pending load notices still come first.
 
+`entity.set_ticking(host, false)` stops the resident ticker and
+`entity.set_ticking(host, true)` starts it again, as vanilla's
+`LevelChunk.removeBlockEntityTicker` and `updateBlockEntityTicker` do; the block
+entity and its block stay as they are. Nothing is saved, no packet is sent, and a
+transaction does not roll it back, so a stopped ticker runs again with its chunk's
+next load. A state change from an idle state back to a ticking one re-adds the
+ticker, while a change between ticking states (`Yes -> Yes`) leaves it stopped.
+
 ### Combining subject and world writes in one transaction
 
 To make a dropped-item edit and a resident block-entity write atomic, run both inside

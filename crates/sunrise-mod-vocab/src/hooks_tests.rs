@@ -69,6 +69,19 @@ fn resident_visitors_refuse_without_calling_a_listener_when_the_backend_is_absen
 }
 
 #[test]
+fn block_entity_set_ticking_is_a_server_handle_write() {
+    // Must type-check for every server host, so a machine can stop and restart its ticker
+    // through the handle without a special case.
+    fn set_ticking(
+        host: &mut dyn ServerHost,
+        entity: BlockEntityRef,
+    ) -> Result<bool, BlockEntityError> {
+        entity.set_ticking(host, false)
+    }
+    let _: fn(&mut dyn ServerHost, BlockEntityRef) -> Result<bool, BlockEntityError> = set_ticking;
+}
+
+#[test]
 fn chat_line_exposes_text_conversion_failure() {
     // This function must type-check for every client host, so callers can
     // propagate a refused text conversion instead of losing the error.

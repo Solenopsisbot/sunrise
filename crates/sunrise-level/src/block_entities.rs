@@ -498,6 +498,11 @@ impl BlockEntities {
         }
         self.ticking(state)
     }
+    /// Whether the block entity at `pos` has a ticker in block state `state`, as a slot
+    /// promotion would decide.
+    pub fn ticks_at(&self, pos: Pos, state: u32) -> bool {
+        self.ticker_at(&pos, state) == Ticking::Yes
+    }
     pub fn set_mod_containers(&mut self, containers: FxHashMap<u32, Arc<ModContainer>>) {
         self.mod_containers = containers;
     }
@@ -1302,6 +1307,29 @@ impl BlockEntities {
             Ticking::No => {}
         }
     }
+    /// Starts or stops the ticker at `pos` without changing the block entity or its block
+    /// state: vanilla's `LevelChunk.updateBlockEntityTicker` and
+    /// `LevelChunk.removeBlockEntityTicker`. Returns whether the ticker state changed.
+    /// A pending slot that is cancelled leaves a stale entry in `added`, which `tickers`
+    /// skips, so stopping and restarting before the next sweep promotes one slot, not two.
+    pub fn set_ticking(&mut self, pos: Pos, ticking: bool) -> bool {
+        if ticking {
+            if self.live.contains_key(&pos)
+                || self.pending.contains_key(&pos)
+                || !self.map.contains_key(&pos)
+            {
+                return false;
+            }
+            self.add(pos);
+            true
+        } else {
+            if !self.live.contains_key(&pos) && !self.pending.contains_key(&pos) {
+                return false;
+            }
+            self.cancel(&pos);
+            true
+        }
+    }
     /// The start of `Level.tickBlockEntities`: pending slots join the list
     /// and freed ones leave it. `state` reads the block state at a position.
     /// Returns the slots to tick, in order; check each with `is_live` before
@@ -1827,6 +1855,39 @@ mod tests {
         b.take(&(0, 0, 0));
         assert_eq!(order(&mut b, &s), [(2, 0, 0)]);
         assert_eq!(order(&mut b, &s), [(2, 0, 0)]);
+    }
+
+    /// `set_ticking` stops and restarts one slot without touching the block entity: while
+    /// pending and while live, idempotently, and through a stop and restart before the sweep.
+    #[test]
+    fn set_ticking_stops_and_restarts_one_slot() {
+        let mut b = level();
+        let mut s = HashMap::new();
+        let p = (0, 0, 0);
+        s.insert(p, 1);
+        b.insert(p, hopper());
+        assert!(b.ticks_at(p, 1));
+        assert!(!b.ticks_at(p, 2));
+        // Stop while the slot is pending: nothing is promoted, and a second stop changes
+        // nothing.
+        assert!(b.set_ticking(p, false));
+        assert!(!b.set_ticking(p, false));
+        assert!(order(&mut b, &s).is_empty());
+        // Restart: the slot is made once; restarting an entity that already ticks is a no-op.
+        assert!(b.set_ticking(p, true));
+        assert!(!b.set_ticking(p, true));
+        assert_eq!(order(&mut b, &s), [p]);
+        // Stop while live: the slot is freed.
+        assert!(b.set_ticking(p, false));
+        assert!(!b.set_ticking(p, false));
+        assert!(order(&mut b, &s).is_empty());
+        // Stop and restart before the sweep drains `added`: the cancelled entries are stale,
+        // so exactly one slot ticks.
+        assert!(b.set_ticking(p, true));
+        assert!(b.set_ticking(p, false));
+        assert!(b.set_ticking(p, true));
+        assert_eq!(order(&mut b, &s), [p]);
+        assert_eq!(b.tickers(|p| s.get(&p).copied().unwrap_or(0)).len(), 1);
     }
 
     #[test]

@@ -202,6 +202,30 @@ pub trait BlockEntitiesBackendMut {
         entity: BlockEntityRef,
     ) -> Result<bool, BlockEntityError>;
     /// Side: server.
+    /// Starts or stops this block entity's ticker at runtime, as vanilla's
+    /// `LevelChunk.updateBlockEntityTicker` and `LevelChunk.removeBlockEntityTicker` do:
+    /// the shared ticker list gets or loses its slot and nothing else about the entity
+    /// changes.
+    ///
+    /// Runtime only. Nothing is saved, the chunk is not marked unsaved, no packet is sent,
+    /// and a storage transaction neither journals nor rolls it back. A stopped entity ticks
+    /// again when its chunk reloads.
+    ///
+    /// A stopped ticker stays stopped while the block state keeps a ticker: a change from
+    /// one ticking state to another (`Yes -> Yes`) leaves it stopped, while a change from an
+    /// idle state back to a ticking one (`Idle -> Yes`) re-adds it, as
+    /// `LevelChunk.updateBlockEntityTicker` does.
+    ///
+    /// `Ok(true)` when the ticker state actually changed. `Ok(false)` when it was already in
+    /// the requested state, or, for `ticking = true`, when the block state or the block
+    /// entity's type has no server ticker callback. `BlockEntityError::Stale` for an
+    /// invalidated, parked or unwritable handle.
+    fn block_entity_set_ticking(
+        &mut self,
+        entity: BlockEntityRef,
+        ticking: bool,
+    ) -> Result<bool, BlockEntityError>;
+    /// Side: server.
     /// Watch one source position in this observer's level. The observer's BlockParts
     /// receive the same contents_changed notice with observer = Some(self). Repeated
     /// registration is idempotent; a self-watch never duplicates its own notice.
