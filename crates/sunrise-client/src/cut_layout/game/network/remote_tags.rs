@@ -891,4 +891,218 @@ pub(crate) mod tests {
             });
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn recipe_fluid_ingredient_follows_live_tags_and_reloads() {
+        use {
+            crate::game::server_side::native_entity_refs::tests::with_game_role_client,
+            sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS},
+            sunrise_gameplay::game::lan::sync,
+            sunrise_gameplay::game::native_entity_refs::tests::{run_fresh_cases, with_game_at},
+            sunrise_gameplay::game::world_loading::WorldRequest,
+            sunrise_gameplay_common::game::execution_role::ExecutionRole,
+        };
+
+        if run_fresh_cases(
+            "cut_layout::game::client_side::remote_tags::tests::recipe_fluid_ingredient_follows_live_tags_and_reloads",
+            "SUNRISE_FLUID_INGREDIENT_RELOAD_FIXTURE",
+            &["reload"],
+        ) {
+            return;
+        }
+
+        const PLAIN: &str = r#"{"ingredient": "minecraft:water", "amount": 1000}"#;
+        const TAG: &str = r##"{"ingredient": "#minecraft:water", "amount": 1000}"##;
+        const COMBINED: &str =
+            r##"{"ingredient": ["#minecraft:water", "minecraft:lava"], "amount": 1000}"##;
+        const COOLANT: &str = r##"{"ingredient": "#fluid_ing_test:coolant", "amount": 1000}"##;
+        const UNKNOWN: &str = r#"{"ingredient": "minecraft:no_such_fluid", "amount": 1000}"#;
+        const COMPONENTS: &str = r#"{"ingredient": {"type": "neoforge:components", "fluids": "minecraft:water", "components": {}}, "amount": 1000}"#;
+
+        fn check_unpublished<H: mod_api::prelude::RecipesHost + ?Sized>(recipes: &H) {
+            assert!(recipes.recipe_fluid_ingredient(PLAIN).unwrap().is_none());
+            assert!(recipes.recipe_fluid_ingredient(TAG).unwrap().is_none());
+            assert_eq!(
+                recipes.recipe_fluid_ingredient("not json").unwrap_err(),
+                mod_api::RecipeJsonError::InvalidJson
+            );
+        }
+
+        fn check_all<H: mod_api::prelude::RecipesHost + ?Sized>(
+            recipes: &H,
+            water: mod_api::FluidKey,
+            lava: mod_api::FluidKey,
+            emptied: bool,
+        ) {
+            let water_1000 = mod_api::FluidStack::new(water, 1000);
+            let water_999 = mod_api::FluidStack::new(water, 999);
+            let lava_1000 = mod_api::FluidStack::new(lava, 1000);
+
+            let plain = recipes
+                .recipe_fluid_ingredient(PLAIN)
+                .unwrap()
+                .expect("plain fluid id parses after publication");
+            assert!(plain.test(&water_1000));
+            assert!(!plain.test(&lava_1000));
+
+            let combined = recipes
+                .recipe_fluid_ingredient(COMBINED)
+                .unwrap()
+                .expect("combined fluid ingredient parses");
+            assert!(combined.test(&water_1000));
+            assert!(combined.test(&lava_1000));
+            assert!(!combined.test(&water_999));
+
+            assert!(recipes.recipe_fluid_ingredient(UNKNOWN).unwrap().is_none());
+            assert!(
+                recipes
+                    .recipe_fluid_ingredient(COMPONENTS)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                recipes.recipe_fluid_ingredient("not json").unwrap_err(),
+                mod_api::RecipeJsonError::InvalidJson
+            );
+
+            let coolant = recipes
+                .recipe_fluid_ingredient(COOLANT)
+                .unwrap()
+                .expect("existing tag parses even when emptied");
+            if emptied {
+                assert!(coolant.ingredient.fluids().is_empty());
+                assert!(!coolant.test(&water_1000));
+            } else {
+                assert!(coolant.test(&water_1000));
+                assert!(!coolant.test(&water_999));
+                assert!(!coolant.test(&lava_1000));
+            }
+        }
+
+        struct FluidIngredientProbe {
+            seen: Arc<Mutex<Vec<TagsUpdateCause>>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for FluidIngredientProbe {
+            fn tags_updated(
+                &self,
+                context: &dyn mod_api::ReloadContext,
+                event: &mut TagsUpdatedEvent,
+            ) {
+                let mut seen = self.seen.lock().unwrap();
+                let emptied = seen.len() % 2 == 1;
+                let water = context.fluid_key("minecraft:water").unwrap();
+                let lava = context.fluid_key("minecraft:lava").unwrap();
+                check_all(context, water, lava, emptied);
+                seen.push(event.cause);
+            }
+        }
+
+        let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
+        let save = tempfile::tempdir().unwrap();
+        let pack = save.path().join("datapacks/test");
+        let fluid_tags = pack.join("data/fluid_ing_test/tags/fluid");
+        std::fs::create_dir_all(&fluid_tags).unwrap();
+        std::fs::write(
+            save.path().join("datapacks.json"),
+            br#"{"enabled":["vanilla","file/test"],"disabled":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            br#"{"pack":{"description":"Fluid ingredient reload fixture","min_format":94,"max_format":94}}"#,
+        )
+        .unwrap();
+        let write_coolant = |replace: bool, values: &[&str]| {
+            std::fs::write(
+                fluid_tags.join("coolant.json"),
+                serde_json::json!({"replace": replace, "values": values}).to_string(),
+            )
+            .unwrap();
+        };
+        write_coolant(false, &["minecraft:water"]);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new(
+            "fluid_ing_test",
+            Box::new(FluidIngredientProbe { seen: seen.clone() }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            let mut packets = Vec::new();
+            with_game_at(root.clone(), |game| {
+                let host: &dyn mod_api::Host = game;
+                check_unpublished(host);
+
+                let mut request = WorldRequest::new(
+                    "test",
+                    Some("test"),
+                    Some(1),
+                    true,
+                    None,
+                    Arc::new(sunrise_game_data::gamerules::RuleRegistry::vanilla()),
+                )
+                .unwrap();
+                request.save_root = save.path().to_owned();
+                game.load_world(request).unwrap();
+                let host: &dyn mod_api::Host = game;
+                let water = host.fluid_key("minecraft:water").unwrap();
+                let lava = host.fluid_key("minecraft:lava").unwrap();
+                check_all(host, water, lava, false);
+
+                let packet = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+                    sync::sync_data(
+                        &game.options.resources,
+                        &game.res.core.item_data,
+                        GameItems::items(game),
+                        &game.pack_files(),
+                    )
+                    .unwrap()
+                    .tags
+                    .clone()
+                };
+                packets.push(packet(game));
+
+                write_coolant(true, &[]);
+                game.reload_datapacks(true, &game.level.enabled_features.clone())
+                    .unwrap();
+                let host: &dyn mod_api::Host = game;
+                check_all(host, water, lava, true);
+                packets.push(packet(game));
+            });
+            with_game_role_client(root, ExecutionRole::Client, |game| {
+                let host: &dyn mod_api::Host = game;
+                check_unpublished(host);
+
+                let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+                game.connect_local(pipe, "Steve").unwrap();
+                game.handle_packet(login()).unwrap();
+                let host: &dyn mod_api::Host = game;
+                check_unpublished(host);
+
+                let water =
+                    mod_api::prelude::BlockStatesHost::fluid_key(game, "minecraft:water").unwrap();
+                let lava =
+                    mod_api::prelude::BlockStatesHost::fluid_key(game, "minecraft:lava").unwrap();
+                for (index, packet) in packets.into_iter().enumerate() {
+                    game.handle_packet(C::UpdateTags(packet)).unwrap();
+                    let host: &dyn mod_api::Host = game;
+                    check_all(host, water, lava, index == 1);
+                }
+            });
+        });
+        let received = TagsUpdateCause::ClientPacketReceived {
+            integrated_server: false,
+        };
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                TagsUpdateCause::ServerDataLoad { reload: false },
+                TagsUpdateCause::ServerDataLoad { reload: true },
+                received,
+                received,
+            ]
+        );
+    }
 }

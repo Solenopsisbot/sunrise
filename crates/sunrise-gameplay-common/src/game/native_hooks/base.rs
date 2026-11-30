@@ -1052,6 +1052,17 @@ pub trait BaseGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .collect();
         Ok((ingredient.items.is_empty() || !known.is_empty()).then(|| Ingredient::of(known)))
     }
+    /// Parse a sized fluid ingredient against published fluid tags and the fluid registry (`Ok(None)` before publication or on unsupported shapes; `Err(InvalidJson)` on invalid JSON).
+    fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<mod_api::SizedFluidIngredient>, mod_api::RecipeJsonError> {
+        parse_published_fluid_ingredient(
+            json,
+            crate::game::tables::WorldTablesExt::native_tag_items(self),
+            &|id| self.common().fluid_key(id),
+        )
+    }
     /// A stack as a recipe's `result` names it: `id` (a bare one as
     /// `minecraft:`), `count` (1 by default, up to 99) and `components`. None
     /// without an `id`, for an item the game doesn't know or a count outside
@@ -1193,5 +1204,133 @@ impl crate::game::CommonGame<'_> {}
 
 use crate::game::tables::GameItems as _;
 
+/// Gate both fluid IDs and `#tag` inputs on published fluid tags while still refusing invalid JSON.
+fn parse_published_fluid_ingredient(
+    json: &str,
+    tag_items: Option<&sunrise_items::items::Items>,
+    fluid_key: &dyn Fn(&str) -> Option<mod_api::FluidKey>,
+) -> Result<Option<mod_api::SizedFluidIngredient>, mod_api::RecipeJsonError> {
+    let Some(fluid_tags) =
+        tag_items.filter(|items| items.tags_loaded(sunrise_items::items::TagRegistry::Fluid))
+    else {
+        let _: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| mod_api::RecipeJsonError::InvalidJson)?;
+        return Ok(None);
+    };
+    mod_api::__private::parse_runtime_fluid_ingredient(
+        json,
+        &|tag| {
+            fluid_tags
+                .tag_members(sunrise_items::items::TagRegistry::Fluid, tag)
+                .map(|members| members.to_vec())
+        },
+        fluid_key,
+    )
+}
+
 #[cfg(test)]
 pub(in crate::game) mod held_break_slot_tests {}
+
+#[cfg(test)]
+mod recipe_fluid_ingredient_tests {
+    use super::parse_published_fluid_ingredient;
+    use sunrise_items::items::{Items, TagRegistry};
+
+    #[test]
+    fn data_generation_gate_blocks_plain_ids_and_tags_before_publication() {
+        crate::game::api_values::install_parts(&[]).unwrap();
+        mod_api::__private::resolve_fluids(
+            &["minecraft:empty", "minecraft:water", "minecraft:lava"],
+            &sunrise_world::fluid::FluidKind::ALL.map(|kind| kind.name()),
+        )
+        .unwrap();
+        let water = mod_api::__private::fluid_key("minecraft:water").unwrap();
+        let empty = mod_api::__private::fluid_key("minecraft:empty").unwrap();
+        let plain = r#"{"ingredient":"minecraft:water","amount":1000}"#;
+        let tag = r##"{"ingredient":"#minecraft:water","amount":1000}"##;
+
+        // Before world data or remote tags arrive (`None`), neither plain IDs nor tags resolve.
+        assert!(
+            parse_published_fluid_ingredient(plain, None, &mod_api::__private::fluid_key)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_published_fluid_ingredient(tag, None, &mod_api::__private::fluid_key)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse_published_fluid_ingredient("not json", None, &mod_api::__private::fluid_key)
+                .unwrap_err(),
+            mod_api::RecipeJsonError::InvalidJson
+        );
+
+        // When tags exist for another registry but fluid tags are unloaded, both still refuse.
+        let mut table = Items::empty();
+        table.set_tags(TagRegistry::Block, Default::default());
+        assert!(
+            parse_published_fluid_ingredient(plain, Some(&table), &mod_api::__private::fluid_key)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_published_fluid_ingredient(tag, Some(&table), &mod_api::__private::fluid_key)
+                .unwrap()
+                .is_none()
+        );
+
+        // Once fluid tags are published, plain IDs, tags, and the `minecraft:empty` sentinel resolve.
+        table.set_tags(
+            TagRegistry::Fluid,
+            [
+                (
+                    "minecraft:water".to_owned(),
+                    vec!["minecraft:water".to_owned()],
+                ),
+                ("fixture:empty".to_owned(), Vec::new()),
+            ]
+            .into(),
+        );
+        let parsed_plain =
+            parse_published_fluid_ingredient(plain, Some(&table), &mod_api::__private::fluid_key)
+                .unwrap()
+                .expect("plain fluid resolves after publication");
+        assert!(parsed_plain.test(&mod_api::FluidStack::new(water, 1000)));
+        let parsed_tag =
+            parse_published_fluid_ingredient(tag, Some(&table), &mod_api::__private::fluid_key)
+                .unwrap()
+                .expect("tag resolves after publication");
+        assert!(parsed_tag.test(&mod_api::FluidStack::new(water, 1000)));
+        let parsed_empty = parse_published_fluid_ingredient(
+            r#"{"ingredient":"minecraft:empty","amount":1}"#,
+            Some(&table),
+            &mod_api::__private::fluid_key,
+        )
+        .unwrap()
+        .expect("minecraft:empty sentinel resolves as registered fluid");
+        assert!(parsed_empty.test(&mod_api::FluidStack::new(empty, 1)));
+    }
+
+    #[test]
+    fn live_section_host_declines_recipe_fluid_ingredient_without_panicking() {
+        let host = crate::game::entity_sections::LiveSectionHost::new(None, false);
+        let as_host: &dyn mod_api::Host = &host;
+        assert!(
+            as_host
+                .recipe_fluid_ingredient(r#"{"ingredient":"minecraft:water","amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            as_host
+                .recipe_fluid_ingredient(r##"{"ingredient":"#minecraft:water","amount":1000}"##)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            as_host.recipe_fluid_ingredient("not json").unwrap_err(),
+            mod_api::RecipeJsonError::InvalidJson
+        );
+    }
+}

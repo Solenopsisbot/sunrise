@@ -267,4 +267,111 @@ mod tests {
         assert_eq!(both.order, ["minecraft:stone"]);
         assert!(parse(&json(r#"{"type":"minecraft:future_shape"}"#), None).is_none());
     }
+
+    /// Runtime `SizedFluidIngredient` parsing shares the shape walk and keeps existing-empty tags as empty ingredients.
+    #[test]
+    fn runtime_sized_fluid_ingredient_parses_live_tags_and_empty_tags() {
+        let reader = load();
+        let tags = reader.tags.unwrap();
+        let parse = |json: &str| {
+            crate::__private::parse_runtime_fluid_ingredient(
+                json,
+                &|tag| {
+                    tags.iter()
+                        .find(|(name, _)| name == tag)
+                        .map(|(_, members)| members.to_vec())
+                },
+                &mod_vocab::__private::fluid_key,
+            )
+        };
+        let combined =
+            parse(r##"{"ingredient":["#minecraft:water","minecraft:lava"],"amount":1000}"##)
+                .unwrap()
+                .unwrap();
+        assert!(combined.test(&stack("minecraft:water", 1000)));
+        assert!(combined.test(&stack("minecraft:lava", 1000)));
+        assert!(!combined.test(&stack("minecraft:water", 999)));
+        assert!(!combined.test(&stack("minecraft:milk", 1000)));
+        // Unknown fluid id, unsupported `neoforge:components`, and non-positive/overflow amounts -> Ok(None); invalid JSON -> Err(InvalidJson).
+        assert!(
+            parse(r#"{"ingredient":"minecraft:no_such_fluid","amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse(r#"{"ingredient":{"type":"neoforge:components","fluids":"minecraft:water","components":{}},"amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse(r#"{"ingredient":"minecraft:water","amount":0}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse(r#"{"ingredient":"minecraft:water","amount":4294967296}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse("not json").unwrap_err(),
+            crate::RecipeJsonError::InvalidJson
+        );
+        // Existing-empty tag parses to an empty ingredient; missing tag and direct `[]` give `Ok(None)`.
+        let emptied = parse(r##"{"ingredient":"#fixture:empty","amount":1000}"##)
+            .unwrap()
+            .unwrap();
+        assert!(emptied.ingredient.fluids().is_empty());
+        assert!(!emptied.test(&stack("minecraft:water", 1000)));
+        assert!(
+            parse(r##"{"ingredient":"#fixture:missing","amount":1000}"##)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse(r#"{"ingredient":[],"amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        // `minecraft:empty` sentinel resolves as a registered fluid; default bucket amount and nested standard shapes work identically.
+        let sentinel = parse(r#"{"ingredient":"minecraft:empty","amount":1}"#)
+            .unwrap()
+            .unwrap();
+        assert!(sentinel.test(&stack("minecraft:empty", 1)));
+        let diff = parse(
+            r##"{"ingredient":{"type":"neoforge:difference","base":"#water","subtracted":"flowing_water"}}"##,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(diff.amount, 1000);
+        assert!(diff.test(&stack("minecraft:water", 1000)));
+        assert!(!diff.test(&stack("minecraft:flowing_water", 1000)));
+    }
+
+    #[test]
+    fn partial_and_fake_hosts_decline_recipe_fluid_ingredient_without_panicking() {
+        struct BareHost;
+        impl crate::Host for BareHost {}
+        crate::impl_host_areas!(BareHost);
+
+        let fake = crate::testing::FakeHost::new();
+        for host in [&BareHost as &dyn crate::Host, &fake as &dyn crate::Host] {
+            assert!(
+                host.recipe_fluid_ingredient(r#"{"ingredient":"minecraft:water","amount":1000}"#)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                host.recipe_fluid_ingredient(
+                    r##"{"ingredient":"#minecraft:water","amount":1000}"##
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(
+                host.recipe_fluid_ingredient("not json").unwrap_err(),
+                crate::RecipeJsonError::InvalidJson
+            );
+        }
+    }
 }
