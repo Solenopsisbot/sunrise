@@ -88,6 +88,39 @@ fn add_facade_dependencies(
     Ok(())
 }
 
+/// The SDK libraries `project` links on the registry route: the mod API closure, the API
+/// dependencies it names, and its built-in library crates. Cargo compiles the mod's own registry
+/// crates; these come from the prebuilt SDK as externs, exactly as on the API route.
+fn sdk_externs(
+    project: &api::Project<'_>,
+    deps: &Path,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let id = &project.bundle.manifest.id;
+    let mut externs = BTreeMap::from([
+        ("mod_api".to_owned(), prebuilt::library(deps, "mod_api")?),
+        (
+            "mod_vocab".to_owned(),
+            prebuilt::library(deps, "mod_vocab")?,
+        ),
+    ]);
+    for (name, path) in &externs {
+        prebuilt::refuse_closure_rlib(id, name, path)?;
+    }
+    for (name, package) in project.api_dependencies() {
+        if package != "internals" {
+            let path = prebuilt::library(deps, package)?;
+            prebuilt::refuse_closure_rlib(id, package, &path)?;
+            externs.insert(name, path);
+        }
+    }
+    for (alias, krate) in project.builtin_library_dependencies() {
+        let path = prebuilt::library(deps, &krate)?;
+        prebuilt::refuse_closure_rlib(id, &krate, &path)?;
+        externs.insert(alias, path);
+    }
+    Ok(externs)
+}
+
 /// Add the SDK entry and give Cargo the same checked root used for generation.
 fn stage_library(
     dest: &Path,
@@ -157,11 +190,22 @@ pub(super) fn stage_and_cargo(
         .catalog
         .prepare(projects.iter().map(|project| &project.bundle.manifest))
         .map_err(|e| e.to_string())?;
+    let deps = game.join("deps");
+    // Built-in libraries come from the prebuilt SDK on every route: seed their identities and
+    // refuse a link the SDK does not export before Cargo sees the staged manifests.
+    let builtin_libraries = prebuilt::builtin_libraries(sdk, &deps)?;
+    let mut identities = super::library_record::Identities::default();
+    prebuilt::validate_and_seed_builtins(
+        sdk,
+        projects,
+        &resolution.order,
+        &builtin_libraries,
+        &mut identities,
+    )?;
     let previous = rotate_stage(out)?;
     let mut bindings = BTreeMap::new();
     let mut members = Vec::new();
     let mut wrapper_deps = toml::Table::new();
-    let deps = game.join("deps");
     let link_args: Vec<_> = prebuilt::dylib_rpath_args(std::env::consts::OS)
         .map(str::to_owned)
         .collect();
@@ -220,10 +264,9 @@ pub(super) fn stage_and_cargo(
         }
         wrapper_deps.insert(format!("mod_{position}"), dependency.into());
         let source = super::source_digest(bundle).ok_or(tr("Could not hash native mod inputs"))?;
-        let linked = targets
-            .iter()
-            .filter(|target| target.package.is_some())
-            .map(|target| target.dependency.id.clone())
+        let linked = prebuilt::linked_dependency_ids(&declared[index], project, sdk)
+            .into_iter()
+            .map(str::to_owned)
             .collect();
         sources.insert(id.clone(), (source, linked));
         // The identity is written once cargo has resolved the graph it names.
@@ -240,20 +283,7 @@ pub(super) fn stage_and_cargo(
         )?;
         mod_dirs.insert(id.clone(), dest.clone());
         mod_roots.insert(id.clone(), root);
-        let mut externs: BTreeMap<String, PathBuf> = BTreeMap::from([
-            ("mod_api".into(), prebuilt::library(&deps, "mod_api")?),
-            ("mod_vocab".into(), prebuilt::library(&deps, "mod_vocab")?),
-        ]);
-        for (name, path) in &externs {
-            prebuilt::refuse_closure_rlib(id, name, path)?;
-        }
-        for (name, package) in project.api_dependencies() {
-            if package != "internals" {
-                let path = prebuilt::library(&deps, package)?;
-                prebuilt::refuse_closure_rlib(id, package, &path)?;
-                externs.insert(name, path);
-            }
-        }
+        let externs = sdk_externs(project, &deps)?;
         if internals::needed(&bundle.manifest) || project.uses_internals() {
             let facade = &generated[id.as_str()];
             let facade_relative = internals::relative(id);
@@ -470,7 +500,6 @@ pub(super) fn stage_and_cargo(
     // version or enable a feature under a mod whose files did not change, so each library's
     // identity names its graph as cargo just resolved it, after its source digest.
     let graphs = super::registry_inventory::graphs(rust, out, &mod_dirs)?;
-    let mut identities = super::library_record::Identities::default();
     let fill = |path: &Path, identity: &str| -> Result<(), String> {
         let entry = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         fs::write(path, entry.replace(prebuilt::IDENTITY_MARKER, identity))
@@ -999,6 +1028,81 @@ mod tests {
             manifest["dependencies"]["game-internals"]["package"].as_str(),
             Some("itoa")
         );
+    }
+
+    /// A mod with a registry crate takes the registry route. Its built-in library still comes
+    /// from the prebuilt SDK as an extern, and its stamped identity names that library, exactly
+    /// as on the API route; Cargo never resolves `.sunrise/sdk/api/builtin/geckolib`.
+    #[test]
+    fn registry_route_links_builtin_libraries_from_the_sdk_as_externs() {
+        let dir = super::super::tests::dir("registry-builtin-externs");
+        super::super::tests::write_bundle(&dir, "gecko_addon", "");
+        let manifest = dir.join(sunrise_mod_package::manifest::MANIFEST);
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            &manifest,
+            format!("{text}\n[dependencies]\ngeckolib = \"^5\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname='gecko-addon'\nversion='1.0.0'\nedition='2024'\n[dependencies]\n\
+             sunrise-mod-api={path='.sunrise/sdk/api/crates/sunrise-mod-api'}\n\
+             log='0.4'\n\
+             geckolib={path='.sunrise/sdk/api/builtin/geckolib'}\n",
+        )
+        .unwrap();
+        let bundle = super::super::bundle_in(&dir).unwrap().unwrap();
+        let project = api::Project::read(&bundle).unwrap();
+
+        let deps = tempfile::tempdir().unwrap();
+        for krate in ["mod_api", "mod_vocab", "geckolib"] {
+            fs::write(deps.path().join(prebuilt::dylib_name(krate)), "").unwrap();
+        }
+        let externs = sdk_externs(&project, deps.path()).unwrap();
+        assert_eq!(
+            externs["geckolib"],
+            deps.path().join(prebuilt::dylib_name("geckolib"))
+        );
+
+        let sdk: prebuilt::Identity = serde_json::from_str(
+            r#"{
+              "commit": "deadbeef",
+              "rustc": "rustc 1.90.0",
+              "target": "x86_64-unknown-linux-gnu",
+              "side": "client",
+              "registry_lock": "",
+              "registry_patches": {},
+              "native_links": [],
+              "builtin_libraries": [{
+                "id": "geckolib",
+                "package": "geckolib",
+                "crate": "geckolib",
+                "version": "5.0.0",
+                "side": "both",
+                "dir": "extras/libraries/geckolib"
+              }],
+              "facade_crates": [],
+              "game_features": [],
+              "slices": { "runtime": [], "api": [], "engine": [] }
+            }"#,
+        )
+        .unwrap();
+        let libraries = prebuilt::builtin_libraries(&sdk, deps.path()).unwrap();
+        let mut identities = super::super::library_record::Identities::default();
+        prebuilt::validate_and_seed_builtins(
+            &sdk,
+            std::slice::from_ref(&project),
+            &[0],
+            &libraries,
+            &mut identities,
+        )
+        .unwrap();
+        assert_eq!(
+            prebuilt::linked_dependency_ids(&[], &project, &sdk),
+            ["geckolib"]
+        );
+        assert!(identities.recorded("geckolib").contains("geckolib"));
     }
 
     #[test]

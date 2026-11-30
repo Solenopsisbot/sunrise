@@ -48,12 +48,7 @@ pub(super) fn compile(
         "mod_vocab".to_owned(),
         prebuilt::library(&runtime_deps, "mod_vocab")?,
     );
-    for builtin in &sdk.builtin_libraries {
-        libraries.insert(
-            builtin.krate.clone(),
-            prebuilt::library(&runtime_deps, &builtin.krate)?,
-        );
-    }
+    libraries.extend(prebuilt::builtin_libraries(sdk, &runtime_deps)?);
     let mut rlibs: HashMap<&str, PathBuf> = HashMap::new();
     let mut identities = crate::library_record::Identities::default();
     prebuilt::validate_and_seed_builtins(

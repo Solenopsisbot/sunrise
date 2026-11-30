@@ -155,6 +155,19 @@ pub struct BuiltinLibrary {
     pub dir: String,
 }
 
+/// The SDK's built-in library crates (`builtin = true`, `library = true`), by crate name, as the
+/// compiler links them from the prebuilt `deps`. Every route compiles a mod against these same
+/// libraries, so a mod reads `geckolib` whether Cargo or the API route builds it.
+pub(crate) fn builtin_libraries(
+    sdk: &Identity,
+    deps: &Path,
+) -> Result<std::collections::HashMap<String, PathBuf>, String> {
+    sdk.builtin_libraries
+        .iter()
+        .map(|builtin| Ok((builtin.krate.clone(), library(deps, &builtin.krate)?)))
+        .collect()
+}
+
 /// Validate that every built-in library linked in `Cargo.toml` is exported by `sdk`, declared by
 /// its **mod ID** in `sunrise-mod.toml` `[dependencies]`, and seed each SDK built-in library's
 /// canonical build identity into `identities`.
@@ -1012,9 +1025,7 @@ pub fn compile(
     let game_library = library(&deps, "sunrise_client")?;
     let mut facades = std::collections::HashMap::new();
     libraries.insert("mod_vocab".to_owned(), library(&deps, "mod_vocab")?);
-    for builtin in &sdk.builtin_libraries {
-        libraries.insert(builtin.krate.clone(), library(&deps, &builtin.krate)?);
-    }
+    libraries.extend(builtin_libraries(&sdk, &deps)?);
     let mut rlibs: std::collections::HashMap<&str, PathBuf> = std::collections::HashMap::new();
     let mut crate_names: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     let mut identities = super::library_record::Identities::default();
