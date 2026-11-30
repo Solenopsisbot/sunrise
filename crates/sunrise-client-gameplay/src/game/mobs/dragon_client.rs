@@ -751,7 +751,10 @@ impl ClientGame<'_> {
         let partial_tick = self.common.clock.fraction() as f32;
         // The hook paints under its bar, so the placement and drawing stages share one batch.
         let batch = std::cell::RefCell::new(batch);
+        // One buffer for every bar's draws instead of one per bar.
+        let mut buf = Vec::new();
         hud_overlays::boss_overlay_each(
+            &mut buf,
             w,
             h,
             &bars,
@@ -778,7 +781,7 @@ impl ClientGame<'_> {
                 !cancel
             },
             |draws| {
-                hud_layout::paint(&mut batch.borrow_mut(), &self.client.gui.atlas, &draws);
+                hud_layout::paint(&mut batch.borrow_mut(), &self.client.gui.atlas, draws);
             },
         );
     }
