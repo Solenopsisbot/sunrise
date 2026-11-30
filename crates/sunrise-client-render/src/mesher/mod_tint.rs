@@ -401,6 +401,18 @@ impl BlockAndTintGetter for Region<'_, '_, '_> {
         .get(resolver, x & 15, y & 15, z & 15);
         0xFF00_0000 | rgb
     }
+    fn block_tint_data(&self, [x, y, z]: [i32; 3]) -> &[u32] {
+        let Some(chunk) = self.chunk([x, y, z]) else {
+            return &[];
+        };
+        if chunk.tint_data.is_empty() {
+            return &[];
+        }
+        chunk
+            .dynamic_cell(x & 15, y, z & 15)
+            .and_then(|cell| chunk.tint_data.get(&cell))
+            .map_or(&[], |data| &data[..])
+    }
     fn min_y(&self) -> i32 {
         self.tints.borrow().region[1][1].map_or(crate::chunk::MIN_Y, |c| c.min_y())
     }
