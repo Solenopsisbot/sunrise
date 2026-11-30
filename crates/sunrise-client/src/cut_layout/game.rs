@@ -671,6 +671,20 @@ pub(crate) fn run_with(
         {
             log::warn!("Mod placement modifier types already installed; keeping the first table");
         }
+        if sunrise_world::worldgen::mod_providers::install_mod_int_provider_types(
+            native_worldgen_providers::installed_int_provider_types(),
+        )
+        .is_err()
+        {
+            log::warn!("Mod int provider types already installed; keeping the first table");
+        }
+        if sunrise_world::worldgen::mod_providers::install_mod_height_provider_types(
+            native_worldgen_providers::installed_height_provider_types(),
+        )
+        .is_err()
+        {
+            log::warn!("Mod height provider types already installed; keeping the first table");
+        }
         // The levels they registered, below the data packs of every world opened.
         if sunrise_world::worldgen::overrides::install_mod_dimensions(
             native_dimensions::installed_dimensions(),

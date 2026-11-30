@@ -336,6 +336,8 @@ pub mod native_placement_modifiers;
 pub mod native_rule_tests;
 #[path = "game/modding/native_structure_processors.rs"]
 pub mod native_structure_processors;
+#[path = "game/modding/native_worldgen_providers.rs"]
+pub mod native_worldgen_providers;
 #[path = "game/items/stack_names.rs"]
 pub mod stack_names;
 #[path = "game/world/tables.rs"]
