@@ -266,6 +266,9 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             }
             Target::Dragon(id) => self.entities.dragon.as_ref().filter(|d| d.id == id)?.ticks,
             Target::Item(id) => {
+                if self.persist.is_item_removed(id) {
+                    return None;
+                }
                 self.entities
                     .dropped
                     .iter()

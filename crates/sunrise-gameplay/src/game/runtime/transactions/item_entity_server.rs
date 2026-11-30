@@ -6,6 +6,9 @@ use sunrise_items::items::ItemStack;
 impl ServerGame<'_> {
     /// Sets an item place's stack. A drained place discards the item on commit.
     pub(in crate::game) fn journal_set_item_entity(&mut self, id: u32, stack: ItemStack) -> bool {
+        if self.common.persist.is_item_removed(id) {
+            return false;
+        }
         let Some(index) = self
             .common
             .entities

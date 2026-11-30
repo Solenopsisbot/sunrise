@@ -52,8 +52,14 @@ impl ServerGame<'_> {
         }
         for handle in self.entity_handles() {
             let asked = with_entity!(self, handle, e => {
-                e.vanilla_dimensions()
-                    .map(|vanilla| (e.id(), vanilla, e.size_answer()))
+                if matches!(handle, super::entity::EntityHandle::Item(_))
+                    && self.common.persist.is_item_removed(e.id())
+                {
+                    None
+                } else {
+                    e.vanilla_dimensions()
+                        .map(|vanilla| (e.id(), vanilla, e.size_answer()))
+                }
             });
             if let Some((id, vanilla, previous)) = asked
                 && let Some(answer) = self.ask_entity_size(id, Pose::Standing, vanilla, previous)

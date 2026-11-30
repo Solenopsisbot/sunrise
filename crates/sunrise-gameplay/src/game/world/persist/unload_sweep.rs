@@ -258,7 +258,7 @@ impl crate::game::ServerGame<'_> {
         self.evict_refused_admission_objects(&leaving, &ridden_roots, &mut removed);
         self.common.entities.dropped.retain(|e| {
             let keep = !gone(e.core.position);
-            if !keep {
+            if !keep && !self.common.persist.is_item_removed(e.core.id) {
                 crate::game::record_departure!(
                     dim,
                     e.core.id,

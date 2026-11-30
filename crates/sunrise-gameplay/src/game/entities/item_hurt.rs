@@ -16,6 +16,9 @@ impl crate::game::ServerGame<'_> {
         causing: Option<Target>,
         position: Option<[f64; 3]>,
     ) -> bool {
+        if self.common.persist.is_item_removed(id) {
+            return false;
+        }
         let Some(index) = self
             .common
             .entities

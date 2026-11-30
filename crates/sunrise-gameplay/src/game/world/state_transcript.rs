@@ -787,7 +787,10 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
     }
 
     for e in game.common.entities.dropped.iter() {
-        if removals.contains(&Target::Item(e.core.id)) || !in_ticking(e.core.position) {
+        if removals.contains(&Target::Item(e.core.id))
+            || game.common.persist.is_item_removed(e.core.id)
+            || !in_ticking(e.core.position)
+        {
             continue;
         }
         members.push(Member {

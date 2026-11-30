@@ -265,6 +265,9 @@ impl crate::game::ServerGame<'_> {
                 set_key(&mut tag, "UUID", Tag::IntArray(self.uuid_for(id).to_vec()));
             }
             Target::Item(id) => {
+                if self.common.persist.is_item_removed(id) {
+                    return Err(stale());
+                }
                 let mut new = entity_nbt::item_entity_from_nbt(&tag, id, 0.0).ok_or_else(stale)?;
                 if let Some(slot) = self
                     .common
@@ -905,6 +908,9 @@ impl crate::game::ServerGame<'_> {
                 tag
             }
             Target::Item(id) => {
+                if self.common.persist.is_item_removed(id) {
+                    return None;
+                }
                 let uuid = self.uuid_for(id);
                 let e = self
                     .common

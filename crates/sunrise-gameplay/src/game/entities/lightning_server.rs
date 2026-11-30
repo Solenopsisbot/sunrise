@@ -558,7 +558,10 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .filter(|e| !hit_items.contains(&e.core.id))
+                .filter(|e| {
+                    !self.common.persist.is_item_removed(e.core.id)
+                        && !hit_items.contains(&e.core.id)
+                })
                 .filter(|e| {
                     in_viewer_box(
                         at,
@@ -955,6 +958,13 @@ impl crate::game::ServerGame<'_> {
                 break;
             }
             let EntityHandle::Item(i) = h else { continue };
+            if self
+                .common
+                .persist
+                .is_item_removed(self.common.entities.dropped[i].core.id)
+            {
+                continue;
+            }
             if !self.thunder_struck(h, strike, ThunderHit::Item) {
                 continue;
             }

@@ -301,6 +301,9 @@ impl ServerGame<'_> {
         }
         let stack = match place {
             ItemPlace::ItemEntity { id } => {
+                if self.common.persist.is_item_removed(*id) {
+                    return None;
+                }
                 return self
                     .common
                     .entities
@@ -812,6 +815,9 @@ impl ServerGame<'_> {
             return stack.count - rest.count;
         }
         if let ItemPlace::ItemEntity { id } = place {
+            if self.common.persist.is_item_removed(*id) {
+                return 0;
+            }
             let Some(e) = self
                 .common
                 .entities
@@ -950,6 +956,9 @@ impl ServerGame<'_> {
             return took;
         }
         if let ItemPlace::ItemEntity { id } = place {
+            if self.common.persist.is_item_removed(*id) {
+                return 0;
+            }
             let Some(e) = self
                 .common
                 .entities

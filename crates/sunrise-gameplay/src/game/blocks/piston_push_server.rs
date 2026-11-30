@@ -687,7 +687,10 @@ impl crate::game::ServerGame<'_> {
                 let handle = self.refresh_entity_handle(id, handle)?;
                 with_entity!(self, handle, entity => {
                     (!entity.is_removed() && Some(entity.join_seq()) == join
-                        && !entity.selector_target().is_some_and(|named| self.persist.removals.contains(&named)))
+                        && !entity.selector_target().is_some_and(|named| {
+                            self.persist.removals.contains(&named)
+                                || matches!(named, super::commands::Target::Item(id) if self.persist.is_item_removed(id))
+                        }))
                         .then_some(MoveWho::Entity(handle))
                 })
             }

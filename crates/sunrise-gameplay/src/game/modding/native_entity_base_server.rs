@@ -162,6 +162,9 @@ impl ServerGame<'_> {
                 (FIRE | NO_GRAVITY, s.mod_fire_immune)
             }
             Target::Item(id) => {
+                if self.common.persist.is_item_removed(id) {
+                    return None;
+                }
                 let i = self
                     .common
                     .entities
@@ -364,6 +367,9 @@ impl ServerGame<'_> {
                 s.no_gravity = new.no_gravity;
             }
             Target::Item(id) => {
+                if self.common.persist.is_item_removed(id) {
+                    return false;
+                }
                 let Some(i) = self
                     .common
                     .entities

@@ -425,7 +425,10 @@ fn qualifiers_for(
     mob_removed: bool,
 ) -> MembershipQualifiers {
     let target = target_for_kind(kind, id);
-    let level_removal = target.is_some_and(|t| sources.persist.removals.contains(&t));
+    let level_removal = target.is_some_and(|t| {
+        sources.persist.removals.contains(&t)
+            || matches!(t, Target::Item(item_id) if sources.persist.is_item_removed(item_id))
+    });
     let destroying_vehicle =
         target.is_some_and(|t| sources.persist.destroying_vehicles.contains(&t));
     let transaction_removal = id != 0 && transaction_removes(sources, dim, id);

@@ -776,14 +776,17 @@ impl crate::game::ServerGame<'_> {
                 .equipment
                 .get(*i)
                 .cloned(),
-            Slot::Item(id) => self
-                .common
-                .entities
-                .dropped
-                .iter()
-                .find(|e| e.core.id == *id)
-                .map(|e| e.stack.clone())
-                .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
+            Slot::Item(id) => (!self.common.persist.is_item_removed(*id))
+                .then(|| {
+                    self.common
+                        .entities
+                        .dropped
+                        .iter()
+                        .find(|e| e.core.id == *id)
+                        .map(|e| e.stack.clone())
+                        .filter(|s| &*s.item != "minecraft:air" && s.count > 0)
+                })
+                .flatten(),
             Slot::Dragon(id, i) => self
                 .common
                 .entities
@@ -993,23 +996,28 @@ impl crate::game::ServerGame<'_> {
                 .as_mut()
                 .filter(|d| d.id == *id)
                 .is_some_and(|d| d.equipment.set(*i, stack)),
-            Slot::Item(id) => match self
-                .common
-                .entities
-                .dropped
-                .iter_mut()
-                .find(|e| e.core.id == *id)
-            {
-                Some(entity) => {
-                    // `ItemEntity.setItem`: the stack is the entity's.
-                    match stack.filter(|s| &*s.item != "minecraft:air" && s.count > 0) {
-                        Some(stack) => entity.stack = stack,
-                        None => entity.stack = ItemStack::new("minecraft:air", 0),
-                    }
-                    true
+            Slot::Item(id) => {
+                if self.common.persist.is_item_removed(*id) {
+                    return false;
                 }
-                None => false,
-            },
+                match self
+                    .common
+                    .entities
+                    .dropped
+                    .iter_mut()
+                    .find(|e| e.core.id == *id)
+                {
+                    Some(entity) => {
+                        // `ItemEntity.setItem`: the stack is the entity's.
+                        match stack.filter(|s| &*s.item != "minecraft:air" && s.count > 0) {
+                            Some(stack) => entity.stack = stack,
+                            None => entity.stack = ItemStack::new("minecraft:air", 0),
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            }
             Slot::Frame(id) => match self
                 .common
                 .entities

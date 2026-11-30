@@ -49,9 +49,15 @@ pub use sunrise_gameplay_common::game::commands_common::*;
 macro_rules! target_entity_mut {
     ($game:expr, $target:expr, $e:ident => $body:expr) => {{
         use super::entity::Entity as _;
-        let handle = $game.entity_handles().find(|h| {
-            super::entity::with_entity!($game, *h, entity => entity.selector_target() == Some($target))
-        });
+        let removed_item = matches!(
+            $target,
+            super::commands::Target::Item(id) if $game.persist.is_item_removed(id)
+        );
+        let handle = (!removed_item).then(|| {
+            $game.entity_handles().find(|h| {
+                super::entity::with_entity!($game, *h, entity => entity.selector_target() == Some($target))
+            })
+        }).flatten();
         if let Some(handle) = handle {
             super::entity::with_entity_mut!($game, handle, $e => $body);
         }

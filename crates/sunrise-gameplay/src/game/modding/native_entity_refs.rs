@@ -109,13 +109,14 @@ impl crate::game::ServerGame<'_> {
             Some(key.1.get())
         })
         .filter(move |id| {
-            !self
-                .common
-                .persist
-                .removals
-                .iter()
-                .chain(self.common.persist.destroying_vehicles.iter())
-                .any(|target| target_id(*target) == Some(*id))
+            !self.common.persist.is_item_removed(*id)
+                && !self
+                    .common
+                    .persist
+                    .removals
+                    .iter()
+                    .chain(self.common.persist.destroying_vehicles.iter())
+                    .any(|target| target_id(*target) == Some(*id))
         })
         .map(move |id| EntityRef::new(level.epoch(), id))
     }

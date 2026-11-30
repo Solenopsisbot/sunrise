@@ -816,6 +816,16 @@ pub(crate) mod expire_tests {
                     std::ops::ControlFlow::Continue(())
                 },
             );
+            let mut all_drops = 0usize;
+            let _ = level.visit_all_entities(host, &mut |entity| {
+                if entity.kind(host).and_then(|kind| kind.id(host)).as_deref()
+                    == Some("minecraft:item")
+                {
+                    all_drops += 1;
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+            assert_eq!(all_drops, seen_drops);
             self.counts
                 .lock()
                 .unwrap()
@@ -859,6 +869,143 @@ pub(crate) mod expire_tests {
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(game.entities.dropped[0].core.id, ids[2]);
             });
+        });
+    }
+
+    struct SaveOnLaterExpireListener {
+        save_root: std::path::PathBuf,
+        target_id: Arc<std::sync::atomic::AtomicU32>,
+        saved_items: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for SaveOnLaterExpireListener {
+        fn item_expire(&self, host: &mut dyn ServerHost, event: &mut ItemExpireEvent) {
+            if event.item.entity().id() != self.target_id.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            assert!(
+                host.commands().run_command("save-all flush"),
+                "save-all flush must succeed during item_expire callback"
+            );
+            let tags = sunrise_sim::save::SaveDir::new(
+                self.save_root.clone(),
+                sunrise_sim::save::LevelShape::OVERWORLD,
+                None,
+            )
+            .load_entities(0, 0)
+            .unwrap();
+            let mut items: Vec<String> = tags
+                .iter()
+                .filter_map(
+                    |tag| match tag.get("Item").and_then(|item| item.get("id")) {
+                        Some(Tag::String(id)) => id.to_string().ok(),
+                        _ => None,
+                    },
+                )
+                .collect();
+            items.sort();
+            self.saved_items.lock().unwrap().push(items);
+        }
+    }
+
+    /// Running `save-all flush` inside a later drop's `item_expire` callback and
+    /// taking a structure entity snapshot (`EntitySnapshot::Structure`) both
+    /// exclude drops already logically removed earlier in the same item pass while
+    /// keeping live drops.
+    #[test]
+    #[ignore = "daily"]
+    fn item_expire_save_and_structure_snapshot_exclude_earlier_expired_drops() {
+        let save = tempfile::tempdir().unwrap();
+        let target_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let saved_items = Arc::new(Mutex::new(Vec::new()));
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "save-on-later-expire",
+            Box::new(SaveOnLaterExpireListener {
+                save_root: save.path().to_path_buf(),
+                target_id: target_id.clone(),
+                saved_items: saved_items.clone(),
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::server_side::visibility_unwind_tests::with_save_game(
+                save.path(),
+                |game| {
+                    assert!(game.entity_ticking_area()(2, 2));
+                    // Keep the player far enough away that pickup never grabs the drops.
+                    game.player.as_mut().unwrap().position =
+                        sunrise_core::geometry::Vec3::new(12.0, 64.0, 12.0);
+
+                    let mut ids = Vec::new();
+                    for (idx, (item_id, age)) in [
+                        ("minecraft:emerald", 5999),
+                        ("minecraft:diamond", 5999),
+                        ("minecraft:gold_ingot", 0),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let stack = ItemStack::new(item_id, 1);
+                        let x = 2.5 + idx as f64 * 2.5;
+                        game.push_item_entity(stack, [x, 64.0, 2.5], Some([0.0; 3]), 0, None);
+                        let item = game.entities.dropped.last_mut().unwrap();
+                        item.age = age;
+                        ids.push(item.core.id);
+                        game.server.ticked_entities_through = item.core.id;
+                    }
+                    game.native_joins_flush(false, 0);
+                    target_id.store(ids[1], std::sync::atomic::Ordering::SeqCst);
+
+                    game.tick_items();
+
+                    // During drop 1's `item_expire`, drop 0 (`emerald`) is already expired
+                    // and logically removed, while drop 1 (`diamond`, still in its expire
+                    // callback) and drop 2 (`gold_ingot`, live control) remain live.
+                    assert_eq!(
+                        *saved_items.lock().unwrap(),
+                        vec![vec![
+                            "minecraft:diamond".to_string(),
+                            "minecraft:gold_ingot".to_string(),
+                        ]]
+                    );
+                    assert_eq!(game.entities.dropped.len(), 1);
+                    assert_eq!(
+                        &*game.entities.dropped[0].stack.item,
+                        "minecraft:gold_ingot"
+                    );
+
+                    // Structure capture (`EntitySnapshot::Structure`) also skips logically
+                    // removed drops while retaining the live control.
+                    game.push_item_entity(
+                        ItemStack::new("minecraft:iron_ingot", 1),
+                        [6.5, 64.0, 2.5],
+                        Some([0.0; 3]),
+                        0,
+                        None,
+                    );
+                    let removed_id = game.entities.dropped.last().unwrap().core.id;
+                    game.common.persist.removing_items.insert(removed_id);
+                    let chunks = std::collections::HashSet::from([(0, 0)]);
+                    let (captured, _) = game.snapshot_entity_chunks(
+                        &chunks,
+                        sunrise_gameplay::game::server_side::persist::EntitySnapshot::Structure,
+                    );
+                    game.common.persist.removing_items.remove(&removed_id);
+                    let captured_items: Vec<String> = captured
+                        .iter()
+                        .flat_map(|(_, tags)| tags.iter())
+                        .filter_map(
+                            |tag| match tag.get("Item").and_then(|item| item.get("id")) {
+                                Some(Tag::String(id)) => id.to_string().ok(),
+                                _ => None,
+                            },
+                        )
+                        .collect();
+                    assert_eq!(captured_items, vec!["minecraft:gold_ingot".to_string()]);
+                },
+            );
         });
     }
 }

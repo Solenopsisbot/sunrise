@@ -2193,13 +2193,14 @@ impl crate::game::ServerGame<'_> {
             }
             After::Spawn(at, stack) => self.spawn_item(stack, at, [0.0; 3], 10),
             After::Emptied(id) => {
-                let emptied = self
-                    .common
-                    .entities
-                    .dropped
-                    .iter()
-                    .position(|e| e.core.id == id && e.stack.count == 0);
-                if let Some(i) = emptied {
+                if !self.common.persist.is_item_removed(id)
+                    && let Some(i) = self
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .position(|e| e.core.id == id && e.stack.count == 0)
+                {
                     self.remove_dropped(i);
                 }
             }

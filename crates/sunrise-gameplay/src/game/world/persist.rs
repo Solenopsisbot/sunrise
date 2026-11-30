@@ -2660,9 +2660,12 @@ impl crate::game::ServerGame<'_> {
         i: usize,
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
+        let id = self.common.entities.dropped[i].core.id;
+        if self.common.persist.is_item_removed(id) {
+            return None;
+        }
         let at = self.common.entities.dropped[i].core.position;
         keys.contains(&chunk_of(at)).then(|| {
-            let id = self.common.entities.dropped[i].core.id;
             let uuid = self.uuid_for(id);
             let mut tag = entity_nbt::item_entity_to_nbt(
                 &self.common.entities.dropped[i],

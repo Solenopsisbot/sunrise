@@ -750,7 +750,8 @@ impl Levels {
         let parked = self.parked.get(&dim)?;
         Some(
             !parked.persist.removals.contains(target)
-                && !parked.persist.destroying_vehicles.contains(target),
+                && !parked.persist.destroying_vehicles.contains(target)
+                && !matches!(target, Target::Item(id) if parked.persist.is_item_removed(*id)),
         )
     }
 
@@ -1015,7 +1016,11 @@ impl Levels {
         let l = self.parked.get(&dim)?;
         Some(
             l.entities.mobs.iter().filter(|m| !m.removed).count()
-                + l.entities.dropped.len()
+                + l.entities
+                    .dropped
+                    .iter()
+                    .filter(|e| !l.persist.is_item_removed(e.core.id))
+                    .count()
                 + l.entities.orbs.len()
                 + l.entities.projectiles.len()
                 + l.entities.carts.len()
@@ -1056,7 +1061,11 @@ impl Levels {
     ) -> Option<[usize; 5]> {
         self.parked.get(&dim).map(|l| {
             [
-                l.entities.dropped.len(),
+                l.entities
+                    .dropped
+                    .iter()
+                    .filter(|e| !l.persist.is_item_removed(e.core.id))
+                    .count(),
                 l.entities.orbs.len(),
                 l.entities.projectiles.len(),
                 l.entities.carts.len(),

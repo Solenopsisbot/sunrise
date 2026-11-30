@@ -36,6 +36,9 @@ pub fn corners(b: Aabb) -> [[f64; 3]; 2] {
 impl crate::game::CommonGame<'_> {
     /// The simulated entity (one of the shared entity walk's lists) with `id`.
     pub fn native_walk_entity(&self, id: u32) -> Option<EntityHandle> {
+        if self.persist.is_item_removed(id) {
+            return None;
+        }
         self.entity_handles()
             .find(|h| with_entity!(self, *h, e => e.id() == id))
     }

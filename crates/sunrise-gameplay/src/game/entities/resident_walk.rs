@@ -311,7 +311,8 @@ impl LevelProjection<'_, '_> {
             let target = level_target(kind, id);
             let persist = self.sources.persist;
             if id != 0 || self.mode == ProjectionMode::Recorder {
-                member.qualifiers.level_removal |= persist.removals.contains(&target);
+                member.qualifiers.level_removal |= persist.removals.contains(&target)
+                    || matches!(target, Target::Item(item_id) if persist.is_item_removed(item_id));
                 if let Source::DragonPart(offset) = member.location.source {
                     let root_id = id.wrapping_sub(1).wrapping_sub(u32::from(offset));
                     member.qualifiers.level_removal |=

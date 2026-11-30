@@ -169,6 +169,11 @@ impl crate::game::ServerGame<'_> {
         let (mut count, mut with_random) = (0u64, 0u64);
         let mut visit = |handle: EntityHandle, seq: JoinSeq| {
             with_entity!(self.common, handle, e => {
+                if matches!(handle, EntityHandle::Item(_))
+                    && self.common.persist.is_item_removed(e.id())
+                {
+                    return;
+                }
                 groups::typed_shared(self, &mut shared, e);
                 let mut one = hasher();
                 std::mem::discriminant(&handle).hash(&mut one);

@@ -1389,12 +1389,13 @@ impl crate::game::ServerGame<'_> {
         &self,
         id: u32,
     ) -> Option<(Vec3, f32, f32)> {
-        if let Some(e) = self
-            .common
-            .entities
-            .dropped
-            .iter()
-            .find(|e| e.core.id == id)
+        if !self.common.persist.is_item_removed(id)
+            && let Some(e) = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .find(|e| e.core.id == id)
         {
             return Some((e.core.position, 0.25, 0.25));
         }
@@ -1628,12 +1629,13 @@ impl crate::game::ServerGame<'_> {
             Projectile,
         }
         let (mut tag, list, i) =
-            if let Some(i) = self
-                .common
-                .entities
-                .dropped
-                .iter()
-                .position(|e| e.core.id == id)
+            if !self.common.persist.is_item_removed(id)
+                && let Some(i) = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter()
+                    .position(|e| e.core.id == id)
             {
                 let uuid = self.uuid_for(id);
                 let tag = sunrise_sim::entity_nbt::item_entity_to_nbt(

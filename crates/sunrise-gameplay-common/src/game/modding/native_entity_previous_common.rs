@@ -52,7 +52,9 @@ pub trait NativeEntityPreviousCommonGameExt<'__sg>: crate::game::SideGame<'__sg>
     fn target_old_resident(&self, target: Target, join: Option<JoinSeq>) -> Option<Old> {
         match target {
             Target::Mob(_) => list_old(&self.entities.mobs, join?),
-            Target::Item(_) => list_old(&self.entities.dropped, join?),
+            Target::Item(id) => (!self.persist.is_item_removed(id))
+                .then(|| list_old(&self.entities.dropped, join?))
+                .flatten(),
             Target::Orb(_) => list_old(&self.entities.orbs, join?),
             Target::Projectile(_) => list_old(&self.entities.projectiles, join?),
             Target::Stand(_) => list_old(&self.entities.armor_stands, join?),
@@ -100,7 +102,9 @@ pub trait NativeEntityPreviousCommonGameExt<'__sg>: crate::game::SideGame<'__sg>
             }
             Target::Dragon(_) => Some(self.entities.dragon.as_ref()?.health > 0.0),
             Target::Mob(_) => list_alive(&self.entities.mobs, join?),
-            Target::Item(_) => list_alive(&self.entities.dropped, join?),
+            Target::Item(id) => (!self.persist.is_item_removed(id))
+                .then(|| list_alive(&self.entities.dropped, join?))
+                .flatten(),
             Target::Orb(_) => list_alive(&self.entities.orbs, join?),
             Target::Projectile(_) => list_alive(&self.entities.projectiles, join?),
             Target::Stand(_) => list_alive(&self.entities.armor_stands, join?),

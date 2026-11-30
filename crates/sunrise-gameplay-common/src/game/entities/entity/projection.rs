@@ -393,12 +393,16 @@ pub fn with_common_entity_projection<R>(
             .iter()
             .find(|e| e.core.id == id)
             .map(|e| visit(e)),
-        Target::Item(id) => common
-            .entities
-            .dropped
-            .iter()
-            .find(|e| e.core.id == id)
-            .map(|e| visit(e)),
+        Target::Item(id) => (!common.persist.is_item_removed(id))
+            .then(|| {
+                common
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|e| e.core.id == id)
+                    .map(|e| visit(e))
+            })
+            .flatten(),
         Target::Orb(id) => common
             .entities
             .orbs

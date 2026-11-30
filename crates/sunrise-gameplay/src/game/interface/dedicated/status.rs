@@ -135,7 +135,13 @@ impl ServerGame<'_> {
             .iter()
             .filter(|m| !m.removed)
             .count()
-            + self.common.entities.dropped.len()
+            + self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .filter(|e| !self.common.persist.is_item_removed(e.core.id))
+                .count()
             + self.common.entities.orbs.len()
             + self.common.entities.projectiles.len()
             + self.common.entities.carts.len()

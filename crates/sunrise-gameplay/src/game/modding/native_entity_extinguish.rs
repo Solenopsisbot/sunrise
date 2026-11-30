@@ -74,6 +74,9 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Some(Target::Item(id)) => {
+                if self.common.persist.is_item_removed(id) {
+                    return false;
+                }
                 let Some(index) = self
                     .common
                     .entities

@@ -415,7 +415,9 @@ impl<'r> crate::game::ServerGame<'r> {
                 {
                     return Some(p.entity_type().to_owned());
                 }
-                if self.common.entities.dropped.iter().any(|i| i.core.id == id) {
+                if !self.common.persist.is_item_removed(id)
+                    && self.common.entities.dropped.iter().any(|i| i.core.id == id)
+                {
                     return Some("minecraft:item".to_owned());
                 }
                 self.common
@@ -1162,7 +1164,10 @@ impl<'r> crate::game::ServerGame<'r> {
         }
         if query.include_items {
             for item in self.common.entities.dropped.iter() {
-                if item.health > 0 && allows(item.core.id, false) {
+                if !self.common.persist.is_item_removed(item.core.id)
+                    && item.health > 0
+                    && allows(item.core.id, false)
+                {
                     visit(TargetCandidate {
                         who: Who::Mob(item.core.id),
                         bounds: item.bounds(),

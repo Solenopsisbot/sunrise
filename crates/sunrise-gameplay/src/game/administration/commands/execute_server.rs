@@ -257,19 +257,22 @@ impl crate::game::ServerGame<'_> {
                     })
                     .into_iter()
                     .collect(),
-                Target::Item(id) => self
-                    .common
-                    .entities
-                    .dropped
-                    .iter()
-                    .find(|d| d.core.id == id)
-                    .and_then(|d| d.thrower)
-                    .and_then(|words| {
-                        let uuid = words
+                Target::Item(id) => (!self.common.persist.is_item_removed(id))
+                    .then(|| {
+                        self.common
+                            .entities
+                            .dropped
                             .iter()
-                            .fold(0u128, |all, w| all << 32 | u128::from(*w as u32));
-                        self.target_by_uuid(uuid)
+                            .find(|d| d.core.id == id)
+                            .and_then(|d| d.thrower)
+                            .and_then(|words| {
+                                let uuid = words
+                                    .iter()
+                                    .fold(0u128, |all, w| all << 32 | u128::from(*w as u32));
+                                self.target_by_uuid(uuid)
+                            })
                     })
+                    .flatten()
                     .into_iter()
                     .collect(),
                 Target::Mob(id) => self
