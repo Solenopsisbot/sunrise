@@ -4529,7 +4529,8 @@ mod tests {
             super::super::native_fluid_render::fluid_box_look("minecraft:water", None, 0, |_| {
                 Some(7)
             })
-            .unwrap();
+            .unwrap()
+            .box_look;
         let mut draw = super::super::native_block_entity_draw::BlockEntityDraw::posed(
             0.0,
             0,
