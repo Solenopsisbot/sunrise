@@ -274,6 +274,26 @@ pub(in crate::game) struct Enclosing<'g, 'a> {
 }
 
 impl ServerGame<'_> {
+    /// Builds every table the block entity pass reads before it promotes a slot: the state
+    /// table and the mod container, fluid and energy tables. One pass over the registry fills
+    /// them together, so a caller that needs only the state table (a mod's
+    /// `BlockEntityRef::set_ticking` from a first-load callback) still leaves the others built
+    /// for the pass that follows.
+    pub(in crate::game) fn ensure_block_entity_tables(&mut self) {
+        if self.common.world.block_entities.has_states() {
+            return;
+        }
+        self.bind_server_ticking_states();
+        let containers = self.native_containers();
+        self.common
+            .world
+            .block_entities
+            .set_mod_containers(containers);
+        let fluids = self.native_fluid_tables();
+        self.common.world.block_entities.set_mod_fluids(fluids);
+        let energy = self.native_energy_tables();
+        self.common.world.block_entities.set_mod_energy(energy);
+    }
     /// The published loop `block_entities.tick` (`published_loops.rs`): with no
     /// `[[native.loop]]` mod its slot is `()`, and a mod build installs its own copy of this
     /// function, with the mods' slots, through its replacement cell. A sleeping hopper is
@@ -310,15 +330,7 @@ impl ServerGame<'_> {
         this.tick_craft_table();
         this.tick_container_reach();
         this.ensure_stateful_entity_table();
-        if !this.world.block_entities.has_states() {
-            this.bind_server_ticking_states();
-            let containers = this.native_containers();
-            this.world.block_entities.set_mod_containers(containers);
-            let fluids = this.native_fluid_tables();
-            this.world.block_entities.set_mod_fluids(fluids);
-            let energy = this.native_energy_tables();
-            this.world.block_entities.set_mod_energy(energy);
-        }
+        this.ensure_block_entity_tables();
         // Only lingering cooldowns are dropped; a hopper that ticks checks
         // its own block. Once a second is soon enough for the rest.
         if this.world.game_time % 20 == 0 {

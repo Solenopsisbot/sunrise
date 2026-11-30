@@ -208,13 +208,27 @@ pub trait BlockEntitiesBackendMut {
     /// changes.
     ///
     /// Runtime only. Nothing is saved, the chunk is not marked unsaved, no packet is sent,
-    /// and a storage transaction neither journals nor rolls it back. A stopped entity ticks
-    /// again when its chunk reloads.
+    /// and a storage transaction does not journal or roll back the call itself. An abort that
+    /// removes the entity and puts it back restores the ticker the removal cancelled, so a
+    /// stopped entity comes back stopped and a ticking one comes back ticking. A stopped
+    /// entity ticks again when its chunk reloads.
     ///
-    /// A stopped ticker stays stopped while the block state keeps a ticker: a change from
-    /// one ticking state to another (`Yes -> Yes`) leaves it stopped, while a change from an
-    /// idle state back to a ticking one (`Idle -> Yes`) re-adds it, as
-    /// `LevelChunk.updateBlockEntityTicker` does.
+    /// # A state change between ticking states keeps an explicit stop
+    ///
+    /// Vanilla's `LevelChunk.setBlockState` calls `updateBlockEntityTicker`, which installs a
+    /// ticker whenever the new state supplies one and the position has none; in vanilla, a
+    /// machine that wants to stay asleep says so through the state (`getTicker` returns `null`
+    /// for it). Sunrise instead lets a mod stop one instance at runtime with this call, for a
+    /// machine that sleeps while its block state still satisfies its declared ticker
+    /// (`ticker_when`). A block state change therefore keeps an explicit stop:
+    ///
+    /// - `Yes -> Yes`, a change between states that both supply a ticker (a facing, a `lit`
+    ///   property, a cover): the entity stays stopped, where vanilla would install a ticker.
+    /// - `No -> Yes` or `Idle -> Yes`, a change from a state without a ticker: a ticker is
+    ///   added, as vanilla's `updateBlockEntityTicker` does.
+    /// - `Yes -> No` or `Yes -> Idle`: the ticker goes, as vanilla's does.
+    ///
+    /// `set_ticking(host, true)` is the one call that starts a stopped ticker again.
     ///
     /// `Ok(true)` when the ticker state actually changed. `Ok(false)` when it was already in
     /// the requested state, or, for `ticking = true`, when the block state or the block

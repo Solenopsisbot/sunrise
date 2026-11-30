@@ -111,6 +111,17 @@ pub enum Ticking {
 /// A level side's baked native tick states, indexed by state and attached type's numeric id.
 pub type ModTickerStates = FxHashMap<(u32, u32), Ticking>;
 
+/// The ticker a position has: the live slot that ticks it now, a queued entry that will get
+/// a slot at the next sweep, or neither (stopped). Captured with a block entity so an abort
+/// puts the same one back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickerState {
+    /// The slot of the live ticker, when the position ticks now.
+    pub live: Option<u32>,
+    /// Whether a queued entry waits for the next sweep.
+    pub pending: bool,
+}
+
 struct LiveTicker {
     slot: u32,
     /// `BoundTickingBlockEntity.loggedInvalidBlockState`, scoped to the current
@@ -1288,7 +1299,11 @@ impl BlockEntities {
         }
     }
     /// `LevelChunk.setBlockState` on a block entity's position, from state
-    /// `old` to `new`: a ticker made, kept or dropped.
+    /// `old` to `new`: a ticker made, kept or dropped. Unlike vanilla's
+    /// `updateBlockEntityTicker`, a new state that keeps a ticker (`Yes -> Yes`) does not
+    /// give a stopped position a slot again: only [`Self::set_ticking`] starts one that a
+    /// mod stopped, and a change from a state without a ticker back to `Yes` starts it as
+    /// vanilla does.
     pub fn state_changed(&mut self, pos: Pos, old: u32, new: u32) {
         self.wake_at(&pos);
         self.wake_below(&pos);
@@ -1328,6 +1343,47 @@ impl BlockEntities {
             }
             self.cancel(&pos);
             true
+        }
+    }
+    /// The ticker `pos` has now, captured with a block entity so an abort puts the same one
+    /// back: the live slot, a queued entry, or neither (stopped).
+    pub fn ticker_state(&self, pos: &Pos) -> TickerState {
+        TickerState {
+            live: self.live.get(pos).map(|ticker| ticker.slot),
+            pending: self.pending.contains_key(pos),
+        }
+    }
+    /// The token that lets `pos` tick next: its live slot or its queued entry's token, `None`
+    /// when it is stopped. A stop, and a stop followed by a start, each hand out a different
+    /// one, so a caller can tell whether a callback changed the position's ticker.
+    pub fn ticker_token(&self, pos: &Pos) -> Option<u32> {
+        self.live
+            .get(pos)
+            .map(|ticker| ticker.slot)
+            .or_else(|| self.pending.get(pos).copied())
+    }
+    /// Puts back the ticker `state` for the block entity now at `pos`: a live slot ticks, a
+    /// queued entry waits for the next sweep, and a stopped one stays stopped, as
+    /// `removeBlockEntityTicker` left it. A slot the `tickers` list already names is not added
+    /// a second time.
+    pub fn restore_ticker_state(&mut self, pos: Pos, state: TickerState) {
+        self.cancel(&pos);
+        if !self.map.contains_key(&pos) {
+            return;
+        }
+        if let Some(slot) = state.live {
+            if !self.tickers.iter().any(|&(p, s)| p == pos && s == slot) {
+                Arc::make_mut(&mut self.tickers).push((pos, slot));
+            }
+            self.live.insert(
+                pos,
+                LiveTicker {
+                    slot,
+                    warned_generation: None,
+                },
+            );
+        } else if state.pending {
+            self.add(pos);
         }
     }
     /// The start of `Level.tickBlockEntities`: pending slots join the list
@@ -1888,6 +1944,79 @@ mod tests {
         assert!(b.set_ticking(p, true));
         assert_eq!(order(&mut b, &s), [p]);
         assert_eq!(b.tickers(|p| s.get(&p).copied().unwrap_or(0)).len(), 1);
+    }
+
+    /// Sunrise keeps an explicit `set_ticking(false)` stop through a state change that keeps a
+    /// ticker (`Yes -> Yes`), while a change from a state without one to `Yes` starts a ticker,
+    /// and a change from `Yes` to an idle state stops it.
+    #[test]
+    fn state_change_keeps_a_stopped_ticker_stopped_and_starts_one_from_a_state_without() {
+        let mut b = level();
+        let mut s = HashMap::new();
+        let p = (0, 0, 0);
+        s.insert(p, 1);
+        b.insert(p, hopper());
+        b.set_ticking(p, false);
+        assert!(order(&mut b, &s).is_empty(), "the ticker was stopped");
+        // Yes -> Yes: the state still supplies a ticker, and the entity stays stopped.
+        b.state_changed(p, 1, 1);
+        assert!(
+            order(&mut b, &s).is_empty(),
+            "a ticking state kept the stop"
+        );
+        // A live ticker is kept too, without gaining a second slot.
+        b.set_ticking(p, true);
+        assert_eq!(order(&mut b, &s), [p]);
+        b.state_changed(p, 1, 1);
+        assert_eq!(order(&mut b, &s), [p]);
+        // No -> Yes: the state now supplies one, so a stopped entity gets a slot again.
+        b.set_ticking(p, false);
+        assert!(order(&mut b, &s).is_empty());
+        b.state_changed(p, 0, 1);
+        assert_eq!(order(&mut b, &s), [p]);
+        // Yes -> Idle stops it, Idle -> Yes starts it again.
+        s.insert(p, 2);
+        b.state_changed(p, 1, 2);
+        assert!(order(&mut b, &s).is_empty());
+        s.insert(p, 1);
+        b.state_changed(p, 2, 1);
+        assert_eq!(order(&mut b, &s), [p]);
+    }
+
+    /// A captured [`TickerState`] puts back exactly the ticker the position had: a stopped one
+    /// stays stopped after a removal and re-insertion, and a live one comes back live without a
+    /// second entry in `tickers`.
+    #[test]
+    fn restoring_a_ticker_state_puts_the_same_one_back() {
+        let mut b = level();
+        let mut s = HashMap::new();
+        let p = (0, 0, 0);
+        s.insert(p, 1);
+        b.insert(p, hopper());
+        b.set_ticking(p, false);
+        let stopped = b.ticker_state(&p);
+        assert_eq!(stopped, TickerState::default());
+        b.remove(&p);
+        b.insert(p, hopper());
+        assert_eq!(order(&mut b, &s), [p], "the insertion queued a ticker");
+        b.remove(&p);
+        b.insert(p, hopper());
+        b.restore_ticker_state(p, stopped);
+        assert!(
+            order(&mut b, &s).is_empty(),
+            "the restored entity stayed stopped"
+        );
+        // A live ticker comes back on the same slot, and the list keeps one entry for it.
+        b.set_ticking(p, true);
+        assert_eq!(order(&mut b, &s), [p]);
+        let live = b.ticker_state(&p);
+        let slot = live.live.expect("the ticker is live");
+        b.remove(&p);
+        b.insert(p, hopper());
+        b.restore_ticker_state(p, live);
+        assert!(b.is_live((p, slot)));
+        assert_eq!(b.tickers(|p| s.get(&p).copied().unwrap_or(0)).len(), 1);
+        assert_eq!(order(&mut b, &s), [p]);
     }
 
     #[test]

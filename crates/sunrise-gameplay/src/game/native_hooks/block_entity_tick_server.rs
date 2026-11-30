@@ -354,9 +354,7 @@ impl crate::game::ServerGame<'_> {
     pub(crate) fn tick_mod_block_entity_loaded(&mut self, pos: Pos) -> bool {
         use sunrise_level::block_entities::Ticking;
 
-        if !self.common.world.block_entities.has_states() {
-            self.bind_server_ticking_states();
-        }
+        self.ensure_block_entity_tables();
         let Some(BlockEntity::Mod(entity)) = self.common.world.block_entities.get(&pos) else {
             return false;
         };

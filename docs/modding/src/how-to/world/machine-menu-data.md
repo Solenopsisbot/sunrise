@@ -115,10 +115,13 @@ with no subscriber skips the tick entirely; pending load notices still come firs
 `entity.set_ticking(host, false)` stops the resident ticker and
 `entity.set_ticking(host, true)` starts it again, as vanilla's
 `LevelChunk.removeBlockEntityTicker` and `updateBlockEntityTicker` do; the block
-entity and its block stay as they are. Nothing is saved, no packet is sent, and a
-transaction does not roll it back, so a stopped ticker runs again with its chunk's
-next load. A state change from an idle state back to a ticking one re-adds the
-ticker, while a change between ticking states (`Yes -> Yes`) leaves it stopped.
+entity and its block stay as they are. Nothing is saved and no packet is sent, so
+a stopped ticker runs again with its chunk's next load. A state change that keeps
+a ticker (`Yes -> Yes`) leaves the stop in place, while one from a state without a
+ticker (`No -> Yes`, `Idle -> Yes`) adds one; a machine that sleeps while its block
+state still has a ticker must use this call, because Sunrise never wakes it from a
+state change. An abort that removes the entity and puts it back restores the ticker
+the removal cancelled, so a stopped entity stays stopped.
 
 ### Combining subject and world writes in one transaction
 
