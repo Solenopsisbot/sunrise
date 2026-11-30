@@ -34,7 +34,7 @@ pub fn preload_world_data(
     resources: &std::path::Path,
     data_source: &sunrise_assets::resource_source::ResourceSource,
     registry: &'static sunrise_world::registry::BlockRegistry,
-    behaviours: Option<Arc<sunrise_world::level::BehaviourTables>>,
+    behaviours: &sunrise_world::level::Behaviours,
 ) {
     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
     match &mut *preload {
@@ -42,6 +42,7 @@ pub fn preload_world_data(
         Preload::Idle if on_world_screens => {
             let resources = resources.to_owned();
             let data_source = data_source.clone();
+            let behaviours = Some(behaviours.shared_tables());
             let spawned = std::thread::Builder::new()
                 .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
                 .name("World data preload".into())

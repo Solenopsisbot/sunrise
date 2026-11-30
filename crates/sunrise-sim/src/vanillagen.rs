@@ -343,7 +343,26 @@ impl VanillaTerrain {
         saved_stem: Option<&serde_json::Value>,
         regions: Option<Arc<RegionLayout>>,
     ) -> crate::Result<Self> {
-        let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        Self::for_world_with_settings_with_behaviours(
+            resources, overrides, seed, preset, dimension, structures, saved_stem, regions, None,
+        )
+    }
+    /// [`Self::for_world_with_settings`] reusing already-loaded immutable
+    /// [`sunrise_world::level::BehaviourTables`] when the shared worldgen cache misses.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_world_with_settings_with_behaviours(
+        resources: TerrainResources<'_>,
+        overrides: &WorldgenOverrides,
+        seed: i64,
+        preset: &str,
+        dimension: &str,
+        structures: bool,
+        saved_stem: Option<&serde_json::Value>,
+        regions: Option<Arc<RegionLayout>>,
+        behaviours: Option<Arc<sunrise_world::level::BehaviourTables>>,
+    ) -> crate::Result<Self> {
+        let data: Arc<GeneratorData> =
+            shared_resource_data_with_behaviours(resources, overrides, behaviours)?;
         let generator = OverworldGenerator::for_world_with_settings(
             data, seed, preset, dimension, structures, saved_stem, regions,
         )?;
@@ -380,7 +399,26 @@ impl VanillaTerrain {
         dimension: &str,
         shape: Option<crate::chunk::LevelShape>,
     ) -> crate::Result<Self> {
-        let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        Self::for_flat_level_with_behaviours(
+            resources, overrides, seed, flat, structures, dimension, shape, None,
+        )
+    }
+
+    /// [`Self::for_flat_level`] reusing already-loaded immutable
+    /// [`sunrise_world::level::BehaviourTables`] when the shared worldgen cache misses.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_flat_level_with_behaviours(
+        resources: TerrainResources<'_>,
+        overrides: &WorldgenOverrides,
+        seed: i64,
+        flat: &sunrise_world::worldgen::generator::FlatSettings,
+        structures: bool,
+        dimension: &str,
+        shape: Option<crate::chunk::LevelShape>,
+        behaviours: Option<Arc<sunrise_world::level::BehaviourTables>>,
+    ) -> crate::Result<Self> {
+        let data: Arc<GeneratorData> =
+            shared_resource_data_with_behaviours(resources, overrides, behaviours)?;
         let generator = OverworldGenerator::flat(
             data,
             seed,
@@ -1194,6 +1232,7 @@ pub fn shared_data_with_behaviours(
     } else {
         biome_modifiers_over_packs(dir, overrides)?
     };
+    let reused_behaviours = behaviours.is_some();
     let data = GeneratorData::load_with_behaviours(
         dir,
         registry,
@@ -1201,6 +1240,7 @@ pub fn shared_data_with_behaviours(
         behaviours,
     )?;
     log::info!("Sunrise: worldgen data loaded in {:?}", started.elapsed());
+    log::debug!("Sunrise: worldgen data cache miss (shared_behaviours={reused_behaviours})");
     for warning in data.warnings() {
         log::warn!("Sunrise: data pack worldgen: {warning}");
     }

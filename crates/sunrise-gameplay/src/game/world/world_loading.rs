@@ -1040,7 +1040,7 @@ pub fn make_streaming(
         // `adjustGenerationSettings` decorates independently of generateStructures.
         let staged = FlatTerrain::uses_pipeline(&flat)
             .then(|| {
-                VanillaTerrain::for_flat_level(
+                VanillaTerrain::for_flat_level_with_behaviours(
                     terrain_resources,
                     overrides,
                     seed,
@@ -1048,6 +1048,7 @@ pub fn make_streaming(
                     automatic_structures,
                     dim.id(),
                     Some(shape),
+                    Some(res.behaviours().shared_tables()),
                 )
                 .map(|mut terrain| {
                     terrain.add_mod_signs(res.facts());
@@ -1174,7 +1175,18 @@ pub fn make_streaming(
         let saved_stem = saved_stem.map(sunrise_game_data::scoreboard::tag_to_json);
         let regions = sunrise_sim::save::biome_regions::layout(world_root, dim.id())
             .map_err(|e| format!("Failed to read the world's biome regions: {e}"))?;
-        let mut inner = VanillaTerrain::for_world_with_settings(terrain_resources, overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions).map_err(|e| {
+        let mut inner = VanillaTerrain::for_world_with_settings_with_behaviours(
+            terrain_resources,
+            overrides,
+            seed,
+            preset,
+            dim.id(),
+            structures,
+            saved_stem.as_ref(),
+            regions,
+            Some(res.behaviours().shared_tables()),
+        )
+        .map_err(|e| {
                 if overrides.is_empty() {
                     format!("{e}\nPrepare the worldgen bundle with the launcher, or: sunrise-prepare --prepare")
                 } else {
