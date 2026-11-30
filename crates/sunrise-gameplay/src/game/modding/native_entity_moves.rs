@@ -30,6 +30,35 @@ pub(in crate::game::server_side) fn facing(yaw: f32) -> &'static str {
     BY_2D[((f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3) as usize]
 }
 
+/// Whether `/tp` stores a rotation on this kind of target
+/// (`place_teleport_in_level`): a player, and every entity whose saved form
+/// carries `Rotation`. A crystal, a dragon, an ominous spawner and a breath
+/// cloud nowhere hold one to set, and a hanging entity faces the block it
+/// hangs on, so `/tp` turns none of them.
+pub(in crate::game) fn rotation_storable(t: Target) -> bool {
+    matches!(
+        t,
+        Target::Player
+            | Target::Guest(_)
+            | Target::Mob(_)
+            | Target::Other(_)
+            | Target::General(_)
+            | Target::Item(_)
+            | Target::Orb(_)
+            | Target::Projectile(_)
+            | Target::Stand(_)
+            | Target::Boat(_)
+            | Target::Cart(_)
+            | Target::Tnt(_)
+            | Target::Falling(_)
+            | Target::Rocket(_)
+            | Target::Trident(_)
+            | Target::Fangs(_)
+            | Target::Cushion(_)
+            | Target::Bolt(_)
+    )
+}
+
 impl crate::game::ServerGame<'_> {
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off. With
@@ -52,10 +81,16 @@ impl crate::game::ServerGame<'_> {
     /// Sends the entity to `pos` in the level `dimension` (`Entity.teleport`
     /// with a portal's transition, `TeleportMotion::Keep`): the level opens if
     /// it isn't, the entity keeps its motion, a player arrives after the
-    /// current tick, a vehicle takes its passengers along. In the entity's own
-    /// level it is `entity_teleport_to` with the motion kept. False for what
-    /// `entity_teleport_to` refuses, a dimension that isn't registered, and
-    /// kinds that cannot change level here (`teleport_target_across`).
+    /// current tick, a vehicle takes its passengers along, and every other
+    /// kind a chunk saves (an item, an orb, an arrow, an ender pearl, a wind
+    /// charge, an armour stand, a falling block, ...) is saved, removed and
+    /// recreated there, turned to `rotation` where Sunrise stores it. In the
+    /// entity's own level it is `entity_teleport_to` with the motion kept.
+    /// False for a stale handle, what `entity_teleport_to` refuses, a
+    /// dimension that isn't registered, a kind with no saved form (a fishing
+    /// hook, a leash knot, a wall-mounted entity), a primed TNT a mob rides,
+    /// and a rotation on a kind that stores none; true with the entity left in
+    /// place when a mod cancels its travel (`entity_travel_to_dimension`).
     pub fn entity_teleport_to_level(
         &mut self,
         entity: EntityRef,
@@ -74,9 +109,10 @@ impl crate::game::ServerGame<'_> {
     /// A mod sends `t` to `pos` in `level` (`Entity.teleport` with a
     /// `TeleportTransition` that keeps the motion, `TeleportMotion::Keep`): in
     /// its own level when that is `level`, else as `/tp` into another level
-    /// does. False for a kind that only moves within its level (armor stands,
-    /// falling blocks, ...; `teleport_target_across`), a player who is not a
-    /// server guest, or a transfer the game could not make. A fake player
+    /// does, which crosses for every kind a chunk saves (`teleport_lone_across`)
+    /// and every vehicle tree. False for a kind with no saved form, a primed
+    /// TNT a mob rides, a rotation on a kind that stores none, a player who is
+    /// not a server guest, or a transfer the game could not make. A fake player
     /// stays, and the call is true.
     pub fn teleport_to_level(
         &mut self,
@@ -109,17 +145,7 @@ impl crate::game::ServerGame<'_> {
                 t,
                 Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
             )
-            || rotation.is_some_and(|r| {
-                !r.iter().all(|v| v.is_finite())
-                    || !matches!(
-                        t,
-                        Target::Player
-                            | Target::Guest(_)
-                            | Target::Mob(_)
-                            | Target::Other(_)
-                            | Target::General(_)
-                    )
-            })
+            || rotation.is_some_and(|r| !r.iter().all(|v| v.is_finite()) || !rotation_storable(t))
         {
             return None;
         }

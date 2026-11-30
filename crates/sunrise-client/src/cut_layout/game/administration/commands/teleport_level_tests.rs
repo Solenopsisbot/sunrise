@@ -238,6 +238,139 @@ fn a_mod_sends_an_armor_stand_to_another_level() {
     });
 }
 
+/// An armour stand stores yaw and pitch, so a mod's `rotation` on its
+/// cross-level teleport turns it there: both angles arrive as `/tp` leaves them.
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_armor_stand_to_another_level_with_its_rotation() {
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt("minecraft:armor_stand", [0.5, 80.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let stand = game.entity(game.entities.armor_stands[0].core.id).unwrap();
+        assert!(game.entity_teleport_to_level(
+            stand,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([90.0, 45.0])
+        ));
+        assert!(game.entities.armor_stands.is_empty());
+        game.enter_level(Dim::Nether).unwrap();
+        assert_eq!(game.entities.armor_stands.len(), 1);
+        let stand = &game.entities.armor_stands[0];
+        assert_eq!(stand.core.position, Vec3::new(3.5, 70.0, -2.5));
+        assert_eq!((stand.yaw, stand.pitch), (90.0, 45.0));
+    });
+}
+
+/// An ender pearl has its own rule at a Nether portal (it stays), but it is a
+/// projectile a chunk saves, so a mod's `teleport_to_level` carries it into
+/// another level with its owner and motion (`ThrowableProjectile.restoreFrom`).
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_ender_pearl_to_another_level_with_its_owner() {
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt(
+            "minecraft:ender_pearl",
+            [0.5, 80.0, 0.5],
+            r#"{Owner:[I;5,6,7,8],Motion:[0.1d,0.2d,-0.3d]}"#,
+        )
+        .unwrap();
+        game.lan_assign_ids();
+        let owner = Some([5, 6, 7, 8]);
+        let pearl = |g: &sunrise_gameplay::game::ServerGame<'_>| {
+            g.entities
+                .projectiles
+                .iter()
+                .find(|p| p.owner_uuid == owner)
+                .map(|p| p.core.id)
+        };
+        let id = pearl(game).expect("the pearl is in the Overworld");
+        let entity = game.entity(id).unwrap();
+        assert!(game.entity_teleport_to_level(
+            entity,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            None
+        ));
+        assert_eq!(pearl(game), None, "the Overworld still holds it");
+        game.enter_level(Dim::Nether).unwrap();
+        let p = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| p.owner_uuid == owner)
+            .unwrap();
+        assert_eq!(p.kind, sunrise_sim::projectiles::ProjectileKind::EnderPearl);
+        assert_eq!(p.core.position, Vec3::new(3.5, 70.0, -2.5));
+        assert_eq!(p.core.velocity, Vec3::new(0.1, 0.2, -0.3));
+    });
+}
+
+/// An end crystal stores no rotation, so a mod's teleport refuses one where
+/// `/tp` turns it nowhere, and takes the crystal when none is asked for.
+#[test]
+#[ignore = "daily"]
+fn a_mod_refuses_a_rotation_a_kind_cannot_store() {
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt("minecraft:end_crystal", [0.5, 80.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let id = game.entities.crystals[0].id;
+        let crystal = game.entity(id).unwrap();
+        assert!(!game.entity_teleport_to_level(
+            crystal,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([90.0, 0.0])
+        ));
+        assert_eq!(game.dim, Dim::Overworld);
+        assert!(game.entities.crystals.iter().any(|c| c.id == id));
+        assert!(game.entity_teleport_to_level(
+            crystal,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            None
+        ));
+        assert!(game.entities.crystals.is_empty());
+        game.enter_level(Dim::Nether).unwrap();
+        assert_eq!(game.entities.crystals.len(), 1);
+        assert_eq!(
+            game.entities.crystals[0].position,
+            Vec3::new(3.5, 70.0, -2.5)
+        );
+    });
+}
+
+/// A rotation has to be finite: an angle that isn't refuses the teleport before
+/// any level opens, so the entity stays where it was in its own level.
+#[test]
+#[ignore = "daily"]
+fn a_mod_refuses_a_rotation_on_a_non_finite_angle() {
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt("minecraft:armor_stand", [0.5, 80.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let stand = game.entity(game.entities.armor_stands[0].core.id).unwrap();
+        assert!(!game.entity_teleport_to_level(
+            stand,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([f32::NAN, 0.0])
+        ));
+        assert_eq!(game.dim, Dim::Overworld);
+        assert_eq!(game.entities.armor_stands.len(), 1);
+        assert_eq!(
+            game.entities.armor_stands[0].core.position,
+            Vec3::new(0.5, 80.0, 0.5)
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn portal_arrival_effects_mod_items_merge_immediately() {

@@ -508,6 +508,36 @@ pub(crate) mod tests {
             );
         });
     }
+    /// A Nether portal keeps an ender pearl where it stands: a pearl follows its
+    /// owner's dimension, so it is not one of the projectiles a portal sends on.
+    /// A mod's cross-level teleport still carries it (`is_saved_projectile`).
+    #[test]
+    #[ignore = "daily"]
+    fn an_ender_pearl_in_a_nether_portal_stays() {
+        mod_platform::testing::with_mods(Default::default(), || {
+            with_resident_game(|game| {
+                game.native_lifecycle.world_open_ready().unwrap();
+                game.summon_with_nbt(
+                    "minecraft:ender_pearl",
+                    [0.5, 64.0, 0.5],
+                    r#"{Owner:[I;5,6,7,8],Motion:[0.1d,0.0d,0.0d]}"#,
+                )
+                .unwrap();
+                game.lan_assign_ids();
+                let pearl = |g: &sunrise_gameplay::game::ServerGame<'_>| {
+                    g.entities
+                        .projectiles
+                        .iter()
+                        .find(|p| p.owner_uuid == Some([5, 6, 7, 8]))
+                        .map(|p| p.core.id)
+                };
+                let id = pearl(game).expect("the pearl is in the level");
+                game.send_through_portal(id, BlockPos::new(0, 64, 0));
+                assert!(game.server.portals.arrivals.is_empty());
+                assert_eq!(pearl(game), Some(id));
+            });
+        });
+    }
     #[test]
     #[ignore = "daily"]
     fn portal_arrivals_keep_the_live_opt_out_without_writing_a_waiting_entity() {

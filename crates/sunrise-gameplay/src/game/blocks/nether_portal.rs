@@ -190,9 +190,10 @@ pub(in crate::game::server_side) fn is_arrow(p: &sunrise_sim::projectiles::Proje
         sunrise_sim::projectiles::ProjectileKind::Arrow { .. }
     )
 }
-/// The projectiles besides arrows that a portal sends on: the thrown items
-/// and fireballs a chunk saves. A pearl has its own rules (it keeps its owner's
-/// dimension) and a wind charge is not saved, so both stay.
+/// The projectiles besides arrows that a Nether portal sends on: the thrown
+/// items and fireballs a chunk saves. A pearl keeps its owner's dimension and a
+/// breeze's wind charge is its own attack, so a portal leaves both where they
+/// stand; a mod's cross-level teleport carries them (`is_saved_projectile`).
 pub(in crate::game::server_side) fn is_portal_projectile(
     p: &sunrise_sim::projectiles::Projectile,
 ) -> bool {
@@ -205,6 +206,33 @@ pub(in crate::game::server_side) fn is_portal_projectile(
                 | ProjectileKind::BreezeWindCharge
         )
         && sunrise_sim::entity_nbt::saved_with_chunk(p)
+}
+/// Every projectile a chunk saves, arrows included: what a mod's cross-level
+/// teleport carries, where a Nether portal's own rules (`is_portal_projectile`)
+/// leave a pearl and a wind charge behind.
+pub(in crate::game::server_side) fn is_saved_projectile(
+    p: &sunrise_sim::projectiles::Projectile,
+) -> bool {
+    is_arrow(p) || sunrise_sim::entity_nbt::saved_with_chunk(p)
+}
+/// Which projectiles a lone traveller's cross-level move carries, besides the
+/// entities `lone_traveller_box` names outright.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::game::server_side) enum LoneProjectiles {
+    /// A Nether portal's own set: the arrows and the saved projectiles a pearl
+    /// and a wind charge are not (`is_portal_projectile`).
+    Portal,
+    /// A mod's teleport: every projectile a chunk saves (`is_saved_projectile`).
+    Saved,
+}
+impl LoneProjectiles {
+    /// Whether this move carries `p`.
+    fn carries(self, p: &sunrise_sim::projectiles::Projectile) -> bool {
+        match self {
+            Self::Portal => is_arrow(p) || is_portal_projectile(p),
+            Self::Saved => is_saved_projectile(p),
+        }
+    }
 }
 /// Width and height of a projectile that goes through a portal.
 pub(in crate::game::server_side) fn projectile_box(
@@ -1382,12 +1410,14 @@ impl crate::game::ServerGame<'_> {
     }
     /// Where an entity that changes level alone stands, and the width and
     /// height of its box: an item, a primed TNT, a trident, a firework, an
-    /// experience orb, or an arrow or other projectile a chunk saves
-    /// (`is_portal_projectile`). None for every other entity: a mob, a boat or
-    /// a minecart crosses as a vehicle tree with its riders.
+    /// experience orb, an armour stand, a falling block or another entity a
+    /// chunk saves, and a projectile in `projectiles`' set. None for every
+    /// other entity: a mob, a boat or a minecart crosses as a vehicle tree with
+    /// its riders.
     pub(in crate::game::server_side) fn lone_traveller_box(
         &self,
         id: u32,
+        projectiles: LoneProjectiles,
     ) -> Option<(Vec3, f32, f32)> {
         if let Some(e) = self
             .common
@@ -1448,7 +1478,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.core.id == id && (is_arrow(p) || is_portal_projectile(p)))?;
+            .find(|p| p.core.id == id && projectiles.carries(p))?;
         let (width, height) = projectile_box(p);
         Some((p.core.position, width, height))
     }
@@ -1456,11 +1486,12 @@ impl crate::game::ServerGame<'_> {
     /// (`lone_traveller_box`): its saved compound, with its attachments, and
     /// the live state its copy takes over (`restoreFrom`), as it leaves the
     /// level in place (`removeAfterChangingDimensions`). None, with the entity
-    /// left where it is, for any other entity or a projectile with no saved
-    /// form.
+    /// left where it is, for any other entity or a projectile outside
+    /// `projectiles`' set.
     pub(in crate::game::server_side) fn take_lone_traveller(
         &mut self,
         id: u32,
+        projectiles: LoneProjectiles,
     ) -> Option<(Tag, super::entity_initialization::TransferredEntityState)> {
         use super::commands::Target;
         let entity = self.entity(id)?;
@@ -1627,111 +1658,112 @@ impl crate::game::ServerGame<'_> {
             Orb,
             Projectile,
         }
-        let (mut tag, list, i) =
-            if let Some(i) = self
+        let (mut tag, list, i) = if let Some(i) = self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .position(|e| e.core.id == id)
+        {
+            let uuid = self.uuid_for(id);
+            let tag = sunrise_sim::entity_nbt::item_entity_to_nbt(
+                &self.common.entities.dropped[i],
+                uuid,
+                self.common.persist_raw(id),
+                self.items(),
+            );
+            (tag, List::Item, i)
+        } else if let Some(i) = self
+            .common
+            .entities
+            .tnts
+            .iter()
+            .position(|t| t.core.id == id)
+        {
+            (self.tnt_nbt(i), List::Tnt, i)
+        } else if let Some(i) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .position(|t| t.core.id == id)
+        {
+            let uuid = self.uuid_for(id);
+            let tag = self.common.entities.tridents[i].to_nbt(
+                uuid,
+                self.common.pack.assets.registry,
+                self.common.persist_raw(id),
+                self.common.res.items(),
+            );
+            (tag, List::Trident, i)
+        } else if let Some(i) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .position(|r| r.core.id == id)
+        {
+            let uuid = self.uuid_for(id);
+            let tag = self.common.entities.rockets[i].to_nbt(
+                uuid,
+                self.common.level.player_uuid,
+                self.common.persist_raw(id),
+                self.common.res.items(),
+            );
+            (tag, List::Rocket, i)
+        } else if let Some(i) = self
+            .common
+            .entities
+            .orbs
+            .iter()
+            .position(|o| o.core.id == id)
+        {
+            let uuid = self.uuid_for(id);
+            let tag = sunrise_sim::entity_nbt::orb_to_nbt(&self.common.entities.orbs[i], uuid);
+            (tag, List::Orb, i)
+        } else {
+            let i = self
                 .common
                 .entities
-                .dropped
+                .projectiles
                 .iter()
-                .position(|e| e.core.id == id)
-            {
-                let uuid = self.uuid_for(id);
-                let tag = sunrise_sim::entity_nbt::item_entity_to_nbt(
-                    &self.common.entities.dropped[i],
-                    uuid,
-                    self.common.persist_raw(id),
-                    self.items(),
-                );
-                (tag, List::Item, i)
-            } else if let Some(i) = self
-                .common
-                .entities
-                .tnts
-                .iter()
-                .position(|t| t.core.id == id)
-            {
-                (self.tnt_nbt(i), List::Tnt, i)
-            } else if let Some(i) = self
-                .common
-                .entities
-                .tridents
-                .iter()
-                .position(|t| t.core.id == id)
-            {
-                let uuid = self.uuid_for(id);
-                let tag = self.common.entities.tridents[i].to_nbt(
-                    uuid,
-                    self.common.pack.assets.registry,
-                    self.common.persist_raw(id),
-                    self.common.res.items(),
-                );
-                (tag, List::Trident, i)
-            } else if let Some(i) = self
-                .common
-                .entities
-                .rockets
-                .iter()
-                .position(|r| r.core.id == id)
-            {
-                let uuid = self.uuid_for(id);
-                let tag = self.common.entities.rockets[i].to_nbt(
-                    uuid,
-                    self.common.level.player_uuid,
-                    self.common.persist_raw(id),
-                    self.common.res.items(),
-                );
-                (tag, List::Rocket, i)
-            } else if let Some(i) = self
-                .common
-                .entities
-                .orbs
-                .iter()
-                .position(|o| o.core.id == id)
-            {
-                let uuid = self.uuid_for(id);
-                let tag = sunrise_sim::entity_nbt::orb_to_nbt(&self.common.entities.orbs[i], uuid);
-                (tag, List::Orb, i)
-            } else {
-                let i =
-                    self.common.entities.projectiles.iter().position(|p| {
-                        p.core.id == id && (is_arrow(p) || is_portal_projectile(p))
-                    })?;
-                let uuid = self.uuid_for(id);
-                let p = &self.common.entities.projectiles[i];
-                let in_block = p
-                    .arrow
-                    .as_ref()
-                    .and_then(|a| a.last_state)
-                    .map(|s| self.common.state_to_nbt(s));
-                let raw = self.common.persist_raw(id);
-                let tag = sunrise_sim::entity_nbt::arrow_to_nbt(
+                .position(|p| p.core.id == id && projectiles.carries(p))?;
+            let uuid = self.uuid_for(id);
+            let p = &self.common.entities.projectiles[i];
+            let in_block = p
+                .arrow
+                .as_ref()
+                .and_then(|a| a.last_state)
+                .map(|s| self.common.state_to_nbt(s));
+            let raw = self.common.persist_raw(id);
+            let tag = sunrise_sim::entity_nbt::arrow_to_nbt(
+                p,
+                uuid,
+                p.owner_uuid,
+                in_block,
+                raw,
+                self.common.res.items(),
+            )
+            .or_else(|| {
+                sunrise_sim::entity_nbt::fireball_to_nbt(
                     p,
                     uuid,
                     p.owner_uuid,
-                    in_block,
                     raw,
                     self.common.res.items(),
                 )
-                .or_else(|| {
-                    sunrise_sim::entity_nbt::fireball_to_nbt(
-                        p,
-                        uuid,
-                        p.owner_uuid,
-                        raw,
-                        self.common.res.items(),
-                    )
-                })
-                .or_else(|| {
-                    sunrise_sim::entity_nbt::throwable_to_nbt(
-                        p,
-                        uuid,
-                        p.owner_uuid,
-                        raw,
-                        self.common.res.items(),
-                    )
-                })?;
-                (tag, List::Projectile, i)
-            };
+            })
+            .or_else(|| {
+                sunrise_sim::entity_nbt::throwable_to_nbt(
+                    p,
+                    uuid,
+                    p.owner_uuid,
+                    raw,
+                    self.common.res.items(),
+                )
+            })?;
+            (tag, List::Projectile, i)
+        };
         let encode_context = self.attachment_codec_context();
         super::persist::write_attachments(
             &mut tag,
@@ -1809,7 +1841,7 @@ impl crate::game::ServerGame<'_> {
         // `Entity.handlePortal`: setPortalCooldown before the teleport, which
         // restoreFrom copies to the arriving entity.
         let cooldown = self.dimension_changing_delay(id);
-        if let Some((at, width, height)) = self.lone_traveller_box(id) {
+        if let Some((at, width, height)) = self.lone_traveller_box(id, LoneProjectiles::Portal) {
             let living = self
                 .common
                 .entities
@@ -1821,7 +1853,7 @@ impl crate::game::ServerGame<'_> {
                 return;
             }
             let tnt_used_portal = self.common.entities.tnts.iter().any(|t| t.core.id == id);
-            let Some((tag, state)) = self.take_lone_traveller(id) else {
+            let Some((tag, state)) = self.take_lone_traveller(id, LoneProjectiles::Portal) else {
                 return;
             };
             self.server.portals.arrivals.push(Arrival {
@@ -2462,6 +2494,33 @@ pub mod tests {
         assert_eq!(parked.entities.len(), 1);
         assert_eq!(parked.entities[&20].cooldown, 15);
         assert!(parked.entities[&20].process.is_none());
+    }
+
+    /// A Nether portal leaves a pearl and a wind charge where they stand, as it
+    /// always has, and a mod's cross-level teleport carries them: all three are
+    /// projectiles a chunk saves.
+    #[cfg(test)]
+    #[test]
+    fn saved_projectiles_add_exactly_the_kinds_the_portal_leaves_alone() {
+        use sunrise_sim::projectiles::{Projectile, ProjectileKind};
+        let projectile = |kind| Projectile::new(kind, Vec3::ZERO, None);
+        for kind in [
+            ProjectileKind::EnderPearl,
+            ProjectileKind::WindCharge,
+            ProjectileKind::BreezeWindCharge,
+        ] {
+            let p = projectile(kind.clone());
+            assert!(!is_portal_projectile(&p), "{kind:?} through a portal");
+            assert!(is_saved_projectile(&p), "{kind:?} by a mod's teleport");
+        }
+        for kind in [
+            ProjectileKind::Snowball,
+            ProjectileKind::LargeFireball { power: 1 },
+        ] {
+            let p = projectile(kind.clone());
+            assert!(is_portal_projectile(&p), "{kind:?} through a portal");
+            assert!(is_saved_projectile(&p), "{kind:?} by a mod's teleport");
+        }
     }
 
     #[cfg(test)]
