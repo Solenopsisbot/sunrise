@@ -217,15 +217,15 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
     out
 }
 
-/// `ExtraCodecs.PROPERTY_MAP`: at most 16 properties, names in the old map
-/// form or entries in the list form (`sizeLimitedListOf(16)`).
-const MAX_PROFILE_PROPERTIES: usize = 16;
-/// `ExtraCodecs.MAX_PROPERTY_NAME_LENGTH`, in UTF-16 units.
-pub const MAX_PROPERTY_NAME_LENGTH: usize = 64;
-/// `ExtraCodecs.MAX_PROPERTY_VALUE_LENGTH`, in UTF-16 units.
-pub const MAX_PROPERTY_VALUE_LENGTH: usize = 32767;
-/// `ExtraCodecs.MAX_PROPERTY_SIGNATURE_LENGTH`, in UTF-16 units.
-pub const MAX_PROPERTY_SIGNATURE_LENGTH: usize = 1024;
+/// `ExtraCodecs.PROPERTY_MAP` and `UUIDUtil.CODEC` live in
+/// [`sunrise_world::profile_codec`] so the skull block entity, the persistent
+/// component codecs and the JSON text codec read a profile the same way.
+/// Re-exported here for this crate's and `sunrise_sim::profile_lookup`'s
+/// existing callers.
+pub use sunrise_world::profile_codec::{
+    MAX_PROPERTY_NAME_LENGTH, MAX_PROPERTY_SIGNATURE_LENGTH, MAX_PROPERTY_VALUE_LENGTH,
+    ProfilePropertyNbt, PropertyMapNbt, property_map_nbt, uuid_codec_nbt,
+};
 
 /// `ClientAsset.ResourceTexture`: a pack texture named by a `PlayerSkin.Patch` field.
 #[non_exhaustive]
@@ -274,188 +274,6 @@ pub struct SkullProfile {
     pub id: u128,
     /// `skinPatch()`: the profile's own skin, cape, elytra and model.
     pub patch: SkinPatch,
-}
-
-/// One profile property as [`property_map_nbt`] reads it, borrowed from the
-/// NBT: an `ExtraCodecs.PROPERTY` record, or one value of an old map name
-/// (unsigned).
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProfilePropertyNbt<'a> {
-    pub name: &'a sunrise_core::nbt::JavaString,
-    pub value: &'a sunrise_core::nbt::JavaString,
-    pub signature: Option<&'a sunrise_core::nbt::JavaString>,
-}
-
-/// `ExtraCodecs.PROPERTY_MAP` on a profile's `properties` NBT: the
-/// properties it keeps, in `PropertyMap` order, and whether it decoded
-/// without error (`DataResult.Success`). When it did not, the properties are
-/// the error's partial value.
-#[non_exhaustive]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PropertyMapNbt<'a> {
-    pub properties: Vec<ProfilePropertyNbt<'a>>,
-    pub complete: bool,
-}
-
-/// `ExtraCodecs.PROPERTY_MAP` (`Codec.either` of the old unsigned map and the
-/// property list) on a profile's `properties` NBT, with DataFixerUpper's
-/// partial results. `None` when the result is an error with no partial value.
-///
-/// - A compound is the map form (`unboundedMap(STRING, STRING.listOf())`, the
-///   map validated to at most 16 names). `BaseMapCodec.decode` drops a name
-///   whose value is not a list and keeps the rest; a value list keeps its
-///   strings and drops its other elements (`ListCodec`). Names with empty
-///   lists count toward the 16. Over 16 kept names is an error with no
-///   partial value. The map form checks no string lengths.
-/// - A list or a typed array is the list form (`PROPERTY.sizeLimitedListOf(16)`):
-///   `ListCodec.DecoderState` decodes elements until 16 are kept, skipping the
-///   rest, and drops an element that is not a `{name, value}` compound within
-///   the `ExtraCodecs.PROPERTY` lengths (name 64, value 32767). A `signature`
-///   over 1024 or not a string leaves the property unsigned: the strict
-///   optional field's partial value. More than 16 elements is an error that
-///   keeps the first 16 decoded. A typed array's elements are numbers, never
-///   a property, so an empty one is an empty list.
-/// - Anything else is an error with no partial value.
-///
-/// Allocates the kept properties: decode once, when the profile is loaded.
-pub fn property_map_nbt(properties: &sunrise_core::nbt::Tag) -> Option<PropertyMapNbt<'_>> {
-    use sunrise_core::nbt::Tag;
-    let mut out = PropertyMapNbt {
-        properties: Vec::new(),
-        complete: true,
-    };
-    match properties {
-        Tag::Compound(map) => {
-            let mut names = 0;
-            for (name, values) in map.iter() {
-                let values: &[Tag] = match values {
-                    Tag::List(values) => values,
-                    Tag::ByteArray(a) => numbers_as_list(a.is_empty(), &mut out.complete),
-                    Tag::IntArray(a) => numbers_as_list(a.is_empty(), &mut out.complete),
-                    Tag::LongArray(a) => numbers_as_list(a.is_empty(), &mut out.complete),
-                    // Any other tag: `NbtOps.getList` error, no partial value.
-                    _ => {
-                        out.complete = false;
-                        continue;
-                    }
-                };
-                names += 1;
-                for value in values {
-                    match value {
-                        Tag::String(value) => out.properties.push(ProfilePropertyNbt {
-                            name,
-                            value,
-                            signature: None,
-                        }),
-                        // Any other tag: `NbtOps.getStringValue` error, no partial value.
-                        _ => out.complete = false,
-                    }
-                }
-            }
-            (names <= MAX_PROFILE_PROPERTIES).then_some(out)
-        }
-        Tag::List(list) => {
-            for element in list {
-                if out.properties.len() == MAX_PROFILE_PROPERTIES {
-                    break;
-                }
-                match property_nbt(element) {
-                    Some((property, complete)) => {
-                        out.properties.push(property);
-                        out.complete &= complete;
-                    }
-                    None => out.complete = false,
-                }
-            }
-            out.complete &= list.len() <= MAX_PROFILE_PROPERTIES;
-            Some(out)
-        }
-        Tag::ByteArray(a) => {
-            numbers_as_list(a.is_empty(), &mut out.complete);
-            Some(out)
-        }
-        Tag::IntArray(a) => {
-            numbers_as_list(a.is_empty(), &mut out.complete);
-            Some(out)
-        }
-        Tag::LongArray(a) => {
-            numbers_as_list(a.is_empty(), &mut out.complete);
-            Some(out)
-        }
-        // Any other tag: `NbtOps.getMap` and `getList` errors, no partial value.
-        _ => None,
-    }
-}
-
-/// A typed array read as a list of strings or properties (`NbtOps.getList`):
-/// its elements are numbers, so each one is dropped as an error and the list
-/// keeps none.
-fn numbers_as_list(empty: bool, complete: &mut bool) -> &'static [sunrise_core::nbt::Tag] {
-    *complete &= empty;
-    &[]
-}
-
-/// `ExtraCodecs.PROPERTY` on one list element: the property and whether it
-/// decoded without error, or `None` when the error has no partial value.
-fn property_nbt(element: &sunrise_core::nbt::Tag) -> Option<(ProfilePropertyNbt<'_>, bool)> {
-    use sunrise_core::nbt::{JavaString, Tag};
-    /// `Codec.sizeLimitedString(max)`, in UTF-16 units.
-    fn text<'a>(element: &'a Tag, key: &str, max: usize) -> Option<&'a JavaString> {
-        match element.get(key) {
-            Some(Tag::String(s)) if s.0.len() <= max => Some(s),
-            // Absent, any other tag, or too long: an error with no partial value.
-            _ => None,
-        }
-    }
-    let name = text(element, "name", MAX_PROPERTY_NAME_LENGTH)?;
-    let value = text(element, "value", MAX_PROPERTY_VALUE_LENGTH)?;
-    // `optionalFieldOf` is strict: a bad signature is an error whose partial
-    // value is no signature.
-    let signature = text(element, "signature", MAX_PROPERTY_SIGNATURE_LENGTH);
-    let complete = element.get("signature").is_none() || signature.is_some();
-    Some((
-        ProfilePropertyNbt {
-            name,
-            value,
-            signature,
-        },
-        complete,
-    ))
-}
-
-/// `UUIDUtil.CODEC` on NBT: an int stream (`NbtOps.getIntStream`: an int
-/// array, or a list or typed array of numbers, each as `Number.intValue`) of
-/// exactly 4. The flag is false for a longer stream, which `Util.fixedSize`
-/// rejects with its first 4 as the partial value. `None` for anything else.
-pub fn uuid_codec_nbt(tag: &sunrise_core::nbt::Tag) -> Option<(u128, bool)> {
-    use sunrise_core::nbt::{Tag, numeric_int};
-    let mut words = [0i32; 4];
-    let mut len = 0;
-    let mut push = |word: i32| {
-        if let Some(slot) = words.get_mut(len) {
-            *slot = word;
-        }
-        len += 1;
-    };
-    match tag {
-        Tag::IntArray(values) => values.iter().for_each(|&n| push(n)),
-        Tag::ByteArray(values) => values.iter().for_each(|&n| push(i32::from(n as i8))),
-        Tag::LongArray(values) => values.iter().for_each(|&n| push(n as i32)),
-        Tag::List(values) => {
-            for value in values {
-                push(numeric_int(value)?);
-            }
-        }
-        // Any other tag: `NbtOps.getIntStream` error, no partial value.
-        _ => return None,
-    }
-    (len >= 4).then(|| {
-        let id = words
-            .iter()
-            .fold(0u128, |a, &w| (a << 32) | u128::from(w as u32));
-        (id, len == 4)
-    })
 }
 
 /// A `profile` field as its codec reads it.
@@ -532,10 +350,7 @@ pub fn skull_profile_nbt(profile: &sunrise_core::nbt::Tag) -> Option<SkullProfil
         Some(None) => Field::Invalid,
     };
     let properties = match profile.get("properties") {
-        None => Some(PropertyMapNbt {
-            properties: Vec::new(),
-            complete: true,
-        }),
+        None => Some(PropertyMapNbt::empty()),
         Some(properties) => property_map_nbt(properties),
     };
     let complete = !matches!(name, Field::Invalid)
@@ -661,23 +476,17 @@ pub struct ProfileInfo {
     pub dynamic: Option<NameOrId>,
 }
 
-/// A profile's `id`: `UUIDUtil.CODEC` (an int array of four, or a UUID
-/// string).
+/// A profile's `id`: `UUIDUtil.CODEC` (an int array of four) or a UUID
+/// string. The component's canonical `id` is the int array; the string is
+/// `UUIDUtil.STRING_CODEC`, which some profile payloads carry.
 fn profile_id(v: &serde_json::Value) -> Option<u128> {
-    match v {
-        serde_json::Value::Array(a) => {
-            let ints: Option<Vec<i64>> = a.iter().map(|x| x.as_i64()).collect();
-            let i = ints?;
-            (i.len() == 4).then(|| {
-                ((i[0] as u32 as u128) << 96)
-                    | ((i[1] as u32 as u128) << 64)
-                    | ((i[2] as u32 as u128) << 32)
-                    | i[3] as u32 as u128
-            })
-        }
-        serde_json::Value::String(s) => parse_uuid(s),
-        _ => None,
+    if let Some(s) = v.as_str() {
+        return parse_uuid(s);
     }
+    let (id, true) = sunrise_world::profile_codec::uuid_codec_json(v)? else {
+        return None;
+    };
+    Some(id)
 }
 
 /// `ResolvableProfile`'s read of a `profile` value: a bare name is
@@ -1340,64 +1149,6 @@ mod tests {
         );
     }
 
-    /// The one `ExtraCodecs.PROPERTY_MAP` decoder: what it keeps and whether
-    /// it decoded whole (a mod's text profile accepts only that).
-    #[test]
-    fn the_property_map_decoder_reports_partial_values() {
-        use super::property_map_nbt;
-        let nbt = |snbt: &str| sunrise_core::nbt::parse_snbt(snbt).unwrap().0;
-        let read = |snbt: &str| {
-            property_map_nbt(&nbt(snbt)).map(|p| {
-                let kept: Vec<(String, String, Option<String>)> = p
-                    .properties
-                    .iter()
-                    .map(|p| {
-                        (
-                            p.name.to_string_lossy(),
-                            p.value.to_string_lossy(),
-                            p.signature.map(|s| s.to_string_lossy()),
-                        )
-                    })
-                    .collect();
-                (kept, p.complete)
-            })
-        };
-        let p = |name: &str, value: &str, signature: Option<&str>| {
-            (
-                name.to_owned(),
-                value.to_owned(),
-                signature.map(str::to_owned),
-            )
-        };
-        assert_eq!(
-            read(r#"[{name:"a",value:"1",signature:"s"},{name:"b",value:"2"}]"#),
-            Some((vec![p("a", "1", Some("s")), p("b", "2", None)], true))
-        );
-        assert_eq!(
-            read(r#"{a:["1","2"],b:[]}"#),
-            Some((vec![p("a", "1", None), p("a", "2", None)], true))
-        );
-        assert_eq!(
-            read(r#"[{name:"a"},{name:"b",value:"2",signature:3}]"#),
-            Some((vec![p("b", "2", None)], false))
-        );
-        assert_eq!(
-            read(r#"{a:["1"],b:"x"}"#),
-            Some((vec![p("a", "1", None)], false))
-        );
-        let seventeen: Vec<String> = (0..17)
-            .map(|i| format!(r#"{{name:"p{i}",value:"x"}}"#))
-            .collect();
-        let (kept, complete) = read(&format!("[{}]", seventeen.join(","))).unwrap();
-        assert_eq!(kept.len(), 16);
-        assert_eq!(kept[15], p("p15", "x", None));
-        assert!(!complete);
-        assert_eq!(read("[B;]"), Some((vec![], true)));
-        assert_eq!(read("[L;1]"), Some((vec![], false)));
-        assert_eq!(read(r#""x""#), None);
-        let names: Vec<String> = (0..17).map(|i| format!("p{i}:[]")).collect();
-        assert_eq!(read(&format!("{{{}}}", names.join(","))), None);
-    }
 
     /// Drawing and collecting inline heads key skins by the partial
     /// profile's id alone (`createPartialProfile`: the id, else the name's

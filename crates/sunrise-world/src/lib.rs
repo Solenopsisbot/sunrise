@@ -127,6 +127,7 @@ pub mod player_hurt;
 pub mod player_travel;
 pub mod poi;
 pub mod powder_snow_collision;
+pub mod profile_codec;
 pub mod region;
 pub mod registry;
 pub mod registry_collision_scan;
