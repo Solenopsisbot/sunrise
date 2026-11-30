@@ -1254,11 +1254,11 @@ mod tests {
                     .flatten()
             }
 
-            fn amount(&self, _host: &mut dyn ServerHost, index: usize) -> u32 {
+            fn amount(&self, _host: &mut dyn ServerHost, index: usize) -> u64 {
                 if index != 0 {
                     return 0;
                 }
-                self.0.slot.lock().unwrap().as_ref().map_or(0, |(_, n)| *n)
+                u64::from(self.0.slot.lock().unwrap().as_ref().map_or(0, |(_, n)| *n))
             }
 
             fn capacity(
@@ -1266,7 +1266,7 @@ mod tests {
                 _host: &mut dyn ServerHost,
                 index: usize,
                 _resource: Option<&ItemResource>,
-            ) -> u32 {
+            ) -> u64 {
                 if index == 0 { 64 } else { 0 }
             }
 

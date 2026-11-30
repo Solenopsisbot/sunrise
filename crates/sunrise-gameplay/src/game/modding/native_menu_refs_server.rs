@@ -491,7 +491,7 @@ impl crate::game::ServerGame<'_> {
                 self.transaction(|game, tx| {
                     Err(handler.extract_at(game, tx, index, &resource, 1) == Ok(1))
                 });
-            let amount = handler.amount(self, index);
+            let amount = handler.amount(self, index).min(u64::from(u32::MAX)) as u32;
             let rules = self.backed_slot_rules(conn, slot, &resource, amount);
             return Ok(match result {
                 Err(mod_api::TransactionError::Aborted(ok)) => {

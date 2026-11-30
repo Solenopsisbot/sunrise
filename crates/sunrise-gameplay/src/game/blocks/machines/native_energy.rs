@@ -619,10 +619,10 @@ mod tests {
             sink_pos: [i32; 3],
         }
         impl EnergyHandler for CableEnergy {
-            fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost) -> u64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+            fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
                 100_000
             }
             fn insert(

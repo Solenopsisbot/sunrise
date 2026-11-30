@@ -619,20 +619,20 @@ pub trait ResourceHandler<R> {
     }
     /// What index `index` holds, if anything.
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R>;
-    /// How much of it.
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32;
+    /// How much of it (`getAmountAsLong`).
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64;
     /// The amount as a signed int, capped at `i32::MAX` (`getAmountAsInt`).
     fn amount_int(&self, host: &mut dyn ServerHost, index: usize) -> i32 {
-        self.amount(host, index).min(i32::MAX as u32) as i32
+        self.amount(host, index).min(i32::MAX as u64) as i32
     }
     /// How much of `resource` index `index` can hold, regardless of what it holds now
-    /// (`getCapacityAsLong`). Pass `None` for the index's general capacity. Use `u32::MAX`
+    /// (`getCapacityAsLong`). Pass `None` for the index's general capacity. Use `u64::MAX`
     /// when that general limit is unknown, and 0 when the index can hold nothing. Capacity
     /// is not free space or permission to insert: contents and access rules can still refuse it.
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32;
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u64;
     /// The capacity as a signed int, capped at `i32::MAX` (`getCapacityAsInt`).
     fn capacity_int(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i32 {
-        self.capacity(host, index, resource).min(i32::MAX as u32) as i32
+        self.capacity(host, index, resource).min(i32::MAX as u64) as i32
     }
     /// Whether `resource` may go in index `index` at all (`isValid`). The default uses capacity;
     /// a handler with separate acceptance rules overrides this and enforces them in `insert_at`.

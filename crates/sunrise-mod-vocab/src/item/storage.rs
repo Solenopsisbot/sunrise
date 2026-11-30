@@ -316,7 +316,7 @@ impl ItemStorage for Slots {
         while let Some(index) = advance_transfer_index(&self.0, host, &mut indices, None) {
             if self.holds(host, index, resource) {
                 held = held
-                    .checked_add(self.0.amount(host, index) as u64)
+                    .checked_add(self.0.amount(host, index))
                     .ok_or(StorageError::Overflow)?;
             }
         }
@@ -341,7 +341,7 @@ impl ItemStorage for Slots {
                 }
                 None => 0,
             };
-            let space = u64::from(here)
+            let space = here
                 .checked_mul(slots.len() as u64)
                 .ok_or(StorageError::Overflow)?;
             room = room.checked_add(space).ok_or(StorageError::Overflow)?;
@@ -417,7 +417,7 @@ impl ItemStorage for Slots {
         let mut indices = 0..self.0.size(host);
         while let Some(index) = advance_transfer_index(&self.0, host, &mut indices, None) {
             if let Some(resource) = self.0.resource(host, index) {
-                let amount = u64::from(self.0.amount(host, index));
+                let amount = self.0.amount(host, index);
                 if visitor(&resource, amount).is_break() {
                     break;
                 }
@@ -757,13 +757,15 @@ mod tests {
                 self.reads.resources.borrow_mut().push(index);
                 self.entries[index].as_ref().map(|(kind, _)| kind.clone())
             }
-            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u64 {
                 self.reads.amounts.borrow_mut().push(index);
-                self.entries[index]
-                    .as_ref()
-                    .map_or(0, |(_, amount)| *amount)
+                u64::from(
+                    self.entries[index]
+                        .as_ref()
+                        .map_or(0, |(_, amount)| *amount),
+                )
             }
-            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
                 unreachable!("a visit does not ask for capacity")
             }
             fn insert_at(

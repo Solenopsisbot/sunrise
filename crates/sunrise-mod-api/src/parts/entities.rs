@@ -119,13 +119,15 @@ pub mod tests {
 
     pub(crate) struct EntityBattery(pub(crate) EntityRef, pub(crate) AttachmentKey<u32>);
     impl EnergyHandler for EntityBattery {
-        fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-            self.1
-                .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
-                .unwrap()
-                .unwrap_or(0)
+        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+            u64::from(
+                self.1
+                    .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
+                    .unwrap()
+                    .unwrap_or(0),
+            )
         }
-        fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
             1000
         }
         fn insert(
@@ -135,7 +137,7 @@ pub mod tests {
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
             assert!(host.transaction_matches(Some(tx)));
-            let held = self.amount(host);
+            let held = self.amount(host) as u32;
             let moved = amount.min(1000 - held);
             self.1
                 .set(host, Holder::Entity(self.0.id()), held + moved)
@@ -149,7 +151,7 @@ pub mod tests {
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
             assert!(host.transaction_matches(Some(tx)));
-            let held = self.amount(host);
+            let held = self.amount(host) as u32;
             let moved = amount.min(held);
             self.1
                 .set(host, Holder::Entity(self.0.id()), held - moved)
@@ -171,18 +173,20 @@ pub mod tests {
                 ))
             })
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u32 {
-            self.1
-                .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
-                .unwrap()
-                .unwrap_or(0)
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u64 {
+            u64::from(
+                self.1
+                    .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
+                    .unwrap()
+                    .unwrap_or(0),
+            )
         }
         fn capacity(
             &self,
             _: &mut dyn ServerHost,
             index: usize,
             resource: Option<&FluidResource>,
-        ) -> u32 {
+        ) -> u64 {
             if index == 0
                 && resource.is_none_or(|fluid| {
                     *fluid
@@ -206,11 +210,9 @@ pub mod tests {
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
             assert!(host.transaction_matches(Some(tx)));
-            let held = self.amount(host, index);
-            let moved = amount.min(
-                self.capacity(host, index, Some(resource))
-                    .saturating_sub(held),
-            );
+            let held = self.amount(host, index) as u32;
+            let moved = amount
+                .min((self.capacity(host, index, Some(resource)) as u32).saturating_sub(held));
             self.1
                 .set(host, Holder::Entity(self.0.id()), held + moved)
                 .unwrap();
@@ -225,7 +227,7 @@ pub mod tests {
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
             assert!(host.transaction_matches(Some(tx)));
-            let held = self.amount(host, index);
+            let held = self.amount(host, index) as u32;
             let moved = if self.capacity(host, index, Some(resource)) > 0 {
                 amount.min(held)
             } else {

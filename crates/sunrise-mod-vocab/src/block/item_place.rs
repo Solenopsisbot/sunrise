@@ -519,25 +519,31 @@ impl ResourceHandler<ItemResource> for GameItemItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         Some(ItemResource::of(&self.slot(host, index)?))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.slot(host, index).map_or(0, |stack| stack.count())
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+        u64::from(self.slot(host, index).map_or(0, |stack| stack.count()))
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> u64 {
         let Some(resource) = resource else {
             return if index < self.size(host) { 99 } else { 0 };
         };
-        self.0
-            .with_stack(host, |stack| stack.project())
-            .flatten()
-            .and_then(|held| {
-                Some(backend_of(host)?.item_container_capacity(&held, index, resource.as_stack()))
-            })
-            .unwrap_or(0)
+        u64::from(
+            self.0
+                .with_stack(host, |stack| stack.project())
+                .flatten()
+                .and_then(|held| {
+                    Some(backend_of(host)?.item_container_capacity(
+                        &held,
+                        index,
+                        resource.as_stack(),
+                    ))
+                })
+                .unwrap_or(0),
+        )
     }
     fn insert_at(
         &self,
@@ -703,7 +709,8 @@ impl ItemPlace {
                     _ => return backend_mut_of(host)?.game_stack(place, lend),
                 };
                 let resource = handler.resource(host, slot)?;
-                let count = NonZeroU32::new(handler.amount(host, slot))?;
+                let count =
+                    NonZeroU32::new(handler.amount(host, slot).min(u64::from(u32::MAX)) as u32)?;
                 lend(ItemStackView::from_stack(resource.as_stack()).with_count(count));
                 Some(())
             },

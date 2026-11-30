@@ -100,7 +100,7 @@ fn contents(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
     level: LevelRef,
     pos: [i32; 3],
-) -> Vec<(Option<FluidResource>, u32)> {
+) -> Vec<(Option<FluidResource>, u64)> {
     let tanks = level.capability(game, &FLUIDS, pos, None).unwrap();
     assert_eq!(tanks.owner(), "the game");
     (0..tanks.size(game))

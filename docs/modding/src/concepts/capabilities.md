@@ -64,9 +64,9 @@ storage so a failed transfer can restore it.
 
 | Handler operation | What to expect |
 | --- | --- |
-| `size`, `resource`, `amount` | Read zero-based slots, their optional resource and its amount. |
-| `capacity`, `is_valid` | Capacity is a limit, not free space or admission. Enforce acceptance rules on insert. |
-| `insert_at`, `extract_at` | Move up to the requested amount at one index using the current transaction. |
+| `size`, `resource`, `amount` | Read zero-based slots, their optional resource and its 64-bit amount (`amount_int` caps at `i32::MAX`). |
+| `capacity`, `is_valid` | 64-bit capacity (`capacity_int` caps at `i32::MAX`) is a limit, not free space or admission. Enforce acceptance rules on insert. |
+| `insert_at`, `extract_at` | Move up to the requested `u32` amount at one index using the current transaction. |
 | `insert`, `extract` | Let the handler choose the index; the default walks indices in order. |
 
 For the game's `ITEMS` handler, `amount` reads the resident stack's count without copying the stack or

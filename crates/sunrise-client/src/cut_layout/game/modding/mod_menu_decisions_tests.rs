@@ -1548,7 +1548,7 @@ fn a_stale_quick_move_restores_the_original_source_and_menu_without_fallback() {
 #[derive(Debug, PartialEq, Eq)]
 struct QuickMoveNotice {
     at: [i32; 3],
-    source_slots: [u32; 3],
+    source_slots: [u64; 3],
 }
 
 #[derive(Clone, Default)]

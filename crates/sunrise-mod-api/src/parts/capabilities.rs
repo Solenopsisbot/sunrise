@@ -242,10 +242,10 @@ pub mod tests {
         fn resource(&self, host: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
             self.held(host).map(|(chemical, _)| chemical)
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u32 {
-            self.held(host).map_or(0, |(_, amount)| amount)
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u64 {
+            u64::from(self.held(host).map_or(0, |(_, amount)| amount))
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u64 {
             1000
         }
         fn insert_at(
@@ -949,10 +949,10 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
             0
         }
         fn insert_at(
@@ -986,11 +986,11 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
-            u32::MAX
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
+            u64::MAX
         }
         fn insert_at(
             &self,
@@ -1734,11 +1734,11 @@ pub mod tests {
         /// An energy handler that only tells which provider made it, by its capacity.
         struct Gauge(u32);
         impl EnergyHandler for Gauge {
-            fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost) -> u64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-                self.0
+            fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+                u64::from(self.0)
             }
             fn insert(
                 &self,
