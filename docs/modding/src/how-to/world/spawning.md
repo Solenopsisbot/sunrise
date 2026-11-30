@@ -303,8 +303,10 @@ for it then, and a join you cancel still counts as a spawn for the spawner's eff
 near for the next attempt. A spawner's entity is a fresh spawn: no `entities_load` fires for it, and a lightning
 bolt it makes fires no `lightning_strike`. Spawners do not yet make the ender dragon, and
 an entity riding a spawned entity is kept only when it is a mob, a general type or a lightning bolt.
-A fishing bobber spawner leaves no hook in the level, where vanilla keeps the ownerless hook
-until its first tick. The `entity_place` of an entity kept out of the level (a cancelled join, or
+A `minecraft:fishing_bobber` spawner makes the ownerless hook vanilla's `EntityType.create` makes: it
+is resident in the level, counts for the next attempt, and `FishingHook.tick` discards it on its first
+tick, when no player owns it. Like evoker fangs and the ominous item spawner, it fires no
+`entity_join_level`. The `entity_place` of an entity kept out of the level (a cancelled join, or
 nothing left resident) carries no source entity, where vanilla passes the entity itself.
 Trial spawners still spawn only types in the mob table.
 

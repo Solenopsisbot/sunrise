@@ -1400,6 +1400,7 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
 
     // Direct hook walk matching fishing_hooks_here without calling a replaceable method.
     let own_hook = game.common.hook.iter().filter(|_| local_player_here(game));
+    let ownerless_hooks = game.common.entities.ownerless_hooks.iter();
     let guest_hooks = game.server.lan.iter().flat_map(|host| {
         host.hub
             .guests
@@ -1412,7 +1413,7 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
             })
             .filter_map(|g| host.play.get(&g.conn)?.hook.as_ref())
     });
-    for e in own_hook.chain(guest_hooks) {
+    for e in own_hook.chain(ownerless_hooks).chain(guest_hooks) {
         if removals.contains(&Target::Hook(e.id)) || !in_ticking(e.position) {
             continue;
         }

@@ -223,10 +223,8 @@ impl crate::game::ServerGame<'_> {
                 self.common.place_dragon_parts();
             }
             Target::Hook(id) => {
-                let (_, caster) = self.fishing_hook_by_id(id).ok_or(MoveWriteError::Stale)?;
-                self.caster_hook_mut(caster)
-                    .ok_or(MoveWriteError::Unavailable)?
-                    .position = v;
+                self.with_fishing_hook_mut(id, |hook| hook.position = v)
+                    .ok_or(MoveWriteError::Stale)?;
             }
             Target::Crystal(id) => {
                 self.common

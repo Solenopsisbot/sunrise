@@ -793,7 +793,7 @@ fn transient(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items, ou
     let mut hooks = Group::default();
     let mut entries: Vec<_> = game
         .fishing_hooks_here()
-        .filter(|&(_, owner)| owner != Target::Player || local_player_here(game))
+        .filter(|(_, owner)| !matches!(owner, Some(Target::Player)) || local_player_here(game))
         .collect();
     entries.sort_unstable_by_key(|(hook, _)| hook.id);
     for (e, _) in entries {

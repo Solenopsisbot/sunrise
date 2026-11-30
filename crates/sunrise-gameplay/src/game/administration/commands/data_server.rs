@@ -1526,6 +1526,14 @@ impl crate::game::ServerGame<'_> {
         } else if self
             .common
             .entities
+            .ownerless_hooks
+            .iter()
+            .any(|h| h.id() == id)
+        {
+            Some(Target::Hook(id))
+        } else if self
+            .common
+            .entities
             .projectiles
             .iter()
             .any(|p| p.core.id == id)

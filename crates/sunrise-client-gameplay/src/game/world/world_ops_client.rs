@@ -614,6 +614,15 @@ impl crate::game::ClientGame<'_> {
             }
         );
         sunrise_gameplay_common::game::resident_state::bind_resident_list!(
+            OwnerlessHook,
+            self.entities.ownerless_hooks,
+            &journal,
+            Owner {
+                dimension,
+                kind: Kind::OwnerlessHook
+            }
+        );
+        sunrise_gameplay_common::game::resident_state::bind_resident_list!(
             General,
             self.entities.general.rows,
             &journal,

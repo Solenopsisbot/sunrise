@@ -379,7 +379,10 @@ impl crate::game::ServerGame<'_> {
                     .ground
                     .supporting_block;
             }
-            Target::Hook(id) => return self.fishing_hook_by_id(id)?.0.ground.supporting_block,
+            Target::Hook(id) => {
+                let (hook, _) = self.fishing_hook_by_id(id)?;
+                return hook.ground.supporting_block;
+            }
             _ => {}
         }
         let handle = self.common.native_walk_entity(entity.id())?;

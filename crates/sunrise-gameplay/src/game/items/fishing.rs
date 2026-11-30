@@ -1042,6 +1042,53 @@ impl crate::game::ServerGame<'_> {
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         }
     }
+    /// The tick of the ownerless hooks a spawner or a structure made. `FishingHook.tick` asks
+    /// `getPlayerOwner` first and discards the hook when it has none, before its own timers
+    /// (#7448), so each of these leaves the level on its first tick. `ServerLevel.tick` ticks
+    /// block entities after the entity pass, so a hook a spawner makes this tick is here for the
+    /// next one, and counted by the attempts of the tick that made it.
+    pub fn tick_ownerless_hooks(&mut self) {
+        if self.common.entities.ownerless_hooks.is_empty() {
+            return;
+        }
+        // ServerLevel.tick: only entities in entity-ticking chunks that joined before the pass tick.
+        let ticking = self.entity_ticking_area();
+        let through = self.server.ticked_entities_through;
+        let mut gone: Vec<u32> = Vec::new();
+        for hook in self.common.entities.ownerless_hooks.iter() {
+            if hook.id <= through
+                && ticking(
+                    hook.position.x.floor() as i32,
+                    hook.position.z.floor() as i32,
+                )
+            {
+                crate::game::record_turn!(
+                    self.common.dim,
+                    hook.id,
+                    "minecraft:fishing_bobber",
+                    None
+                );
+                gone.push(hook.id);
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        self.common
+            .entities
+            .ownerless_hooks
+            .retain(|hook| !gone.contains(&hook.id));
+        for id in gone {
+            // `Entity.discard`: no record, no UUID, no attachments outlive the hook.
+            self.forget_entity(id);
+            crate::game::record_departure!(
+                self.common.dim,
+                id,
+                "minecraft:fishing_bobber",
+                Some("discarded")
+            );
+        }
+    }
     pub(in crate::game::server_side) fn tick_fishing_extracted(
         &mut self,
         mut h: Hook,
@@ -1612,19 +1659,29 @@ impl crate::game::ServerGame<'_> {
     }
 }
 impl crate::game::ServerGame<'_> {
-    /// The cast hooks of the level in place and who cast each: the player in
-    /// place, then the guests here. A guest displaced by a nested swap holds
-    /// someone else's hook for the moment, so theirs is left out.
+    /// The fishing hooks of the level in place and who cast each: the player in place, the
+    /// ownerless hooks a spawner made (`None`), then the guests here. A guest displaced by a
+    /// nested swap holds someone else's hook for the moment, so theirs is left out.
     pub(in crate::game::server_side) fn fishing_hooks_here(
         &self,
     ) -> impl Iterator<
         Item = (
             &Hook,
-            sunrise_gameplay_common::game::commands_common::Target,
+            Option<sunrise_gameplay_common::game::commands_common::Target>,
         ),
     > {
         use sunrise_gameplay_common::game::commands_common::Target;
-        let own = self.common.hook.iter().map(|hook| (hook, Target::Player));
+        let own = self
+            .common
+            .hook
+            .iter()
+            .map(|hook| (hook, Some(Target::Player)));
+        let ownerless = self
+            .common
+            .entities
+            .ownerless_hooks
+            .iter()
+            .map(|hook| (hook, None));
         let guests = self.server.lan.iter().flat_map(|host| {
             host.hub
                 .guests
@@ -1635,9 +1692,9 @@ impl crate::game::ServerGame<'_> {
                         && !self.server.lan_guest_swaps.contains(&g.conn)
                 })
                 .filter_map(|g| Some((host.play.get(&g.conn)?.hook.as_ref()?, g.conn)))
-                .map(|(hook, conn)| (hook, Target::Guest(conn)))
+                .map(|(hook, conn)| (hook, Some(Target::Guest(conn))))
         });
-        own.chain(guests)
+        own.chain(ownerless).chain(guests)
     }
     /// The cast hook of the acting player or a guest.
     pub(in crate::game) fn caster_hook_mut(
@@ -1663,7 +1720,7 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         on_ground: bool,
     ) -> Result<(), mod_api::MoveWriteError> {
-        let Some((hook, caster)) = self.fishing_hook_by_id(id) else {
+        let Some((hook, _)) = self.fishing_hook_by_id(id) else {
             return Err(mod_api::MoveWriteError::Stale);
         };
         let (at, bounds, mut ground) = (hook.position, hook.bounds(), hook.ground);
@@ -1680,14 +1737,17 @@ impl crate::game::ServerGame<'_> {
             None,
             sunrise_sim::motion::BodyMotion::entity_context(id, at),
         );
-        let Some(hook) = self.caster_hook_mut(caster) else {
+        if self
+            .with_fishing_hook_mut(id, |hook| hook.ground = ground)
+            .is_none()
+        {
             return Err(mod_api::MoveWriteError::Stale);
-        };
-        hook.ground = ground;
+        }
         scan.map_err(|_| mod_api::MoveWriteError::Unavailable)
     }
 
-    /// Takes a cast hook out of the level (`Entity.discard`).
+    /// Takes a fishing hook out of the level (`Entity.discard`), cast or ownerless: the level in
+    /// place's, as [`ServerGame::fishing_hook_by_id`] resolves it.
     pub fn remove_fishing_hook(&mut self, id: u32) {
         use sunrise_sim::join_seq::residency::{Kind, Source, table::EntityLookup};
         let found = self
@@ -1695,69 +1755,200 @@ impl crate::game::ServerGame<'_> {
             .resident_entities
             .table
             .borrow_mut()
-            .server_entity_lookup(id, |at| self.locate_server_resident_owner(at));
+            .entity_lookup(&self.common.dim.key(), id, |at| {
+                self.locate_server_resident_owner(at)
+            });
         let EntityLookup::Found { location, .. } = found else {
             return;
         };
-        if location.owner.kind != Kind::Hook {
-            return;
+        match location.owner.kind {
+            Kind::OwnerlessHook => {
+                self.remove_ownerless_hook(id);
+            }
+            Kind::Hook => {
+                let Source::Hook { caster } = location.source else {
+                    return;
+                };
+                if caster == self.server.lan_acting {
+                    self.common.hook.discard();
+                } else if let Some(play) =
+                    caster.and_then(|conn| self.server.lan.as_mut()?.play.get_mut(&conn))
+                {
+                    play.hook.discard();
+                }
+            }
+            _ => {}
         }
-        let Source::Hook { caster } = location.source else {
-            return;
-        };
-        if caster == self.server.lan_acting {
-            self.common.hook.discard();
-        } else if let Some(play) =
-            caster.and_then(|conn| self.server.lan.as_mut()?.play.get_mut(&conn))
+    }
+
+    /// Take the ownerless hook `id` out of the level; false when no such hook is here.
+    fn remove_ownerless_hook(&mut self, id: u32) -> bool {
+        if !self
+            .common
+            .entities
+            .ownerless_hooks
+            .iter()
+            .any(|hook| hook.id() == id)
         {
-            play.hook.discard();
+            return false;
         }
+        self.common
+            .entities
+            .ownerless_hooks
+            .retain(|hook| hook.id() != id);
+        self.forget_entity(id);
+        crate::game::record_departure!(
+            self.common.dim,
+            id,
+            "minecraft:fishing_bobber",
+            Some("discarded")
+        );
+        true
+    }
+
+    /// `EntityType.create` of `minecraft:fishing_bobber`: the ownerless `FishingHook` a spawner's
+    /// (or a structure's) `EntityType.loadEntityRecursive` makes, which the level keeps until its
+    /// first tick (`FishingHook.tick` discards it, having no player owner) (#7448). Nothing of it
+    /// is saved: `EntityType.canSerialize` is false for the hook, so only its UUID and its
+    /// constructor-time state are registered here.
+    pub(in crate::game::server_side) fn load_ownerless_hook(
+        &mut self,
+        tag: sunrise_core::nbt::Tag,
+    ) -> Option<u32> {
+        let at = sunrise_sim::entity_nbt::position(&tag)?;
+        let id = crate::game::server_side::lan_entities::commit_next_entity_id(
+            &mut self.server.next_entity,
+        );
+        // Entity.<init> makes its UUID from its own random; Entity.load reads the tag's over it.
+        let mut random = random_source::entity();
+        let uuid = sunrise_sim::entity_nbt::uuid(&tag)
+            .unwrap_or_else(|| sunrise_sim::save::insecure_uuid(&mut random));
+        let motion = sunrise_sim::entity_nbt::loaded_motion(&tag);
+        let [yaw, pitch] = sunrise_sim::entity_nbt::loaded_rotation(&tag);
+        let base = sunrise_gameplay_common::game::native_entity_base::EntityBase::read(Some(&tag));
+        self.remember_uuid(id, Some(uuid), &tag);
+        self.common.entities.ownerless_hooks.push(Hook {
+            uuid,
+            attachment_lifetime: Default::default(),
+            join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
+            // FishingHook(EntityType, Level): no caster (`getOwner` null).
+            caster: None,
+            caster_generation: sunrise_sim::join_seq::JoinSeq::UNJOINED,
+            id,
+            position: Vec3::new(at.x, at.y, at.z),
+            previous: Vec3::new(at.x, at.y, at.z),
+            velocity: motion,
+            // FishHookState.FLYING, with no timer started yet.
+            state: State::Flying,
+            hooked_in: None,
+            left_owner: false,
+            yaw,
+            pitch,
+            previous_yaw: yaw,
+            previous_pitch: pitch,
+            last_deflected_by: None,
+            needs_sync: false,
+            tick_count: 0,
+            life: 0,
+            ground: Default::default(),
+            nibble: 0,
+            time_until_lured: 0,
+            time_until_hooked: 0,
+            fish_angle: 0.0,
+            out_of_water: 0,
+            open_water: true,
+            luck: 0,
+            lure: 0,
+            medium: None,
+            lerp: HookLerp::default(),
+            random,
+            base,
+        });
+        Some(id)
     }
 }
 
 impl crate::game::ServerGame<'_> {
-    /// The cast hook with an entity id, and who cast it.
+    /// The fishing hook with an entity id, and who cast it: `None` for an ownerless hook a spawner
+    /// made, which no player owns (`FishingHook.getPlayerOwner` null). It is the level in place's
+    /// hook, as `fishing_hooks_here` lists them: a resident of another level is not this one's.
     pub fn fishing_hook_by_id(
         &self,
         id: u32,
     ) -> Option<(
         &Hook,
-        sunrise_gameplay_common::game::commands_common::Target,
+        Option<sunrise_gameplay_common::game::commands_common::Target>,
     )> {
+        use sunrise_gameplay_common::game::commands_common::Target;
         use sunrise_sim::join_seq::residency::{
             Kind, Source,
             table::{EntityLookup, SourceEntity},
         };
+        // Both families are asked of the table: an ownerless hook is a resident of this level
+        // (#7448), and the table is what knows a hook is taken out for its tick.
         let found = self
             .common
             .resident_entities
             .table
             .borrow_mut()
-            .server_entity_lookup(id, |at| {
-                if at.owner.kind != Kind::Hook {
-                    return None;
-                }
-                let source = self.specialized_resident_source(at)?;
-                let super::player_residency::SpecializedSource::Hook(hook) = source.value.0 else {
-                    return None;
-                };
-                let Source::Hook { caster } = at.source else {
-                    return None;
+            .entity_lookup(&self.common.dim.key(), id, |at| {
+                let (hook, caster) = match at.owner.kind {
+                    Kind::OwnerlessHook => {
+                        let index = self.common.entities.ownerless_hooks.locate(at.join)?;
+                        (&self.common.entities.ownerless_hooks[index], None)
+                    }
+                    Kind::Hook => {
+                        let source = self.specialized_resident_source(at)?;
+                        let super::player_residency::SpecializedSource::Hook(hook) = source.value.0
+                        else {
+                            return None;
+                        };
+                        let Source::Hook { caster } = at.source else {
+                            return None;
+                        };
+                        (hook, Some(caster.map_or(Target::Player, Target::Guest)))
+                    }
+                    _ => return None,
                 };
                 Some(SourceEntity {
                     id: hook.id(),
-                    value: (
-                        hook,
-                        caster.map_or(
-                            sunrise_gameplay_common::game::commands_common::Target::Player,
-                            sunrise_gameplay_common::game::commands_common::Target::Guest,
-                        ),
-                    ),
+                    value: (hook, caster),
                 })
             });
         match found {
             EntityLookup::Found { value, .. } => Some(value),
             EntityLookup::Taken | EntityLookup::Missing => None,
+        }
+    }
+    /// `work` on the fishing hook with an entity id, ownerless or cast by either player.
+    pub(in crate::game) fn with_fishing_hook_mut<R>(
+        &mut self,
+        id: u32,
+        work: impl FnOnce(&mut Hook) -> R,
+    ) -> Option<R> {
+        use sunrise_gameplay_common::game::commands_common::Target;
+        use sunrise_sim::join_seq::residency::{Kind, Source, table::EntityLookup};
+        let found = self
+            .common
+            .resident_entities
+            .table
+            .borrow_mut()
+            .entity_lookup(&self.common.dim.key(), id, |at| {
+                self.locate_server_resident_owner(at)
+            });
+        let EntityLookup::Found { location, .. } = found else {
+            return None;
+        };
+        match (location.owner.kind, location.source) {
+            (Kind::OwnerlessHook, _) => {
+                let index = self.common.entities.ownerless_hooks.locate(location.join)?;
+                Some(self.common.entities.ownerless_hooks.update(index, work))
+            }
+            (Kind::Hook, Source::Hook { caster }) => {
+                let caster = caster.map_or(Target::Player, Target::Guest);
+                Some(work(self.caster_hook_mut(caster)?))
+            }
+            _ => None,
         }
     }
 }

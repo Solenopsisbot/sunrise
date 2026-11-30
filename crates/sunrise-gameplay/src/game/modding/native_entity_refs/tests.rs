@@ -93,6 +93,40 @@ pub fn prepare_entity_ticking_neighborhood(
     }
 }
 
+/// Load the ownerless `minecraft:fishing_bobber` a spawner's or a structure's
+/// `EntityType.loadEntityRecursive` makes at `at`, as a fresh add reaches the level (#7448), and
+/// the id it was given.
+pub fn load_ownerless_hook(game: &mut crate::game::ServerGame<'_>, at: [f64; 3]) -> u32 {
+    use sunrise_core::nbt::Tag;
+    let double = |v: f64| Tag::Double(v.to_bits());
+    game.load_unlisted(
+        ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4),
+        "minecraft:fishing_bobber",
+        None,
+        Tag::compound([
+            ("id", Tag::String("minecraft:fishing_bobber".into())),
+            (
+                "Pos",
+                Tag::List(vec![double(at[0]), double(at[1]), double(at[2])]),
+            ),
+        ]),
+    )
+    .expect("a bobber is an unlisted kind");
+    game.entities
+        .ownerless_hooks
+        .last()
+        .expect("the hook is in the level")
+        .id()
+}
+
+/// `ServerGame::level_holds`: whether the level in place holds `target`, as commands ask it.
+pub fn level_holds(
+    game: &crate::game::ServerGame<'_>,
+    target: sunrise_gameplay_common::game::commands_common::Target,
+) -> bool {
+    game.level_holds(target)
+}
+
 /// Bind the fixture body's canonical identity before configuring its acting context.
 pub fn bind_local_player(game: &mut crate::game::ServerGame<'_>, id: u32, uuid: u128) {
     game.server.next_entity = game.server.next_entity.max(id);

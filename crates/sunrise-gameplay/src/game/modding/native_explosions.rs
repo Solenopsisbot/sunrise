@@ -301,10 +301,13 @@ impl crate::game::ServerGame<'_> {
                     (t.guest.is_some() || in_place == Some(t.owner))
                         .then_some((Who::Player, t.guest))
                 }),
-            Target::Hook(_) => self.fishing_hook_by_id(id).map(|(_, caster)| match caster {
-                Target::Guest(conn) => (Who::Player, Some(conn)),
-                _ => (Who::Player, self.server.lan_acting),
-            }),
+            Target::Hook(_) => self
+                .fishing_hook_by_id(id)
+                .and_then(|(_, caster)| caster)
+                .map(|caster| match caster {
+                    Target::Guest(conn) => (Who::Player, Some(conn)),
+                    _ => (Who::Player, self.server.lan_acting),
+                }),
             _ => None,
         };
         match owner {

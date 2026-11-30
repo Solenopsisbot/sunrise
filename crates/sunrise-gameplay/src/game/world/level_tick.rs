@@ -131,6 +131,10 @@ impl crate::game::ServerGame<'_> {
                     }
                     LegacyStep::Fishing => {
                         sunrise_level::spans::time("tick_fishing", || self.tick_fishing());
+                        // `FishingHook.tick` of the ownerless hooks a spawner made last tick.
+                        sunrise_level::spans::time("tick_ownerless_hooks", || {
+                            self.tick_ownerless_hooks()
+                        });
                     }
                     LegacyStep::Tridents => {
                         sunrise_level::spans::time("tick_tridents", || self.tick_tridents());

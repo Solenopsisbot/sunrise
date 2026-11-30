@@ -10,7 +10,7 @@ use sunrise_mod_runtime::attachments::{
 use sunrise_sim::join_seq::RestoreOrder;
 use {
     sunrise_gameplay::game::entity_residency::SlotAccess,
-    sunrise_gameplay::game::native_entity_refs::tests::with_game,
+    sunrise_gameplay::game::native_entity_refs::tests::{load_ownerless_hook, with_game},
 };
 
 static VALUE: AttachmentType<i32> = AttachmentType {
@@ -121,6 +121,10 @@ fn resident_new_family_lifetimes_bind_move_and_retire() {
 
         game.add_ominous_item_spawner(ItemStack::new("minecraft:stone", 1), [0.5, 70.0, 0.5], 60);
         check_list!(game, entities.ominous_spawners);
+
+        // #7448: the level's own fishing hook, a family whose rows live and move like the rest.
+        load_ownerless_hook(game, [0.5, 70.0, 0.5]);
+        check_list!(game, entities.ownerless_hooks);
 
         game.summon_with_nbt("minecraft:area_effect_cloud", [0.5, 70.0, 0.5], "{}")
             .unwrap();

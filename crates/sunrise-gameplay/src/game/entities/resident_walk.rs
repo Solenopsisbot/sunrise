@@ -116,6 +116,7 @@ pub enum MembershipBody<'body> {
     Guest(&'body Guest),
     DisplacedPlayer(&'body PlayerMotion),
     Hook(&'body Hook),
+    OwnerlessHook(&'body Hook),
 }
 
 /// A passive visit to a validated present body whose borrow ends with that call.
@@ -349,6 +350,7 @@ impl LevelProjection<'_, '_> {
             MembershipBody::Falling(row) => row.saved.as_ref().map(|saved| saved.0),
             MembershipBody::Spawner(row) => Some(row.uuid),
             MembershipBody::General(row) => Some(row.uuid),
+            MembershipBody::OwnerlessHook(row) => Some(row.uuid),
             _ => None,
         };
         let persist = self.sources.persist;

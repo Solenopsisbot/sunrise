@@ -1,4 +1,4 @@
-use super::super::native_entity_refs::tests::with_game;
+use super::super::native_entity_refs::tests::{load_ownerless_hook, with_game};
 use mod_api::DimensionKey;
 use std::{
     num::NonZeroU32,
@@ -103,6 +103,10 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
         summon!("area_effect_cloud", Cloud, entities.breath_clouds);
         summon!("lightning_bolt", Bolt, entities.bolts);
         summon!("cushion", Cushion, entities.cushions);
+        // #7448: a spawner's or a structure's `minecraft:fishing_bobber` is a hook the level
+        // keeps with no caster, and it binds and takes attachments like every family here.
+        let id = load_ownerless_hook(game, [4.5, 70.0, 4.5]);
+        bind(game, id, Kind::OwnerlessHook);
         let fence = [0, 70, 0];
         game.tie_knot(fence);
         let mob_id = game.entities.mobs[0].core.id;
@@ -155,8 +159,8 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
                 attachment_lifetime: Default::default(),
             });
         bind(game, 4242, Kind::General);
-        assert_eq!(maps.len(), 23);
-        assert_eq!(index.lock().unwrap().snapshot(&key).len(), 23);
+        assert_eq!(maps.len(), 24);
+        assert_eq!(index.lock().unwrap().snapshot(&key).len(), 24);
     });
 }
 

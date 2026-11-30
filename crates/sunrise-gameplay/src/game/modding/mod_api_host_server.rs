@@ -312,6 +312,7 @@ impl crate::game::ServerGame<'_> {
                             Kind::Knot => "knot",
                             Kind::Player => "player",
                             Kind::Hook => "hook",
+                            Kind::OwnerlessHook => "ownerlesshook",
                             Kind::General => "general",
                             Kind::DragonPart => "dragonpart",
                         };

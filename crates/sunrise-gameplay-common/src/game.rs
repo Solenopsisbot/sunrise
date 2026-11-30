@@ -2400,6 +2400,7 @@ impl crate::game::CommonGame<'_> {
         self.entities.rockets.clear();
         self.entities.bolts.clear();
         self.entities.ominous_spawners.clear();
+        self.entities.ownerless_hooks.clear();
         self.entities.fangs.list.clear();
         self.potions.clear_thrown();
         self.end.clear_remote_eyes();

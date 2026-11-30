@@ -171,6 +171,7 @@ const FRESH_ADD: &str = "sunrise:fresh_add";
 const UNLISTED_KINDS: &[&str] = &[
     "minecraft:area_effect_cloud",
     "minecraft:evoker_fangs",
+    "minecraft:fishing_bobber",
     "minecraft:ominous_item_spawner",
     "minecraft:ender_dragon",
     "minecraft:end_crystal",
@@ -647,6 +648,13 @@ impl crate::game::ServerGame<'_> {
                     let uuid = with_constructor_uuid(uuid);
                     self.remember(id, uuid, tag);
                 }
+            }
+            "minecraft:fishing_bobber" => {
+                // `EntityType.create` of a bobber makes an ownerless `FishingHook`, which the
+                // level keeps until its first tick, where it discards itself (#7448). Nothing of
+                // it is saved (`EntityType.canSerialize` is false), so only a fresh spawn of a
+                // spawner (or a structure) reaches this arm.
+                self.load_ownerless_hook(tag);
             }
             "minecraft:evoker_fangs" => {
                 if let Some(at) = entity_nbt::position(&tag) {

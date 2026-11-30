@@ -5,7 +5,12 @@ use sunrise_level::containers::BlockEntity;
 pub(crate) mod tests {
     use super::*;
     use sunrise_core::random::RandomSource;
+    use sunrise_gameplay::game::native_entity_refs::tests::level_holds;
+    use sunrise_gameplay_common::game::commands_common::Target;
+    use sunrise_sim::join_seq::residency::table::EntityLookup;
     use sunrise_sim::mobs::spawner::Spawner;
+
+    use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 
     /// Keeps the spawner block at `self.0` going with no player near, and the one at `self.1`
     /// idle with one beside it; logs what it is asked.
@@ -220,6 +225,165 @@ pub(crate) mod tests {
             );
             assert_eq!(game.entities.carts.len(), 1);
         });
+    }
+
+    /// `BaseSpawner.serverTick` with `minecraft:fishing_bobber` (#7448): `EntityType.create` makes an
+    /// ownerless `FishingHook`, which vanilla keeps in the level until its first tick. The hook an
+    /// attempt adds is near for the next, so `SpawnCount` 4 with `MaxNearbyEntities` 1 ends after
+    /// one; the next tick's `FishingHook.tick` finds no player owner and discards it. It is a
+    /// resident entity of the level for as long as it lives: commands, mod handles and the pass
+    /// that discards it all reach it through the level's own storage.
+    #[test]
+    #[ignore = "daily"]
+    fn a_spawner_adds_ownerless_hooks_up_to_its_nearby_limit_and_they_discard_next_tick() {
+        with_spawner_game(|game| {
+            let delay = tick_spawner_from(
+                game,
+                "{Delay:0,MinSpawnDelay:321,MaxSpawnDelay:321,SpawnCount:4,MaxNearbyEntities:1,\
+                 SpawnData:{entity:{id:\"minecraft:fishing_bobber\"}}}",
+            );
+            assert_eq!(
+                game.entities.ownerless_hooks.len(),
+                1,
+                "the first hook is near for the four attempts"
+            );
+            assert_eq!(
+                delay, DELAY,
+                "a spawned hook ends the tick with a new delay"
+            );
+            let id = game.entities.ownerless_hooks[0].id();
+            let uuid = game.entities.ownerless_hooks[0].uuid;
+            let dimension = game.common.dim.key();
+            assert_eq!(
+                game.fishing_hook_by_id(id).map(|(_, caster)| caster),
+                Some(None),
+                "no player owns a spawner's hook"
+            );
+            assert!(game.common.hook.is_none(), "it is not the player's cast");
+            // The level holds it: `LevelEntityGetter` resolves it as the hook it is, so
+            // `level_holds` (what commands and selectors ask) finds it, and the UUID index
+            // knows its UUID, so a later `tryAddFreshEntityWithPassengers` refuses it.
+            assert!(
+                matches!(
+                    game.server_resident_entity(id),
+                    EntityLookup::Found { location, value: Target::Hook(found) }
+                        if found == id && location.owner.dimension == dimension
+                ),
+                "an ownerless hook is a resident of its level"
+            );
+            assert!(
+                level_holds(game, Target::Hook(id)),
+                "the level in place holds the hook"
+            );
+            assert_eq!(
+                game.target_position(Target::Hook(id)),
+                Some({
+                    let hook = &game.entities.ownerless_hooks[0];
+                    [hook.position.x, hook.position.y, hook.position.z]
+                }),
+                "commands reach the hook the level holds"
+            );
+            assert!(level_uuid_loaded(game, dimension, uuid));
+            let entity = game.entity(id).expect("a mod handle for the live hook");
+            assert_eq!(
+                game.fishing_hook(entity),
+                Some(mod_api::FishingHookRef::new(entity)),
+                "a bobber handle narrows and is not stale"
+            );
+            assert!(
+                game.entity_position(entity).is_some(),
+                "a mod reads where the hook the level holds is"
+            );
+            // `ServerLevel.tick` ticks block entities after its entity pass, so this hook was not
+            // ticked by the tick that made it: the next one discards it.
+            game.tick_server(false).unwrap();
+            assert!(game.entities.ownerless_hooks.is_empty());
+            assert!(game.fishing_hook_by_id(id).is_none());
+            assert!(
+                !matches!(game.server_resident_entity(id), EntityLookup::Found { .. }),
+                "a discarded hook is no resident"
+            );
+            assert!(!level_holds(game, Target::Hook(id)));
+            assert_eq!(game.target_position(Target::Hook(id)), None);
+            assert!(game.entity(id).is_none(), "its mod handles are stale");
+            assert!(
+                !level_uuid_loaded(game, dimension, uuid),
+                "its UUID leaves the level with it"
+            );
+            assert!(
+                game.common.persist.uuids.get(&id).is_none(),
+                "no UUID outlives the hook"
+            );
+            assert!(
+                !game.common.persist.raw.contains_key(&id),
+                "nothing of it is saved"
+            );
+            // A limit of 2 keeps two: the second attempt spawns before the third counts them.
+            // Both are new: the discarded hook no longer counts for this tick.
+            tick_spawner_from(
+                game,
+                "{Delay:0,MinSpawnDelay:321,MaxSpawnDelay:321,SpawnCount:4,MaxNearbyEntities:2,\
+                 SpawnData:{entity:{id:\"minecraft:fishing_bobber\"}}}",
+            );
+            assert_eq!(game.entities.ownerless_hooks.len(), 2);
+            for hook in game.entities.ownerless_hooks.iter() {
+                assert_ne!(hook.id(), id, "the discarded hook is gone from the level");
+                assert!(
+                    !game.common.persist.raw.contains_key(&hook.id()),
+                    "a hook is no saved record"
+                );
+            }
+            // A `SpawnData` UUID the level already holds refuses every later attempt of the tick
+            // (`tryAddFreshEntityWithPassengers`), independently of the nearby limit.
+            const FIXED: [i32; 4] = [1, 2, 3, 4];
+            tick_spawner_from(
+                game,
+                "{Delay:0,MinSpawnDelay:321,MaxSpawnDelay:321,SpawnCount:4,MaxNearbyEntities:4,\
+                 SpawnData:{entity:{id:\"minecraft:fishing_bobber\",UUID:[I;1,2,3,4]}}}",
+            );
+            let hooks: Vec<_> = game
+                .entities
+                .ownerless_hooks
+                .iter()
+                .filter(|hook| hook.uuid == FIXED)
+                .collect();
+            assert_eq!(
+                hooks.len(),
+                1,
+                "attempts 2..4 load the UUID the level already holds"
+            );
+            let id = hooks[0].id();
+            assert!(level_uuid_loaded(game, dimension, FIXED));
+            // The hook never saves, so a chunk unload drops it (#7448): its UUID leaves the level
+            // with it, and the storage that kept it holds nothing.
+            let keys: std::collections::HashSet<(i32, i32)> =
+                std::iter::once((AT.0 >> 4, AT.2 >> 4)).collect();
+            game.remove_unloading_entities(&keys);
+            assert!(
+                game.entities.ownerless_hooks.is_empty(),
+                "an unloaded chunk takes its hooks"
+            );
+            assert!(game.fishing_hook_by_id(id).is_none());
+            assert!(!level_holds(game, Target::Hook(id)));
+            assert!(
+                !level_uuid_loaded(game, dimension, FIXED),
+                "the unloaded hook's UUID leaves the level"
+            );
+        });
+    }
+
+    /// Whether the level's UUID index holds `uuid` (`PersistentEntitySectionManager.isLoaded`).
+    fn level_uuid_loaded(
+        game: &sunrise_gameplay::game::ServerGame<'_>,
+        dimension: mod_api::DimensionKey,
+        uuid: [i32; 4],
+    ) -> bool {
+        game.common
+            .resident_entities
+            .table
+            .borrow_mut()
+            .level_uuid_candidate(dimension, uuid, None)
+            .is_some()
     }
 
     /// Primed TNT spawns from a spawner with the fuse its data gives (#6599).

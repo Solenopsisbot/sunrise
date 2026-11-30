@@ -558,6 +558,12 @@ fn effective_routes_keep_capabilities_and_visibility_separate() {
         (Kind::Knot, TurnRoute::None, SaveRoute::None, false),
         (Kind::Bolt, TurnRoute::Simulated, SaveRoute::None, false),
         (
+            Kind::OwnerlessHook,
+            TurnRoute::Simulated,
+            SaveRoute::None,
+            false,
+        ),
+        (
             Kind::Spawner,
             TurnRoute::Simulated,
             SaveRoute::Always,

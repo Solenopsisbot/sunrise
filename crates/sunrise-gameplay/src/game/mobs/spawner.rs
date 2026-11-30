@@ -453,8 +453,8 @@ impl crate::game::ServerGame<'_> {
     /// `/summon` stages it, with the passengers that cannot exist in Peaceful pruned. None is the
     /// null entity: a type the world's features leave out, or one `EntityType.create` makes
     /// nothing of (`EntityType.Builder.createNothing`: the player). Sunrise also makes no ender
-    /// dragon from a spawner yet (#7306), and keeps no ownerless fishing hook, which vanilla keeps
-    /// until its first tick (#7448).
+    /// dragon from a spawner yet (#7306). A `minecraft:fishing_bobber` is the ownerless hook
+    /// `EntityType.create` makes, which the level keeps until its first tick (#7448).
     pub(in crate::game::server_side) fn load_spawner_entity_tree(
         &self,
         entity: &sunrise_core::nbt::Compound,

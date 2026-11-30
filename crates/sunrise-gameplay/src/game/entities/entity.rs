@@ -2084,8 +2084,9 @@ impl crate::game::ServerGame<'_> {
             )
             .chain(self.common.entities.ominous_spawners.iter().map(|e| e.id))
             .chain(self.common.entities.knots.iter().map(|e| e.id))
-            // Cast hooks live with their players, not in the saveable lists.
-            // Keep both their identities and attachment holders until they leave.
+            // Cast hooks live with their players and ownerless ones in the level's list, not in
+            // the saveable lists. Keep both their identities and attachment holders until they
+            // leave.
             .chain(self.fishing_hooks_here().map(|(hook, _)| hook.id()))
             .chain(self.natural_knot_id_iter())
     }

@@ -197,7 +197,12 @@ impl MembershipPolicy {
             _ => {
                 let has_hooks = !matches!(
                     kind,
-                    Kind::Fangs | Kind::Spawner | Kind::Cloud | Kind::Bolt | Kind::Knot
+                    Kind::Fangs
+                        | Kind::Spawner
+                        | Kind::Cloud
+                        | Kind::Bolt
+                        | Kind::Knot
+                        | Kind::OwnerlessHook
                 );
                 Self {
                     directory: DirectoryRoute::Ordinary,
@@ -208,7 +213,7 @@ impl MembershipPolicy {
                         _ => TurnRoute::Simulated,
                     },
                     save: match kind {
-                        Kind::Bolt | Kind::Knot => SaveRoute::None,
+                        Kind::Bolt | Kind::Knot | Kind::OwnerlessHook => SaveRoute::None,
                         Kind::Projectile | Kind::Cloud | Kind::General => SaveRoute::Conditional,
                         _ => SaveRoute::Always,
                     },

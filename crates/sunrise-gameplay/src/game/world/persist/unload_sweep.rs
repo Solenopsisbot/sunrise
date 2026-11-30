@@ -242,6 +242,22 @@ impl crate::game::ServerGame<'_> {
             }
             keep
         });
+        // A hook with no caster never saves either (`EntityType.canSerialize()` is false), so a
+        // spawner's or a structure's leaves with its chunk while it waits for its first tick
+        // (#7448): the entity pass only ticks hooks of entity-ticking chunks.
+        self.common.entities.ownerless_hooks.retain(|h| {
+            let keep = !gone(h.position);
+            if !keep {
+                crate::game::record_departure!(
+                    dim,
+                    h.id(),
+                    "minecraft:fishing_bobber",
+                    Some("unloaded_to_chunk")
+                );
+                removed.push(h.id());
+            }
+            keep
+        });
         self.common.entities.mobs.retain(|m| {
             let keep = !leaving.contains(&m.core.id);
             if !keep {

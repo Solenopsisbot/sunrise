@@ -493,6 +493,13 @@ pub fn with_common_entity_projection<R>(
             .hook
             .as_ref()
             .filter(|h| h.id() == id)
+            .or_else(|| {
+                common
+                    .entities
+                    .ownerless_hooks
+                    .iter()
+                    .find(|h| h.id() == id)
+            })
             .map(|h| visit(h)),
         Target::Trident(id) => common
             .entities

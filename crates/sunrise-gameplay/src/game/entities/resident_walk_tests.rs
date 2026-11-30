@@ -105,6 +105,7 @@ enum BodyTag {
     Guest,
     DisplacedPlayer,
     Hook,
+    OwnerlessHook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,6 +366,7 @@ fn body_identity(body: MembershipBody<'_>) -> (BodyTag, u32, JoinSeq) {
             JoinSeq::UNJOINED,
         ),
         MembershipBody::Hook(h) => (BodyTag::Hook, h.id(), h.join_seq()),
+        MembershipBody::OwnerlessHook(h) => (BodyTag::OwnerlessHook, h.id(), h.join_seq()),
     }
 }
 
@@ -411,7 +413,7 @@ fn target_for_kind(kind: Kind, id: u32) -> Option<Target> {
         Kind::Knot => Target::Knot(id),
         Kind::General => Target::General(id),
         Kind::DragonPart => Target::DragonPart(id),
-        Kind::Hook => Target::Hook(id),
+        Kind::Hook | Kind::OwnerlessHook => Target::Hook(id),
         Kind::Player => Target::Player,
     })
 }
@@ -466,7 +468,7 @@ fn expected_ordinary(
     let non_zero = NonZeroU32::new(id);
     let default_hooks = !matches!(
         kind,
-        Kind::Fangs | Kind::Spawner | Kind::Cloud | Kind::Bolt | Kind::Knot
+        Kind::Fangs | Kind::Spawner | Kind::Cloud | Kind::Bolt | Kind::Knot | Kind::OwnerlessHook
     );
     let hooks = overrides.hooks.unwrap_or(default_hooks);
     let turn = overrides.turn.unwrap_or(match kind {
@@ -475,7 +477,7 @@ fn expected_ordinary(
         _ => TurnRoute::Simulated,
     });
     let save = overrides.save.unwrap_or(match kind {
-        Kind::Bolt | Kind::Knot => SaveExpectation::Exact(SaveRoute::None),
+        Kind::Bolt | Kind::Knot | Kind::OwnerlessHook => SaveExpectation::Exact(SaveRoute::None),
         Kind::Projectile | Kind::Cloud | Kind::General => SaveExpectation::ConditionalEncoder,
         _ => SaveExpectation::Exact(SaveRoute::Always),
     });
@@ -703,6 +705,16 @@ fn raw_storage_census(
             Kind::Bolt,
             (e.id, e.join_seq()),
             BodyTag::Bolt,
+            plain,
+        ));
+    }
+    for e in &entities.ownerless_hooks {
+        rows.push(expected_ordinary(
+            dim,
+            &sources,
+            Kind::OwnerlessHook,
+            (e.id(), e.join_seq()),
+            BodyTag::OwnerlessHook,
             plain,
         ));
     }
@@ -1304,6 +1316,7 @@ fn assert_oracle_matches(game: &ServerGame<'_>, dim: Dim, expected: &[ExpectedRo
             let addr = entry.member.address();
             let known_uuid = match &body {
                 MembershipBody::Hook(hook) => Some(hook.uuid),
+                MembershipBody::OwnerlessHook(hook) => Some(hook.uuid),
                 MembershipBody::Guest(guest) => {
                     Some(sunrise_sim::lan::playerdata::uuid_ints(guest.uuid))
                 }

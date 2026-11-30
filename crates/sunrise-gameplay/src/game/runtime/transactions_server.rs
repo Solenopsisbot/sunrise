@@ -2467,6 +2467,7 @@ impl crate::game::ServerGame<'_> {
             self.entities.bolts,
             self.entities.fangs.list,
             self.entities.ominous_spawners,
+            self.entities.ownerless_hooks,
             self.entities.knots,
         );
         if let Some(id) = (self.common.entities.dragon.as_ref())

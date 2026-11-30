@@ -130,7 +130,7 @@ pub(crate) mod tests {
     #[cfg(test)]
     pub use sunrise_gameplay::game::native_entity_refs::tests::{
         bind_local_player, collect_all_entities, collect_entities_in, collect_game_entities_in,
-        lever_on, piston_pulls_above,
+        lever_on, load_ownerless_hook, piston_pulls_above,
     };
     #[cfg(not(feature = "client"))]
     pub use sunrise_gameplay::game::native_entity_refs::tests::{

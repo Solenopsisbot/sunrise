@@ -1,5 +1,6 @@
-//! Fishing-hook handles for native server mods. A cast hook lives with the
-//! player who cast it, not in a level list, so a handle finds it through them.
+//! Fishing-hook handles for native server mods. A cast hook lives with the player who cast it, not
+//! in a level list, and an ownerless one a spawner made lives in the level's list until its first
+//! tick discards it.
 use super::commands::Target;
 use mod_api::{EntityRef, FishingHookRef};
 
@@ -21,10 +22,12 @@ impl crate::game::ServerGame<'_> {
         let (_, owner) = self.fishing_hook_by_id(hook.entity().id())?;
         let id = match owner {
             // The one whose turn it is: their handle is the acting entity.
-            Target::Player => self.server.lan_acting_entity?,
-            guest => sunrise_gameplay_common::game::entity_ids::entity_id_bits(
+            Some(Target::Player) => self.server.lan_acting_entity?,
+            Some(guest) => sunrise_gameplay_common::game::entity_ids::entity_id_bits(
                 self.network_entity_id(guest)?,
             ),
+            // An ownerless hook a spawner made: no player owns it.
+            None => return None,
         };
         self.entity(id)
     }

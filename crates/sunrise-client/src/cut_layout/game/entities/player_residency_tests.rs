@@ -154,8 +154,14 @@ fn owned_hooks_keep_their_own_uuid_and_source_across_nested_actor_loans() {
                 })
                 .unwrap();
             assert_eq!(outer.uuid_for(900), first);
-            assert_eq!(outer.fishing_hook_by_id(900).unwrap().1, Target::Guest(12));
-            assert_eq!(outer.fishing_hook_by_id(901).unwrap().1, Target::Guest(13));
+            assert_eq!(
+                outer.fishing_hook_by_id(900).unwrap().1,
+                Some(Target::Guest(12))
+            );
+            assert_eq!(
+                outer.fishing_hook_by_id(901).unwrap().1,
+                Some(Target::Guest(13))
+            );
             outer.reset_entity_residency();
             assert_eq!(outer.uuid_for(900), first);
             assert_eq!(outer.uuid_for(901), second);
@@ -164,7 +170,10 @@ fn owned_hooks_keep_their_own_uuid_and_source_across_nested_actor_loans() {
             assert!(outer.fishing_hook_by_id(900).is_some());
         })
         .unwrap();
-        assert_eq!(game.fishing_hook_by_id(900).unwrap().1, Target::Guest(12));
+        assert_eq!(
+            game.fishing_hook_by_id(900).unwrap().1,
+            Some(Target::Guest(12))
+        );
         game.remove_fishing_hook(900);
         assert_eq!(game.server_resident_entity(900), EntityLookup::Missing);
     });

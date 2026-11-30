@@ -2,6 +2,7 @@ use super::{
     FallingBlock, boats_common, dragon_common, dragon_parts_table, fangs_common, fireworks,
     general, lightning_common, minecarts, ominous_item_spawner_common, tnt_common,
 };
+use crate::game::fishing_common::Hook;
 use sunrise_sim::{
     entities::{ExperienceOrb, ItemEntity},
     mobs::Mob,
@@ -28,6 +29,12 @@ pub struct EntityStore {
     pub rockets: sunrise_sim::join_seq::JoinList<fireworks::Rocket>,
     pub ominous_spawners:
         sunrise_sim::join_seq::ResidentList<ominous_item_spawner_common::OminousItemSpawner>,
+    /// Ownerless fishing hooks a spawner (or a structure) made (`EntityType.create` of
+    /// `minecraft:fishing_bobber`): vanilla keeps one in the level, and `FishingHook.tick` discards
+    /// it on its first tick, as no player owns it. No product of this list is ever saved
+    /// (`EntityType.canSerialize` is false for the hook). A cast hook lives with its caster
+    /// instead ([`CommonGame::hook`](crate::game::CommonGame::hook)).
+    pub ownerless_hooks: sunrise_sim::join_seq::ResidentList<Hook>,
     pub tnts: sunrise_sim::join_seq::JoinList<tnt_common::PrimedTnt>,
     pub knots: sunrise_sim::join_seq::JoinList<sunrise_gameplay_common::leash_knot::Knot>,
     pub general: general::GeneralStore,
@@ -56,6 +63,7 @@ impl Default for EntityStore {
             tridents: Default::default(),
             rockets: Default::default(),
             ominous_spawners: Default::default(),
+            ownerless_hooks: Default::default(),
             tnts: Default::default(),
             knots: Default::default(),
             general: Default::default(),

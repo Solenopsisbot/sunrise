@@ -45,6 +45,9 @@ pub enum Kind {
     Knot,
     Player,
     Hook,
+    /// A `minecraft:fishing_bobber` the level keeps with no caster, which a spawner's or a
+    /// structure's `EntityType.create` made and its first tick discards (#7448).
+    OwnerlessHook,
     DragonPart,
     General,
 }

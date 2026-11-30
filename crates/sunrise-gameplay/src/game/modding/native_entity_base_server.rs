@@ -550,13 +550,12 @@ impl ServerGame<'_> {
                 row.base = *new;
             }
             Target::Hook(id) => {
-                let Some((_, caster)) = self.fishing_hook_by_id(id) else {
+                if self
+                    .with_fishing_hook_mut(id, |hook| hook.base = *new)
+                    .is_none()
+                {
                     return false;
-                };
-                let Some(hook) = self.caster_hook_mut(caster) else {
-                    return false;
-                };
-                hook.base = *new;
+                }
             }
             Target::Knot(id) => {
                 let Some(i) = self.common.entities.knots.iter().position(|k| k.id == id) else {

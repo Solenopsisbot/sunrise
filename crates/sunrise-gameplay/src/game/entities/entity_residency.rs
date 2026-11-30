@@ -105,6 +105,7 @@ macro_rules! resident_owners {
             Spawner => Spawner: entities.ominous_spawners,
             Cloud => Cloud: entities.breath_clouds,
             Bolt => Bolt: entities.bolts,
+            OwnerlessHook => Hook: entities.ownerless_hooks,
             General => General: entities.general.rows,
         }
     };
