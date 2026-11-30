@@ -2093,7 +2093,7 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn live_entity_ids(&self) -> HashSet<u32> {
         let mut alive: HashSet<u32> = self.entity_ids_off_walk().collect();
         for_each_entity!(entity_lists_of!(self), entity => {
-            if !entity.is_removed() {
+            if !entity.is_removed() && !self.common.persist.is_item_removed(entity.id()) {
                 alive.insert(entity.id());
             }
         });

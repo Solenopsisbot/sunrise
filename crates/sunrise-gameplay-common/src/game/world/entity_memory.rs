@@ -235,6 +235,9 @@ pub struct EntityMemory {
     pub preparing_vehicle_removals: HashSet<Target>,
     /// Vehicle destruction is logically visible before its passenger callbacks.
     pub destroying_vehicles: HashSet<Target>,
+    /// Dropped items already removed in the active item tick pass, kept in
+    /// place until end-of-pass compaction while hidden from host queries.
+    pub removing_items: sunrise_core::fast_hash::FxHashSet<u32>,
     /// Bodies that set `Entity.syncPosition` this tick, cleared after tracking.
     pub sync_body_position: HashSet<u32>,
     /// Entities that set `Entity.needsSync` (e.g. `EntityRef::push`) this tick, cleared after tracking.
@@ -374,6 +377,13 @@ impl EntityMemory {
     #[inline(always)]
     pub fn membership_journal(&self) -> Option<&Journal> {
         self.membership_binding.as_ref().map(|(journal, _)| journal)
+    }
+
+    /// Whether dropped item `id` was already removed earlier in the active item tick pass
+    /// and is kept in place only until end-of-pass compaction.
+    #[inline(always)]
+    pub fn is_item_removed(&self, id: u32) -> bool {
+        !self.removing_items.is_empty() && self.removing_items.contains(&id)
     }
 
     #[inline(always)]

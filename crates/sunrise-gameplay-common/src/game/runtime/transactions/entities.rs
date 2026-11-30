@@ -285,6 +285,7 @@ pub trait EntityRemovalGameExt<'g>: crate::game::SideGame<'g> {
     fn target_removed(&self, target: &Target) -> bool {
         self.persist.removals.contains(target)
             || self.persist.destroying_vehicles.contains(target)
+            || matches!(target, Target::Item(id) if self.persist.is_item_removed(*id))
             || self.removal_pending(target)
     }
 

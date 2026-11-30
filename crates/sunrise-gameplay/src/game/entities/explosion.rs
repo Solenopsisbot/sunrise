@@ -1441,6 +1441,9 @@ impl crate::game::ServerGame<'_> {
                     // reaches here (`items_ignore`).
                     EntityHandle::Item(i) => {
                         let id = self.common.entities.dropped[i].core.id as i32;
+                        if self.common.persist.is_item_removed(id as u32) {
+                            continue;
+                        }
                         let blocked = blocked_damage!(id, "minecraft:item");
                         let Some(EntityHandle::Item(i)) =
                             self.refresh_entity_handle(entity, handle)

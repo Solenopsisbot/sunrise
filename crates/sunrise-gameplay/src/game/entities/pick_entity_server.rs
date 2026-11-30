@@ -90,7 +90,9 @@ pub(in crate::game) fn visit_server_section_members(
         }
     }
     for (slot, e) in game.entities.dropped.iter().enumerate() {
-        visit(PickKind::Item, slot, e.id(), e.position().components());
+        if !game.persist.is_item_removed(e.id()) {
+            visit(PickKind::Item, slot, e.id(), e.position().components());
+        }
     }
     for (slot, e) in game.entities.orbs.iter().enumerate() {
         visit(PickKind::Orb, slot, e.id(), e.position().components());

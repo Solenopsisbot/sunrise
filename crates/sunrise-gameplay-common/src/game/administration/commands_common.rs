@@ -1042,7 +1042,12 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 if let Some(name) = self.custom_name_of(id) {
                     return name;
                 }
-                match self.entities.dropped.iter().find(|i| i.core.id == id) {
+                match self
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|i| !self.persist.is_item_removed(i.core.id) && i.core.id == id)
+                {
                     Some(item) => self.stack_item_name_text(&item.stack),
                     None => Text::literal(self.pack.names.display_item("")),
                 }

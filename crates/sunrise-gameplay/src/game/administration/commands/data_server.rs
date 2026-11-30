@@ -1475,7 +1475,13 @@ impl crate::game::ServerGame<'_> {
             Some(Target::General(id))
         } else if self.common.entities.mobs.iter().any(|m| m.core.id == id) {
             Some(Target::Mob(id))
-        } else if self.common.entities.dropped.iter().any(|e| e.core.id == id) {
+        } else if self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .any(|e| !self.common.persist.is_item_removed(e.core.id) && e.core.id == id)
+        {
             Some(Target::Item(id))
         } else if self
             .common

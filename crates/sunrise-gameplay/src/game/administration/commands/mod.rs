@@ -578,12 +578,13 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Item(id) => {
-                if let Some(i) = self
-                    .common
-                    .entities
-                    .dropped
-                    .iter_mut()
-                    .find(|i| i.core.id == id)
+                if !self.common.persist.is_item_removed(id)
+                    && let Some(i) = self
+                        .common
+                        .entities
+                        .dropped
+                        .iter_mut()
+                        .find(|i| i.core.id == id)
                 {
                     i.core.position = v;
                     i.previous = v;

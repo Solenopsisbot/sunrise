@@ -351,7 +351,9 @@ impl crate::game::ServerGame<'_> {
                 .get(self.common.entities.paintings.locate(join)?)
                 .map(|p| aabb_extents(p.bounds())),
             Target::Mob(_) => list_query_body(&self.common.entities.mobs, join),
-            Target::Item(_) => list_query_body(&self.common.entities.dropped, join),
+            Target::Item(id) => (!self.common.persist.is_item_removed(id))
+                .then(|| list_query_body(&self.common.entities.dropped, join))
+                .flatten(),
             Target::Orb(_) => list_query_body(&self.common.entities.orbs, join),
             Target::Boat(_) => list_query_body(&self.common.entities.boats, join),
             Target::Cart(_) => list_query_body(&self.common.entities.carts, join),

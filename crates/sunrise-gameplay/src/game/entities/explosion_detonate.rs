@@ -115,7 +115,7 @@ impl ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .position(|m| m.core.id == id)
+            .position(|m| !self.common.persist.is_item_removed(m.core.id) && m.core.id == id)
         {
             return Some(EntityHandle::Item(i));
         }

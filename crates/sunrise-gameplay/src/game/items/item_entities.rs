@@ -7,9 +7,10 @@ use sunrise_gameplay_common::game::creatures;
 use sunrise_sim::{entities::ItemCells, join_seq::JoinList};
 
 /// The lifted list's removal mask, pending departures and merge grid, indexed by its current
-/// row order. `cells` is refilled lazily (reusing map and bucket capacities) only when a merge
-/// pass actually queries it, so `give_items_back` compacts `items` before any callback runs
-/// without rebuilding `ItemCells` per expiry.
+/// row order. Removed rows stay in place until end-of-pass compaction (hidden from host
+/// queries via `persist.removing_items`) and are dropped from `cells` incrementally via
+/// `ItemCells::remove`, so per-removal callbacks stay O(1) without compacting `items` or
+/// rebuilding `ItemCells` on every expiry.
 pub(in crate::game::server_side) struct ItemPass {
     removed: Vec<bool>,
     cells: ItemCells,
@@ -19,12 +20,20 @@ pub(in crate::game::server_side) struct ItemPass {
 }
 
 impl ItemPass {
-    fn mark_removed(&mut self, index: usize, id: u32, at: Vec3, record_leave: bool) {
+    fn mark_removed(
+        &mut self,
+        removing_items: &mut sunrise_core::fast_hash::FxHashSet<u32>,
+        index: usize,
+        id: u32,
+        at: Vec3,
+        record_leave: bool,
+    ) {
         if self.removed[index] {
             return;
         }
         self.removed[index] = true;
         self.any_removed = true;
+        removing_items.insert(id);
         if !self.cells_dirty {
             self.cells.remove(index, at);
         }
@@ -57,6 +66,7 @@ impl crate::game::ServerGame<'_> {
     pub fn tick_dropped_items(&mut self, round: &mut native_ticks::TickRound) {
         // Item update hooks can discard a drop before the pass starts.
         self.native_item_removals_flush(|_| {});
+        self.common.persist.removing_items.clear();
         let mut items = self.common.entities.dropped.lift();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
@@ -67,6 +77,7 @@ impl crate::game::ServerGame<'_> {
             any_removed: false,
             pending_left: Vec::new(),
         };
+        let mut merged_removed = Vec::new();
         // A LAN or server guest only shows the host's items.
         let merging = self.common.is_logical_server();
         // `Entity.checkBelowWorld`: below `Level.getMinY() - 64`.
@@ -116,42 +127,44 @@ impl crate::game::ServerGame<'_> {
             }
             if tell_pre || (told && update_hook) {
                 let (id, join) = (items[i].core.id, items[i].core.join);
-                let given =
-                    self.give_items_back(items, &mut pass, i, round, |game, round| {
-                        if game
+                let given = self.give_items_back(items, &mut pass, i, round, |game, round| {
+                    if !game.common.persist.is_item_removed(id)
+                        && game
                             .common
                             .entities
                             .dropped
                             .locate(join)
                             .is_some_and(|k| game.common.entities.dropped[k].core.id == id)
-                            && (!tell_pre
-                                || game.native_tick_pre_one(round, id, native_ticks::ITEM))
+                        && (!tell_pre || game.native_tick_pre_one(round, id, native_ticks::ITEM))
+                    {
+                        if tell_pre {
+                            game.native_item_removals_flush(|_| {});
+                        }
+                        if update_hook
+                            && !game.common.persist.is_item_removed(id)
+                            && let Some(k) = game
+                                .common
+                                .entities
+                                .dropped
+                                .locate(join)
+                                .filter(|&k| game.common.entities.dropped[k].core.id == id)
                         {
-                            if tell_pre {
-                                game.native_item_removals_flush(|_| {});
+                            if game.item_update_halts(k) {
+                                round.halt(id);
                             }
-                            if update_hook
-                                && let Some(k) = game
-                                    .common
-                                    .entities
-                                    .dropped
-                                    .locate(join)
-                                    .filter(|&k| game.common.entities.dropped[k].core.id == id)
-                            {
-                                if game.item_update_halts(k) {
-                                    round.halt(id);
-                                }
-                                if tell_post {
-                                    game.native_item_removals_flush(|_| {});
-                                    if !game.common.entities.dropped.locate(join).is_some_and(|k| {
+                            if tell_post {
+                                game.native_item_removals_flush(|_| {});
+                                if game.common.persist.is_item_removed(id)
+                                    || !game.common.entities.dropped.locate(join).is_some_and(|k| {
                                         game.common.entities.dropped[k].core.id == id
-                                    }) {
-                                        game.native_tick_post_one(round, id, native_ticks::ITEM);
-                                    }
+                                    })
+                                {
+                                    game.native_tick_post_one(round, id, native_ticks::ITEM);
                                 }
                             }
                         }
-                    });
+                    }
+                });
                 (items, next) = (given.items, given.next);
                 let Some(at) = given.at else {
                     continue;
@@ -176,7 +189,14 @@ impl crate::game::ServerGame<'_> {
                 // `ItemEntity.tick`: after `onEntityItemUpdate`, an empty stack discards itself.
                 if items[i].stack.count == 0 || &*items[i].stack.item == "minecraft:air" {
                     let (id, at) = (items[i].core.id, items[i].core.position);
-                    pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
+                    let record_leave = merging && !self.common.persist.live.is_empty();
+                    pass.mark_removed(
+                        &mut self.common.persist.removing_items,
+                        i,
+                        id,
+                        at,
+                        record_leave,
+                    );
                     break 'tick;
                 }
                 self.tick_saved_invulnerable_time(items[i].core.id);
@@ -267,11 +287,13 @@ impl crate::game::ServerGame<'_> {
                             .item_destroyed_damage
                             .take_if(|(destroyed_id, _)| *destroyed_id == item.core.id);
                         let (id, at) = (item.core.id, item.previous);
+                        let record_leave = merging && !self.common.persist.live.is_empty();
                         pass.mark_removed(
+                            &mut self.common.persist.removing_items,
                             i,
                             id,
                             at,
-                            merging && !self.common.persist.live.is_empty(),
+                            record_leave,
                         );
                     }
                     break 'tick;
@@ -323,6 +345,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     let max_stack = |stack: &ItemStack| self.stack_max_size(stack).max(1);
                     let record_leave = merging && !self.common.persist.live.is_empty();
+                    merged_removed.clear();
                     // A merge may take this item or a neighbour out of the pass.
                     sunrise_sim::entities::merge_with_neighbours_recording(
                         &mut items,
@@ -339,11 +362,16 @@ impl crate::game::ServerGame<'_> {
                                 Some("discarded")
                             );
                             pass.any_removed = true;
+                            merged_removed.push(emptied_id);
                             if record_leave {
                                 pass.pending_left.push(emptied_id);
                             }
                         },
                     );
+                    self.common
+                        .persist
+                        .removing_items
+                        .extend(merged_removed.drain(..));
                 }
                 let mut alive =
                     alive || (items[i].age < items[i].lifespan && items[i].core.position.y >= void);
@@ -361,6 +389,7 @@ impl crate::game::ServerGame<'_> {
                         let given =
                             self.give_items_back(items, &mut pass, i, round, |game, round| {
                                 if let Some(epoch) = game.common.native_lifecycle.epoch()
+                                    && !game.common.persist.is_item_removed(id)
                                     && game.common.entities.dropped.locate(join).is_some_and(|k| {
                                         game.common.entities.dropped[k].core.id == id
                                     })
@@ -372,9 +401,11 @@ impl crate::game::ServerGame<'_> {
                                 }
                                 if tell_post {
                                     game.native_item_removals_flush(|_| {});
-                                    if !game.common.entities.dropped.locate(join).is_some_and(|k| {
-                                        game.common.entities.dropped[k].core.id == id
-                                    }) {
+                                    if game.common.persist.is_item_removed(id)
+                                        || !game.common.entities.dropped.locate(join).is_some_and(
+                                            |k| game.common.entities.dropped[k].core.id == id,
+                                        )
+                                    {
                                         game.native_tick_post_one(round, id, native_ticks::ITEM);
                                     }
                                 }
@@ -407,7 +438,14 @@ impl crate::game::ServerGame<'_> {
                             Some("discarded")
                         );
                     }
-                    pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
+                    let record_leave = merging && !self.common.persist.live.is_empty();
+                    pass.mark_removed(
+                        &mut self.common.persist.removing_items,
+                        i,
+                        id,
+                        at,
+                        record_leave,
+                    );
                     break 'tick;
                 }
                 let item = &mut items[i];
@@ -427,11 +465,13 @@ impl crate::game::ServerGame<'_> {
                             "minecraft:item",
                             Some("discarded")
                         );
+                        let record_leave = merging && !self.common.persist.live.is_empty();
                         pass.mark_removed(
+                            &mut self.common.persist.removing_items,
                             i,
                             id,
                             to,
-                            merging && !self.common.persist.live.is_empty(),
+                            record_leave,
                         );
                         break 'tick;
                     }
@@ -446,21 +486,23 @@ impl crate::game::ServerGame<'_> {
             if let Some((id, at, damage_type)) = env_destroyed {
                 let mut drops = Vec::new();
                 let given = self.give_items_back(items, &mut pass, i, round, |game, round| {
-                    drops = if let Some(k) =
-                        native_ticks::place(&game.common.entities.dropped, i, |item| {
-                            item.core.id == id
-                        }) {
+                    drops = if !game.common.persist.is_item_removed(id)
+                        && let Some(k) =
+                            native_ticks::place(&game.common.entities.dropped, i, |item| {
+                                item.core.id == id
+                            }) {
                         game.destroy_item_entity_drops(k, &damage_type)
                     } else {
                         Vec::new()
                     };
                     if tell_post
-                        && !game
-                            .common
-                            .entities
-                            .dropped
-                            .iter()
-                            .any(|item| item.core.id == id)
+                        && (game.common.persist.is_item_removed(id)
+                            || !game
+                                .common
+                                .entities
+                                .dropped
+                                .iter()
+                                .any(|item| item.core.id == id))
                     {
                         game.native_tick_post_one(round, id, native_ticks::ITEM);
                     }
@@ -472,7 +514,14 @@ impl crate::game::ServerGame<'_> {
                 if let Some(at_idx) = given.at {
                     i = at_idx;
                     let (id, at) = (items[i].core.id, items[i].core.position);
-                    pass.mark_removed(i, id, at, merging && !self.common.persist.live.is_empty());
+                    let record_leave = merging && !self.common.persist.live.is_empty();
+                    pass.mark_removed(
+                        &mut self.common.persist.removing_items,
+                        i,
+                        id,
+                        at,
+                        record_leave,
+                    );
                 } else {
                     continue;
                 }
@@ -500,6 +549,7 @@ impl crate::game::ServerGame<'_> {
                 k += 1;
                 keep
             });
+            self.common.persist.removing_items.clear();
         }
         if !pass.pending_left.is_empty() {
             items = self.hand_back_dropped(items, |game| {
@@ -562,15 +612,16 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Gives the lifted items back to the level for a hook that reads them live (a named item's
-    /// own Pre or Post, at item `i`), then takes them again. The items gone this pass so far
-    /// leave the list first, so the hook sees the level as it stands. When none left, none
-    /// joined during the pass and the hook wrote no item (the list's write stamp didn't move),
-    /// the list comes back as it went and `pass.removed` stays as it is; otherwise it is reset
-    /// and `pass.cells` marked dirty for the list taken back. The loop goes on right after
-    /// item `i`, or, when it is gone, after where it stood in the list's join order.
+    /// own Pre, Expire, Post, or leave notice, at item `i`), then takes them again. Rows removed
+    /// earlier in this pass stay in place and remain hidden from host queries through
+    /// `persist.removing_items`, so the callback sees the level as it stands without O(N)
+    /// compaction or rebuilding `pass.cells` per removal. When none joined during the pass and
+    /// the hook wrote no item (the list's write stamp didn't move), the list comes back in place
+    /// with `pass.removed` and `pass.cells` intact; otherwise already-removed rows are compacted
+    /// out, `pass.removed` is reset, and `pass.cells` is marked dirty for the list taken back.
     pub(in crate::game::server_side) fn give_items_back(
         &mut self,
-        mut items: JoinList<ItemEntity>,
+        items: JoinList<ItemEntity>,
         pass: &mut ItemPass,
         i: usize,
         round: &mut native_ticks::TickRound,
@@ -578,17 +629,6 @@ impl crate::game::ServerGame<'_> {
     ) -> GivenBack {
         let (id, join) = (items[i].core.id, items[i].core.join);
         let same_rows = self.common.entities.dropped.is_empty();
-        let compacted = pass.any_removed;
-        if compacted {
-            let mut k = 0;
-            items.retain(|_| {
-                let keep = !pass.removed[k];
-                k += 1;
-                keep
-            });
-            pass.any_removed = false;
-            pass.cells_dirty = true;
-        }
         let mut left = std::mem::take(&mut pass.pending_left);
         self.common.put_back_dropped(items);
         let restored = self.common.entities.dropped.stamp();
@@ -602,14 +642,20 @@ impl crate::game::ServerGame<'_> {
         pass.pending_left = left;
         call(self, round);
         self.native_item_removals_flush(|_| {});
-        let unchanged = same_rows && !compacted && self.common.entities.dropped.stamp() == restored;
-        let items = self.common.entities.dropped.lift();
+        let unchanged = same_rows && self.common.entities.dropped.stamp() == restored;
+        let mut items = self.common.entities.dropped.lift();
         if unchanged {
             return GivenBack {
                 items,
-                at: Some(i),
+                at: (!pass.removed[i]).then_some(i),
                 next: i + 1,
             };
+        }
+        if pass.any_removed {
+            let removing = &self.common.persist.removing_items;
+            items.retain(|item| !removing.contains(&item.core.id));
+            self.common.persist.removing_items.clear();
+            pass.any_removed = false;
         }
         pass.removed.clear();
         pass.removed.resize(items.len(), false);
