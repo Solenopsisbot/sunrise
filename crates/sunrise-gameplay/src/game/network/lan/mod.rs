@@ -1874,6 +1874,9 @@ impl crate::game::ServerGame<'_> {
         if self.server.level_pass.packets_drained {
             return;
         }
+        // The encoder's update-tag host holds this pass's level and time (see
+        // `sync_encoder_send_level`).
+        self.sync_encoder_send_level();
         let Some(mut host) = self.server.lan.take() else {
             return;
         };
@@ -2412,6 +2415,9 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()
                 .is_some_and(|host| !host.hub.guests.is_empty());
             self.fill_move_solids(&mut solids, guests);
+            // The encoder's update-tag host holds this pass's level and time (see
+            // `sync_encoder_send_level`).
+            self.sync_encoder_send_level();
             let (events, last) = {
                 let clock_rate = self.network_clock_rate();
                 let Some(host) = self.server.lan.as_mut() else {
@@ -2808,6 +2814,9 @@ impl crate::game::ServerGame<'_> {
             }};
         }
         let joining = {
+            // The chunks and block entities a join sends ask with this level's handle and time
+            // (see `sync_encoder_send_level`).
+            self.sync_encoder_send_level();
             let ctx = join_ctx!();
             self.server
                 .lan
@@ -2817,6 +2826,7 @@ impl crate::game::ServerGame<'_> {
         };
         if joining {
             self.send_player_command_tree(conn);
+            self.sync_encoder_send_level();
             let ctx = join_ctx!();
             if let Some(host) = self.server.lan.as_mut()
                 && let Some(i) = host.hub.guests.connection_index(conn)

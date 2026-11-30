@@ -91,6 +91,9 @@ impl crate::game::ServerGame<'_> {
             .end
             .locator()
             .map_or(63, |terrain| terrain.sea_level());
+        // The encoder's update-tag host holds this pass's level and time (see
+        // `sync_encoder_send_level`).
+        self.sync_encoder_send_level();
         let Some(host) = self.server.lan.as_mut() else {
             return;
         };

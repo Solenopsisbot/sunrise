@@ -1781,7 +1781,8 @@ game `Host`, handle constructors or transactions. Declarations still go on each 
   stack, display, owner_yaw, seed)` draws an item stack under `draw`'s pose as a campfire's or a shelf's
   (`ItemModelResolver.updateForTopItem` and `ItemStackRenderState.submit`, in the model's `display` transform; with `owner_yaw`, the block
   entity is the item's owner, as a shelf is, so a compass on it points from there). The client's copy of a block entity has
-  no item slots: send the stacks you draw in `block_entity_update_tag` and read them from `entity.nbt()`.
+  no item slots: send the stacks you draw in `block_entity_update_tag` (`stack.to_nbt(host)` works there: the host
+  answers the load-owned item table) and read them from `entity.nbt()`.
   `BlockState::property(metadata, "facing")` reads an owned state's property without a world lookup.
   Host callbacks supply `host.block_states()` as metadata; tint workers receive their explicit
   immutable metadata resource and never need a game host.

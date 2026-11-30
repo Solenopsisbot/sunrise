@@ -262,6 +262,8 @@ pub mod block_entity_read;
 pub mod block_entity_save_additional;
 pub mod block_entity_save_additional_tests;
 pub mod block_entity_type_add_blocks;
+pub mod block_entity_update_tag;
+pub mod block_entity_update_tag_tests;
 pub mod block_entity_view_distance;
 pub mod block_grow_feature;
 pub mod block_landing;
@@ -646,8 +648,8 @@ pub use survival_query_guard::enter_query as enter_survival_query;
 pub use add_section_geometry::native_add_section_geometry;
 #[allow(unused_imports)]
 pub use base::{
-    native_block_entity_update_tag, native_blocks, native_component_types, native_items,
-    native_menu_button, native_menu_quick_move, native_standalone_models,
+    native_blocks, native_component_types, native_items, native_menu_button,
+    native_menu_quick_move, native_standalone_models,
 };
 #[allow(unused_imports)]
 pub use block_entity_on_load::native_block_entity_on_load;
@@ -655,6 +657,8 @@ pub use block_entity_on_load::native_block_entity_on_load;
 pub use block_entity_on_load::{authoritative_world_for_mods, world_for_mods};
 #[allow(unused_imports)]
 pub use block_entity_type_add_blocks::native_block_entity_type_add_blocks;
+#[allow(unused_imports)]
+pub use block_entity_update_tag::ChunkSendHost;
 #[allow(unused_imports)]
 pub use can_place_item::native_can_place_item;
 #[allow(unused_imports)]

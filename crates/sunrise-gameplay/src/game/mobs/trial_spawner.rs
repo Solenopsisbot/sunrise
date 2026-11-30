@@ -127,11 +127,16 @@ impl crate::game::ServerGame<'_> {
         &self,
         encoder: &mut sunrise_sim::lan::chunks::ChunkEncoder,
     ) {
-        encoder.mod_update_tag = Some(|pos, entity| {
+        encoder.mod_update_tag = Some(|pos, entity, level, host| {
             let mut tag = None;
-            crate::game::ServerGame::api_block_entity_update_tag(pos, entity, &mut tag);
+            crate::game::ServerGame::api_block_entity_update_tag(
+                pos, entity, level, host, &mut tag,
+            );
             tag
         });
+        if let Some((level, host)) = self.encoder_send_level(self.common.dim) {
+            encoder.set_send_level(level, host);
+        }
         let registry = self.common.pack.assets.registry;
         encoder.trial_active = (0..registry.len() as u32)
             .filter(|&i| {

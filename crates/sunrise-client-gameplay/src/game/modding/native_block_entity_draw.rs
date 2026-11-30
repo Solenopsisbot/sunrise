@@ -3280,7 +3280,7 @@ impl crate::game::ClientGame<'_> {
     /// a campfire does. False for an empty stack or one with no model. The
     /// client's copy of a block entity has no item slots (`entity.items` is
     /// empty there): send the stacks you draw in
-    /// `native_block_entity_update_tag` and read them from `entity.nbt`.
+    /// `block_entity_update_tag` and read them from `entity.nbt`.
     pub(in crate::game) fn native_draw_item(
         &self,
         draw: &mut BlockEntityDraw,

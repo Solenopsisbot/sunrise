@@ -1468,6 +1468,9 @@ impl crate::game::ServerGame<'_> {
         if let Some(h) = self.server.lan.as_mut() {
             h.hub.set_dimension(target.id());
         }
+        // The chunk encoder asks `block_entity_update_tag` with the level's handle and the read
+        // host of its send boundary, when a mod listens.
+        self.sync_encoder_send_level();
         self.sync_hub_clocks();
         Ok(())
     }

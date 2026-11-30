@@ -3918,7 +3918,8 @@ pub(super) mod tests {
         let states = ["minecraft:air", "test:machine"].map(|n| (Arc::<str>::from(n), false, None));
         hub.encoder =
             ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types), Default::default());
-        hub.encoder.mod_update_tag = Some(|_, entity| {
+        crate::lan::chunks::tests::send_boundary(&mut hub.encoder);
+        hub.encoder.mod_update_tag = Some(|_, entity, _, _| {
             BUILT.fetch_add(1, Ordering::Relaxed);
             Some(entity.nbt.clone())
         });
@@ -4040,7 +4041,8 @@ pub(super) mod tests {
         let states = ["minecraft:air", "test:machine"].map(|n| (Arc::<str>::from(n), false, None));
         hub.encoder =
             ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types), Default::default());
-        hub.encoder.mod_update_tag = Some(|_, entity| Some(entity.nbt.clone()));
+        crate::lan::chunks::tests::send_boundary(&mut hub.encoder);
+        hub.encoder.mod_update_tag = Some(|_, entity, _, _| Some(entity.nbt.clone()));
 
         let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
         let bad_pos = (1, 64, 3);

@@ -118,9 +118,14 @@ impl crate::game::ServerGame<'_> {
 }
 
 impl crate::game::ServerGame<'_> {
+    /// The update tag of the mod block entity at `pos` in `level` (`BlockEntity.getUpdateTag`),
+    /// asked while a chunk holding it or its block change is encoded. `host` is the read-only
+    /// host of that send boundary ([`ChunkSendHost`](sunrise_gameplay_common::game::native_hooks::ChunkSendHost)).
     pub(in crate::game::server_side) fn api_block_entity_update_tag(
         pos: [i32; 3],
         entity: &sunrise_level::containers::ModBlockEntity,
+        level: mod_api::LevelRef,
+        host: &dyn mod_api::Host,
         tag: &mut Option<sunrise_core::nbt::Compound>,
     ) {
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityUpdateTag) {
@@ -128,11 +133,61 @@ impl crate::game::ServerGame<'_> {
         }
         let data =
             sunrise_gameplay_common::game::native_hooks::ResidentReadBlockEntity::stored(entity);
-        sunrise_gameplay_common::game::native_hooks::native_block_entity_update_tag(
-            pos,
-            mod_api::BlockEntityDataView::new(&data),
-            tag,
+        sunrise_gameplay_common::game::native_hooks::NativeHookHost { host }
+            .native_block_entity_update_tag(
+                pos,
+                mod_api::BlockEntityDataView::new(&data),
+                level,
+                tag,
+            );
+    }
+
+    /// The level a pass sends and the read-only host its update-tag hook gets, when a mod
+    /// listens to `block_entity_update_tag`: the level is `dim`'s, so a parked dimension's
+    /// chunks ask with that dimension's handle, not the owner's. The host carries the level's
+    /// times as the world holds them now and the server clock's freeze state, so a reader of
+    /// them sees this pass's values. Nothing is looked up or built when no mod listens.
+    pub(in crate::game) fn encoder_send_level(
+        &self,
+        dim: sunrise_gameplay_common::game::Dim,
+    ) -> Option<(
+        mod_api::LevelRef,
+        std::sync::Arc<dyn mod_api::Host + Send + Sync>,
+    )> {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityUpdateTag) {
+            return None;
+        }
+        let level = self.common.native_lifecycle.epoch().and_then(|epoch| {
+            let key = dim.key();
+            let id = mod_api::__private::dimension_id(key)?;
+            Some(mod_api::LevelRef::with_generation(
+                epoch,
+                key,
+                self.server.levels.0.runtime.generation_of(id),
+            ))
+        })?;
+        let host = sunrise_gameplay_common::game::native_hooks::ChunkSendHost::new(
+            level,
+            &self.common.world,
+            self.common.clock.frozen(),
         );
+        Some((level, std::sync::Arc::new(host)))
+    }
+
+    /// Point the level's chunk encoder at the level this pass sends, when a mod listens to
+    /// `block_entity_update_tag`: the block entities a pass encodes ask with the level's handle,
+    /// its current `game_time`/`day_time` and whether the server clock is frozen, so a tick that
+    /// advances the time or runs `/tick freeze` never leaves the hook with the previous pass's
+    /// values. Called before every send pass — the packet drain, the level tick, a player join,
+    /// the viewed-level pass and `enter_level`. Without a listener it returns after one flag
+    /// read: no level lookup, no allocation.
+    pub(in crate::game) fn sync_encoder_send_level(&mut self) {
+        let Some((level, boundary)) = self.encoder_send_level(self.common.dim) else {
+            return;
+        };
+        if let Some(host) = self.server.lan.as_mut() {
+            host.hub.encoder.set_send_level(level, boundary);
+        }
     }
 }
 

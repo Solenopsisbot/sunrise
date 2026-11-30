@@ -31,6 +31,13 @@ pub trait ConfigHost {
     /// which it runs in.
     fn dimension(&self) -> &'static str;
     /// Side: both.
+    /// Whether the server's ticking is frozen (`TickRateManager.isFrozen`, `/tick freeze`). A
+    /// frozen server still runs the ticks `/tick step` asks for, so `server_tick_start`'s
+    /// `world_running` can be true while this is true. Always `None` on a client, which follows
+    /// its server's. A read-only send boundary that has no live level answers it from the server
+    /// clock, so a `block_entity_update_tag` listener can draw a machine at rest.
+    fn tick_rate_is_frozen(&self) -> Option<bool>;
+    /// Side: both.
     /// Whether the server's current tick still has time before the next one is
     /// due (`MinecraftServer.haveTime`, NeoForge's `ServerTickEvent.hasTime` and
     /// `LevelTickEvent.hasTime`): a mod doing optional work in `server_tick` or
@@ -148,11 +155,6 @@ pub trait ConfigServerHost {
     /// running on this thread. A non-finite rate or a call off the logical server returns
     /// `false` and logs the refusal without changing the clock.
     fn set_tick_rate(&mut self, rate: f32) -> bool;
-    /// Side: server.
-    /// Whether the server's ticking is frozen (`TickRateManager.isFrozen`, `/tick freeze`). A
-    /// frozen server still runs the ticks `/tick step` asks for, so `server_tick_start`'s
-    /// `world_running` can be true while this is true. None on a client.
-    fn tick_rate_is_frozen(&self) -> Option<bool>;
     /// Side: server.
     /// The open world's folder (`world/`, beside its `level.dat`): a server
     /// mod keeps its data in a folder of its own there, so the world's

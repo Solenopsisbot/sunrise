@@ -557,4 +557,10 @@ each notify, and `event.tag` contains only the arriving fields, while the scoped
 sees the merged copy.
 It cannot change the arriving tag. Vanilla entities, missing tags, missing client
 entities and mismatched types do not call it. Server tag production uses
-`block_entity_update_tag`.
+`block_entity_update_tag`: the hook that builds a mod block entity's tag gets `event.level`, the
+handle of the level the block entity is in, and a read-only host, so the tag can follow the
+level's own state (`level.in_place(host)`, `level.game_time(host)`, `level.day_time(host)`,
+`host.tick_rate_is_frozen()`), which is the pass's and not a snapshot of the chunk's first send.
+The host also answers the load-owned item, block, effect and fluid keys and their canonical ids,
+so a machine sends an item it shows as `stack.to_nbt(host)` and reads it back from `entity.nbt()`;
+reads that need the level's live host refuse there.
