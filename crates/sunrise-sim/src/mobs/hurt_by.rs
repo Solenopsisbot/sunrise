@@ -62,6 +62,9 @@ pub(super) fn base_tick(m: &mut Mob, w: &MobWorld) {
     if m.hurt_time > 0 {
         m.hurt_time -= 1;
     }
+    if m.hurt_animation_time > 0 {
+        m.hurt_animation_time -= 1;
+    }
     if m.invulnerable > 0 {
         m.invulnerable -= 1;
     }

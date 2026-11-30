@@ -266,6 +266,9 @@ impl mod_api::__private::DamageContainerBackend for LiveDamageContainer<'_> {
     fn set_post_attack_invulnerability_ticks(&mut self, value: i32) {
         self.0.record_post_attack_invulnerability_ticks(value);
     }
+    fn set_should_cause_side_effects(&mut self, value: bool) {
+        self.0.record_should_cause_side_effects(value);
+    }
     fn add_reduction_modifier(
         &mut self,
         reduction: mod_api::Reduction,

@@ -87,7 +87,7 @@ impl DragonPreview {
         Self {
             flap: d.flap,
             sitting: d.phase.sitting(),
-            hurt_time: d.hurt_time,
+            hurt_time: d.hurt_animation_time,
         }
     }
 
@@ -639,6 +639,7 @@ impl ClientGame<'_> {
         d.old_flap = d.flap;
         d.ticks += 1;
         d.hurt_time = (d.hurt_time - 1).max(0);
+        d.hurt_animation_time = (d.hurt_animation_time - 1).max(0);
         for part in &mut d.parts {
             part.1 = part.0;
         }
@@ -897,6 +898,7 @@ impl ClientGame<'_> {
             // `LivingEntity.handleDamageEvent`: the red flash. Its sound is the
             // server's (`playHurtSound`); a client plays one only for its own player.
             d.hurt_time = 10;
+            d.hurt_animation_time = 10;
         }
     }
 

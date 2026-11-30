@@ -1,0 +1,3 @@
+ids = ["handle:DamageContainer::set_should_cause_side_effects"]
+why = "Follows NeoForge 26.3's `DamageContainer.setShouldCauseSideEffects(boolean)` (part of #1195): a `living_incoming_damage` or `living_damage_pre` listener can switch a hit's fresh-hit side effects on or off (blocking effects or hurt-animation broadcast, `markHurt`, knockback, and hurt/death sounds) without cancelling the hit or changing health damage, invulnerability ticks or `lastHurt`."
+migrate = "Additive. Existing listeners that do not call `set_should_cause_side_effects` keep vanilla's fresh-hit and cooldown side-effects behaviour."

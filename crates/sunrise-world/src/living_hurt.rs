@@ -255,7 +255,6 @@ pub fn select_equipment_hurt<W: HurtWorld>(
         hit.container.record_new_damage(hit.damage);
     }
     let fresh = !(s.cooldown as f32 > 10.0 && !w.tag(s, HurtTag::BypassesCooldown)?);
-    hit.container.record_should_cause_side_effects(fresh);
     let (damage, cooldown) = if fresh {
         let cooldown = hit.container.post_attack_invulnerability_ticks();
         s.last_hurt = hit.damage;
@@ -265,6 +264,7 @@ pub fn select_equipment_hurt<W: HurtWorld>(
         if hit.damage <= s.last_hurt {
             return Ok(None);
         }
+        hit.container.record_should_cause_side_effects(false);
         let cooldown = s.cooldown;
         hit.container
             .record_post_attack_invulnerability_ticks(cooldown);
@@ -316,7 +316,8 @@ pub fn finish_equipment_hurt<W: HurtWorld>(
     }
     w.resolve_mob(s)?;
     w.resolve_player(s)?;
-    if fresh {
+    let side_effects = container.should_cause_side_effects();
+    if side_effects {
         let component = w.blocking_component(item);
         if let Some(component) = component.filter(|_| blocked) {
             w.on_blocked(s, component)?;
@@ -333,14 +334,14 @@ pub fn finish_equipment_hurt<W: HurtWorld>(
     }
     if w.dead_or_dying(s)? {
         if !w.death_protection(s)? {
-            if fresh {
+            if side_effects {
                 let sound = w.death_sound(s)?;
                 w.make_sound(s, sound)?;
                 w.secondary_sound(s)?;
             }
             w.die(s)?;
         }
-    } else if fresh {
+    } else if side_effects {
         w.hurt_sound(s)?;
         w.secondary_sound(s)?;
     }
@@ -359,4 +360,256 @@ pub fn finish_equipment_hurt<W: HurtWorld>(
     w.attacker_criterion(s, original, damage, blocked)?;
     w.damage_post(s, container)?;
     Ok(accepted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestHurtWorld {
+        health: f32,
+        blocked: f32,
+        incoming_side_effects: Option<bool>,
+        pre_side_effects: Option<bool>,
+        pre_seen: Vec<bool>,
+        post_seen: Vec<bool>,
+        events: Vec<&'static str>,
+    }
+
+    impl TestHurtWorld {
+        fn new(health: f32) -> Self {
+            Self {
+                health,
+                blocked: 0.0,
+                incoming_side_effects: None,
+                pre_side_effects: None,
+                pre_seen: Vec::new(),
+                post_seen: Vec::new(),
+                events: Vec::new(),
+            }
+        }
+    }
+
+    impl HurtWorld for TestHurtWorld {
+        type Error = ();
+        type Source = u8;
+        type UseItem = ();
+        type Blocking = ();
+        type Sound = ();
+
+        fn source(&self) -> u8 {
+            1
+        }
+        fn is_server_player(&self) -> bool {
+            false
+        }
+        fn invulnerable(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn dead_or_dying(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(self.health <= 0.0)
+        }
+        fn tag(&mut self, _: &mut HurtState<u8>, _: HurtTag) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn fire_resistance(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn hurt_start(
+            &mut self,
+            _: &mut HurtState<u8>,
+            container: &mut DamageContainer,
+        ) -> Result<bool, ()> {
+            assert!(container.should_cause_side_effects());
+            if let Some(side_effects) = self.incoming_side_effects {
+                container.record_should_cause_side_effects(side_effects);
+            }
+            Ok(false)
+        }
+        fn sleeping(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn stop_sleeping(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+        fn use_item(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+        fn apply_blocking(&mut self, _: &mut HurtState<u8>, _: f32) -> Result<f32, ()> {
+            Ok(self.blocked)
+        }
+        fn freeze_hurts_extra(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn helmet_empty(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(true)
+        }
+        fn hurt_helmet(&mut self, _: &mut HurtState<u8>, _: f32) -> Result<(), ()> {
+            Ok(())
+        }
+        fn actually_hurt(
+            &mut self,
+            _: &mut HurtState<u8>,
+            container: &mut DamageContainer,
+            damage: f32,
+        ) -> Result<(), ()> {
+            self.pre_seen.push(container.should_cause_side_effects());
+            if let Some(side_effects) = self.pre_side_effects {
+                container.record_should_cause_side_effects(side_effects);
+            }
+            self.health -= damage;
+            container.record_health_damage(damage);
+            Ok(())
+        }
+        fn resolve_mob(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+        fn resolve_player(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+        fn blocking_component(&mut self, _: ()) -> Option<()> {
+            (self.blocked > 0.0).then_some(())
+        }
+        fn on_blocked(&mut self, _: &mut HurtState<u8>, _: ()) -> Result<(), ()> {
+            self.events.push("on_blocked");
+            Ok(())
+        }
+        fn broadcast_damage(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            self.events.push("broadcast_damage");
+            Ok(())
+        }
+        fn mark_hurt(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            self.events.push("mark_hurt");
+            Ok(())
+        }
+        fn knockback(&mut self, _: &mut HurtState<u8>, _: f32, _: bool) -> Result<(), ()> {
+            self.events.push("knockback");
+            Ok(())
+        }
+        fn death_protection(&mut self, _: &mut HurtState<u8>) -> Result<bool, ()> {
+            Ok(false)
+        }
+        fn death_sound(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            Ok(())
+        }
+        fn make_sound(&mut self, _: &mut HurtState<u8>, _: ()) -> Result<(), ()> {
+            self.events.push("death_sound");
+            Ok(())
+        }
+        fn secondary_sound(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            self.events.push("secondary_sound");
+            Ok(())
+        }
+        fn die(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            self.events.push("die");
+            Ok(())
+        }
+        fn hurt_sound(&mut self, _: &mut HurtState<u8>) -> Result<(), ()> {
+            self.events.push("hurt_sound");
+            Ok(())
+        }
+        fn game_time(&mut self, _: &mut HurtState<u8>) -> Result<i64, ()> {
+            Ok(100)
+        }
+        fn effects_on_hurt(&mut self, _: &mut HurtState<u8>, _: f32) -> Result<(), ()> {
+            Ok(())
+        }
+        fn player_hurt_criterion(
+            &mut self,
+            _: &mut HurtState<u8>,
+            _: f32,
+            _: f32,
+            _: bool,
+        ) -> Result<(), ()> {
+            Ok(())
+        }
+        fn award_blocked(&mut self, _: &mut HurtState<u8>, _: i32) -> Result<(), ()> {
+            Ok(())
+        }
+        fn attacker_criterion(
+            &mut self,
+            _: &mut HurtState<u8>,
+            _: f32,
+            _: f32,
+            _: bool,
+        ) -> Result<(), ()> {
+            Ok(())
+        }
+        fn damage_post(
+            &mut self,
+            _: &mut HurtState<u8>,
+            container: DamageContainer,
+        ) -> Result<(), ()> {
+            self.post_seen.push(container.should_cause_side_effects());
+            Ok(())
+        }
+    }
+
+    fn fresh_state() -> HurtState<u8> {
+        HurtState {
+            no_action_time: 0,
+            cooldown: 0,
+            last_hurt: 0.0,
+            hurt_duration: 0,
+            hurt_time: 0,
+            last_source: None,
+            last_stamp: 0,
+        }
+    }
+
+    #[test]
+    fn side_effects_switch_controls_broadcast_blocking_knockback_and_sounds() {
+        // Clearing in incoming on a fresh hit suppresses all side effects while landing the hit.
+        let mut s = fresh_state();
+        let mut w = TestHurtWorld::new(20.0);
+        w.incoming_side_effects = Some(false);
+        assert!(hurt_server(&mut s, &mut w, 4.0).unwrap());
+        assert_eq!(w.health, 16.0);
+        assert_eq!((s.cooldown, s.last_hurt, s.hurt_time), (20, 4.0, 10));
+        assert_eq!(w.pre_seen, [false]);
+        assert_eq!(w.post_seen, [false]);
+        assert!(w.events.is_empty());
+
+        // Clearing in incoming on a lethal hit still calls die(), without death or secondary sound.
+        let mut s = fresh_state();
+        let mut w = TestHurtWorld::new(3.0);
+        w.incoming_side_effects = Some(false);
+        assert!(hurt_server(&mut s, &mut w, 5.0).unwrap());
+        assert_eq!(w.events, ["die"]);
+        assert_eq!(w.post_seen, [false]);
+
+        // Clearing on a blocked hit suppresses on_blocked, knockback and hurt sounds.
+        let mut s = fresh_state();
+        let mut w = TestHurtWorld::new(20.0);
+        w.blocked = 2.0;
+        w.incoming_side_effects = Some(false);
+        assert!(hurt_server(&mut s, &mut w, 5.0).unwrap());
+        assert_eq!(w.health, 17.0);
+        assert!(w.events.is_empty());
+
+        // Re-enabling in Pre on a stronger cooldown hit triggers all fresh-hit side effects.
+        let mut s = fresh_state();
+        s.cooldown = 15;
+        s.last_hurt = 2.0;
+        let mut w = TestHurtWorld::new(20.0);
+        w.pre_side_effects = Some(true);
+        assert!(hurt_server(&mut s, &mut w, 6.0).unwrap());
+        assert_eq!(w.health, 16.0);
+        assert_eq!(
+            s.hurt_time, 0,
+            "cooldown hit keeps server hurt_time untouched"
+        );
+        assert_eq!(w.pre_seen, [false]);
+        assert_eq!(w.post_seen, [true]);
+        assert_eq!(
+            w.events,
+            [
+                "broadcast_damage",
+                "mark_hurt",
+                "knockback",
+                "hurt_sound",
+                "secondary_sound"
+            ]
+        );
+    }
 }

@@ -116,6 +116,7 @@ pub fn single(from: &Mob, to: &mut Mob, params: Params) {
     to.extra.fall_flying = from.extra.fall_flying;
     to.ai.last_hurt_by_player = from.ai.last_hurt_by_player;
     to.hurt_time = from.hurt_time;
+    to.hurt_animation_time = from.hurt_animation_time;
     to.body_yaw = from.body_yaw;
     to.previous_body_yaw = from.body_yaw;
     to.ground.on_ground = from.ground.on_ground;

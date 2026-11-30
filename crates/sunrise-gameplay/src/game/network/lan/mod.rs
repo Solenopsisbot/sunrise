@@ -3039,9 +3039,9 @@ impl crate::game::ServerGame<'_> {
                 .copied();
             let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             // Villager hits already sent their damage in accepted-hit order.
-            // Other mobs still use the restarted hurt time at the normal flush.
+            // Other mobs still use the restarted hurt animation time at the normal flush.
             if m.species() != Species::Villager
-                && m.hurt_time > old.map_or(0, |o| o.0)
+                && m.hurt_animation_time > old.map_or(0, |o| o.0)
                 && !dead
                 && let Some((source, _)) = m.last_damage
             {
@@ -3075,7 +3075,7 @@ impl crate::game::ServerGame<'_> {
                 host.hub
                     .swing(m.core.id as i32, i32::from(m.swing_is_off_hand()), at, None);
             }
-            seen.insert(m.core.id, (m.hurt_time, dead, swing));
+            seen.insert(m.core.id, (m.hurt_animation_time, dead, swing));
         }
         if let Some(d) = self.common.entities.dragon.as_ref().filter(|d| d.id != 0) {
             let id = d.id;
@@ -3086,12 +3086,12 @@ impl crate::game::ServerGame<'_> {
                 .and_then(|s| s.get(&id))
                 .copied();
             let at = [d.position.x, d.position.y, d.position.z];
-            if d.hurt_time > old.map_or(0, |o| o.0) && !dead {
+            if d.hurt_animation_time > old.map_or(0, |o| o.0) && !dead {
                 let (kind, cause, direct) =
                     d.last_source.unwrap_or(("minecraft:generic", None, None));
                 host.hub.damage_event(id as i32, kind, cause, direct, at);
             }
-            seen.insert(id, (d.hurt_time, dead, None));
+            seen.insert(id, (d.hurt_animation_time, dead, None));
         }
         host.mob_state.insert(self.common.dim, seen);
         // Level.broadcastEntityEvent(player, 2) of a spear's stab.

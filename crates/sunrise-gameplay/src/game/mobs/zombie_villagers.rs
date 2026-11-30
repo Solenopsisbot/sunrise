@@ -334,6 +334,7 @@ fn carry_over(from: &Mob, to: &mut Mob) {
     to.previous_head_pitch = from.head_pitch;
     to.fall_distance = from.fall_distance;
     to.hurt_time = from.hurt_time;
+    to.hurt_animation_time = from.hurt_animation_time;
     to.ground.on_ground = from.ground.on_ground;
     to.fire_ticks = from.fire_ticks;
     to.persistent = from.persistent;
