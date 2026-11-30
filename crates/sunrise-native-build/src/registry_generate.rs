@@ -32,7 +32,7 @@ fn stage(project: &api::Project<'_>, output: &Path) -> Result<(), String> {
         fs::write(dest.join("Cargo.toml"), manifest.to_string()).map_err(|e| e.to_string())?;
         fs::write(dest.join("inert.rs"), "").map_err(|e| e.to_string())
     };
-    let (mut root, _) = super::crates::rewrite_closure(project, &project.bundle.dir, write)?;
+    let (mut root, _, _) = super::crates::rewrite_closure(project, &project.bundle.dir, write)?;
     write(Path::new(""), &mut root)
 }
 

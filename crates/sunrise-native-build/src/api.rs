@@ -251,28 +251,12 @@ impl<'a> Project<'a> {
     }
 
     fn builtin_library_entries(&self) -> impl Iterator<Item = (&CargoDependency, &str, &str)> {
-        self.dependencies
-            .iter()
-            .filter_map(|dep| match &dep.source {
-                CargoSource::BuiltinLibrary { package, library } if dep.kind == "dependencies" => {
-                    Some((dep, package.as_str(), library.as_str()))
-                }
-                _ => None,
-            })
+        builtin_library_entries(&self.dependencies)
     }
 
     /// The built-in library crates this mod links from the SDK: `(alias_crate_name, library_crate_name)`.
     pub fn builtin_library_dependencies(&self) -> std::collections::BTreeSet<(String, String)> {
-        self.builtin_library_entries()
-            .map(|(dep, package, library)| {
-                let name = if dep.key == package {
-                    library.to_owned()
-                } else {
-                    dep.key.replace('-', "_")
-                };
-                (name, library.to_owned())
-            })
-            .collect()
+        builtin_library_dependencies(&self.dependencies)
     }
 
     /// Whether the mod links its game internals facade, under any dependency alias.
@@ -295,6 +279,37 @@ impl<'a> Project<'a> {
             })
             .collect()
     }
+}
+
+/// The dependencies a manifest declares on SDK built-in libraries, with each dependency's
+/// package and the SDK library crate it names.
+fn builtin_library_entries(
+    dependencies: &[CargoDependency],
+) -> impl Iterator<Item = (&CargoDependency, &str, &str)> {
+    dependencies.iter().filter_map(|dep| match &dep.source {
+        CargoSource::BuiltinLibrary { package, library } if dep.kind == "dependencies" => {
+            Some((dep, package.as_str(), library.as_str()))
+        }
+        _ => None,
+    })
+}
+
+/// The built-in library crates a manifest's validated dependencies link from the SDK:
+/// `(alias_crate_name, library_crate_name)`. Any manifest of a mod may declare them, so the
+/// staging copy reads the same set for its root crate and for each local helper crate.
+pub(crate) fn builtin_library_dependencies(
+    dependencies: &[CargoDependency],
+) -> std::collections::BTreeSet<(String, String)> {
+    builtin_library_entries(dependencies)
+        .map(|(dep, package, library)| {
+            let name = if dep.key == package {
+                library.to_owned()
+            } else {
+                dep.key.replace('-', "_")
+            };
+            (name, library.to_owned())
+        })
+        .collect()
 }
 
 pub(crate) fn check_source_overrides(cargo: &toml::Table) -> Result<(), String> {
@@ -590,10 +605,12 @@ mod tests {
         };
         let project = Project::read(&bundle).unwrap();
         let mut identities = super::super::library_record::Identities::default();
+        let builtins = [super::super::crates::Builtins::of(&project)];
         let err = super::super::prebuilt::validate_and_seed_builtins(
             &sdk,
-            &[project],
+            std::slice::from_ref(&project),
             &[0],
+            &builtins,
             &libs,
             &mut identities,
         )
@@ -644,22 +661,24 @@ mod tests {
 
             sdk.builtin_libraries[0].version = "5.0.0".into();
             let mut id_a = super::super::library_record::Identities::default();
+            let builtins = super::super::crates::Builtins::of(&project2);
             super::super::prebuilt::validate_and_seed_builtins(
                 &sdk,
                 std::slice::from_ref(&project2),
                 &[0],
+                std::slice::from_ref(&builtins),
                 &libs,
                 &mut id_a,
             )
             .unwrap();
-            let linked = super::super::prebuilt::linked_dependency_ids(&declared, &project2, &sdk);
+            let linked = super::super::prebuilt::linked_dependency_ids(&declared, &builtins, &sdk);
             assert_eq!(linked, vec!["geckolib"], "case {label}");
             let stamped_a = id_a.next(
                 sdk.commit(),
                 "addon_ok",
                 "1.0.0",
                 "src",
-                linked.iter().copied(),
+                linked.iter().map(String::as_str),
             );
             let parsed = sunrise_mod_package::library_identity::LibraryIdentity::parse(
                 id_a.recorded("addon_ok"),
@@ -684,18 +703,19 @@ mod tests {
                 &sdk,
                 std::slice::from_ref(&project2),
                 &[0],
+                std::slice::from_ref(&builtins),
                 &libs,
                 &mut id_b,
             )
             .unwrap();
             let linked_b =
-                super::super::prebuilt::linked_dependency_ids(&declared, &project2, &sdk);
+                super::super::prebuilt::linked_dependency_ids(&declared, &builtins, &sdk);
             let stamped_b = id_b.next(
                 sdk.commit(),
                 "addon_ok",
                 "1.0.0",
                 "src",
-                linked_b.iter().copied(),
+                linked_b.iter().map(String::as_str),
             );
             assert_ne!(stamped_a, stamped_b);
         }

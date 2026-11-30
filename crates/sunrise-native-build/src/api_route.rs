@@ -51,10 +51,12 @@ pub(super) fn compile(
     libraries.extend(prebuilt::builtin_libraries(sdk, &runtime_deps)?);
     let mut rlibs: HashMap<&str, PathBuf> = HashMap::new();
     let mut identities = crate::library_record::Identities::default();
+    let builtins: Vec<_> = projects.iter().map(super::crates::Builtins::of).collect();
     prebuilt::validate_and_seed_builtins(
         sdk,
         projects,
         &resolution.order,
+        &builtins,
         &libraries,
         &mut identities,
     )?;
@@ -64,13 +66,13 @@ pub(super) fn compile(
         (options.on_mod)(&manifest.id, n + 1, resolution.order.len());
         let source = crate::source_digest(project.bundle)
             .ok_or(crate::host::tr("Could not hash native mod inputs"))?;
-        let linked = prebuilt::linked_dependency_ids(&declared[index], project, sdk);
+        let linked = prebuilt::linked_dependency_ids(&declared[index], &builtins[index], sdk);
         let identity = identities.next(
             sdk.commit(),
             &manifest.id,
             &manifest.version.to_string(),
             &source,
-            linked.iter().copied(),
+            linked.iter().map(String::as_str),
         );
         let (rlib, _) = prebuilt::compile_mod(
             project,

@@ -83,15 +83,64 @@ pub struct Wanted {
     pub requirement: semver::VersionReq,
 }
 
+/// The SDK built-in library edges [`rewrite_closure`] removes from a mod's Cargo manifests, by the
+/// manifest's folder relative to the mod root (`""` is the mod's own crate). Cargo never resolves
+/// them; the compiler gives each crate the SDK library back as an `--extern`, and the mod's stamped
+/// identity names it like every other route.
+#[derive(Debug, Default)]
+pub(crate) struct Builtins {
+    by_manifest: BTreeMap<PathBuf, BTreeSet<(String, String)>>,
+}
+
+impl Builtins {
+    /// A project's own manifest links, for a route that stages no local manifests.
+    pub(crate) fn of(project: &api::Project<'_>) -> Self {
+        let mut builtins = Self::default();
+        builtins.add(Path::new(""), project.builtin_library_dependencies());
+        builtins
+    }
+
+    fn add(&mut self, relative: &Path, links: BTreeSet<(String, String)>) {
+        // The root manifest is always visited, so it always has an entry, even with no links.
+        if !links.is_empty() || relative.as_os_str().is_empty() {
+            self.by_manifest.insert(relative.to_owned(), links);
+        }
+    }
+
+    /// The mod's own manifest links.
+    pub(crate) fn root(&self) -> &BTreeSet<(String, String)> {
+        self.by_manifest
+            .get(Path::new(""))
+            .expect("the root manifest is always visited")
+    }
+
+    /// Each manifest that links built-in libraries, by folder relative to the mod root.
+    pub(crate) fn manifests(&self) -> impl Iterator<Item = (&Path, &BTreeSet<(String, String)>)> {
+        self.by_manifest
+            .iter()
+            .map(|(relative, links)| (relative.as_path(), links))
+    }
+
+    /// Every SDK library crate this mod's manifests link, whoever declared it.
+    pub(crate) fn crates(&self) -> BTreeSet<String> {
+        self.by_manifest
+            .values()
+            .flatten()
+            .map(|(_, krate)| krate.clone())
+            .collect()
+    }
+}
+
 /// Visit the root manifest already parsed by `Project`, then each reachable local manifest once.
 /// `input` is the real staged bundle for a build, or the author's project for lock generation.
 /// Remove the SDK dependencies, emit local manifests through `write_local`, and return the
-/// rewritten root manifest plus the registry requests for the lock check.
+/// rewritten root manifest, the registry requests for the lock check, and the built-in library
+/// edges each manifest declared before they were removed.
 pub(crate) fn rewrite_closure(
     project: &api::Project<'_>,
     input: &Path,
     mut write_local: impl FnMut(&Path, &mut toml::Table) -> Result<(), String>,
-) -> Result<(toml::Table, Vec<Wanted>), String> {
+) -> Result<(toml::Table, Vec<Wanted>, Builtins), String> {
     struct LocalEdge {
         manifest: PathBuf,
         key: String,
@@ -99,6 +148,7 @@ pub(crate) fn rewrite_closure(
     }
     let mod_id = &project.bundle.manifest.id;
     let mut wanted = Vec::new();
+    let mut builtins = Builtins::default();
     let mut root = project.cargo.clone();
     let mut seen = BTreeMap::<PathBuf, String>::new();
     let mut pending = vec![(PathBuf::new(), None::<LocalEdge>)];
@@ -156,6 +206,7 @@ pub(crate) fn rewrite_closure(
                 manifest_path.display()
             ));
         }
+        builtins.add(&relative, api::builtin_library_dependencies(dependencies));
         for dep in dependencies.iter() {
             match &dep.source {
                 api::CargoSource::Sdk { .. } | api::CargoSource::BuiltinLibrary { .. } => {
@@ -207,7 +258,7 @@ pub(crate) fn rewrite_closure(
         }
     }
     wanted.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
-    Ok((root, wanted))
+    Ok((root, wanted, builtins))
 }
 
 /// Resolve a path within one mod without following links or traversing outside its root.
@@ -308,7 +359,7 @@ mod tests {
         let project = api::Project::read(&bundle).unwrap();
         let staged = build.path().join(DIR).join(&bundle.manifest.id);
         super::super::copy_bundle(&bundle, &staged).unwrap();
-        let (root, wanted) = rewrite_closure(&project, &staged, |local, manifest| {
+        let (root, wanted, _) = rewrite_closure(&project, &staged, |local, manifest| {
             fs::write(staged.join(local).join("Cargo.toml"), manifest.to_string())
                 .map_err(|e| e.to_string())
         })
@@ -339,6 +390,49 @@ mod tests {
                 .get("sdk")
                 .is_some()
         );
+    }
+
+    /// A local helper crate may link a built-in SDK library too. Staging removes that SDK edge from
+    /// the helper's manifest exactly as from the mod's own, and keeps it for the compiler, which
+    /// hands each crate the SDK library back as an extern.
+    #[test]
+    fn a_local_helpers_builtin_library_edge_survives_the_closure() {
+        let input = tempfile::tempdir().unwrap();
+        let build = tempfile::tempdir().unwrap();
+        let bundle = fixture(
+            input.path(),
+            "helper={path='src/helper'}\ngeckolib={path='.sunrise/sdk/api/builtin/geckolib'}\n",
+        );
+        write_manifest(
+            &input.path().join("src/helper"),
+            "helper",
+            "[dependencies]\ngeckolib={path='.sunrise/sdk/api/builtin/geckolib'}\n",
+        );
+        let project = api::Project::read(&bundle).unwrap();
+        let staged = build.path().join(DIR).join(&bundle.manifest.id);
+        super::super::copy_bundle(&bundle, &staged).unwrap();
+        let mut written = Vec::new();
+        let (root, _, builtins) = rewrite_closure(&project, &staged, |local, manifest| {
+            written.push((local.to_owned(), manifest.to_string()));
+            Ok(())
+        })
+        .unwrap();
+        let linked: BTreeSet<(String, String)> =
+            [("geckolib".to_owned(), "geckolib".to_owned())].into();
+        assert_eq!(builtins.root(), &linked);
+        assert_eq!(builtins.crates(), BTreeSet::from(["geckolib".to_owned()]));
+        assert_eq!(
+            builtins
+                .manifests()
+                .find(|(relative, _)| *relative == Path::new("src/helper"))
+                .map(|(_, links)| links),
+            Some(&linked)
+        );
+        // Cargo never resolves either manifest's built-in library.
+        assert!(root["dependencies"].get("geckolib").is_none());
+        for (relative, text) in &written {
+            assert!(!text.contains("geckolib"), "{}", relative.display());
+        }
     }
 
     #[test]
