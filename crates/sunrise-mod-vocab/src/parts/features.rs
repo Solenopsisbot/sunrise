@@ -15,6 +15,20 @@ pub(crate) fn installed_placement_modifier_type_list()
     })
 }
 
+/// The integer provider types registered at startup, for the executable to
+/// hand to the engine's provider decoding.
+pub(crate) fn installed_int_provider_type_list()
+-> &'static [crate::world::worldgen_provider::IntProviderTypeInfo] {
+    installed().map_or(&[], |installed| installed.int_provider_types.as_slice())
+}
+
+/// The height provider types registered at startup, for the executable to
+/// hand to the engine's provider decoding.
+pub(crate) fn installed_height_provider_type_list()
+-> &'static [crate::world::worldgen_provider::HeightProviderTypeInfo] {
+    installed().map_or(&[], |installed| installed.height_provider_types.as_slice())
+}
+
 impl dyn Registrar + '_ {
     /// Register feature type `name` (`slime_tree` or `mymod:slime_tree`), the way NeoForge's
     /// registry `FEATURE_TYPE` registers once at startup: a configured feature with
@@ -52,6 +66,34 @@ impl dyn Registrar + '_ {
     ) {
         self.add_placement_modifier_type(name, Arc::new(ty));
     }
+    /// Register integer provider type `name` (`slime_count` or
+    /// `mymod:slime_count`), the way NeoForge's registry
+    /// `INT_PROVIDER_TYPE` registers once at startup: an `IntProvider` value
+    /// with `"type": "modid:slime_count"` then decodes and samples by `ty`'s
+    /// code, wherever the game reads one (a placed feature's `count`, a
+    /// carver's count, a block column, growth). A bare name uses this mod's
+    /// namespace; an explicit valid `namespace:path` keeps its namespace. A
+    /// malformed name, an ID registered twice and a built-in provider type ID
+    /// refuse registration at startup, naming the mod.
+    pub fn register_int_provider_type<T: crate::IntProviderType>(&mut self, name: &str, ty: T) {
+        self.add_int_provider_type(name, Arc::new(ty));
+    }
+    /// Register height provider type `name` (`floating_band` or
+    /// `mymod:floating_band`), the way NeoForge's registry
+    /// `HEIGHT_PROVIDER_TYPE` registers once at startup: a `HeightProvider`
+    /// value with `"type": "modid:floating_band"` then decodes and samples by
+    /// `ty`'s code, wherever the game reads one (a placed feature's
+    /// `height_range`, a carver's `y`, a structure's start height). A bare
+    /// name uses this mod's namespace; an explicit valid `namespace:path` keeps
+    /// its namespace. A malformed name, an ID registered twice and a built-in
+    /// provider type ID refuse registration at startup, naming the mod.
+    pub fn register_height_provider_type<T: crate::HeightProviderType>(
+        &mut self,
+        name: &str,
+        ty: T,
+    ) {
+        self.add_height_provider_type(name, Arc::new(ty));
+    }
 }
 
 /// Registrar operations for features.
@@ -71,4 +113,10 @@ pub trait FeaturesRegistrar {
         name: &str,
         ty: Arc<dyn crate::PlacementModifierType>,
     );
+    /// Register integer provider type `name` with `ty`; mods reach it through
+    /// `register_int_provider_type`.
+    fn add_int_provider_type(&mut self, name: &str, ty: Arc<dyn crate::IntProviderType>);
+    /// Register height provider type `name` with `ty`; mods reach it through
+    /// `register_height_provider_type`.
+    fn add_height_provider_type(&mut self, name: &str, ty: Arc<dyn crate::HeightProviderType>);
 }

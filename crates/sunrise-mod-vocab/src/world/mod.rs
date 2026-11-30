@@ -79,3 +79,4 @@ pub(crate) mod tags;
 pub(crate) mod ticket_controller;
 pub(crate) mod types;
 pub(crate) mod world_fluid;
+pub(crate) mod worldgen_provider;

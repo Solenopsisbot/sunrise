@@ -7,6 +7,7 @@ use super::{
     int_range, integer, optional, required,
     weighted::WeightedList,
 };
+use std::sync::Arc;
 use sunrise_core::random::{InvalidBound, RandomSource};
 
 #[derive(Clone, Debug)]
@@ -32,12 +33,24 @@ pub enum HeightProvider {
         max: VerticalAnchor,
         plateau: i32,
     },
+    /// A provider of a mod-registered height provider type (`Registries.HEIGHT_PROVIDER_TYPE`),
+    /// resolved once at decode.
+    Mod(Arc<dyn super::mod_providers::ModHeightProvider>),
 }
 impl HeightProvider {
+    /// The engine's decoded form of a mod provider.
+    pub(crate) fn mod_provider(provider: Arc<dyn super::mod_providers::ModHeightProvider>) -> Self {
+        Self::Mod(provider)
+    }
+
     pub fn from_json(json: &str) -> Result<Self, DecodeError> {
         Self::decode(json, 0, &mut 65536)
     }
-    fn decode(json: &str, depth: usize, remaining: &mut usize) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(
+        json: &str,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<Self, DecodeError> {
         if depth > 256 || *remaining == 0 {
             return Err(DecodeError::Field("height provider depth or node count"));
         }
@@ -58,6 +71,11 @@ impl HeightProvider {
                 required(&object, "distribution")?,
                 |raw| Self::decode(raw.get(), depth + 1, remaining),
             )?));
+        }
+        if let Some(provider) =
+            super::mod_providers::decode_height_provider(&kind, json, depth, remaining)
+        {
+            return provider;
         }
         let min = anchor("min_inclusive")?;
         let max = anchor("max_inclusive")?;
@@ -93,13 +111,16 @@ impl HeightProvider {
         let (min, max) = match self {
             Self::Weighted(list) => return list.sample(random)?.sample(random, context),
             Self::Constant(anchor) => return Ok(anchor.resolve(context)),
+            Self::Mod(provider) => {
+                return Ok(provider.sample(&mut super::mod_random::EngineRandom(random), context));
+            }
             Self::Uniform { min, max }
             | Self::BiasedToBottom { min, max, .. }
             | Self::VeryBiasedToBottom { min, max, .. }
             | Self::Trapezoid { min, max, .. } => (min.resolve(context), max.resolve(context)),
         };
         match self {
-            Self::Constant(_) | Self::Weighted(_) => unreachable!(),
+            Self::Constant(_) | Self::Weighted(_) | Self::Mod(_) => unreachable!(),
             Self::Uniform { .. } => {
                 if min > max {
                     Ok(min)

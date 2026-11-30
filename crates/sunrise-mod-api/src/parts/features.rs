@@ -199,6 +199,137 @@ pub mod tests {
         assert!(errors[0].contains("test registered placement modifier type test:below_sea twice"));
         assert!(errors[1].contains("invalid identifier \"test:\""));
     }
+
+    /// Explicit namespaces succeed. An integer or height provider type registered twice,
+    /// without a name, or under a built-in ID is refused at startup, naming the mod and the
+    /// kind.
+    #[test]
+    fn invalid_provider_types_refuse_registration() {
+        #[derive(Debug)]
+        struct Three;
+        impl mod_api::IntProviderBody for Three {
+            fn sample(&self, _: &mut dyn mod_api::RandomSource) -> i32 {
+                3
+            }
+            fn bounds(&self) -> [i32; 2] {
+                [3, 3]
+            }
+        }
+        struct Constant;
+        impl mod_api::IntProviderType for Constant {
+            fn decode(
+                &self,
+                _: &dyn mod_api::IntProviderDecodeContext,
+                _: &sunrise_core::nbt::Tag,
+            ) -> Result<std::sync::Arc<dyn mod_api::IntProviderBody>, mod_api::FeatureError>
+            {
+                Ok(std::sync::Arc::new(Three))
+            }
+        }
+        #[derive(Debug)]
+        struct Band;
+        impl mod_api::HeightProviderBody for Band {
+            fn sample(
+                &self,
+                _: &mut dyn mod_api::RandomSource,
+                context: mod_api::WorldGenerationContext,
+            ) -> i32 {
+                context.min_y
+            }
+        }
+        struct BandType;
+        impl mod_api::HeightProviderType for BandType {
+            fn decode(
+                &self,
+                _: &dyn mod_api::HeightProviderDecodeContext,
+                _: &sunrise_core::nbt::Tag,
+            ) -> Result<std::sync::Arc<dyn mod_api::HeightProviderBody>, mod_api::FeatureError>
+            {
+                Ok(std::sync::Arc::new(Band))
+            }
+        }
+        struct Valid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Valid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_int_provider_type("slime_count", Constant);
+                r.register_int_provider_type("other:slime_count", Constant);
+                r.register_height_provider_type("band", BandType);
+                r.register_height_provider_type("other:band", BandType);
+            }
+        }
+        struct Invalid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Invalid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_int_provider_type("slime_count", Constant);
+                r.register_int_provider_type("slime_count", Constant);
+                r.register_int_provider_type("", Constant);
+                r.register_int_provider_type("minecraft:constant", Constant);
+                r.register_height_provider_type("band", BandType);
+                r.register_height_provider_type("band", BandType);
+                r.register_height_provider_type("", BandType);
+                r.register_height_provider_type("minecraft:uniform", BandType);
+            }
+        }
+        let data = mod_vocab::__private::RegistrationData::new(
+            [
+                (
+                    "minecraft:int_provider_type".into(),
+                    vec!["minecraft:constant".into()],
+                ),
+                (
+                    "minecraft:height_provider_type".into(),
+                    vec!["minecraft:uniform".into()],
+                ),
+            ]
+            .into(),
+            Default::default(),
+            crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
+            crate::RuntimeEnvironment::new(
+                crate::Dist::Client,
+                "26.3".into(),
+                "test".into(),
+                false,
+            ),
+        );
+        crate::load_state::with_test_registration_data(data, || {
+            crate::parts::tests::install_parts_fixture(&[ModEntry::new("test", Box::new(Valid))])
+                .unwrap();
+            let ints = crate::__private::int_provider_type_declarations();
+            assert_eq!(
+                ints.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                ["test:slime_count", "other:slime_count"]
+            );
+            let heights = crate::__private::height_provider_type_declarations();
+            assert_eq!(
+                heights
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["test:band", "other:band"]
+            );
+
+            let errors = install_parts(
+                &[ModEntry::new("test", Box::new(Invalid))],
+                &crate::parts::tests::rule_schema(),
+                |_| false,
+            )
+            .unwrap_err();
+            assert_eq!(errors.len(), 6, "{errors:?}");
+            assert!(errors[0].contains("test registered int provider type test:slime_count twice"));
+            assert!(errors[1].contains("invalid identifier \"test:\""));
+            assert!(
+                errors[2].contains("test registered built-in int provider type minecraft:constant")
+            );
+            assert!(errors[3].contains("test registered height provider type test:band twice"));
+            assert!(errors[4].contains("invalid identifier \"test:\""));
+            assert!(
+                errors[5]
+                    .contains("test registered built-in height provider type minecraft:uniform")
+            );
+        });
+    }
 }
 
 impl FeaturesRegistrar for PartRegistrar {
@@ -295,5 +426,55 @@ impl FeaturesRegistrar for PartRegistrar {
         }
         self.placement_modifier_types
             .push(PlacementModifierTypeInfo { id: id.into(), ty });
+    }
+    fn add_int_provider_type(&mut self, name: &str, ty: Arc<dyn crate::IntProviderType>) {
+        let id = match self.declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        if self.int_provider_types.iter().any(|t| *t.id == *id) {
+            self.refused.push(format!(
+                "{} registered int provider type {id} twice",
+                self.mod_id
+            ));
+            return;
+        }
+        if self.has_builtin_entry("minecraft:int_provider_type", &id) {
+            self.refused.push(format!(
+                "{} registered built-in int provider type {id}",
+                self.mod_id
+            ));
+            return;
+        }
+        self.int_provider_types
+            .push(IntProviderTypeInfo { id: id.into(), ty });
+    }
+    fn add_height_provider_type(&mut self, name: &str, ty: Arc<dyn crate::HeightProviderType>) {
+        let id = match self.declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        if self.height_provider_types.iter().any(|t| *t.id == *id) {
+            self.refused.push(format!(
+                "{} registered height provider type {id} twice",
+                self.mod_id
+            ));
+            return;
+        }
+        if self.has_builtin_entry("minecraft:height_provider_type", &id) {
+            self.refused.push(format!(
+                "{} registered built-in height provider type {id}",
+                self.mod_id
+            ));
+            return;
+        }
+        self.height_provider_types
+            .push(HeightProviderTypeInfo { id: id.into(), ty });
     }
 }

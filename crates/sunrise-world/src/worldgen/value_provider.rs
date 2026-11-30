@@ -3,6 +3,7 @@
 use super::weighted::WeightedList;
 use super::{DecodeError, Object, density::identifier, integer, number_text, required};
 use serde_json::value::RawValue;
+use std::sync::Arc;
 use sunrise_core::random::{InvalidBound, RandomSource};
 
 #[derive(Clone, Debug)]
@@ -129,8 +130,22 @@ pub enum IntProvider {
         min: i32,
         max: i32,
     },
+    /// A provider of a mod-registered integer provider type (`Registries.INT_PROVIDER_TYPE`),
+    /// resolved once at decode. `config` is its original value, kept for re-encoding.
+    Mod {
+        provider: Arc<dyn super::mod_providers::ModIntProvider>,
+        config: sunrise_core::nbt::Tag,
+    },
 }
 impl IntProvider {
+    /// The engine's decoded form of a mod provider, which keeps the provider's own value for
+    /// re-encoding.
+    pub(crate) fn mod_provider(
+        provider: Arc<dyn super::mod_providers::ModIntProvider>,
+        config: sunrise_core::nbt::Tag,
+    ) -> Self {
+        Self::Mod { provider, config }
+    }
     /// Encode the decoded provider in the registry's NBT form. Mean and deviation
     /// use `Codec.FLOAT`, whose accepted values need not fit in a JSON number.
     pub(crate) fn to_nbt(&self) -> sunrise_core::nbt::Tag {
@@ -187,12 +202,22 @@ impl IntProvider {
                 ("min_inclusive", Tag::Int(min)),
                 ("max_inclusive", Tag::Int(max)),
             ]),
+            Self::Mod { ref config, .. } => config.clone(),
         }
     }
 
     pub fn from_json(json: &str) -> Result<Self, DecodeError> {
+        Self::decode_json(json, 0, &mut 65536)
+    }
+    /// Decode one provider from JSON text, at the depth and with the node count a nested decode
+    /// shares.
+    pub(crate) fn decode_json(
+        json: &str,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<Self, DecodeError> {
         let raw: Box<RawValue> = serde_json::from_str(json)?;
-        Self::decode(&raw, 0, &mut 65536)
+        Self::decode(&raw, depth, remaining)
     }
     pub(crate) fn decode(
         raw: &RawValue,
@@ -217,6 +242,11 @@ impl IntProvider {
                 required(&object, "distribution")?,
                 |raw| Self::decode(raw, depth + 1, remaining),
             )?));
+        }
+        if let Some(provider) =
+            super::mod_providers::decode_int_provider(&kind, raw.get(), depth, remaining)
+        {
+            return provider;
         }
         let trapezoid = kind == "minecraft:trapezoid";
         let min = field(if trapezoid { "min" } else { "min_inclusive" })?;
@@ -273,6 +303,7 @@ impl IntProvider {
                 let bounds = source.bounds();
                 [(*min).max(bounds[0]), (*max).min(bounds[1])]
             }
+            Self::Mod { provider, .. } => provider.bounds(),
         }
     }
     pub fn sample(&self, random: &mut impl RandomSource) -> Result<i32, InvalidBound> {
@@ -318,6 +349,9 @@ impl IntProvider {
                 let value = mean + random.next_gaussian() as f32 * deviation;
                 let (min, max) = (*min as f32, *max as f32);
                 Ok((if value < min { min } else { value.min(max) }) as i32)
+            }
+            Self::Mod { provider, .. } => {
+                Ok(provider.sample(&mut super::mod_random::EngineRandom(random)))
             }
         }
     }

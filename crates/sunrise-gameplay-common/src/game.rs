@@ -572,6 +572,8 @@ pub mod native_world_columns;
 pub mod native_worldgen;
 #[path = "game/modding/native_worldgen_parts.rs"]
 pub mod native_worldgen_parts;
+#[path = "game/modding/native_worldgen_providers.rs"]
+pub mod native_worldgen_providers;
 #[path = "game/mobs/ominous_item_spawner/common.rs"]
 pub mod ominous_item_spawner_common;
 #[path = "game/modding/pack_finders/common.rs"]

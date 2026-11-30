@@ -184,6 +184,28 @@ modifier in the chain, and return `output`'s error if it gives one (`output(pos)
 structure processors and placement modifiers run on worker threads and must be `Send + Sync`,
 stateless, and deterministic.
 
+## Integer and height provider types
+
+Register an `IntProviderType` with `r.register_int_provider_type("slime_count", MySlimeCount)`
+and a `HeightProviderType` with `r.register_height_provider_type("floating_band", MyBand)`
+(NeoForge's `INT_PROVIDER_TYPE` and `HEIGHT_PROVIDER_TYPE` registries). An `IntProvider` or
+`HeightProvider` value with `"type": "mymod:slime_count"` then decodes through `decode`, which
+receives the value's config as NBT and a context that decodes a nested provider of any type
+once at load. Every site that reads a provider uses it: a placed feature's `count`,
+`count_on_every_layer`, `cuboid` and `height_range`, a carver's `count` and `y`, a block
+column's layer height, a dimension type's `monster_spawn_light_level`, and a structure's start
+height.
+
+`IntProviderBody::sample(&self, random)` answers one value inside `bounds()`, the range the game
+checks a provider against where it decodes one.
+`HeightProviderBody::sample(&self, random, context)` answers a block Y, resolving `above_bottom`
+and `below_top` settings against the `WorldGenerationContext` it is handed: the generation's
+`min_y`, its `height` and the world's `sea_level`.
+
+Both kinds run on worker threads and must be `Send + Sync`, stateless, and deterministic,
+drawing only from the random they are given. A decode error fails the definition that names the
+provider (logged, and the rest of the data pack loads on), and so does an unknown type.
+
 ## Placing pieces
 
 Implement `StructurePiece` (`Debug + Send + Sync`) with these methods:
