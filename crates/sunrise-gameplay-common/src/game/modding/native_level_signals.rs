@@ -156,6 +156,22 @@ impl<'g, G: crate::game::SideGame<'g>> SignalAccess for ReadLevel<'_, 'g, G> {
         }
     }
     #[inline]
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<sunrise_world::block_support::PublishedShapeFacts> {
+        if !self.game.collision.publishes_shapes(state) {
+            return None;
+        }
+        match self.world().block_entities.get(&(pos.x, pos.y, pos.z))? {
+            sunrise_level::containers::BlockEntity::Mod(entity) => {
+                entity.shapes().map(|shapes| shapes.collision_facts())
+            }
+            _ => None,
+        }
+    }
+    #[inline]
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         if !super::api_values::block_state::block_listens(mod_api::HookId::IsSignalSource, state) {
             return vanilla;

@@ -1509,6 +1509,18 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> Option<sunrise_core::geometry::VoxelShape> {
         None
     }
+    /// Precomputed face and support facts of the collision shape the block entity at `pos`
+    /// published for `state` (`shapes_from_block_entity`). Defaults to analysing
+    /// [`Self::published_collision_shape`]; levels holding published shapes return their
+    /// stored facts without allocating or cloning the shape.
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<crate::block_support::PublishedShapeFacts> {
+        self.published_collision_shape(pos, state)
+            .and_then(|shape| crate::block_support::PublishedShapeFacts::from_shape(&shape).ok())
+    }
     /// Load saved block-entity data into the block entity of the block just
     /// placed at `pos` (`BlockEntity.loadWithComponents`): a bee nest a grown
     /// tree placed gets its bees. Levels without block entities drop it.
@@ -2658,5 +2670,7 @@ mod liquid_container_tests {
 
 #[cfg(test)]
 mod block_entity_neighbor_tests;
+#[cfg(test)]
+mod published_shape_facts_tests;
 
 mod piston_reactions;

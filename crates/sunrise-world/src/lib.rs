@@ -1,6 +1,11 @@
 //! Vanilla-compatible world data for Sunrise. This crate does not run gameplay.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: sunrise_threads::alloc_count::CountingAllocator =
+    sunrise_threads::alloc_count::CountingAllocator;
+
 pub mod active_effect_tick;
 pub mod active_effects;
 pub mod attribute_health;

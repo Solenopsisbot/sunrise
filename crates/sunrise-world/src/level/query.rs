@@ -199,7 +199,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         state: BlockStateId,
         pos: BlockPos,
     ) -> super::data::ShapeInfo {
-        if let Some(shape) = self.signals().positioned_collision(pos, state) {
+        if let Some(facts) = self.level.published_shape_facts(pos, state) {
+            return facts.shape_info();
+        }
+        if let Some(shape) = self.signals().offset_collision(pos, state) {
             return super::data::analyse_shape(&shape).unwrap_or_default();
         }
         if self.b.facts(state).shape >= 0 {
@@ -382,6 +385,18 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
             .is_face_sturdy(&mut world, [pos.x, pos.y, pos.z], direction, support)
             .ok()
     }
+    /// Displaced collision shape when the state declares a column offset.
+    pub(super) fn offset_collision(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<VoxelShape> {
+        let limits = self.b.facts(state).collision_offset?;
+        let shape = self.b.collision_shape(state)?;
+        let offset = sunrise_core::random::column_offset(limits, pos.x, pos.z);
+        Some(crate::collision::translate_shape(shape, offset))
+    }
+
     /// Position-specific collision overrides the ordinary cached shape and its metadata.
     /// A publication wins over the declared default, even if that default has an offset.
     pub(super) fn positioned_collision(
@@ -391,12 +406,7 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     ) -> Option<VoxelShape> {
         self.level
             .published_collision_shape(pos, state)
-            .or_else(|| {
-                let limits = self.b.facts(state).collision_offset?;
-                let shape = self.b.collision_shape(state)?;
-                let offset = sunrise_core::random::column_offset(limits, pos.x, pos.z);
-                Some(crate::collision::translate_shape(shape, offset))
-            })
+            .or_else(|| self.offset_collision(pos, state))
     }
 
     /// `isFaceSturdy` when the block's collision depends on its column or its block entity.
@@ -407,29 +417,38 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         direction: Direction,
         support: SupportType,
     ) -> Option<bool> {
-        let shape = self.positioned_collision(pos, state)?;
+        if let Some(facts) = self.level.published_shape_facts(pos, state) {
+            return Some(facts.is_face_sturdy(direction, support));
+        }
+        let shape = self.offset_collision(pos, state)?;
         Some(support.is_supporting(&shape, direction).unwrap_or(false))
     }
     /// `Block.isFaceFull(state.getCollisionShape(level, pos), direction)` of the cell at `pos`.
     pub(crate) fn collision_face_full_at(&self, pos: BlockPos, direction: Direction) -> bool {
         let state = self.state(pos);
-        match self.positioned_collision(pos, state) {
-            Some(shape) => super::data::analyse_shape(&shape)
-                .is_ok_and(|info| info.full_faces & (1 << direction as u8) != 0),
+        if let Some(facts) = self.level.published_shape_facts(pos, state) {
+            return facts.is_face_full(direction);
+        }
+        match self.offset_collision(pos, state) {
+            Some(shape) => {
+                super::data::analyse_shape(&shape).is_ok_and(|info| info.is_face_full(direction))
+            }
             None => self.b.collision_face_full(state, direction),
         }
     }
     /// `MultifaceBlock.canAttachTo(level, direction, pos, state)` for the cell at `pos`.
     pub(crate) fn multiface_can_attach_at(&self, pos: BlockPos, direction: Direction) -> bool {
         let state = self.state(pos);
+        if let Some(facts) = self.level.published_shape_facts(pos, state) {
+            return facts.multiface_can_attach(direction);
+        }
         let face = direction.opposite();
-        match self.positioned_collision(pos, state) {
+        match self.offset_collision(pos, state) {
             Some(shape) => {
                 SupportType::Full
                     .is_supporting(&shape, face)
                     .unwrap_or(false)
-                    || super::data::analyse_shape(&shape)
-                        .is_ok_and(|info| info.full_faces & (1 << face as u8) != 0)
+                    || super::data::analyse_shape(&shape).is_ok_and(|info| info.is_face_full(face))
             }
             None => self.b.multiface_can_attach(state, direction),
         }

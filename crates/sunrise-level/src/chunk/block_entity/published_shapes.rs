@@ -6,6 +6,7 @@ use sunrise_core::{
     geometry::{Aabb, ShapeOp, Vec3, VoxelShape},
     nbt::{Compound, Tag},
 };
+use sunrise_world::block_support::PublishedShapeFacts;
 
 /// The most boxes in one published list: a bound on what a block entity makes every client
 /// receive and keep (vanilla has no such limit; a declared shape table has no box limit).
@@ -14,13 +15,15 @@ pub const MAX_BOXES: usize = 64;
 /// name no mod's own fields can use (`ModBlockEntity::merge_update_tag` takes it out).
 pub const SHAPES_KEY: &str = "sunrise:published_shapes";
 
-/// Published shapes, validated: the boxes as given, for saving and sending, and the shapes
-/// they build, for the queries.
+/// Published shapes, validated: the boxes as given, for saving and sending, the shapes
+/// they build, for collision and picking, and the precomputed face and support facts of
+/// the collision shape, for support, face-full, multiface, wall-cover and weather queries.
 #[derive(Debug)]
 pub struct PublishedShapes {
     boxes: BlockEntityShapes,
     outline: VoxelShape,
     collision: VoxelShape,
+    collision_facts: PublishedShapeFacts,
 }
 
 /// A collision shape built from boxes that passed the bounds of a published shape: only
@@ -44,10 +47,13 @@ impl PublishedShapes {
     pub fn new(shapes: BlockEntityShapes) -> Result<Self, BlockEntityShapesError> {
         let outline = Self::build(&shapes.outline, false)?;
         let collision = Self::build(&shapes.collision, true)?;
+        let collision_facts = PublishedShapeFacts::from_shape(&collision)
+            .map_err(|_| BlockEntityShapesError::Unbuildable)?;
         Ok(Self {
             boxes: shapes,
             outline,
             collision,
+            collision_facts,
         })
     }
 
@@ -109,6 +115,13 @@ impl PublishedShapes {
     /// What entities collide with.
     pub fn collision(&self) -> &VoxelShape {
         &self.collision
+    }
+
+    /// Precomputed face and support facts of [`Self::collision`], computed once at
+    /// publication so readers never re-analyse the shape or allocate on query.
+    #[inline]
+    pub fn collision_facts(&self) -> PublishedShapeFacts {
+        self.collision_facts
     }
 
     /// The boxes as published.
@@ -245,5 +258,64 @@ mod tests {
             ("collision".into(), Tag::LongArray(vec![])),
         ]));
         assert!(PublishedShapes::from_tag(&over).is_none());
+    }
+
+    #[test]
+    fn published_shapes_precompute_and_round_trip_collision_facts() {
+        use sunrise_core::geometry::Direction;
+        use sunrise_world::block_support::{SupportType, analyse_shape};
+
+        let px = |v: f64| v / 16.0;
+        let cases: &[(&str, &[[f64; 6]])] = &[
+            ("empty", &[]),
+            ("full", &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]),
+            ("slab", &[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]),
+            ("post", &[[px(7.0), 0.0, px(7.0), px(9.0), 1.0, px(9.0)]]),
+            (
+                "bowl",
+                &[
+                    [0.0, 0.0, 0.0, 1.0, 1.0, px(2.0)],
+                    [0.0, 0.0, px(14.0), 1.0, 1.0, 1.0],
+                    [0.0, 0.0, px(2.0), px(2.0), 1.0, px(14.0)],
+                    [px(14.0), 0.0, px(2.0), 1.0, 1.0, px(14.0)],
+                ],
+            ),
+            (
+                "multi_box",
+                &[
+                    [0.0, 0.0, 0.0, 1.0, 0.5, 1.0],
+                    [0.0, 0.5, 0.0, 1.0, 1.0, 0.5],
+                    [0.75, 0.5, 0.5, 1.0, 1.0, 1.0],
+                ],
+            ),
+        ];
+
+        for &(name, boxes) in cases {
+            let published = PublishedShapes::new(shapes(vec![], boxes.to_vec())).unwrap();
+            let round_tripped = PublishedShapes::from_tag(&published.to_tag()).unwrap();
+            let facts = published.collision_facts();
+            assert_eq!(round_tripped.collision_facts(), facts, "{name}: tag reload");
+
+            let expected_info = analyse_shape(published.collision()).unwrap();
+            assert_eq!(facts.shape_info(), expected_info, "{name}: ShapeInfo");
+            for dir in Direction::ALL {
+                for support in [SupportType::Full, SupportType::Center, SupportType::Rigid] {
+                    assert_eq!(
+                        facts.is_face_sturdy(dir, support),
+                        support.is_supporting(published.collision(), dir).unwrap(),
+                        "{name} {dir:?} {support:?}"
+                    );
+                }
+                let opp = dir.opposite();
+                assert_eq!(
+                    facts.multiface_can_attach(dir),
+                    SupportType::Full
+                        .is_supporting(published.collision(), opp)
+                        .unwrap()
+                        || expected_info.is_face_full(opp),
+                    "{name} {dir:?}: multiface"
+                );
+            }
+        }
     }
 }

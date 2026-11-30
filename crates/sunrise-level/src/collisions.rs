@@ -705,6 +705,16 @@ impl DynamicSupportWorld for SceneCollisions<'_, '_> {
                 .map(|shapes| shapes.collision().clone()),
         )
     }
+    fn published_shape_facts(
+        &mut self,
+        p: [i32; 3],
+        state: BlockStateId,
+    ) -> io::Result<Option<sunrise_world::block_support::PublishedShapeFacts>> {
+        Ok(
+            published_shapes(self.world, self.binding.registry(), state, p)
+                .map(|shapes| shapes.collision_facts()),
+        )
+    }
 }
 impl PistonCollisionWorld for SceneCollisions<'_, '_> {
     type Error = io::Error;

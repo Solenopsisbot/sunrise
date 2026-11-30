@@ -5,6 +5,7 @@ use crate::{
     block_properties::{BlockPropertiesRegistry, BlockProperty, BoundBlockProperty},
     block_support::{BlockSupportRegistry, SupportQueryError, SupportType},
     compression::invalid,
+    dynamic_support::DynamicSupportError,
     fluid::{FluidKind, FluidState},
     registry::{BlockRegistry, BlockStateId},
 };
@@ -616,6 +617,13 @@ impl<'r> BlockSurvivalRegistry<'r> {
         direction: Direction,
     ) -> Result<bool, SurvivalError<W::Error>> {
         let face = direction.opposite();
+        if self.collision.publishes_shapes(neighbor)
+            && let Some(facts) = world.published_shape_facts(at, neighbor).map_err(|e| {
+                SurvivalError::Support(SupportQueryError::Dynamic(DynamicSupportError::World(e)))
+            })?
+        {
+            return Ok(facts.is_face_sturdy(face, SupportType::Full));
+        }
         if self
             .support
             .is_face_sturdy(world, neighbor, at, face, SupportType::Full)
@@ -799,13 +807,23 @@ impl<'r> BlockSurvivalRegistry<'r> {
                 if self.snow_override.contains(&neighbor) {
                     return Ok(true);
                 }
-                let shape = self
-                    .collision
-                    .collision_shape(world, neighbor, at)
-                    .map_err(SurvivalError::Collision)?;
-                Ok(SupportType::Full
-                    .is_supporting(&shape, Direction::Up)
-                    .map_err(|error| SurvivalError::Registry(invalid(error.to_string())))?
+                let full = if self.collision.publishes_shapes(neighbor)
+                    && let Some(facts) = world.published_shape_facts(at, neighbor).map_err(|e| {
+                        SurvivalError::Collision(CollisionQueryError::Dynamic(
+                            DynamicSupportError::World(e),
+                        ))
+                    })? {
+                    facts.is_face_sturdy(Direction::Up, SupportType::Full)
+                } else {
+                    let shape = self
+                        .collision
+                        .collision_shape(world, neighbor, at)
+                        .map_err(SurvivalError::Collision)?;
+                    SupportType::Full
+                        .is_supporting(&shape, Direction::Up)
+                        .map_err(|error| SurvivalError::Registry(invalid(error.to_string())))?
+                };
+                Ok(full
                     || (self.same_block(neighbor, state)
                         && self
                             .registry
@@ -818,6 +836,16 @@ impl<'r> BlockSurvivalRegistry<'r> {
             Rule::SeaPickle => {
                 let at = relative(position, Direction::Down);
                 let neighbor = self.read(world, at)?;
+                if self.collision.publishes_shapes(neighbor)
+                    && let Some(facts) = world.published_shape_facts(at, neighbor).map_err(|e| {
+                        SurvivalError::Collision(CollisionQueryError::Dynamic(
+                            DynamicSupportError::World(e),
+                        ))
+                    })?
+                {
+                    return Ok(facts.shape_info().is_face_nonempty(Direction::Up)
+                        || facts.is_face_sturdy(Direction::Up, SupportType::Full));
+                }
                 let shape = self
                     .collision
                     .collision_shape(world, neighbor, at)

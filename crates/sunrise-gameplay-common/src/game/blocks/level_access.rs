@@ -1565,6 +1565,23 @@ impl LevelAccess for GameLevel<'_> {
         .map(|shapes| shapes.collision().clone())
     }
     #[inline]
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<sunrise_world::block_support::PublishedShapeFacts> {
+        if !self.collision.publishes_shapes(state) {
+            return None;
+        }
+        sunrise_level::collisions::published_shapes(
+            self.world,
+            self.registry,
+            state,
+            [pos.x, pos.y, pos.z],
+        )
+        .map(|shapes| shapes.collision_facts())
+    }
+    #[inline]
     fn remove_block_entity(&mut self, pos: BlockPos, old: BlockStateId, side_effects: bool) -> u8 {
         if let Some(change) = &mut self.command_block_transition
             && change.preserve(self.world, pos, old)

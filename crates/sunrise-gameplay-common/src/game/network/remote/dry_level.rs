@@ -345,6 +345,17 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
         self.base.published_collision_shape(pos, state)
     }
     #[inline]
+    fn published_shape_facts(
+        &self,
+        pos: sunrise_core::position::BlockPos,
+        state: sunrise_world::registry::BlockStateId,
+    ) -> Option<sunrise_world::block_support::PublishedShapeFacts> {
+        if self.block_entity_removed(pos) {
+            return None;
+        }
+        self.base.published_shape_facts(pos, state)
+    }
+    #[inline]
     fn min_y(&self) -> i32 {
         self.base.min_y()
     }

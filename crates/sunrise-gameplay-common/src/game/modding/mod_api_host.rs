@@ -1476,6 +1476,16 @@ impl<
         }
         sunrise_world::level::LevelAccess::published_collision_shape(&*self.level, pos, state)
     }
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: sunrise_world::registry::BlockStateId,
+    ) -> Option<sunrise_world::block_support::PublishedShapeFacts> {
+        if self.previewed(pos).is_some() {
+            return None;
+        }
+        sunrise_world::level::LevelAccess::published_shape_facts(&*self.level, pos, state)
+    }
     fn adjust_signal_source(
         &self,
         state: sunrise_world::registry::BlockStateId,

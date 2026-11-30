@@ -22,6 +22,17 @@ pub trait SignalAccess {
     ) -> Option<sunrise_core::geometry::VoxelShape> {
         None
     }
+    /// Precomputed face and support facts of the collision shape the block entity at `pos`
+    /// published for `state` (`shapes_from_block_entity`). Defaults to analysing
+    /// [`Self::published_collision_shape`]; owners of published shapes return stored facts.
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<crate::block_support::PublishedShapeFacts> {
+        self.published_collision_shape(pos, state)
+            .and_then(|shape| crate::block_support::PublishedShapeFacts::from_shape(&shape).ok())
+    }
     /// The block's signal-source answer after its Part.
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool;
     /// Whether weak-power queries have a subscribed Part.
@@ -70,6 +81,13 @@ impl<L: LevelAccess + ?Sized> SignalAccess for L {
         state: BlockStateId,
     ) -> Option<sunrise_core::geometry::VoxelShape> {
         LevelAccess::published_collision_shape(self, pos, state)
+    }
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<crate::block_support::PublishedShapeFacts> {
+        LevelAccess::published_shape_facts(self, pos, state)
     }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         LevelAccess::adjust_signal_source(self, state, vanilla)

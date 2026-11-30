@@ -71,7 +71,7 @@ fn a_published_closed_shape_keeps_water_out_until_it_opens() {
     let mut w = world!();
     w.floor(0, 10, "stone");
     let closed = BlockPos::new(1, 1, 0);
-    w.level.published.insert(closed, VoxelShape::block());
+    w.level.publish(closed, VoxelShape::block());
     w.set(BlockPos::new(0, 1, 0), w.id("water", &[]));
     for _ in 0..60 {
         w.tick();
@@ -116,13 +116,13 @@ fn published_half_faces_close_the_wall_only_together() {
     let (source, wall) = (BlockPos::new(0, 1, 0), BlockPos::new(1, 1, 0));
     // Closed on its other sides, so the water reaches the wall only through the source's face.
     for around in [(1, 1, 1), (1, 1, -1), (2, 1, 0)] {
-        w.level.published.insert(
+        w.level.publish(
             BlockPos::new(around.0, around.1, around.2),
             VoxelShape::block(),
         );
     }
-    w.level.published.insert(source, half(0.0, 0.5));
-    w.level.published.insert(wall, half(0.5, 1.0));
+    w.level.publish(source, half(0.0, 0.5));
+    w.level.publish(wall, half(0.5, 1.0));
     w.set(source, w.id("water", &[]));
     for _ in 0..60 {
         w.tick();
@@ -134,7 +134,7 @@ fn published_half_faces_close_the_wall_only_together() {
     );
     assert_eq!(w.prop(BlockPos::new(0, 1, 1), "level"), "1");
     // The wall's shape moves to the bottom half: the faces leave a gap.
-    w.level.published.insert(wall, half(0.0, 0.5));
+    w.level.publish(wall, half(0.0, 0.5));
     let air = w.b().air();
     let block = w.b().block(air);
     w.b()

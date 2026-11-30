@@ -29,6 +29,18 @@ pub trait DynamicSupportWorld {
     ) -> Result<Option<VoxelShape>, Self::Error> {
         Ok(None)
     }
+    /// Precomputed face and support facts of the collision shape published at `position`
+    /// for `state`'s block. Defaults to analysing [`Self::published_collision_shape`];
+    /// worlds holding published shapes return their stored facts without allocating.
+    fn published_shape_facts(
+        &mut self,
+        position: [i32; 3],
+        state: BlockStateId,
+    ) -> Result<Option<crate::block_support::PublishedShapeFacts>, Self::Error> {
+        Ok(self
+            .published_collision_shape(position, state)?
+            .and_then(|shape| crate::block_support::PublishedShapeFacts::from_shape(&shape).ok()))
+    }
 }
 #[derive(Debug)]
 pub enum DynamicSupportError<E> {

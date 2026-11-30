@@ -14,7 +14,7 @@ use crate::{
 use mod_api::{BlockSoundCause, BlockSoundType, SoundEventKey};
 use serde_json::Value;
 use std::{collections::HashMap, fs, io, path::Path, sync::Arc};
-use sunrise_core::geometry::{Aabb, Direction, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::geometry::{Direction, VoxelShape};
 #[path = "data/cache.rs"]
 mod cache;
 pub(super) use cache::set_dir as set_cache_dir;
@@ -136,55 +136,10 @@ impl BlockSound {
     }
 }
 
-/// Precomputed queries over one cached collision shape.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ShapeInfo {
-    /// `Block.isFaceFull(shape, direction)` per direction bit.
-    pub full_faces: u8,
-    /// `!shape.getFaceShape(direction).isEmpty()` per direction bit.
-    pub nonempty_faces: u8,
-    /// WallBlock `isCovered(shape.getFaceShape(DOWN), test)` for the post (bit 0)
-    /// and the north/east/south/west wall tests (bits 1..=4).
-    pub wall_cover: u8,
-}
+pub use crate::block_support::ShapeInfo;
 
 pub(crate) fn analyse_shape(shape: &VoxelShape) -> io::Result<ShapeInfo> {
-    let err = |e: sunrise_core::geometry::ShapeError| invalid(e.to_string());
-    let mut info = ShapeInfo::default();
-    let block = VoxelShape::block();
-    // The faces are not kept on the shape: only these facts are.
-    for direction in Direction::ALL {
-        let face = shape.face_shape_transient(direction).map_err(err)?;
-        if !block.join_is_not_empty(&face, ShapeOp::XOR).map_err(err)? {
-            info.full_faces |= 1 << direction as u8;
-        }
-        if !face.is_empty() {
-            info.nonempty_faces |= 1 << direction as u8;
-        }
-    }
-    let above = shape.face_shape_transient(Direction::Down).map_err(err)?;
-    let px = |v: f64| v / 16.0;
-    let tests = [
-        (7.0, 7.0, 9.0, 9.0),
-        (7.0, 0.0, 9.0, 9.0),
-        (7.0, 7.0, 16.0, 9.0),
-        (7.0, 7.0, 9.0, 16.0),
-        (0.0, 7.0, 9.0, 9.0),
-    ];
-    for (bit, (x0, z0, x1, z1)) in tests.into_iter().enumerate() {
-        let test = VoxelShape::from_box(Aabb::new(
-            Vec3::new(px(x0), 0.0, px(z0)),
-            Vec3::new(px(x1), 1.0, px(z1)),
-        ))
-        .map_err(err)?;
-        if !test
-            .join_is_not_empty(&above, ShapeOp::ONLY_FIRST)
-            .map_err(err)?
-        {
-            info.wall_cover |= 1 << bit;
-        }
-    }
-    Ok(info)
+    crate::block_support::analyse_shape(shape).map_err(|e| invalid(e.to_string()))
 }
 
 /// Fluid tags as masks over `FluidKind::mask`.

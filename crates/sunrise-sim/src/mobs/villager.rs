@@ -998,12 +998,24 @@ fn golem_fits(l: &MobWorld, [x, y, z]: [i32; 3]) -> bool {
     // shapes from its block entity reads the published shape (#1710).
     let below = l.state(x, y - 1, z);
     let stands = if l.collision.publishes_shapes(below) {
-        l.bound_collision_shape(below, [x, y - 1, z])
-            .is_some_and(|shape| {
-                sunrise_world::block_support::SupportType::Full
-                    .is_supporting(&shape, sunrise_core::geometry::Direction::Up)
-                    .unwrap_or(false)
-            })
+        if let Some(shapes) = crate::collisions::published_shapes(
+            l.world,
+            l.collision.registry(),
+            below,
+            [x, y - 1, z],
+        ) {
+            shapes.collision_facts().is_face_sturdy(
+                sunrise_core::geometry::Direction::Up,
+                sunrise_world::block_support::SupportType::Full,
+            )
+        } else {
+            l.bound_collision_shape(below, [x, y - 1, z])
+                .is_some_and(|shape| {
+                    sunrise_world::block_support::SupportType::Full
+                        .is_supporting(&shape, sunrise_core::geometry::Direction::Up)
+                        .unwrap_or(false)
+                })
+        }
     } else {
         let floor = l.mob_data().state(below);
         floor.flags & super::data::STURDY_TOP != 0 && floor.top >= 1.0

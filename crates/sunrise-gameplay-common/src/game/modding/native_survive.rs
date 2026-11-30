@@ -279,6 +279,13 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
     ) -> Option<sunrise_core::geometry::VoxelShape> {
         SignalAccess::published_collision_shape(&self.read, pos, state)
     }
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<sunrise_world::block_support::PublishedShapeFacts> {
+        SignalAccess::published_shape_facts(&self.read, pos, state)
+    }
     fn has_native_block_entity(&self, state: BlockStateId) -> bool {
         self.read.world().block_entities.stateful_entity(state.0)
     }

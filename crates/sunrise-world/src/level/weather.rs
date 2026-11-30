@@ -107,7 +107,7 @@ impl Behaviours {
         })
     }
     /// `SnowLayerBlock.canSurvive` for a default snow layer at `pos`.
-    fn snow_survives<L: LevelAccess + ?Sized>(&self, level: &L, pos: BlockPos) -> bool {
+    pub(super) fn snow_survives<L: LevelAccess + ?Sized>(&self, level: &L, pos: BlockPos) -> bool {
         let below_pos = BlockPos::new(pos.x, pos.y - 1, pos.z);
         let below = level.block_state(below_pos);
         let block = self.block(below);
@@ -117,9 +117,8 @@ impl Behaviours {
         if self.tags.support_override_snow_layer.contains(block) {
             return true;
         }
-        let full = match level.published_collision_shape(below_pos, below) {
-            Some(shape) => super::data::analyse_shape(&shape)
-                .is_ok_and(|info| info.full_faces & (1 << Direction::Up as u8) != 0),
+        let full = match level.published_shape_facts(below_pos, below) {
+            Some(facts) => facts.is_face_full(Direction::Up),
             None => self.collision_face_full(below, Direction::Up),
         };
         full || (block == self.named.snow && self.table.int(below, self.props.layers) == 8)

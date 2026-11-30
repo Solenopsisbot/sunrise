@@ -40,6 +40,11 @@ pub fn block_face_sturdy(
         };
         // A state that may publish takes its block entity's shape, else its declared one.
         if binding.publishes_shapes(state) {
+            if let Some(shapes) =
+                sunrise_level::collisions::published_shapes(world, binding.registry(), state, pos)
+            {
+                return Some(shapes.collision_facts().is_face_sturdy(direction, support));
+            }
             let shape = binding.collision_shape(&mut scene, state, pos).ok()?;
             return support.is_supporting(&shape, direction).ok();
         }

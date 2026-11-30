@@ -104,7 +104,7 @@ pub(crate) struct TestLevel {
     /// `ShulkerBoxBlockEntity.isClosed` at a position: `true` for a shut lid,
     /// `false` for an open box. Positions not listed have no block entity.
     pub shulker_closed: HashMap<BlockPos, bool>,
-    pub published: HashMap<BlockPos, VoxelShape>,
+    pub published: HashMap<BlockPos, (VoxelShape, crate::block_support::PublishedShapeFacts)>,
     /// The containers `container_open` reports as open.
     pub opened: HashSet<BlockPos>,
     /// `Level.getWorldBorder`, for `within_world_border`: centred on the
@@ -163,6 +163,11 @@ impl TestLevel {
             .unwrap(),
         }
     }
+    pub(super) fn publish(&mut self, pos: BlockPos, shape: VoxelShape) {
+        let facts = crate::block_support::PublishedShapeFacts::from_shape(&shape)
+            .expect("valid published shape");
+        self.published.insert(pos, (shape, facts));
+    }
 }
 impl crate::level::BlockEntityNeighbors for TestLevel {}
 impl LevelAccess for TestLevel {
@@ -191,7 +196,14 @@ impl LevelAccess for TestLevel {
         self.shulker_closed.get(&pos).copied()
     }
     fn published_collision_shape(&self, pos: BlockPos, _: BlockStateId) -> Option<VoxelShape> {
-        self.published.get(&pos).cloned()
+        self.published.get(&pos).map(|(shape, _)| shape.clone())
+    }
+    fn published_shape_facts(
+        &self,
+        pos: BlockPos,
+        _: BlockStateId,
+    ) -> Option<crate::block_support::PublishedShapeFacts> {
+        self.published.get(&pos).map(|(_, facts)| *facts)
     }
     fn adjust_has_analog_output(&self, state: BlockStateId, vanilla: bool) -> bool {
         vanilla || self.analog_states.contains(&state)
@@ -3491,7 +3503,7 @@ fn a_published_shape_decides_support_over_the_declared_one() {
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(sim.sturdy(pos, Direction::Up) && sim.can_support_center(pos, Direction::Up));
     assert!(sim.can_survive(torch, torch_pos));
-    w.level.published.insert(pos, slab.clone());
+    w.level.publish(pos, slab.clone());
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(!sim.sturdy(pos, Direction::Up));
     assert!(!sim.can_support_rigid_block(pos));
@@ -3501,7 +3513,7 @@ fn a_published_shape_decides_support_over_the_declared_one() {
     w.put(pos, w.id("stone_slab", &[("type", "bottom")]));
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(!sim.sturdy(pos, Direction::Up));
-    w.level.published.insert(pos, VoxelShape::block());
+    w.level.publish(pos, VoxelShape::block());
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(sim.sturdy(pos, Direction::Up));
     assert!(sim.can_survive(torch, torch_pos));
@@ -3530,7 +3542,7 @@ fn a_published_face_decides_whether_lichen_attaches() {
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(sim.multiface_can_attach_at(pos, Direction::Down));
     assert!(sim.can_survive(lichen, lichen_pos));
-    w.level.published.insert(pos, VoxelShape::empty());
+    w.level.publish(pos, VoxelShape::empty());
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(!sim.multiface_can_attach_at(pos, Direction::Down));
     assert!(!sim.can_survive(lichen, lichen_pos));
@@ -3539,7 +3551,7 @@ fn a_published_face_decides_whether_lichen_attaches() {
     w.put(pos, w.id("stone_slab", &[("type", "bottom")]));
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(!sim.multiface_can_attach_at(pos, Direction::Down));
-    w.level.published.insert(pos, VoxelShape::block());
+    w.level.publish(pos, VoxelShape::block());
     let sim = w.b().sim(&mut w.level, &mut w.ticks);
     assert!(sim.multiface_can_attach_at(pos, Direction::Down));
     assert!(sim.collision_face_full_at(pos, Direction::Up));
@@ -3561,7 +3573,7 @@ fn a_published_shape_decides_whether_snow_stands() {
             .can_survive(snow, snow_pos)
     );
     // A full block that publishes an empty shape no longer holds snow.
-    w.level.published.insert(pos, VoxelShape::empty());
+    w.level.publish(pos, VoxelShape::empty());
     assert!(
         !w.b()
             .sim(&mut w.level, &mut w.ticks)
@@ -3575,7 +3587,7 @@ fn a_published_shape_decides_whether_snow_stands() {
             .sim(&mut w.level, &mut w.ticks)
             .can_survive(snow, snow_pos)
     );
-    w.level.published.insert(pos, VoxelShape::block());
+    w.level.publish(pos, VoxelShape::block());
     assert!(
         w.b()
             .sim(&mut w.level, &mut w.ticks)
