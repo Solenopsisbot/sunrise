@@ -989,6 +989,95 @@ impl Dispatcher {
         self.nodes[parent].children.push(id);
         id
     }
+    /// `CommandNode.addChild` over a tree that was built node by node: children are
+    /// keyed by name, so a child listed twice and two siblings of one name become one
+    /// node. The node that stays takes the later node's command (when set) and its
+    /// children, recursively the same way.
+    pub(crate) fn merge_children(&mut self) {
+        fn surviving(kept: &mut [usize], mut node: usize) -> usize {
+            let mut root = node;
+            while kept[root] != root {
+                root = kept[root];
+            }
+            while kept[node] != node {
+                let next = kept[node];
+                kept[node] = root;
+                node = next;
+            }
+            root
+        }
+
+        let count = self.nodes.len();
+        let mut kept: Vec<usize> = (0..count).collect();
+        // Each node's children by name: the map `CommandNode.addChild` keeps, without
+        // scanning a large fan-out once per edge when a tree repeats its children.
+        let mut names: Vec<HashMap<String, usize>> = self
+            .nodes
+            .iter()
+            .map(|node| {
+                let mut names = HashMap::with_capacity(node.children.len());
+                for &child in &node.children {
+                    names
+                        .entry(self.nodes[child].name().to_owned())
+                        .or_insert(child);
+                }
+                names
+            })
+            .collect();
+        for parent in 0..count {
+            let children = std::mem::take(&mut self.nodes[parent].children);
+            names[parent].clear();
+            // Depth first like CommandNode.addChild's recursion; the stack keeps the
+            // packet's order among siblings.
+            let mut pending: Vec<(usize, usize)> = children
+                .into_iter()
+                .rev()
+                .map(|child| (parent, child))
+                .collect();
+            while let Some((parent, child)) = pending.pop() {
+                let child = surviving(&mut kept, child);
+                let name = self.nodes[child].name().to_owned();
+                match names[parent].get(&name).copied() {
+                    Some(existing) => {
+                        let existing = surviving(&mut kept, existing);
+                        if existing == child {
+                            continue;
+                        }
+                        let command = self.nodes[child].command;
+                        if command.is_some() {
+                            self.nodes[existing].command = command;
+                        }
+                        kept[child] = existing;
+                        // `node.getChildren().forEach(existing::addChild)`: the absorbed
+                        // node's children move under the child that stayed.
+                        let moved = std::mem::take(&mut self.nodes[child].children);
+                        pending.extend(moved.into_iter().rev().map(|c| (existing, c)));
+                    }
+                    None => {
+                        self.nodes[parent].children.push(child);
+                        names[parent].insert(name, child);
+                    }
+                }
+            }
+        }
+        // A child attached before a later merge absorbed it keeps its old id.
+        for node in &mut self.nodes {
+            let mut seen = std::collections::HashSet::with_capacity(node.children.len());
+            let mut i = 0;
+            while i < node.children.len() {
+                let child = surviving(&mut kept, node.children[i]);
+                node.children[i] = child;
+                if !seen.insert(child) {
+                    node.children.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(target) = &mut node.redirect {
+                *target = surviving(&mut kept, *target);
+            }
+        }
+    }
     pub fn literal(&mut self, parent: usize, name: &str) -> usize {
         self.add(parent, NodeKind::Literal(name.to_owned()))
     }

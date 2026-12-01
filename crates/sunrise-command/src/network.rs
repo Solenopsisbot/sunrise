@@ -102,6 +102,11 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     }
     let mut d = Dispatcher::new();
     d.nodes = nodes.into_iter().flatten().collect();
+    // ClientboundCommandsPacket builds its nodes with CommandNode.addChild, which
+    // keys children by name: a repeated child index and two same-named siblings are
+    // one child. Without this a crafted tree fans `parse_nodes` out along every
+    // duplicate edge (issue #7725).
+    d.merge_children();
     d
 }
 
@@ -608,6 +613,91 @@ mod tests {
                 args.iter().map(|a| a as &dyn std::fmt::Display).collect();
             assert_eq!(error.message, crate::Text::tr(key, &args), "{input}");
         }
+    }
+
+    /// Shape 1 of #7725: a node that lists the same child index four times has one
+    /// child after the packet becomes a dispatcher, so parsing follows one path per
+    /// level instead of 4^depth.
+    #[test]
+    fn a_repeated_child_index_is_one_child() {
+        let mut nodes = vec![CommandNode {
+            kind: 0,
+            executable: false,
+            restricted: false,
+            children: vec![1],
+            redirect: None,
+            name: String::new(),
+            parser: None,
+            suggestions: None,
+        }];
+        for level in 0..3 {
+            let children = if level == 2 {
+                Vec::new()
+            } else {
+                vec![(nodes.len() as i32) + 1; 4]
+            };
+            let mut node = argument(
+                &format!("a{level}"),
+                "brigadier:string",
+                vec![1],
+                level == 2,
+            );
+            node.children = children;
+            nodes.push(node);
+        }
+        let mut w = Writer::new();
+        Commands::write(&Commands { nodes, root: 0 }, &mut w);
+        let packet = Commands::read(&mut Reader::new(&w.data)).unwrap();
+        let d = from_packet(&packet, &Dispatcher::new());
+        let mut node = 0;
+        for level in 0..3 {
+            assert_eq!(d.nodes[node].children.len(), 1, "a{level}");
+            node = d.nodes[node].children[0];
+        }
+        assert_eq!(d.nodes[node].command, Some(SERVER_COMMAND));
+        assert!(
+            d.parse("a0 a1 a2", &crate::Registries::default())
+                .is_valid()
+        );
+    }
+
+    /// Shape 2 of #7725: distinct same-named siblings are one child, and its
+    /// children are the union of theirs (a shared grandchild is not doubled).
+    #[test]
+    fn same_named_siblings_merge_their_children() {
+        let packet = Commands {
+            nodes: vec![
+                CommandNode {
+                    kind: 0,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1, 2],
+                    redirect: None,
+                    name: String::new(),
+                    parser: None,
+                    suggestions: None,
+                },
+                literal("top", vec![3, 4], false),
+                literal("top", vec![3, 5], false),
+                literal("alpha", Vec::new(), true),
+                literal("beta", Vec::new(), true),
+                literal("beta", Vec::new(), true),
+            ],
+            root: 0,
+        };
+        let d = from_packet(&packet, &Dispatcher::new());
+        assert_eq!(d.nodes[0].children.len(), 1);
+        let top = d.nodes[0].children[0];
+        assert_eq!(d.nodes[top].name(), "top");
+        let children: Vec<&str> = d.nodes[top]
+            .children
+            .iter()
+            .map(|&c| d.nodes[c].name())
+            .collect();
+        assert_eq!(children, ["alpha", "beta"]);
+        let reg = crate::Registries::default();
+        assert!(d.parse("top alpha", &reg).is_valid());
+        assert!(d.parse("top beta", &reg).is_valid());
     }
 
     #[test]
