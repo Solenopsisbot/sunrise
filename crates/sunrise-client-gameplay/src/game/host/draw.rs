@@ -374,6 +374,19 @@ impl PrepareRenderBuffersContext for GamePrepareRenderBuffersContext<'_, '_> {
         })
     }
 
+    fn sprites(
+        &mut self,
+        stage: RenderLevelStage,
+        quads: &[WorldSpriteQuad],
+    ) -> Result<PreparedWorldDraw, DrawError> {
+        if !stage.has_render_pass() {
+            return Err(DrawError::NoRenderPass);
+        }
+        self.surface.prepare_draw(stage, |surface| {
+            self.game.native_world_draw_sprites(surface, quads)
+        })
+    }
+
     fn pipeline_quads(
         &mut self,
         stage: RenderLevelStage,

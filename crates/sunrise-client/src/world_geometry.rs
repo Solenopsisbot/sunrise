@@ -10,11 +10,11 @@ use crate::gfx::world_primitives::{
     STAGE_AFTER_TRANSLUCENT_FEATURES, STAGE_AFTER_TRANSLUCENT_PARTICLES, STAGE_AFTER_WEATHER,
     STAGE_CUSTOM_GEOMETRY, STAGES,
 };
-use crate::{gizmos, mesher::Vertex};
+use crate::{gizmos, hud::Rect, mesher::Vertex};
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use mod_api::{
     DrawError, InstanceError, ModelInstance, OitStage, PipelineQuad, PreparedWorldDraw,
-    PreparedWorldDrawError, RenderLevelStage, WorldDepth, WorldLine, WorldQuad,
+    PreparedWorldDrawError, RenderLevelStage, WorldDepth, WorldLine, WorldQuad, WorldSpriteQuad,
 };
 
 /// Initial pre-reservation hint for model copies per view; storage grows dynamically.
@@ -780,6 +780,55 @@ impl WorldGeometry {
         }
         Ok(())
     }
+    /// Append an entire sprite-quad batch, or leave the output unchanged on a non-finite corner
+    /// or UV. Each quad's per-corner UVs are mapped into `sprite_of`'s atlas rectangle for its
+    /// sprite; a quad whose sprite `sprite_of` does not resolve is skipped without refusing the
+    /// others, as the block entity's `quad` answers for an unknown sprite.
+    pub fn sprites(
+        &mut self,
+        quads: &[WorldSpriteQuad],
+        sprite_of: impl Fn(&str) -> Option<Rect>,
+    ) -> Result<(), DrawError> {
+        self.validate_positions(quads.iter().flat_map(|q| q.corners))?;
+        if quads
+            .iter()
+            .flat_map(|q| q.uv)
+            .flatten()
+            .any(|c| !c.is_finite())
+        {
+            return Err(DrawError::NonFinite);
+        }
+        let depth_override = self.depth_override();
+        let (out_tested, out_through) = match self.active {
+            ActiveTarget::Primary => {
+                let [tested, through] = &mut self.quads;
+                (tested, through)
+            }
+            ActiveTarget::Custom => (&mut self.custom.quads, &mut self.custom.quads_through),
+            ActiveTarget::Oit => (&mut self.oit_quads, &mut self.oit_quads_through),
+        };
+        for q in quads {
+            let Some(sprite) = sprite_of(&q.sprite) else {
+                continue;
+            };
+            let color = crate::world_primitives::vertex_color(q.color, 255);
+            let out = if depth_override.unwrap_or(q.depth) == WorldDepth::ThroughWalls {
+                &mut *out_through
+            } else {
+                &mut *out_tested
+            };
+            out.extend(q.corners.into_iter().zip(q.uv).map(|(p, uv)| Vertex {
+                pos: std::array::from_fn(|i| (p[i] - self.camera[i]) as f32),
+                uv: sprite.at(uv),
+                layer: 0,
+                color,
+                light: 0,
+                normal: [0; 4],
+                glint_uv: [0.0; 2],
+            }));
+        }
+        Ok(())
+    }
     /// Refuses a label's position before its text is read or laid out.
     pub fn check_label(&self, at: [f64; 3]) -> Result<(), DrawError> {
         self.validate_positions(std::iter::once(at))
@@ -1215,6 +1264,79 @@ pub fn validate_instances(instances: &[ModelInstance]) -> Result<(), InstanceErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `block/stone`'s place in a test atlas, a quarter of it.
+    fn stone() -> Rect {
+        Rect {
+            u0: 0.25,
+            v0: 0.5,
+            u1: 0.5,
+            v1: 0.75,
+            w: 16,
+            h: 16,
+        }
+    }
+    /// A sprite quad samples its sprite's rectangle of the atlas at each corner's own point in
+    /// the sprite's square, and a quad whose sprite the atlas lacks is skipped without refusing
+    /// the others.
+    #[test]
+    fn sprite_quads_sample_their_sprite_and_skip_one_the_atlas_lacks() {
+        let corners = [
+            [10.0, 1.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [11.0, 0.0, 0.0],
+            [11.0, 1.0, 0.0],
+        ];
+        let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        let mut draw = WorldGeometry::default();
+        draw.reset([10.0, 0.0, 0.0], Mat4::IDENTITY, [0.5, 0.5]);
+        draw.sprites(
+            &[
+                WorldSpriteQuad::new("block/stone", corners, uv, 0xFFFF_FFFF, WorldDepth::Tested),
+                WorldSpriteQuad::new("mymod:gone", corners, uv, 0xFFFF_FFFF, WorldDepth::Tested),
+            ],
+            |sprite| (sprite == "block/stone").then(stone),
+        )
+        .unwrap();
+        let quads = draw.batch().quads;
+        assert_eq!(quads.len(), 4, "the sprite the atlas holds drew its quad");
+        let sampled: Vec<[f32; 2]> = quads.iter().map(|v| v.uv).collect();
+        assert_eq!(
+            sampled,
+            [[0.25, 0.5], [0.25, 0.75], [0.5, 0.75], [0.5, 0.5]]
+        );
+        // Camera-relative, from the shared atlas's base layer, as plain world quads are.
+        assert_eq!(quads[1].pos, [0.0, 0.0, 0.0]);
+        assert!(quads.iter().all(|v| v.layer == 0));
+    }
+    /// A non-finite corner or UV refuses the whole batch, leaving what was already submitted.
+    #[test]
+    fn a_non_finite_sprite_quad_refuses_the_whole_batch() {
+        let corners = [
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        let mut draw = WorldGeometry::default();
+        draw.reset([0.0; 3], Mat4::IDENTITY, [0.5, 0.5]);
+        let mut broken = uv;
+        broken[3][1] = f32::NAN;
+        assert_eq!(
+            draw.sprites(
+                &[WorldSpriteQuad::new(
+                    "block/stone",
+                    corners,
+                    broken,
+                    0xFFFF_FFFF,
+                    WorldDepth::Tested
+                )],
+                |_| Some(stone()),
+            ),
+            Err(DrawError::NonFinite)
+        );
+        assert!(draw.batch().quads.is_empty());
+    }
     #[test]
     fn prepared_draw_uses_only_the_requested_batch_in_its_view_and_stage() {
         use RenderLevelStage::*;
