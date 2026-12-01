@@ -725,6 +725,11 @@ impl ServerGame<'_> {
             });
             self.common.world.modified.insert((pos.x >> 4, pos.z >> 4));
             if let Some(Tag::Compound(map)) = cell.after.entity.clone() {
+                if self.common.is_logical_server()
+                    && mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityLoadAdditional)
+                {
+                    self.ensure_server_ticking_states();
+                }
                 self.with_level(|_b, level, _ticks| {
                     level.load_block_entity(pos, map);
                 });

@@ -3,10 +3,31 @@ use super::*;
 use mod_api::{BlockEntityScope, BlockEntitySideScope};
 
 impl crate::game::ServerGame<'_> {
-    pub(in crate::game) fn server_fire_pending_block_entity_loads(&mut self) {
+    pub(in crate::game) fn server_fire_pending_block_entity_data_loads(&mut self) {
+        if self.common.is_logical_server()
+            && self.common.world.block_entities.has_pending_data_load()
+        {
+            self.ensure_server_ticking_states();
+        }
         self.fire_pending_block_entity_data_loads();
+    }
+
+    pub(in crate::game) fn server_notify_block_entity_load_additional(&mut self, pos: Pos) {
+        if self.common.is_logical_server()
+            && mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityLoadAdditional)
+        {
+            self.ensure_server_ticking_states();
+        }
+        self.notify_block_entity_load_additional(pos);
+    }
+
+    pub(in crate::game) fn server_fire_pending_block_entity_loads(&mut self) {
+        self.server_fire_pending_block_entity_data_loads();
         if !self.common.world.block_entities.has_pending_on_load() {
             return;
+        }
+        if self.common.is_logical_server() {
+            self.ensure_server_ticking_states();
         }
         let Some(level) = self.level(self.common.dim.id()) else {
             return;

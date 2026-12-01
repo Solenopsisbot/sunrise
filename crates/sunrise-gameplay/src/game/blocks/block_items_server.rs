@@ -127,7 +127,7 @@ impl ServerGame<'_> {
         let was_auto = self.command_block_auto(key);
         if let Some(custom_data_loaded) = self.apply_placed_item_common(pos, stack, game_master) {
             if custom_data_loaded {
-                self.notify_block_entity_load_additional(key);
+                self.server_notify_block_entity_load_additional(key);
                 // `CommandBlockEntity.loadAdditional` ends in `setAutomatic`: data that
                 // turns the block automatic schedules its first tick, as `/setblock` does.
                 self.command_block_loaded(key, was_auto);
@@ -146,8 +146,6 @@ use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameE
 use sunrise_gameplay_common::game::block_items::BlockItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::SharedGameExt1 as _;
-
-use sunrise_gameplay_common::game::native_hooks::block_entity_load_additional::BlockEntityLoadAdditionalGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::block_entity_save_additional::BlockEntitySaveAdditionalGameExt1 as _;
 

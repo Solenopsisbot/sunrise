@@ -154,6 +154,56 @@ impl ServerGame<'_> {
         }
         Ok(())
     }
+    /// Ensure this level's server block-entity and mod tables are bound.
+    pub fn ensure_server_ticking_states(&mut self) {
+        if !self.common.world.block_entities.has_states() {
+            self.bind_server_ticking_states();
+            return;
+        }
+        self.bind_missing_mod_block_entity_tables();
+    }
+
+    /// Populate all server block-entity and mod tables on a level's store before publication.
+    pub(in crate::game) fn bind_server_block_entity_tables(
+        &self,
+        block_entities: &mut sunrise_level::block_entities::BlockEntities,
+    ) {
+        block_entities.set_mod_ticker_states(
+            sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
+                mod_api::LogicalSide::Server,
+            ),
+        );
+        block_entities.set_states(self.ticking_states());
+        self.bind_missing_mod_tables_on(block_entities);
+    }
+
+    /// Ensure a parked level's server block-entity and mod tables are bound before publication.
+    pub(in crate::game) fn ensure_parked_server_tables(
+        &mut self,
+        dim: sunrise_gameplay_common::game::Dim,
+    ) {
+        let needs_bind = self
+            .server
+            .levels
+            .0
+            .parked
+            .get(&dim)
+            .is_some_and(|parked| !has_all_server_tables(&parked.world.block_entities));
+        if !needs_bind {
+            return;
+        }
+        let Some(mut parked) = self.server.levels.0.parked.remove(&dim) else {
+            return;
+        };
+        if !parked.world.block_entities.has_states() {
+            self.bind_server_block_entity_tables(&mut parked.world.block_entities);
+        } else {
+            self.bind_missing_mod_tables_on(&mut parked.world.block_entities);
+        }
+        self.server.levels.0.parked.insert(dim, parked);
+    }
+
+    /// Bind this level's server ticking states along with any unbound mod tables.
     pub fn bind_server_ticking_states(&mut self) {
         self.common.world.block_entities.set_mod_ticker_states(
             sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
@@ -162,6 +212,40 @@ impl ServerGame<'_> {
         );
         let states = self.ticking_states();
         self.common.world.block_entities.set_states(states);
+        self.bind_missing_mod_block_entity_tables();
+    }
+
+    fn bind_missing_mod_tables_on(
+        &self,
+        block_entities: &mut sunrise_level::block_entities::BlockEntities,
+    ) {
+        if !block_entities.has_mod_containers_table() {
+            block_entities.set_mod_containers(self.native_containers());
+        }
+        if !block_entities.has_mod_fluids_table() {
+            block_entities.set_mod_fluids(self.native_fluid_tables());
+        }
+        if !block_entities.has_mod_energy_table() {
+            block_entities.set_mod_energy(self.native_energy_tables());
+        }
+    }
+
+    fn bind_missing_mod_block_entity_tables(&mut self) {
+        if !self.common.world.block_entities.has_mod_containers_table() {
+            let containers = self.native_containers();
+            self.common
+                .world
+                .block_entities
+                .set_mod_containers(containers);
+        }
+        if !self.common.world.block_entities.has_mod_fluids_table() {
+            let fluids = self.native_fluid_tables();
+            self.common.world.block_entities.set_mod_fluids(fluids);
+        }
+        if !self.common.world.block_entities.has_mod_energy_table() {
+            let energy = self.native_energy_tables();
+            self.common.world.block_entities.set_mod_energy(energy);
+        }
     }
     /// `BlockState.getTicker` of every state, for the block entities ticked
     /// here. A creaking heart keeps its slot while uprooted (see
@@ -210,6 +294,13 @@ impl ServerGame<'_> {
             })
             .collect()
     }
+}
+
+fn has_all_server_tables(block_entities: &sunrise_level::block_entities::BlockEntities) -> bool {
+    block_entities.has_states()
+        && block_entities.has_mod_containers_table()
+        && block_entities.has_mod_fluids_table()
+        && block_entities.has_mod_energy_table()
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;

@@ -13,6 +13,7 @@ impl crate::game::ServerGame<'_> {
 
     /// Install the block menu for a guest's use or a direct BlockEntityRef open.
     pub fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
+        self.ensure_server_ticking_states();
         let generation = self.common.world.block_entities.generation(&pos);
         let name = &self
             .common

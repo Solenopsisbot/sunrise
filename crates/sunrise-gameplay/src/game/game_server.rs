@@ -571,6 +571,9 @@ impl crate::game::ServerGame<'_> {
         self.server.streaming = streaming;
         self.server.chunk_spawn_enemies = true;
         self.common.world = world;
+        if self.common.is_logical_server() {
+            self.ensure_server_ticking_states();
+        }
         self.common.inventory = inventory;
         self.server.save.0 = self.with_profession_save_snapshot(save);
         // MinecraftServer.prepareLevels restores the saved tickets after the
@@ -763,6 +766,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// Menus opened by PlayerEffect::OpenMenu.
     pub fn open_block_effect_menu(&mut self, pos: [i32; 3]) {
+        self.ensure_server_ticking_states();
         if self.fake_blocks(mod_api::FakeEffect::Menu) {
             return;
         }

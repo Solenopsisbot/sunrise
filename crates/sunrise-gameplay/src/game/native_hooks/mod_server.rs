@@ -422,8 +422,11 @@ impl crate::game::ServerGame<'_> {
         self.native_acting_player()
     }
     pub(in crate::game) fn server_chunks_loaded(&mut self) {
-        self.fire_pending_block_entity_data_loads();
+        self.server_fire_pending_block_entity_data_loads();
         let loaded = std::mem::take(&mut self.common.world.loaded_chunks);
+        if self.common.is_logical_server() && !loaded.is_empty() {
+            self.ensure_server_ticking_states();
+        }
         let dimension = self.common.dim.id();
         for (x, z, new) in loaded {
             self.native_chunk_load(dimension, [x, z], new);
@@ -856,8 +859,6 @@ use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
 use sunrise_gameplay_common::game::GameGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::native_hooks::block_entity_load_additional::BlockEntityLoadAdditionalGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::placement_context::PlacementContextGameExt1 as _;
 

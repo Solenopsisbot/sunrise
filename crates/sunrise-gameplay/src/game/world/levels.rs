@@ -1187,6 +1187,9 @@ impl crate::game::ServerGame<'_> {
         world.fast_lava = self.common.dimension_type_of(dim).fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(self.common.dimension_type_of(dim)));
         world.golem_heads = Some(self.resolve_golem_heads());
+        if self.common.is_logical_server() {
+            self.bind_server_block_entity_tables(&mut world.block_entities);
+        }
         let border = self.load_border(dim);
         Ok(box_parked(world, streaming, locator, save, seed, border))
     }
@@ -1221,6 +1224,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.options.execution_role.is_client() {
             return Ok(());
         }
+        self.ensure_server_ticking_states();
         let starting_dim = self.common.dim;
         // World preparation can build the owner's starting level before the
         // Overworld. Keep it out of both the current and parked slots until
@@ -1287,6 +1291,7 @@ impl crate::game::ServerGame<'_> {
         let dims = self.loaded_level_order();
         for &dim in &dims {
             self.enter_level(dim)?;
+            self.ensure_server_ticking_states();
             Self::load_saved_level_tickets(
                 &self.server.save.0,
                 &mut self.server.streaming,
@@ -2311,15 +2316,19 @@ impl crate::game::ServerGame<'_> {
         }
         let journal = self.common.resident_entities.table.borrow().producer();
         if dim == self.common.dim {
+            self.ensure_server_ticking_states();
             self.bind_resident_owners(&journal, dim.key(), true);
             self.common
                 .persist
                 .bind_exceptional_membership(&journal, dim.key());
-        } else if let Some(parked) = self.server.levels.0.parked.get_mut(&dim) {
-            parked.bind_resident_owners(&journal, dim.key(), true);
-            parked
-                .persist
-                .bind_exceptional_membership(&journal, dim.key());
+        } else {
+            self.ensure_parked_server_tables(dim);
+            if let Some(parked) = self.server.levels.0.parked.get_mut(&dim) {
+                parked.bind_resident_owners(&journal, dim.key(), true);
+                parked
+                    .persist
+                    .bind_exceptional_membership(&journal, dim.key());
+            }
         }
         self.bind_dimension_attachments(dim);
         let levels = &mut self.server.levels.0;

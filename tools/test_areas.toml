@@ -517,6 +517,7 @@ cargo = [
   { package = "sunrise-mod-vocab", target = "lib", filter = "world::tags::tests::" },
   { package = "sunrise-mod-api-gen-tests", target = "lib", filter = "reequip_parts_" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::hand_part_tests::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::mod_menu_decisions_tests::container_layout::" },
   { package = "sunrise-mod-api", target = "lib", filter = "parts::capabilities::tests::" },
   { package = "sunrise-gameplay", target = "lib", filter = "game::level_host_game_time_tests::" },
 ]
