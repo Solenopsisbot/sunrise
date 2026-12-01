@@ -685,18 +685,22 @@ impl crate::game::ClientGame<'_> {
             );
         });
         let boat = &self.common.entities.boats[i];
-        if authoritative
-            && self
+        if authoritative {
+            let is_passenger = self
                 .client
                 .remote
                 .as_ref()
-                .is_none_or(|r| r.passenger_vehicle(boat.core.id).is_none())
-        {
-            let fall = self.common.boat_fall(boat, moved.y);
-            self.common
-                .entities
-                .boats
-                .update(i, |boat| boat.fall_distance = fall);
+                .is_some_and(|r| r.passenger_vehicle(boat.core.id).is_some());
+            // `AbstractBoat.checkFallDamage` records `lastYd` before the `isPassenger` early return.
+            let (fall, last_yd) = if is_passenger {
+                (boat.fall_distance, boat.core.velocity.y)
+            } else {
+                self.common.boat_fall(boat, moved.y)
+            };
+            self.common.entities.boats.update(i, |boat| {
+                boat.fall_distance = fall;
+                boat.last_yd = last_yd;
+            });
         }
         let differs = sunrise_world::entity_move::different;
         if authoritative

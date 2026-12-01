@@ -130,6 +130,7 @@ sunrise-client cut_layout::game::server_side::boats::paddle_tests::a_paddled_boa
 sunrise-client cut_layout::game::server_side::boats::tests::a_boat_taken_over_mid_way_goes_on_easing lib daily resources
 sunrise-client cut_layout::game::server_side::boats::tests::a_driven_boat_eases_to_a_teleport_and_reports_where_it_is_going lib daily resources
 sunrise-client cut_layout::game::server_side::boats::tests::destruction_and_underwater_ejection_snap_rejected_passenger_descendants lib daily resources
+sunrise-client cut_layout::game::server_side::boats::fall_velocity_tests::a_boat_landing_keeps_the_fall_phases_vertical_speed_not_the_restituted_one lib daily resources
 sunrise-client cut_layout::game::client_side::books::book_escape_tests::enter_signs_a_title_of_spaces_but_not_an_empty_one lib daily resources
 sunrise-client cut_layout::game::client_side::books::book_escape_tests::escape_in_the_editor_saves_nothing lib daily resources
 sunrise-client cut_layout::game::client_side::books::book_escape_tests::escape_on_the_sign_screen_closes_the_book lib daily resources

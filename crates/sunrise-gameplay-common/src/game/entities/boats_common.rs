@@ -134,29 +134,14 @@ impl crate::game::CommonGame<'_> {
         Some((height, f.fluid_level == 8 && !f.fluid_falling))
     }
 
-    /// `getWaterLevelAbove`: the top of the water column the hull is in.
-    /// A float, as vanilla's: the block's y plus its water height in float.
+    /// `getWaterLevelAbove`: the top of the water column the hull is in. The rows
+    /// scanned reach from the hull's top up by the `lastYd` the fall phase recorded
+    /// before restitution (so a fast fall looks ahead of the hull). A float, as
+    /// vanilla's: the block's y plus its water height in float.
     pub(in crate::game) fn water_level_above(&self, b: &Boat) -> f32 {
-        let bb = b.bounds();
-        let (lo, hi) = (bb.min_position(), bb.max_position());
-        let (y0, y1) = (hi.y.floor() as i32, hi.y.ceil() as i32);
-        'rows: for y in y0..y1 {
-            let mut height = 0.0f32;
-            for x in lo.x.floor() as i32..hi.x.ceil() as i32 {
-                for z in lo.z.floor() as i32..hi.z.ceil() as i32 {
-                    if let Some((h, _)) = self.fluid_height(x, y, z) {
-                        height = height.max(h);
-                    }
-                    if height >= 1.0 {
-                        continue 'rows;
-                    }
-                }
-            }
-            if height < 1.0 {
-                return y as f32 + height;
-            }
-        }
-        (i64::from(y1) + 1) as f32
+        water_level_above_in(b.bounds(), b.last_yd, |x, y, z| {
+            self.fluid_height(x, y, z).map(|(h, _)| h)
+        })
     }
 
     /// `Entity.move`'s fall reset for an entity that keeps a fall and moves on
@@ -188,12 +173,15 @@ impl crate::game::CommonGame<'_> {
     }
 
     /// `AbstractBoat.checkFallDamage` after a move that went `moved_y` (with
-    /// `b` already where it landed): on the ground the fall resets; a move
-    /// down over anything but water (the block under its `blockPosition`)
-    /// adds to it.
-    pub fn boat_fall(&self, b: &Boat, moved_y: f64) -> f64 {
+    /// `b` already where it landed): the fall phase's `lastYd` is `b`'s vertical
+    /// delta movement now, before restitution can change it (`getWaterLevelAbove`
+    /// reads it next tick). Then on the ground the fall resets; a move down over
+    /// anything but water (the block under its `blockPosition`) adds to it.
+    /// Returns the new `(fall_distance, lastYd)`.
+    pub fn boat_fall(&self, b: &Boat, moved_y: f64) -> (f64, f64) {
+        let last_yd = b.core.velocity.y;
         if b.ground.on_ground {
-            return 0.0;
+            return (0.0, last_yd);
         }
         if moved_y < 0.0 {
             let below = self.res.facts().get(self.world.block(
@@ -202,10 +190,10 @@ impl crate::game::CommonGame<'_> {
                 b.core.position.z.floor() as i32,
             ));
             if below.fluid != Fluid::Water {
-                return b.fall_distance - f64::from(moved_y as f32);
+                return (b.fall_distance - f64::from(moved_y as f32), last_yd);
             }
         }
-        b.fall_distance
+        (b.fall_distance, last_yd)
     }
 
     /// Refuse a removed tick target before carrying its slot into the clone.
@@ -448,6 +436,8 @@ pub trait BoatsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             if scene.unobstructed(moved).unwrap_or(false) {
                 b.core.position.y = target;
                 b.core.velocity.y = 0.0;
+                // floatBoat clears `lastYd` once it sets the boat on the surface.
+                b.last_yd = 0.0;
             }
             b.status = Status::InWater;
         } else {
@@ -568,7 +558,9 @@ pub trait BoatsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 );
             }
             let effect = motion.legacy_contact(b.core.position, &b.ground);
-            b.fall_distance = self.boat_fall(&b, moved.y);
+            let (fall, last_yd) = self.boat_fall(&b, moved.y);
+            b.fall_distance = fall;
+            b.last_yd = last_yd;
             let entity = (b.core.id, b.entity_type_name());
             let response = motion.restitute(
                 entity,
@@ -786,6 +778,10 @@ pub struct Boat {
     /// `Entity.fallDistance`: counted by `AbstractBoat.checkFallDamage`, saved
     /// and loaded (`fall_distance`).
     pub fall_distance: f64,
+    /// `AbstractBoat.lastYd`: the vertical delta movement the fall phase recorded
+    /// before restitution changed it. `getWaterLevelAbove` scans the water column
+    /// from it; `floatBoat` clears it once it sets the boat on the surface.
+    pub last_yd: f64,
     /// `Entity.stuckSpeedMultiplier`: set where the boat sits in powder snow
     /// (`PowderSnowBlock.entityInside`) or a cobweb (`WebBlock.entityInside`),
     /// spent by the next move.
@@ -867,6 +863,36 @@ pub fn reached_cells(bounds: Aabb, is: impl Fn([i32; 3]) -> bool) -> Vec<[i32; 3
         }
     }
     cells
+}
+/// `getWaterLevelAbove` over a fluid lookup: the top of the water column a hull box
+/// `bb` is in. The rows scanned reach from the hull's top up by the fall phase's
+/// `last_yd` (so a fast fall looks ahead of the hull), and the first row that is not
+/// a full water block ends the scan. A float, as vanilla's: the block's y plus its
+/// water height.
+fn water_level_above_in(
+    bb: Aabb,
+    last_yd: f64,
+    fluid: impl Fn(i32, i32, i32) -> Option<f32>,
+) -> f32 {
+    let (lo, hi) = (bb.min_position(), bb.max_position());
+    let (y0, y1) = (hi.y.floor() as i32, (hi.y - last_yd).ceil() as i32);
+    'rows: for y in y0..y1 {
+        let mut height = 0.0f32;
+        for x in lo.x.floor() as i32..hi.x.ceil() as i32 {
+            for z in lo.z.floor() as i32..hi.z.ceil() as i32 {
+                if let Some(h) = fluid(x, y, z) {
+                    height = height.max(h);
+                }
+                if height >= 1.0 {
+                    continue 'rows;
+                }
+            }
+        }
+        if height < 1.0 {
+            return y as f32 + height;
+        }
+    }
+    (i64::from(y1) + 1) as f32
 }
 /// `Entity.load`'s `TicksFrozen` (an int; 0 when absent).
 pub fn saved_ticks_frozen(tag: &Tag) -> i32 {
@@ -958,6 +984,7 @@ impl Boat {
             input: [false; 4],
             ground: Default::default(),
             fall_distance: 0.0,
+            last_yd: 0.0,
             stuck: Vec3::ZERO,
             chest: false,
             items: Vec::new(),
@@ -1468,4 +1495,46 @@ fn split_boat_contact_hurts(
         }
     }
     (rest, hurts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `getWaterLevelAbove` scans from the hull's top up by the `lastYd` the fall
+    /// phase recorded, before restitution. In a two-block-deep pool, a restituted
+    /// `0.0` stops after the full bottom row and overshoots the surface, while the
+    /// captured falling speed reaches the surface block and returns its real height.
+    #[test]
+    fn the_water_level_scan_reaches_as_far_as_the_fall_phases_vertical_speed() {
+        // A boat's box: 1.375 wide, 0.5625 tall, so its top is 64.0625.
+        let bb = Aabb::new(
+            Vec3::new(7.8125, 63.5, 7.8125),
+            Vec3::new(9.1875, 64.0625, 9.1875),
+        );
+        // Two-deep water pool: y = 64 is full beneath y = 65, whose top is 8/9.
+        let pool = |x: i32, y: i32, z: i32| {
+            if !(7..=9).contains(&x) || !(7..=9).contains(&z) {
+                return None;
+            }
+            match y {
+                64 => Some(1.0),
+                65 => Some(8.0 / 9.0),
+                _ => None,
+            }
+        };
+        // Post-restitution 0.0 stops after y = 64 (full) and returns y1 + 1 = 66.0.
+        assert_eq!(water_level_above_in(bb, 0.0, pool), 66.0);
+        // Captured falling velocity scans y = 65 and finds the real surface.
+        assert_eq!(water_level_above_in(bb, -1.0, pool), 65.0 + 8.0_f32 / 9.0);
+
+        // Two full water rows at y = 64 and 65 over the hull's footprint.
+        let water = |x: i32, y: i32, z: i32| {
+            ((7..=9).contains(&x) && (7..=9).contains(&z) && (64..=65).contains(&y)).then_some(1.0)
+        };
+        // Resting: the scan stops at the full-water row and returns the row above it.
+        assert_eq!(water_level_above_in(bb, 0.0, water), 66.0);
+        // The fall phase's captured speed reaches the row above.
+        assert_eq!(water_level_above_in(bb, -1.0, water), 67.0);
+    }
 }

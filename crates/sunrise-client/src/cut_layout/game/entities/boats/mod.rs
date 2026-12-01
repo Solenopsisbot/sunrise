@@ -252,6 +252,86 @@ pub(crate) mod cobweb_tests {
     }
 }
 #[cfg(test)]
+pub(crate) mod fall_velocity_tests {
+    use std::sync::Arc;
+    use sunrise_core::geometry::Vec3;
+    use sunrise_gameplay::game::game_tests::tests::server_game;
+    use sunrise_gameplay_common::game::boats_common::{Boat, BoatsCommonGameExt1, HEIGHT, Status};
+    use sunrise_level::chunk::Chunk;
+    use sunrise_sim::entity_rules::EntityRules as _;
+
+    /// `AbstractBoat.checkFallDamage` records the fall phase's vertical velocity as
+    /// `lastYd` before restitution zeroes it on landing: when a boat drops from a
+    /// height through a two-block-deep water pool onto its floor, the landing tick
+    /// resets `fall_distance`, zeroes live vertical velocity, and keeps the falling
+    /// speed in `last_yd`. The next tick's water-entry scan reads `last_yd` to find
+    /// the real water surface (`65 + 8/9`) instead of overshooting to `66.0`, then
+    /// clears `last_yd` and keeps vertical velocity at zero.
+    #[test]
+    #[ignore = "daily"]
+    fn a_boat_landing_keeps_the_fall_phases_vertical_speed_not_the_restituted_one() {
+        let mut resources = None;
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        let water = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:water")
+            .unwrap();
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        for x in 6..=10 {
+            for z in 6..=10 {
+                game.world.set(x, 63, z, stone).unwrap();
+                game.world.set(x, 64, z, water).unwrap();
+                game.world.set(x, 65, z, water).unwrap();
+            }
+        }
+        let mut boat = Boat::new(1, Arc::from("oak"), Vec3::new(8.5, 66.2, 8.5), 0.0);
+        boat.core.velocity = Vec3::new(0.0, -2.2, 0.0);
+        boat.fall_distance = 5.0;
+
+        // Tick 1: falls from air through the 2-deep water pool and lands on the stone floor.
+        boat = game.tick_boat(boat, false);
+        let expected_last_yd = -2.2 - boat.get_gravity();
+        assert_eq!(boat.core.position.y, 64.0);
+        assert!(
+            (boat.last_yd - expected_last_yd).abs() < 1e-12,
+            "last_yd {} against {}",
+            boat.last_yd,
+            expected_last_yd
+        );
+        assert_eq!(
+            boat.core.velocity.y, 0.0,
+            "restitution zeroed the live vertical velocity"
+        );
+        assert_eq!(boat.fall_distance, 0.0, "the landing reset the fall");
+
+        // Tick 2: InAir -> UnderWater water-entry scan uses pre-restitution `last_yd`
+        // to reach the y = 65 surface block (height 8/9) rather than stopping at y = 64.
+        boat = game.tick_boat(boat, false);
+        let expected_surface_y = f64::from((65.0_f32 + 8.0_f32 / 9.0) - HEIGHT as f32) + 0.101;
+        assert_eq!(boat.status, Status::InWater);
+        assert!(
+            (boat.core.position.y - expected_surface_y).abs() < 1e-12,
+            "snapped y {} against surface target {}",
+            boat.core.position.y,
+            expected_surface_y
+        );
+        assert_eq!(boat.core.velocity.y, 0.0);
+        assert_eq!(boat.last_yd, 0.0, "floatBoat clears last_yd after snapping");
+        assert_eq!(boat.fall_distance, 0.0);
+    }
+}
+#[cfg(test)]
 use sunrise_gameplay_common::game::boats_common::BoatsCommonGameExt1 as _;
 
 pub(crate) mod below_world;

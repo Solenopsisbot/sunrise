@@ -744,16 +744,14 @@ impl crate::game::ServerGame<'_> {
             .0
             > 0.0;
         // The long move reset ran before collision validation.
-        let fall = if in_water {
-            0.0
-        } else {
-            self.common
-                .boat_fall(&self.common.entities.boats[i], resolved.y)
-        };
-        self.common
-            .entities
-            .boats
-            .update(i, |b| b.fall_distance = fall);
+        let (fall, last_yd) = self
+            .common
+            .boat_fall(&self.common.entities.boats[i], resolved.y);
+        let fall = if in_water { 0.0 } else { fall };
+        self.common.entities.boats.update(i, |b| {
+            b.fall_distance = fall;
+            b.last_yd = last_yd;
+        });
         let rider = self
             .server
             .lan

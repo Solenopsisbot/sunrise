@@ -430,11 +430,11 @@ impl crate::game::ServerGame<'_> {
         if lid_move && let MoveWho::Entity(EntityHandle::Boat(i)) = target {
             let boat = &self.common.entities.boats[i];
             if self.boat_can_simulate_movement(boat.core.id) {
-                let fall = self.common.boat_fall(boat, moved.y);
-                self.common
-                    .entities
-                    .boats
-                    .update(i, |boat| boat.fall_distance = fall);
+                let (fall, last_yd) = self.common.boat_fall(boat, moved.y);
+                self.common.entities.boats.update(i, |boat| {
+                    boat.fall_distance = fall;
+                    boat.last_yd = last_yd;
+                });
             }
         }
         if let Some(target) =
