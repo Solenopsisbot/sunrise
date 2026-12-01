@@ -5,8 +5,10 @@ pub trait Hooks {
     /// State and block IDs are valid in this level's registries for this call.
     /// The host is the level writer vanilla's `neighborChanged` gets: a part may read
     /// its inputs (`signal`, `has_neighbor_signal`), schedule its tick, as a diode does
-    /// (`DiodeBlock.checkTickOnNeighbor`), and set blocks, as `RedstoneLampBlock` lights
-    /// itself at once (`level.setBlock(pos, state.cycle(LIT), 2)`). A write's own
+    /// (`DiodeBlock.checkTickOnNeighbor`), set blocks, as `RedstoneLampBlock` lights
+    /// itself at once (`level.setBlock(pos, state.cycle(LIT), 2)`), and store its answer
+    /// in its block entity's Part state, as a machine keeps the signal in its tile
+    /// (`BlockEntityPartState::edit_state_in`, which books with this write). A write's own
     /// neighbour updates run next, before the rest of the update that delivered this
     /// call (`CollectingNeighborUpdater`), as `Level.setBlock` from inside
     /// `neighborChanged` runs them. The block's own handling then runs with the state
