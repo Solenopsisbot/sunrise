@@ -92,6 +92,8 @@ pub(in crate::game) struct Controls {
     /// How many `right_click_block` events fired.
     pub(in crate::game) clicks: usize,
     pub(in crate::game) click_hands: Vec<Hand>,
+    /// Each `right_click_block`'s `click.sneaking`, in order.
+    pub(in crate::game) click_sneaks: Vec<bool>,
     pub(in crate::game) use_item_on_packets: usize,
     pub(in crate::game) use_item_packets: usize,
     /// The click is the host's own, not the fixture guest's: skip the guest identity asserts.
@@ -142,6 +144,7 @@ impl Hooks for Observer {
         let mut state = self.0.lock().unwrap();
         state.clicks += 1;
         state.click_hands.push(event.click.hand);
+        state.click_sneaks.push(event.click.sneaking);
         if let Some(answer) = state.click_answer {
             *event.cancellation_result = answer;
             return Flow::Cancel;

@@ -41,6 +41,9 @@ impl SideOps for crate::game::server_side::ServerState {
     fn side_clicker(game: &mut Self::Game<'_>) -> (u128, i32) {
         game.server_clicker()
     }
+    fn side_click_sneaking(game: &mut Self::Game<'_>) -> bool {
+        game.server_acting_sneak()
+    }
     fn side_acting_or_local_player(game: &Self::Game<'_>) -> Option<PlayerRef> {
         game.server_acting_or_local_player()
     }
