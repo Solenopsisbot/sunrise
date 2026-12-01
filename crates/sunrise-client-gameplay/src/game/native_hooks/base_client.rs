@@ -478,12 +478,9 @@ impl crate::game::ClientGame<'_> {
     pub(crate) fn native_compute_fov(&self, partial: f32, camera: [f64; 3], degrees: &mut f32) {
         self.fire_compute_fov(partial, camera, degrees);
     }
-    /// A rectangle in GUI pixels, `argb` (0x78000000 is the extras' box).
-    pub(in crate::game) fn native_fill(&self, batch: &mut HudBatch, rect: [f32; 4], argb: u32) {
-        self.native_fill_blended(batch, rect, argb, Blend::Textured);
-    }
-    /// [`Self::native_fill`] through pipeline `blend`: `Blend::DstColor` multiplies `argb` into
-    /// what is already drawn.
+    /// A rectangle in GUI pixels, `argb` (0x78000000 is the extras' box), through pipeline
+    /// `blend`: `Blend::Textured` draws it source-over and `Blend::DstColor` multiplies `argb`
+    /// into what is already drawn.
     pub(in crate::game) fn native_fill_blended(
         &self,
         batch: &mut HudBatch,
@@ -763,7 +760,7 @@ impl crate::game::ClientGame<'_> {
         self.fire_panel_event(mod_id, event);
     }
     /// A quad of corners `points` (in order round it) in GUI pixels, `argb`:
-    /// a wedge, a slanted bar, what `native_fill`'s rectangles can't draw.
+    /// a wedge, a slanted bar, what `native_fill_blended`'s rectangles can't draw.
     pub(in crate::game) fn native_quad(
         &self,
         batch: &mut HudBatch,
@@ -1034,7 +1031,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// The open screen has drawn itself and its tooltips (`Screen.render`,
     /// the point of `ScreenEvent.Render.Post`): draw over it with
-    /// `native_fill`, `native_sprite` and `native_text`, `screen.rect` being
+    /// `native_fill_blended`, `native_sprite` and `native_text`, `screen.rect` being
     /// its container panel (or the whole window) and `screen.id` the screen
     /// it is. Once a frame on the window, never while playing with no screen;
     /// `&self`, so it reads and draws only. The Win and Options screens call

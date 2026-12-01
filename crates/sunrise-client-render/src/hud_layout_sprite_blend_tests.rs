@@ -109,10 +109,9 @@ fn a_multiplied_sprite_keeps_its_region_and_darkens() {
         Blend::DstColor,
     ));
     assert_eq!(batch.runs(), vec![(0..6, crate::hud::Blend::DstColor)]);
-    // Left half of the sprite, wound round the quad: u0, half, half, u0, half, u0.
-    let half = UV.u0 + (UV.u1 - UV.u0) / 2.0;
-    let expected = [UV.u0, half, half, UV.u0, half, UV.u0];
-    assert_eq!(batch.vertices.iter().map(|v| v.uv[0]).count(), 6);
+    assert_eq!(batch.vertices.len(), 6);
+    // The sprite's left half is u 0.5..0.625: 0.5, 0.625, 0.625, 0.5, 0.625, 0.5 round the quad.
+    let expected = [0.5, 0.625, 0.625, 0.5, 0.625, 0.5];
     for (v, u) in batch.vertices.iter().zip(expected) {
         assert_eq!(v.uv[0], u);
     }

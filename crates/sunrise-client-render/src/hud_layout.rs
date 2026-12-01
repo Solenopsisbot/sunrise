@@ -969,18 +969,7 @@ impl ResolvedGuiQuad {
             } else {
                 batch.rect_uv(at[0], at[1], at[2], at[3], rect, color);
             }
-            if blend == Blend::Crosshair {
-                if let Some(page) = atlas.gui_atlas_page(key) {
-                    batch.blend_since(
-                        start,
-                        crate::hud::Blend::AtlasPage(page, crate::hud::AtlasBlend::Invert),
-                    );
-                } else {
-                    batch.invert_since(start);
-                }
-            } else {
-                batch.bind_gui_atlas(start, atlas, key);
-            }
+            paint_blend(batch, atlas, key, start, blend);
         };
         match crate::hud::sprite_modifiers::draws(
             atlas,

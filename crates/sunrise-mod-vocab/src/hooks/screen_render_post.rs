@@ -3,7 +3,7 @@
 pub trait Hooks {
     /// The open screen has drawn itself and its tooltips (`Screen.render`,
     /// the point of `ScreenEvent.Render.Post`): draw over it with
-    /// `native_fill`, `native_sprite` and `native_text`, `screen.rect` being
+    /// `native_fill_blended`, `native_sprite` and `native_text`, `screen.rect` being
     /// its container panel (or the whole window) and `screen.id` the screen
     /// it is. Once a frame on the window, never while playing with no screen;
     /// `&dyn ClientHost` reads and draws only while the screen reads the widget override table
