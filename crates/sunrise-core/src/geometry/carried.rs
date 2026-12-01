@@ -186,6 +186,7 @@ pub fn footing(boxes: &ColliderBoxes, local: Vec3, body: Body) -> Option<Footing
     if !may_meet(boxes, local, local, body) {
         return None;
     }
+    let all = boxes.bounds()?;
     let around = Aabb::new(
         Vec3::new(
             local.x - body.half_width,
@@ -198,20 +199,25 @@ pub fn footing(boxes: &ColliderBoxes, local: Vec3, body: Body) -> Option<Footing
             local.z + body.half_width,
         ),
     );
-    // Inside: the body's box meets a box below its top by more than the tolerance.
-    let mut inside = false;
-    boxes.visit_candidates(around.inflate(Vec3::new(0.05, 0.05, 0.05)), |index| {
-        let b = boxes.boxes()[index as usize];
-        let below_top = Aabb::new(b.min, Vec3::new(b.max.x, b.max.y - TOP_TOLERANCE, b.max.z));
-        inside = around.intersects(below_top);
-        inside
-    });
-    if inside {
-        return None;
+    // Inside: the body's box meets a box below its top by more than the tolerance. Every such
+    // part of a box tops out at or below the box's own top, so a body whose feet are at or above
+    // the top of every box meets none of them and the boxes need not be asked.
+    if around.min.y < all.max.y {
+        let mut inside = false;
+        boxes.visit_candidates(around.inflate(Vec3::new(0.05, 0.05, 0.05)), |index| {
+            let b = boxes.boxes()[index as usize];
+            let below_top = Aabb::new(b.min, Vec3::new(b.max.x, b.max.y - TOP_TOLERANCE, b.max.z));
+            inside = around.intersects(below_top);
+            inside
+        });
+        if inside {
+            return None;
+        }
     }
     // Support: the boxes under the feet, in a column from the feet down to the highest the
     // player can be above a top, asked apart from the body's own box so that it never depends
-    // on where the grid's cells fall.
+    // on where the grid's cells fall. Standing on any box answers whatever the others say, so
+    // the first box stood on ends the search.
     let column = Aabb::new(
         Vec3::new(
             local.x - EDGE_MARGIN,
@@ -234,7 +240,9 @@ pub fn footing(boxes: &ColliderBoxes, local: Vec3, body: Body) -> Option<Footing
         let height = local.y - b.max.y;
         if over && height.abs() <= TOP_TOLERANCE {
             result = Some(Footing::Standing);
-        } else if over && height > TOP_TOLERANCE && height <= JUMP_REACH && result.is_none() {
+            return true;
+        }
+        if over && height > TOP_TOLERANCE && height <= JUMP_REACH {
             result = Some(Footing::Above);
         }
         false

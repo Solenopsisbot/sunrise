@@ -20,17 +20,22 @@ pub struct Rider {
     pub support: u32,
 }
 
-/// The collider a body with `bounds` and entity `id` stands on: the one box under its feet with
-/// the highest top (a tie to the lower collider entity id), found through the level's index.
-pub fn support_of(start: &Prepared, bounds: Aabb, id: u32) -> Option<u32> {
-    let mut best: Option<(f64, u32)> = None;
-    let probe = Aabb::new(
+/// The world box [`support_of`] asks the level's index about for a body with `bounds`: the body
+/// and [`SUPPORT_PROBE`] under its feet. A body whose probe misses every collider stands on none.
+pub fn support_probe(bounds: Aabb) -> Aabb {
+    Aabb::new(
         bounds
             .min_position()
             .subtract(Vec3::new(0.0, SUPPORT_PROBE, 0.0)),
         bounds.max_position(),
-    );
-    start.meeting(probe, |placed| {
+    )
+}
+
+/// The collider a body with `bounds` and entity `id` stands on: the one box under its feet with
+/// the highest top (a tie to the lower collider entity id), found through the level's index.
+pub fn support_of(start: &Prepared, bounds: Aabb, id: u32) -> Option<u32> {
+    let mut best: Option<(f64, u32)> = None;
+    start.meeting(support_probe(bounds), |placed| {
         if placed.exempt.contains(&id) {
             return;
         }

@@ -12,20 +12,25 @@
 use crate::entity_obstruction::EntityIdentity;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     rc::Rc,
     sync::{Arc, OnceLock},
 };
-use sunrise_core::geometry::{
-    Aabb, Axis, Vec3,
-    carried::FrameLog,
-    oriented::{ColliderBoxes, OrientedCollider},
+use sunrise_core::{
+    fast_hash::{FxHashMap, FxHashSet},
+    geometry::{
+        Aabb, Axis, Vec3,
+        carried::FrameLog,
+        oriented::{ColliderBoxes, OrientedCollider},
+    },
 };
 
 /// Side of an index cell, in blocks.
 const CELL: f64 = 16.0;
 /// A collider covering more cells than this is not stored per cell; every query tests it.
 const BIG_CELLS: i64 = 64;
+/// Levels with at most this many colliders scan `placed` directly without building a grid.
+const LINEAR_LIMIT: usize = 8;
 
 /// One collider entity, placed where it stood at the start of the pass.
 pub struct Placed {
@@ -42,7 +47,7 @@ pub struct Placed {
 #[derive(Default)]
 struct Index {
     placed: Vec<(Aabb, Placed)>,
-    cells: HashMap<[i32; 3], Vec<u32>>,
+    cells: FxHashMap<[i32; 3], Vec<u32>>,
     big: Vec<u32>,
     /// The box holding every collider.
     all: Option<Aabb>,
@@ -58,31 +63,40 @@ fn cells_of(b: Aabb) -> ([i64; 3], [i64; 3]) {
 
 impl Index {
     fn new(placed: Vec<Placed>) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            placed: Vec::with_capacity(placed.len()),
+            cells: FxHashMap::default(),
+            big: Vec::new(),
+            all: None,
+        };
         for p in placed {
             let Some(bounds) = p.collider.world_bounds() else {
                 continue;
             };
-            let at = index.placed.len() as u32;
             index.all = Some(index.all.map_or(bounds, |all| all.union_bounds(bounds)));
-            let (lo, hi) = cells_of(bounds);
-            let count = (0..3).map(|i| hi[i] - lo[i] + 1).product::<i64>();
-            if count > BIG_CELLS {
-                index.big.push(at);
-            } else {
-                for x in lo[0]..=hi[0] {
-                    for y in lo[1]..=hi[1] {
-                        for z in lo[2]..=hi[2] {
-                            index
-                                .cells
-                                .entry([x as i32, y as i32, z as i32])
-                                .or_default()
-                                .push(at);
+            index.placed.push((bounds, p));
+        }
+        if index.placed.len() > LINEAR_LIMIT {
+            for (at, (bounds, _)) in index.placed.iter().enumerate() {
+                let at = at as u32;
+                let (lo, hi) = cells_of(*bounds);
+                let count = (0..3).map(|i| hi[i] - lo[i] + 1).product::<i64>();
+                if count > BIG_CELLS {
+                    index.big.push(at);
+                } else {
+                    for x in lo[0]..=hi[0] {
+                        for y in lo[1]..=hi[1] {
+                            for z in lo[2]..=hi[2] {
+                                index
+                                    .cells
+                                    .entry([x as i32, y as i32, z as i32])
+                                    .or_default()
+                                    .push(at);
+                            }
                         }
                     }
                 }
             }
-            index.placed.push((bounds, p));
         }
         index
     }
@@ -105,6 +119,11 @@ impl Prepared {
 
     pub fn is_empty(&self) -> bool {
         self.0.placed.is_empty()
+    }
+
+    /// World-space box holding every collider in this snapshot, if any.
+    pub fn bounds(&self) -> Option<Aabb> {
+        self.0.all
     }
 
     /// The entities exempt from the `at`th collider.
@@ -237,6 +256,17 @@ fn visit(index: &Index, area: Aabb, mover: u64, mut f: impl FnMut(&Placed) -> bo
     if !all.intersects(area) {
         return;
     }
+    if index.placed.len() <= LINEAR_LIMIT {
+        for (world, p) in &index.placed {
+            if world.intersects(area)
+                && (mover == 0 || !p.exempt.iter().any(|id| u64::from(*id) == mover))
+                && f(p)
+            {
+                break;
+            }
+        }
+        return;
+    }
     let mut found = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
     found.clear();
     let (lo, hi) = cells_of(area);
@@ -291,11 +321,17 @@ fn visit_scene(area: Aabb, mover: u64, mut f: impl FnMut(u32, &OrientedCollider)
             {
                 continue;
             }
+            let Some(local) = tracked.boxes.bounds() else {
+                continue;
+            };
             let Some(frame) = tracked.log.frame_at(history.now, age) else {
                 continue;
             };
+            if !frame.world_bounds(local).intersects(area) {
+                continue;
+            }
             let collider = OrientedCollider::new(frame, tracked.boxes.clone());
-            if collider.world_bounds().is_some_and(|w| w.intersects(area)) && f(id, &collider) {
+            if f(id, &collider) {
                 return;
             }
         }
@@ -421,7 +457,7 @@ impl History {
             }
         }
         if self.tracked.len() != placed.len() {
-            let ids: std::collections::HashSet<u32> = placed.placed().map(|p| p.id).collect();
+            let ids: FxHashSet<u32> = placed.placed().map(|p| p.id).collect();
             self.tracked.retain(|id, _| ids.contains(id));
         }
     }
@@ -599,6 +635,25 @@ mod tests {
                 any_near_intersecting(EntityIdentity(5), box_at_origin),
                 "an unrelated collider at the same spot must still block"
             );
+        });
+    }
+
+    #[test]
+    fn grid_index_finds_each_collider_past_linear_limit() {
+        let colliders: Vec<Placed> = (0..14)
+            .map(|i| {
+                let mut p = block_at(i as f64 * 20.0, if i == 3 { &[99] } else { &[] });
+                p.id = (i + 1) as u32;
+                p
+            })
+            .collect();
+        in_level(Prepared::new(colliders), || {
+            for i in 0..14 {
+                let x = i as f64 * 20.0;
+                assert_eq!(found(5, x), 1, "finds collider {i}");
+                assert_eq!(found(5, x + 10.0), 0, "empty gap after {i}");
+            }
+            assert_eq!(found(99, 60.0), 0, "exempt stack skipped in grid path");
         });
     }
 }

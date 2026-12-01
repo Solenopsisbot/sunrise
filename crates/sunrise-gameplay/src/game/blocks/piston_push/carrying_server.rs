@@ -9,7 +9,7 @@ use sunrise_gameplay_common::game::{
     collision_source::{CollisionSourceGameExt1 as _, Mover},
     piston_push::{
         Body, PistonPushGameExt1 as _, StepHeights,
-        carrying::{Rider, SUPPORT_PROBE, support_of, upright_tilt_clearance},
+        carrying::{Rider, SUPPORT_PROBE, support_of, support_probe, upright_tilt_clearance},
     },
 };
 use sunrise_level::collisions::{EntityCollisions, SceneCollisions};
@@ -130,6 +130,10 @@ impl crate::game::ServerGame<'_> {
         scratch.riders.clear();
         scratch.stacked.clear();
         scratch.ids.clear();
+        // No collider: nothing to stand on.
+        let Some(all) = start.bounds() else {
+            return;
+        };
         scratch.ids.extend(start.placed().map(|p| p.id));
         scratch.ids.sort_unstable();
         for target in self.push_targets() {
@@ -140,6 +144,11 @@ impl crate::game::ServerGame<'_> {
                 continue;
             };
             if !body.on_ground {
+                continue;
+            }
+            // The index names no collider for a probe outside them all: skip the body's entity
+            // lookups before asking it.
+            if !all.intersects(support_probe(body.bounds)) {
                 continue;
             }
             let (id, no_physics, rides) = self.server_carry_facts(target);

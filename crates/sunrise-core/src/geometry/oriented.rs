@@ -268,11 +268,209 @@ impl Frame {
     }
 }
 
+/// Where an occupied cell's boxes start in [`Cells::boxes`], and how many there are.
+type Span = (u32, u32);
+
+/// How the grid finds a cell's span: a flat table over the box of cells the boxes reach when
+/// that box is not much bigger than the collider, else a map of the occupied cells.
+#[derive(Clone, Debug)]
+enum CellTable {
+    Dense {
+        /// The lowest cell of the table.
+        origin: [i64; 3],
+        /// Cells along each axis.
+        dims: [usize; 3],
+    },
+    /// The slot in [`Cells::spans`] of each occupied cell.
+    Sparse(FxHashMap<[i64; 3], u32>),
+}
+
+impl Default for CellTable {
+    fn default() -> Self {
+        Self::Sparse(FxHashMap::default())
+    }
+}
+
+/// The grid's cells, packed: each occupied cell's boxes are one span of `boxes`, in ascending
+/// box index as each cell was filled, so a query names the boxes in the same order a map of
+/// per-cell lists would, without an allocation per cell or, in a dense collider, a hash.
+#[derive(Clone, Debug, Default)]
+struct Cells {
+    table: CellTable,
+    /// One span per slot: per cell of a dense table (length 0 when empty), per occupied cell
+    /// of a sparse one.
+    spans: Vec<Span>,
+    boxes: Vec<u32>,
+    /// How many cells hold a box: a query spanning more cells than this tests every box.
+    occupied: usize,
+}
+
+/// A dense table may have this many cells per box (and at least [`DENSE_SLACK_CELLS`]), so a
+/// sparse collider never pays for the empty space between its boxes.
+const DENSE_CELLS_PER_BOX: i128 = 4;
+const DENSE_SLACK_CELLS: i128 = 64;
+
+impl Cells {
+    /// Grids the `solid` boxes (ascending indices) with cells of side `cell`, adding to
+    /// `oversized` each that spans more than [`OVERSIZED_CELLS`]. `bounds` holds them all, so
+    /// its cells hold every box's. A box's cells are worked out again for each pass rather than
+    /// kept, which on a collider at the box cap is cheaper than the memory to keep them in.
+    /// Past `u32::MAX` cell entries (over a million boxes spanning thousands of cells each)
+    /// nothing is packed and `occupied` stays 0, so every query tests every box.
+    fn new(
+        boxes: &[Aabb],
+        solid: &[u32],
+        cell: f64,
+        bounds: Option<Aabb>,
+        oversized: &mut Vec<u32>,
+    ) -> Self {
+        let Some(bounds) = bounds else {
+            return Self::default();
+        };
+        let (lo, hi) = cell_range(bounds, cell);
+        let table_cells = cell_count(lo, hi);
+        let dense_cells = (solid.len() as i128 * DENSE_CELLS_PER_BOX).max(DENSE_SLACK_CELLS);
+        let mut cells = if table_cells <= dense_cells {
+            Self {
+                table: CellTable::Dense {
+                    origin: lo,
+                    dims: [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as usize),
+                },
+                spans: vec![(0, 0); table_cells as usize],
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        };
+        let gridded = |index: u32| {
+            let (lo, hi) = cell_range(boxes[index as usize], cell);
+            (cell_count(lo, hi) <= i128::from(OVERSIZED_CELLS)).then_some((lo, hi))
+        };
+        // Count each cell's boxes, lay the spans end to end, then write the indices.
+        let (mut occupied, mut entries) = (0, 0u64);
+        for &index in solid {
+            let Some((lo, hi)) = gridded(index) else {
+                oversized.push(index);
+                continue;
+            };
+            cells.each_run(lo, hi, |run| {
+                entries += run.len() as u64;
+                for span in run {
+                    occupied += usize::from(span.1 == 0);
+                    span.1 += 1;
+                }
+            });
+        }
+        if entries > u64::from(u32::MAX) {
+            return Self::default();
+        }
+        let mut offset = 0u32;
+        for span in &mut cells.spans {
+            span.0 = offset;
+            offset += span.1;
+            span.1 = 0;
+        }
+        let mut packed = vec![0; offset as usize];
+        for &index in solid {
+            if let Some((lo, hi)) = gridded(index) {
+                cells.each_run(lo, hi, |run| {
+                    for span in run {
+                        packed[(span.0 + span.1) as usize] = index;
+                        span.1 += 1;
+                    }
+                });
+            }
+        }
+        cells.boxes = packed;
+        cells.occupied = occupied;
+        cells
+    }
+
+    /// Calls `f` with the spans of the cells `lo..=hi`, a run of cells along z at a time in a
+    /// dense table (they sit side by side there, and it holds every cell a box reaches) and a
+    /// cell at a time in a sparse one, which gains a span for each cell it lacks.
+    fn each_run(&mut self, lo: [i64; 3], hi: [i64; 3], mut f: impl FnMut(&mut [Span])) {
+        let Self { table, spans, .. } = self;
+        match table {
+            CellTable::Dense { origin, dims } => {
+                let length = (hi[2] - lo[2]) as usize;
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        let row = dense_slot(*origin, *dims, [x, y, lo[2]]);
+                        f(&mut spans[row..=row + length]);
+                    }
+                }
+            }
+            CellTable::Sparse(map) => {
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let next = spans.len() as u32;
+                            let slot = *map.entry([x, y, z]).or_insert(next) as usize;
+                            if slot == spans.len() {
+                                spans.push((0, 0));
+                            }
+                            f(&mut spans[slot..=slot]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Calls `f` with the boxes of each occupied cell in `lo..=hi`, x-major then y then z,
+    /// until it answers true; returns whether it did.
+    fn visit(&self, lo: [i64; 3], hi: [i64; 3], mut f: impl FnMut(&[u32]) -> bool) -> bool {
+        let mut list =
+            |span: Span| span.1 > 0 && f(&self.boxes[span.0 as usize..(span.0 + span.1) as usize]);
+        match &self.table {
+            CellTable::Dense { origin, dims } => {
+                // Cells outside the table are empty: skipping them keeps the order.
+                let lo = [0, 1, 2].map(|i| lo[i].max(origin[i]));
+                let hi = [0, 1, 2].map(|i| hi[i].min(origin[i] + (dims[i] as i64 - 1)));
+                if (0..3).any(|i| lo[i] > hi[i]) {
+                    return false;
+                }
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        let row = dense_slot(*origin, *dims, [x, y, lo[2]]);
+                        for span in &self.spans[row..=row + (hi[2] - lo[2]) as usize] {
+                            if list(*span) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            CellTable::Sparse(map) => {
+                for x in lo[0]..=hi[0] {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            if let Some(&slot) = map.get(&[x, y, z])
+                                && list(self.spans[slot as usize])
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The index of `cell` in a dense table at `origin` with `dims` cells per axis.
+fn dense_slot(origin: [i64; 3], dims: [usize; 3], cell: [i64; 3]) -> usize {
+    ((cell[0] - origin[0]) as usize * dims[1] + (cell[1] - origin[1]) as usize) * dims[2]
+        + (cell[2] - origin[2]) as usize
+}
+
 /// The boxes of one collider, in its local frame, with a uniform grid for queries.
 #[derive(Clone, Debug, Default)]
 pub struct ColliderBoxes {
     boxes: Vec<Aabb>,
-    cells: FxHashMap<[i64; 3], Vec<u32>>,
+    cells: Cells,
     /// The side of a cell, from the boxes alone.
     cell: f64,
     oversized: Vec<u32>,
@@ -320,9 +518,7 @@ impl ColliderBoxes {
     /// Builds the grid. The boxes must be finite; callers refuse anything else first.
     pub fn new(boxes: Vec<Aabb>) -> Self {
         let cell = cell_side(&boxes);
-        let mut cells: FxHashMap<[i64; 3], Vec<u32>> = FxHashMap::default();
-        let mut oversized = Vec::new();
-        let mut solid = Vec::new();
+        let mut solid = Vec::with_capacity(boxes.len());
         let mut bounds: Option<Aabb> = None;
         for (index, b) in boxes.iter().enumerate() {
             // A box with no volume collides with nothing: it keeps its index and is in no cell.
@@ -331,19 +527,9 @@ impl ColliderBoxes {
             }
             solid.push(index as u32);
             bounds = Some(bounds.map_or(*b, |all| all.union_bounds(*b)));
-            let (lo, hi) = cell_range(*b, cell);
-            if cell_count(lo, hi) > i128::from(OVERSIZED_CELLS) {
-                oversized.push(index as u32);
-                continue;
-            }
-            for x in lo[0]..=hi[0] {
-                for y in lo[1]..=hi[1] {
-                    for z in lo[2]..=hi[2] {
-                        cells.entry([x, y, z]).or_default().push(index as u32);
-                    }
-                }
-            }
         }
+        let mut oversized = Vec::new();
+        let cells = Cells::new(&boxes, &solid, cell, bounds, &mut oversized);
         Self {
             boxes,
             cells,
@@ -378,20 +564,15 @@ impl ColliderBoxes {
             return;
         }
         let (lo, hi) = cell_range(local, self.cell);
-        if cell_count(lo, hi) > self.cells.len() as i128 {
+        if cell_count(lo, hi) > self.cells.occupied as i128 {
             self.solid.iter().any(|&index| f(index));
             return;
         }
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    if let Some(list) = self.cells.get(&[x, y, z])
-                        && list.iter().any(|&index| f(index))
-                    {
-                        return;
-                    }
-                }
-            }
+        if self
+            .cells
+            .visit(lo, hi, |list| list.iter().any(|&index| f(index)))
+        {
+            return;
         }
         self.oversized.iter().any(|&index| f(index));
     }
@@ -403,20 +584,15 @@ impl ColliderBoxes {
             return;
         }
         let (lo, hi) = cell_range(local, self.cell);
-        if cell_count(lo, hi) > self.cells.len() as i128 {
+        if cell_count(lo, hi) > self.cells.occupied as i128 {
             // A query wider than the grid: every box is cheaper than every cell.
             out.extend_from_slice(&self.solid);
             return;
         }
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    if let Some(list) = self.cells.get(&[x, y, z]) {
-                        out.extend_from_slice(list);
-                    }
-                }
-            }
-        }
+        self.cells.visit(lo, hi, |list| {
+            out.extend_from_slice(list);
+            false
+        });
         out.extend_from_slice(&self.oversized);
         out.sort_unstable();
         out.dedup();
@@ -533,6 +709,73 @@ struct Obb {
     half: [f64; 3],
 }
 
+/// One separating axis of a query with the parts of [`frame_extents`] that depend only on the
+/// mover and the frame, worked out once per query instead of once per box. Every value is the
+/// same expression `frame_extents` evaluates, so a box's extents come out bit for bit the same.
+#[derive(Clone, Copy, Default)]
+struct SatAxis {
+    axis: Vec3,
+    /// `mover.center().dot(axis)`.
+    centre: f64,
+    /// The mover's radius on the axis.
+    radius: f64,
+    /// `frame.axes[i].dot(axis).abs()`: how far each of the frame's unit axes reaches on it.
+    reach: [f64; 3],
+    /// `direction.dot(axis)` of a sweep (0 for an overlap query).
+    speed: f64,
+}
+
+/// The separating axes of one query against one frame.
+struct Sat {
+    list: [SatAxis; 15],
+    count: usize,
+}
+
+impl Sat {
+    fn new(frame: &Frame, axes: &Axes, mover: Aabb, direction: Vec3) -> Self {
+        let m = mover.center();
+        let e = mover.size();
+        let mut list = [SatAxis::default(); 15];
+        for (slot, axis) in list.iter_mut().zip(axes.iter()) {
+            *slot = SatAxis {
+                axis,
+                centre: m.dot(axis),
+                radius: e.x / 2.0 * axis.x.abs()
+                    + e.y / 2.0 * axis.y.abs()
+                    + e.z / 2.0 * axis.z.abs(),
+                reach: [0, 1, 2].map(|i| frame.axes[i].dot(axis).abs()),
+                speed: direction.dot(axis),
+            };
+        }
+        Self {
+            list,
+            count: axes.count,
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &SatAxis> {
+        self.list[..self.count].iter()
+    }
+
+    /// [`frame_extents`] of `obb` on `sat`'s axis. The three products are each non-negative,
+    /// so adding them in order is what the sum there gives.
+    fn extents(sat: &SatAxis, obb: &Obb) -> (f64, f64) {
+        let rb =
+            obb.half[0] * sat.reach[0] + obb.half[1] * sat.reach[1] + obb.half[2] * sat.reach[2];
+        (obb.centre.dot(sat.axis) - sat.centre, sat.radius + rb)
+    }
+
+    /// Whether the boxes overlap deeper than the collision epsilon: the smallest overlap over
+    /// the axes is above it. A NaN overlap is left out, as `f64::min` leaves it out of a minimum.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    fn overlaps(&self, obb: &Obb) -> bool {
+        self.iter().all(|sat| {
+            let (distance, radii) = Self::extents(sat, obb);
+            !(radii - distance.abs() <= COLLISION_EPSILON)
+        })
+    }
+}
+
 impl OrientedCollider {
     pub fn new(frame: Frame, boxes: Arc<ColliderBoxes>) -> Self {
         Self { frame, boxes }
@@ -590,11 +833,14 @@ impl OrientedCollider {
         direction = direction.with_component(axis, amount);
         let sweep = mover.expand_towards(direction);
         let mut allowed = amount;
-        let axes = self.axes(DEGENERATE_AXIS);
         self.with_candidates(sweep, |candidates| {
+            if candidates.is_empty() {
+                return;
+            }
+            let sat = Sat::new(&self.frame, &self.axes(DEGENERATE_AXIS), mover, direction);
             for &index in candidates {
                 let obb = self.obb(self.boxes.boxes[index as usize]);
-                if let Some(reach) = self.time_of_impact(&axes, mover, direction, &obb)
+                if let Some(reach) = Self::time_of_impact(&sat, direction, &obb)
                     && reach.abs() < allowed.abs()
                 {
                     allowed = reach;
@@ -836,23 +1082,43 @@ impl OrientedCollider {
 
     /// Whether the entity box overlaps any box deeper than the collision epsilon.
     pub fn intersects(&self, mover: Aabb) -> bool {
-        let axes = self.axes(DEGENERATE_AXIS);
-        self.with_candidates(mover, |candidates| {
-            candidates.iter().any(|&index| {
-                let obb = self.obb(self.boxes.boxes[index as usize]);
-                self.overlap_depth(&axes, mover, &obb) > COLLISION_EPSILON
-            })
-        })
+        let local = self.frame.local_bounds(mover);
+        let Some(bounds) = self
+            .boxes
+            .bounds()
+            .filter(|bounds| bounds.intersects(local))
+        else {
+            return false;
+        };
+        // Whether any box overlaps depends neither on the order the boxes are tried in nor on a
+        // box named twice, so the grid's cells are walked as they are, without collecting them.
+        let mut sat = None;
+        let mut hit = false;
+        self.boxes
+            .visit_candidates(local.intersect(bounds), |index| {
+                let b = self.boxes.boxes[index as usize];
+                hit = b.intersects(local)
+                    && sat
+                        .get_or_insert_with(|| {
+                            Sat::new(&self.frame, &self.axes(DEGENERATE_AXIS), mover, Vec3::ZERO)
+                        })
+                        .overlaps(&self.obb(b));
+                hit
+            });
+        hit
     }
 
     /// Calls `f` with the index of each box the entity box overlaps deeper than the collision
     /// epsilon, until it answers true.
     pub fn overlapping(&self, mover: Aabb, mut f: impl FnMut(u32) -> bool) {
-        let axes = self.axes(DEGENERATE_AXIS);
         self.with_candidates(mover, |candidates| {
+            if candidates.is_empty() {
+                return;
+            }
+            let sat = Sat::new(&self.frame, &self.axes(DEGENERATE_AXIS), mover, Vec3::ZERO);
             for &index in candidates {
                 let obb = self.obb(self.boxes.boxes[index as usize]);
-                if self.overlap_depth(&axes, mover, &obb) > COLLISION_EPSILON && f(index) {
+                if sat.overlaps(&obb) && f(index) {
                     break;
                 }
             }
@@ -865,7 +1131,8 @@ impl OrientedCollider {
         let Some(&local) = self.boxes.boxes.get(index as usize) else {
             return false;
         };
-        self.overlap_depth(&self.axes(DEGENERATE_AXIS), mover, &self.obb(local)) > COLLISION_EPSILON
+        Sat::new(&self.frame, &self.axes(DEGENERATE_AXIS), mover, Vec3::ZERO)
+            .overlaps(&self.obb(local))
     }
 
     /// The axes of the separating-axis test: the world axes, the box's, and their cross
@@ -879,30 +1146,20 @@ impl OrientedCollider {
         frame_extents(&self.frame, mover, obb, axis)
     }
 
-    /// The smallest overlap over all axes: positive when the boxes interpenetrate.
-    fn overlap_depth(&self, axes: &Axes, mover: Aabb, obb: &Obb) -> f64 {
-        axes.iter()
-            .map(|axis| {
-                let (distance, radii) = self.extents(mover, obb, axis);
-                radii - distance.abs()
-            })
-            .fold(f64::INFINITY, f64::min)
-    }
-
     /// How far along `direction` (one axis, signed) the box travels before meeting `obb`, if it
     /// does within the movement.
-    fn time_of_impact(&self, axes: &Axes, mover: Aabb, direction: Vec3, obb: &Obb) -> Option<f64> {
+    fn time_of_impact(sat: &Sat, direction: Vec3, obb: &Obb) -> Option<f64> {
         let amount = direction.x + direction.y + direction.z;
         let (mut enter, mut exit) = (f64::NEG_INFINITY, f64::INFINITY);
         // The travel distance the entering axis gives; exact when that axis is the movement's.
         let mut reach = 0.0;
         let mut embedded = true;
-        for axis in axes.iter() {
-            let (distance, radii) = self.extents(mover, obb, axis);
+        for axis in sat.iter() {
+            let (distance, radii) = Sat::extents(axis, obb);
             if radii - distance.abs() <= COLLISION_EPSILON {
                 embedded = false;
             }
-            let speed = direction.dot(axis);
+            let speed = axis.speed;
             if speed.abs() < 1.0e-12 {
                 // No relative motion on this axis: it separates always or never.
                 if distance.abs() >= radii - COLLISION_EPSILON {
