@@ -341,8 +341,18 @@ fn pack_owned_feature_stages_draw_only_unbound_prepared_mod_pipelines() {
     ));
     primitives.pipelines.select_pack(&gpu.device, None);
     primitives.prepare_pack_pass(&gpu.device, post.formats[0], post.rgb & 1 != 0, false);
+    // Refreshing `set_bound_mod_slots` across frames replaces prior bindings in place.
+    primitives.set_bound_mod_slots(&[0, 1, 1024]);
+    assert!(primitives.bound_mod_slots().contains(0));
+    assert!(primitives.bound_mod_slots().contains(1024));
+    primitives.set_bound_mod_slots(&[]);
+    assert!(primitives.bound_mod_slots().is_empty());
+    assert!(!primitives.bound_mod_slots().contains(1));
     primitives.set_bound_mod_slots(post.bound_mod_slots());
-    post.fill_mod_draws(|slots, out| primitives.pack_bound_chunks_into(slots, out));
+    assert!(!primitives.bound_mod_slots().contains(0));
+    assert!(primitives.bound_mod_slots().contains(1));
+    assert!(!primitives.bound_mod_slots().contains(1024));
+    post.fill_mod_draws(|_, out| primitives.pack_bound_chunks_into(out));
 
     let mut drew = [false; 2];
     let pixels = run_frame_and_sample_at(

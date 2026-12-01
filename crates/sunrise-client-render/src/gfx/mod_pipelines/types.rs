@@ -186,3 +186,71 @@ impl FanIndices {
         self.buffer.as_ref()
     }
 }
+
+/// Per-slot flag table of shader-pack bound mod pipeline slots, rebuilt in place per frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoundSlots {
+    flags: Vec<bool>,
+}
+
+impl BoundSlots {
+    /// Empty bound-slot table for passes that skip no slots.
+    pub fn empty() -> &'static Self {
+        static EMPTY: BoundSlots = BoundSlots::new();
+        &EMPTY
+    }
+
+    /// Create an empty bound-slot table.
+    pub const fn new() -> Self {
+        Self { flags: Vec::new() }
+    }
+
+    /// Build a bound-slot table from `slots`.
+    pub fn from_slots(slots: &[usize]) -> Self {
+        let mut table = Self::new();
+        table.set(slots);
+        table
+    }
+
+    /// Rebuild the table in place from `slots`, reusing capacity across frames.
+    pub fn set(&mut self, slots: &[usize]) {
+        self.flags.clear();
+        let Some(&max_slot) = slots.iter().max() else {
+            return;
+        };
+        self.flags.resize(
+            max_slot.checked_add(1).expect("bound slot index overflow"),
+            false,
+        );
+        for &slot in slots {
+            self.flags[slot] = true;
+        }
+    }
+
+    /// Whether no slots are currently bound.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.flags.is_empty()
+    }
+
+    /// Whether `slot` is bound to a shader pack's translated pass.
+    #[inline]
+    pub fn contains(&self, slot: usize) -> bool {
+        slot_is_bound(&self.flags, slot)
+    }
+
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[bool] {
+        &self.flags
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.flags.capacity()
+    }
+}
+
+#[inline]
+pub(super) fn slot_is_bound(flags: &[bool], slot: usize) -> bool {
+    flags.get(slot).copied().unwrap_or(false)
+}

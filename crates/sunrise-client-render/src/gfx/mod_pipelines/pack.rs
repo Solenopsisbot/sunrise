@@ -7,8 +7,9 @@ use super::super::pack_post::{ModDrawChunk, ModDrawKind};
 use super::super::world_primitives::Upload;
 use super::bindings::GlobalsBindings;
 use super::{
-    CachedVariant, IndirectSource, ModPipelines, ModifierStacks, PipelineDrawSource,
-    PipelineSource, PreparedDraw, Run, SamplerLayout, VariantTarget, compiled_in, gpu_scoped,
+    BoundSlots, CachedVariant, IndirectSource, ModPipelines, ModifierStacks, PipelineDrawSource,
+    PipelineSource, PreparedDraw, Run, SamplerLayout, VariantTarget, bound_draws, bound_runs,
+    compiled_in, gpu_scoped, unbound_stage_draws, unbound_stage_runs,
 };
 use glam::Mat4;
 use mod_api::{DrawRange, PrimitiveTopology};
@@ -382,26 +383,21 @@ impl ModPipelines {
         }
     }
 
-    /// Append uploaded vertex chunks (for both transient draws and retained `MeshRef` draws)
-    /// whose slot is bound to `PackPost` into `out`, reusing `out`'s existing allocation.
+    /// Append uploaded vertex chunks whose slot is bound to `PackPost` into `out`.
     pub fn pack_bound_chunks_into(
         &self,
         indices: &wgpu::Buffer,
-        bound_slots: &[usize],
+        bound_slots: &BoundSlots,
         out: &mut Vec<ModDrawChunk>,
     ) {
         if (self.runs.is_empty() && self.draws.is_empty()) || bound_slots.is_empty() {
             return;
         }
-        for run in &self.runs {
-            if bound_slots.contains(&run.slot) {
-                self.pack_run_chunks(run, indices, out);
-            }
+        for run in bound_runs(&self.runs, bound_slots) {
+            self.pack_run_chunks(run, indices, out);
         }
-        for cmd in &self.draws {
-            if bound_slots.contains(&cmd.slot) {
-                self.pack_draw_chunk(cmd, indices, out);
-            }
+        for cmd in bound_draws(&self.draws, bound_slots) {
+            self.pack_draw_chunk(cmd, indices, out);
         }
     }
 
@@ -575,35 +571,27 @@ impl ModPipelines {
         Some(self.pack_source_of(slot)?.group.clone())
     }
 
-    /// Same as [`Self::draw_excluding`], targeting a shader pack's `colortex0` + `depthtex0`
-    /// prepared with [`Self::ensure_pack_pipelines`], skipping slots bound to translated pack
-    /// programs.
+    /// Same as [`Self::draw_excluding`], targeting a shader pack's target and skipping bound slots.
     pub fn draw_pack(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         indices: &wgpu::Buffer,
         first: usize,
         last: usize,
-        bound_slots: &[usize],
+        bound_slots: &BoundSlots,
     ) {
         self.draw_runs(
             pass,
             indices,
             true,
-            self.runs
-                .iter()
-                .filter(|run| {
-                    first <= run.stage && run.stage <= last && !bound_slots.contains(&run.slot)
-                })
+            unbound_stage_runs(&self.runs, first, last, bound_slots)
                 .map(|run| (run, run.quads.clone())),
         );
         self.draw_prepared_cmds(
             pass,
             indices,
             true,
-            self.draws.iter().filter(|cmd| {
-                first <= cmd.stage && cmd.stage <= last && !bound_slots.contains(&cmd.slot)
-            }),
+            unbound_stage_draws(&self.draws, first, last, bound_slots),
         );
     }
 }

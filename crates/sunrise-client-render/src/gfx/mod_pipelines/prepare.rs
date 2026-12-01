@@ -1182,6 +1182,59 @@ impl ModPipelines {
         }
     }
 
+    pub(super) fn draw_prepared_cmd(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        pack: bool,
+        pack_target: Option<&VariantTarget>,
+        cmd: &PreparedDraw,
+    ) {
+        let compiled = match pack_target {
+            Some(target) => self
+                .variants
+                .get(&(cmd.slot, cmd.sampler_layout.clone(), target.clone()))
+                .and_then(|entry| entry.as_ref().ok()),
+            None => compiled_in(
+                &self.pipelines,
+                &self.variants,
+                cmd.slot,
+                &cmd.sampler_layout,
+            ),
+        };
+        let Some(compiled) = compiled else { return };
+        if compiled.source.recipe.state.depth_stencil.is_none() {
+            return;
+        }
+        let pipeline = if cmd.modifier_stack == ModifierStacks::EMPTY {
+            &compiled.pipeline
+        } else {
+            match compiled.variants.get(cmd.modifier_stack as usize) {
+                Some(Some(CachedVariant::Base)) => &compiled.pipeline,
+                Some(Some(CachedVariant::Compiled(p))) => p,
+                _ => return,
+            }
+        };
+        let Some(group) = self.globals_of(pack, cmd.slot, compiled) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        if compiled.set1_layout.is_some() {
+            let Some((ref bg, ref offsets)) = cmd.set1_bind_group else {
+                return;
+            };
+            pass.set_bind_group(1, bg, offsets);
+        }
+        self.issue_prepared_draw(
+            pass,
+            indices,
+            self.transient_vbuf.as_ref(),
+            self.transient_ibuf.as_ref(),
+            cmd,
+        );
+    }
+
     pub(crate) fn draw_prepared_cmds<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -1189,58 +1242,11 @@ impl ModPipelines {
         pack: bool,
         cmds: impl Iterator<Item = &'a PreparedDraw>,
     ) {
-        let pack_target = if pack {
-            let Some((format, rgb)) = self.pack_target else {
-                return;
-            };
-            Some(VariantTarget::Pack(format, rgb))
-        } else {
-            None
+        let Some(pack_target) = self.resolve_pack_target(pack) else {
+            return;
         };
         for cmd in cmds {
-            let compiled = match &pack_target {
-                Some(target) => self
-                    .variants
-                    .get(&(cmd.slot, cmd.sampler_layout.clone(), target.clone()))
-                    .and_then(|entry| entry.as_ref().ok()),
-                None => compiled_in(
-                    &self.pipelines,
-                    &self.variants,
-                    cmd.slot,
-                    &cmd.sampler_layout,
-                ),
-            };
-            let Some(compiled) = compiled else { continue };
-            if compiled.source.recipe.state.depth_stencil.is_none() {
-                continue;
-            }
-            let pipeline = if cmd.modifier_stack == ModifierStacks::EMPTY {
-                &compiled.pipeline
-            } else {
-                match compiled.variants.get(cmd.modifier_stack as usize) {
-                    Some(Some(CachedVariant::Base)) => &compiled.pipeline,
-                    Some(Some(CachedVariant::Compiled(p))) => p,
-                    _ => continue,
-                }
-            };
-            let Some(group) = self.globals_of(pack, cmd.slot, compiled) else {
-                continue;
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            if compiled.set1_layout.is_some() {
-                let Some((ref bg, ref offsets)) = cmd.set1_bind_group else {
-                    continue;
-                };
-                pass.set_bind_group(1, bg, offsets);
-            }
-            self.issue_prepared_draw(
-                pass,
-                indices,
-                self.transient_vbuf.as_ref(),
-                self.transient_ibuf.as_ref(),
-                cmd,
-            );
+            self.draw_prepared_cmd(pass, indices, pack, pack_target.as_ref(), cmd);
         }
     }
 

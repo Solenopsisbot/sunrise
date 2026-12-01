@@ -725,11 +725,33 @@
         assert_eq!(primitives.pipelines.runs.len(), 2);
 
         // Prepared pack fallback checks (`has_unbound_prepared`) must resolve submitted indices too.
-        assert!(!primitives.pipelines.has_unbound_prepared(0..1, 0..0, &[]));
-        assert!(!primitives.pipelines.has_unbound_prepared(1..2, 0..0, &[1]));
-        assert!(primitives.pipelines.has_unbound_prepared(1..2, 0..0, &[2]));
-        assert!(primitives.pipelines.has_unbound_prepared(2..3, 0..0, &[1]));
-        assert!(!primitives.pipelines.has_unbound_prepared(2..3, 0..0, &[2]));
+        let slot1 = BoundSlots::from_slots(&[1]);
+        let slot2 = BoundSlots::from_slots(&[2]);
+        assert!(
+            !primitives
+                .pipelines
+                .has_unbound_prepared(0..1, 0..0, BoundSlots::empty())
+        );
+        assert!(
+            !primitives
+                .pipelines
+                .has_unbound_prepared(1..2, 0..0, &slot1)
+        );
+        assert!(
+            primitives
+                .pipelines
+                .has_unbound_prepared(1..2, 0..0, &slot2)
+        );
+        assert!(
+            primitives
+                .pipelines
+                .has_unbound_prepared(2..3, 0..0, &slot1)
+        );
+        assert!(
+            !primitives
+                .pipelines
+                .has_unbound_prepared(2..3, 0..0, &slot2)
+        );
 
         let sample = |range| {
             draw_prepared_run_samples::<4>(

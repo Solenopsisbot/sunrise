@@ -43,7 +43,8 @@ mod targets;
 mod types;
 
 pub(crate) use types::FanIndices;
-pub use types::{IndirectSource, PipelineDrawSource, PipelineRun, PipelineVertex};
+use types::slot_is_bound;
+pub use types::{BoundSlots, IndirectSource, PipelineDrawSource, PipelineRun, PipelineVertex};
 
 pub use bindings::{ResolvedDrawBindings, ResolvedSet1Entry, SamplerLayout};
 use bindings::{Set1CacheKey, Set1ResourceKey};
@@ -57,6 +58,136 @@ use build::{
 pub(crate) use pack::BuiltPackState;
 pub use targets::OffscreenPassData;
 use targets::{TargetLevel, TargetState, mips_conflict};
+
+#[inline]
+fn prepared_runs_slice(runs: &[Run], range: std::ops::Range<u32>) -> &[Run] {
+    let start = runs.partition_point(|run| run.submitted_index < range.start as usize);
+    let end = runs.partition_point(|run| run.submitted_index < range.end as usize);
+    &runs[start..end]
+}
+
+#[inline]
+fn prepared_draws_slice(draws: &[PreparedDraw], range: std::ops::Range<u32>) -> &[PreparedDraw] {
+    let start = draws.partition_point(|cmd| cmd.submitted_index < range.start as usize);
+    let end = draws.partition_point(|cmd| cmd.submitted_index < range.end as usize);
+    &draws[start..end]
+}
+
+#[inline]
+fn has_unbound_stage_work(
+    runs: &[Run],
+    draws: &[PreparedDraw],
+    first: usize,
+    last: usize,
+    bound_slots: &BoundSlots,
+) -> bool {
+    let flags = bound_slots.as_slice();
+    runs.iter()
+        .any(|run| first <= run.stage && run.stage <= last && !slot_is_bound(flags, run.slot))
+        || draws.iter().any(|draw| {
+            first <= draw.stage && draw.stage <= last && !slot_is_bound(flags, draw.slot)
+        })
+}
+
+#[inline]
+fn has_unbound_prepared_work(
+    runs: &[Run],
+    draws: &[PreparedDraw],
+    run_range: std::ops::Range<u32>,
+    draw_range: std::ops::Range<u32>,
+    bound_slots: &BoundSlots,
+) -> bool {
+    let flags = bound_slots.as_slice();
+    (!run_range.is_empty()
+        && prepared_runs_slice(runs, run_range)
+            .iter()
+            .any(|run| !slot_is_bound(flags, run.slot)))
+        || (!draw_range.is_empty()
+            && prepared_draws_slice(draws, draw_range)
+                .iter()
+                .any(|cmd| !slot_is_bound(flags, cmd.slot)))
+}
+
+#[inline]
+fn unbound_stage_runs<'a, 'b>(
+    runs: &'a [Run],
+    first: usize,
+    last: usize,
+    skip_slots: &'b BoundSlots,
+) -> impl Iterator<Item = &'a Run> + use<'a, 'b> {
+    let flags = skip_slots.as_slice();
+    runs.iter().filter(move |run| {
+        first <= run.stage && run.stage <= last && !slot_is_bound(flags, run.slot)
+    })
+}
+
+#[inline]
+fn unbound_stage_draws<'a, 'b>(
+    draws: &'a [PreparedDraw],
+    first: usize,
+    last: usize,
+    skip_slots: &'b BoundSlots,
+) -> impl Iterator<Item = &'a PreparedDraw> + use<'a, 'b> {
+    let flags = skip_slots.as_slice();
+    draws.iter().filter(move |cmd| {
+        first <= cmd.stage && cmd.stage <= last && !slot_is_bound(flags, cmd.slot)
+    })
+}
+
+#[inline]
+fn for_each_unbound_prepared_run<'a>(
+    runs: &'a [Run],
+    ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
+    skip_slots: &BoundSlots,
+    mut visit: impl FnMut(&'a Run),
+) {
+    let flags = skip_slots.as_slice();
+    for range in ranges {
+        for run in prepared_runs_slice(runs, range) {
+            if !slot_is_bound(flags, run.slot) {
+                visit(run);
+            }
+        }
+    }
+}
+
+#[inline]
+fn for_each_unbound_prepared_draw<'a>(
+    draws: &'a [PreparedDraw],
+    ranges: impl IntoIterator<Item = std::ops::Range<u32>>,
+    skip_slots: &BoundSlots,
+    mut visit: impl FnMut(&'a PreparedDraw),
+) {
+    let flags = skip_slots.as_slice();
+    for range in ranges {
+        for cmd in prepared_draws_slice(draws, range) {
+            if !slot_is_bound(flags, cmd.slot) {
+                visit(cmd);
+            }
+        }
+    }
+}
+
+#[inline]
+fn bound_runs<'a, 'b>(
+    runs: &'a [Run],
+    bound_slots: &'b BoundSlots,
+) -> impl Iterator<Item = &'a Run> + use<'a, 'b> {
+    let flags = bound_slots.as_slice();
+    runs.iter()
+        .filter(move |run| slot_is_bound(flags, run.slot))
+}
+
+#[inline]
+fn bound_draws<'a, 'b>(
+    draws: &'a [PreparedDraw],
+    bound_slots: &'b BoundSlots,
+) -> impl Iterator<Item = &'a PreparedDraw> + use<'a, 'b> {
+    let flags = bound_slots.as_slice();
+    draws
+        .iter()
+        .filter(move |cmd| slot_is_bound(flags, cmd.slot))
+}
 
 /// One unified mod-pipeline draw command (`draw_mesh`, `draw_vertices`, or `pipeline_quads`).
 #[derive(Clone, Debug)]
@@ -434,15 +565,9 @@ impl ModPipelines {
                 .any(|draw| first <= draw.stage && draw.stage <= last)
     }
 
-    /// Whether any prepared runs or unified draws fall in stages `first..=last` for slots not
-    /// in `bound_slots`.
-    pub fn has_unbound_runs(&self, first: usize, last: usize, bound_slots: &[usize]) -> bool {
-        self.runs
-            .iter()
-            .any(|run| first <= run.stage && run.stage <= last && !bound_slots.contains(&run.slot))
-            || self.draws.iter().any(|draw| {
-                first <= draw.stage && draw.stage <= last && !bound_slots.contains(&draw.slot)
-            })
+    /// Whether any prepared runs or unified draws in `first..=last` have unbound slots.
+    pub fn has_unbound_runs(&self, first: usize, last: usize, bound_slots: &BoundSlots) -> bool {
+        has_unbound_stage_work(&self.runs, &self.draws, first, last, bound_slots)
     }
 
     /// Drop cached set-1 bind groups holding storage buffers `released` since the last frame, so
@@ -466,57 +591,28 @@ impl ModPipelines {
             .retain(|texture| !released.contains(texture));
     }
 
-    /// Draws the prepared runs and unified draws of stages `first..=last` in the order queued,
-    /// with `indices` (6 a quad, `u32`), skipping slots in `skip_slots` (e.g. slots bound to a
-    /// shader pack's translated mod pass). Leaves the pass with its own pipeline, bind group 0
-    /// and buffers.
+    /// Draws runs and unified draws of stages `first..=last`, skipping slots in `skip_slots`.
     pub fn draw_excluding(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         indices: &wgpu::Buffer,
         first: usize,
         last: usize,
-        skip_slots: &[usize],
+        skip_slots: &BoundSlots,
     ) {
         self.draw_runs(
             pass,
             indices,
             false,
-            self.runs
-                .iter()
-                .filter(|run| {
-                    first <= run.stage && run.stage <= last && !skip_slots.contains(&run.slot)
-                })
+            unbound_stage_runs(&self.runs, first, last, skip_slots)
                 .map(|run| (run, run.quads.clone())),
         );
         self.draw_prepared_cmds(
             pass,
             indices,
             false,
-            self.draws.iter().filter(|cmd| {
-                first <= cmd.stage && cmd.stage <= last && !skip_slots.contains(&cmd.slot)
-            }),
+            unbound_stage_draws(&self.draws, first, last, skip_slots),
         );
-    }
-
-    fn prepared_runs(&self, range: std::ops::Range<u32>) -> &[Run] {
-        let start = self
-            .runs
-            .partition_point(|run| run.submitted_index < range.start as usize);
-        let end = self
-            .runs
-            .partition_point(|run| run.submitted_index < range.end as usize);
-        &self.runs[start..end]
-    }
-
-    fn prepared_draws(&self, range: std::ops::Range<u32>) -> &[PreparedDraw] {
-        let start = self
-            .draws
-            .partition_point(|cmd| cmd.submitted_index < range.start as usize);
-        let end = self
-            .draws
-            .partition_point(|cmd| cmd.submitted_index < range.end as usize);
-        &self.draws[start..end]
     }
 
     /// Whether the given prepared ranges have work not owned by a translated pack pass.
@@ -524,18 +620,9 @@ impl ModPipelines {
         &self,
         runs: std::ops::Range<u32>,
         draws: std::ops::Range<u32>,
-        bound_slots: &[usize],
+        bound_slots: &BoundSlots,
     ) -> bool {
-        (!runs.is_empty()
-            && self
-                .prepared_runs(runs)
-                .iter()
-                .any(|run| !bound_slots.contains(&run.slot)))
-            || (!draws.is_empty()
-                && self
-                    .prepared_draws(draws)
-                    .iter()
-                    .any(|cmd| !bound_slots.contains(&cmd.slot)))
+        has_unbound_prepared_work(&self.runs, &self.draws, runs, draws, bound_slots)
     }
 
     /// Draw prepared pipeline runs for the selected pass, omitting pack-bound slots in a pack pass.
@@ -550,21 +637,25 @@ impl ModPipelines {
             self.draw_prepared_oit(pass, stage, indices, ranges);
             return;
         }
-        let skip_slots = target.skip_slots();
-        self.draw_runs(
-            pass,
-            indices,
-            matches!(target, PreparedPass::Pack { .. }),
-            ranges
-                .into_iter()
-                .flat_map(|range| self.prepared_runs(range))
-                .filter(|run| !skip_slots.contains(&run.slot))
-                .map(|run| (run, run.quads.clone())),
-        );
+        let pack = matches!(target, PreparedPass::Pack { .. });
+        let Some(pack_target) = self.resolve_pack_target(pack) else {
+            return;
+        };
+        let mut index_bound = false;
+        for_each_unbound_prepared_run(&self.runs, ranges, target.skip_slots(), |run| {
+            self.draw_run(
+                pass,
+                indices,
+                pack,
+                pack_target.as_ref(),
+                &mut index_bound,
+                run,
+                run.quads.clone(),
+            );
+        });
     }
 
-    /// Draw prepared unified pipeline draws (`draw_mesh`, `draw_vertices`, `pipeline_quads`)
-    /// for the selected pass, omitting pack-bound slots in a pack pass.
+    /// Draw prepared unified pipeline draws for the selected pass, omitting pack-bound slots.
     pub(super) fn draw_prepared_draws(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -576,16 +667,22 @@ impl ModPipelines {
             self.draw_prepared_oit_draws(pass, stage, indices, ranges);
             return;
         }
-        let skip_slots = target.skip_slots();
-        self.draw_prepared_cmds(
-            pass,
-            indices,
-            matches!(target, PreparedPass::Pack { .. }),
-            ranges
-                .into_iter()
-                .flat_map(|range| self.prepared_draws(range))
-                .filter(|cmd| !skip_slots.contains(&cmd.slot)),
-        );
+        let pack = matches!(target, PreparedPass::Pack { .. });
+        let Some(pack_target) = self.resolve_pack_target(pack) else {
+            return;
+        };
+        for_each_unbound_prepared_draw(&self.draws, ranges, target.skip_slots(), |cmd| {
+            self.draw_prepared_cmd(pass, indices, pack, pack_target.as_ref(), cmd);
+        });
+    }
+
+    fn resolve_pack_target(&self, pack: bool) -> Option<Option<VariantTarget>> {
+        if pack {
+            let (format, rgb) = self.pack_target?;
+            Some(Some(VariantTarget::Pack(format, rgb)))
+        } else {
+            Some(None)
+        }
     }
 
     fn issue_non_indexed_draw(
@@ -626,6 +723,52 @@ impl ModPipelines {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_run(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        pack: bool,
+        pack_target: Option<&VariantTarget>,
+        index_bound: &mut bool,
+        run: &Run,
+        range: std::ops::Range<u32>,
+    ) {
+        let compiled = match pack_target {
+            Some(target) => self
+                .variants
+                .get(&(run.slot, SamplerLayout::EMPTY, target.clone()))
+                .and_then(|entry| entry.as_ref().ok()),
+            None => self.pipelines.get(run.slot).and_then(Option::as_ref),
+        };
+        let Some(compiled) = compiled else { return };
+        if compiled.source.recipe.state.depth_stencil.is_none() {
+            return;
+        }
+        let pipeline = if run.modifier_stack == ModifierStacks::EMPTY {
+            &compiled.pipeline
+        } else {
+            match compiled.variants.get(run.modifier_stack as usize) {
+                Some(Some(CachedVariant::Base)) => &compiled.pipeline,
+                Some(Some(CachedVariant::Compiled(p))) => p,
+                _ => return,
+            }
+        };
+        if !*index_bound {
+            *index_bound = true;
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        let Some(group) = self.globals_of(pack, run.slot, compiled) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        for (buffer, range) in self.vertices.ranges(0, range) {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw_indexed(range.start * 6..range.end * 6, 0, 0..1);
+        }
+    }
+
     fn draw_runs<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -633,49 +776,20 @@ impl ModPipelines {
         pack: bool,
         runs: impl Iterator<Item = (&'a Run, std::ops::Range<u32>)>,
     ) {
-        let pack_target = if pack {
-            let Some((format, rgb)) = self.pack_target else {
-                return;
-            };
-            Some(VariantTarget::Pack(format, rgb))
-        } else {
-            None
+        let Some(pack_target) = self.resolve_pack_target(pack) else {
+            return;
         };
         let mut index_bound = false;
         for (run, range) in runs {
-            let compiled = match &pack_target {
-                Some(target) => self
-                    .variants
-                    .get(&(run.slot, SamplerLayout::EMPTY, target.clone()))
-                    .and_then(|entry| entry.as_ref().ok()),
-                None => self.pipelines.get(run.slot).and_then(Option::as_ref),
-            };
-            let Some(compiled) = compiled else { continue };
-            if compiled.source.recipe.state.depth_stencil.is_none() {
-                continue;
-            }
-            let pipeline = if run.modifier_stack == ModifierStacks::EMPTY {
-                &compiled.pipeline
-            } else {
-                match compiled.variants.get(run.modifier_stack as usize) {
-                    Some(Some(CachedVariant::Base)) => &compiled.pipeline,
-                    Some(Some(CachedVariant::Compiled(p))) => p,
-                    _ => continue,
-                }
-            };
-            if !index_bound {
-                index_bound = true;
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            }
-            let Some(group) = self.globals_of(pack, run.slot, compiled) else {
-                continue;
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            for (buffer, range) in self.vertices.ranges(0, range) {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw_indexed(range.start * 6..range.end * 6, 0, 0..1);
-            }
+            self.draw_run(
+                pass,
+                indices,
+                pack,
+                pack_target.as_ref(),
+                &mut index_bound,
+                run,
+                range,
+            );
         }
     }
 }

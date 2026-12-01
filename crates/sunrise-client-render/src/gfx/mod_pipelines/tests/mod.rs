@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod bound_slots;
 mod pack_state;
 
 include!("part1.rs");

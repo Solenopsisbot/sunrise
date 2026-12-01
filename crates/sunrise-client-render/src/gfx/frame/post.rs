@@ -292,8 +292,14 @@ impl Renderer {
                 for &(name, value) in wp.pack_uniforms() {
                     post.set_mod_uniform(name, crate::mod_pipelines::mod_uniform_value(value));
                 }
-                post.fill_mod_draws(|bound_slots, out| {
-                    wp.pack_bound_chunks_into(bound_slots, out);
+                post.fill_mod_draws(|_bound_slots, out| {
+                    debug_assert!(
+                        _bound_slots
+                            .iter()
+                            .all(|&slot| wp.bound_mod_slots().contains(slot)),
+                        "pack_bound_chunks_into requires set_bound_mod_slots for the active pack"
+                    );
+                    wp.pack_bound_chunks_into(out);
                 });
             } else {
                 post.fill_mod_draws(|_, _| {});
