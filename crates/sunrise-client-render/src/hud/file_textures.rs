@@ -231,7 +231,8 @@ mod tests {
             .unwrap()
             .write_image_data(&pixel.repeat(16))
             .unwrap();
-        (dir, ResourceSource::directory(dir.clone()))
+        let source = ResourceSource::directory(dir.clone());
+        (dir, source)
     }
 
     fn texture() -> Identifier {
@@ -295,8 +296,8 @@ mod tests {
             "a reload reads the file again"
         );
         let queued = commands(&mut files);
-        assert_eq!(queued[0], Release { handle });
-        assert!(matches!(queued[1], Create { handle: h, .. } if h != handle));
+        assert_eq!(queued[0], Command::Release { handle });
+        assert!(matches!(queued[1], Command::Create { handle: h, .. } if h != handle));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
