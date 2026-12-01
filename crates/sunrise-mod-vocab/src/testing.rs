@@ -275,6 +275,11 @@ pub struct FakeHost {
     pub game_events: Vec<FakeGameEvent>,
     /// The holders' attachments: a lone map answers for any holder.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// The open world's folder, which [`ConfigServerHost::world_dir`] answers: `None`, as when
+    /// no world is open, until a test sets a folder it owns. The fake creates nothing there.
+    ///
+    /// [`ConfigServerHost::world_dir`]: crate::prelude::ConfigServerHost::world_dir
+    pub world_dir: Option<std::path::PathBuf>,
     scratch: scratch::FakeScratch,
 }
 
@@ -683,7 +688,14 @@ impl crate::prelude::ServicesServerHost for FakeHost {
         &self.players
     }
 }
-crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
+/// The fake answers the world's folder from the one a test sets in `host.world_dir`; the other
+/// methods of the area keep panicking by name, as a test double's do.
+impl crate::prelude::ConfigServerHost for FakeHost {
+    fn world_dir(&self) -> Option<std::path::PathBuf> {
+        self.world_dir.clone()
+    }
+}
+crate::impl_server_host_areas!(FakeHost, except(config, mod_state, services));
 impl ClientHost for FakeHost {}
 crate::impl_client_host_areas!(FakeHost);
 
@@ -1542,6 +1554,10 @@ pub fn attachment_key<T: Send + Sync + 'static>(
         .downcast_key()
         .unwrap()
 }
+
+#[cfg(test)]
+#[path = "testing/config_tests.rs"]
+mod config_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]

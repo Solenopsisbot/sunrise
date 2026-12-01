@@ -12,6 +12,9 @@ with item slots, fluid tanks and energy storage as the game answers them, and en
 `messages` (what ran and what was said), and `journal`, which keeps the players and the level on each transaction
 and puts them back when it aborts. The fake has no client backend, so client handle writes refuse.
 
+The fake opens no world, so a mod asking the host for the world folder (`ServerHost::world_dir`) gets `None`;
+set `host.world_dir` to a folder your test owns and the call answers it. The fake creates nothing there.
+
 Set up the world through those fields, run your code with `&mut host`, then inspect
 the fakes. This example moves three items between two containers:
 
