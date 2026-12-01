@@ -7,6 +7,7 @@ mod placement;
 #[path = "mod_index_tests.rs"]
 mod tests;
 use super::RecipeBookCategory;
+use super::mod_presentation::TabIcon;
 use mod_api::{RecipeBookDisplay as Display, RecipeSlotDisplay as Slot};
 pub use panel::ModBookPanel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,11 @@ pub trait DisplayResources {
     fn book(&self, key: &mod_api::item::recipe_book::RecipeBookTypeKey) -> bool;
     fn item(&self, id: &str) -> bool;
     fn stack(&self, stack: &mod_api::ItemStack) -> bool;
+    /// Resolve a category's tab icon to the engine stack the screen draws: a
+    /// registered item other than `minecraft:air`, with its count and patch kept.
+    /// Called once per icon when the book is built, never while drawing a frame.
+    fn icon(&self, stack: &mod_api::ItemStack)
+    -> Result<crate::items::ItemStack, DisplayLoadError>;
     fn tag(&self, id: &str) -> bool;
     fn component(&self, id: &str) -> bool;
     fn trim_pattern(&self, id: &str) -> bool;
@@ -45,7 +51,7 @@ pub enum DisplayLoadError {
 #[derive(Debug, Default)]
 pub struct ModBookIndex {
     generation: u64,
-    categories: BTreeMap<String, RecipeBookCategory>,
+    categories: BTreeMap<String, (RecipeBookCategory, TabIcon)>,
     layouts: BTreeMap<String, super::slot_layout::CheckedSlotLayout>,
     placements: BTreeMap<String, Option<crate::recipe_book::custom_plan::MenuPlacement>>,
     books: BTreeMap<String, (String, String, Vec<String>)>,
@@ -101,11 +107,14 @@ impl ModBookIndex {
             {
                 return Err(DisplayLoadError::ConflictingBook(category.target_menu));
             }
-            for icon in std::iter::once(&category.icon).chain(&category.secondary_icon) {
-                if !resources.item(icon) || icon == "minecraft:air" {
-                    return Err(unknown("item", icon));
-                }
-            }
+            let icons = TabIcon {
+                primary: resources.icon(&category.icon)?,
+                secondary: category
+                    .secondary_icon
+                    .as_ref()
+                    .map(|icon| resources.icon(icon))
+                    .transpose()?,
+            };
             if index.categories.contains_key(&category.id) {
                 return Err(DisplayLoadError::DuplicateCategory(category.id));
             }
@@ -174,7 +183,9 @@ impl ModBookIndex {
                 }
             }
             book.2.push(category.id.clone());
-            index.categories.insert(category.id.clone(), category);
+            index
+                .categories
+                .insert(category.id.clone(), (category, icons));
         }
         if let Some(id) = search_owners
             .keys()
@@ -227,11 +238,17 @@ impl ModBookIndex {
             .map_or(&[], |(_, _, categories)| categories.as_slice())
     }
     pub fn category(&self, id: &str) -> Option<&RecipeBookCategory> {
-        self.categories.get(id)
+        self.categories.get(id).map(|(category, _)| category)
+    }
+    /// A category and the tab icons resolved for it at the load boundary.
+    pub fn category_tab(&self, id: &str) -> Option<(&RecipeBookCategory, &TabIcon)> {
+        self.categories
+            .get(id)
+            .map(|(category, icons)| (category, icons))
     }
     /// Validated declarations in stable category-id order.
     pub fn categories(&self) -> impl Iterator<Item = &RecipeBookCategory> {
-        self.categories.values()
+        self.categories.values().map(|(category, _)| category)
     }
 }
 fn unknown(kind: &'static str, id: &str) -> DisplayLoadError {

@@ -31,11 +31,14 @@ pub struct RecipeBookCategory {
     pub id: String,
     /// A custom type present in the current recipe table.
     pub recipe_type: String,
-    /// A registered item id used as the category's icon.
-    pub icon: String,
-    /// A second registered item id drawn beside `icon` on the tab, as vanilla's
-    /// `RecipeBookComponent.TabInfo` takes one: two icons share the tab side by side.
-    pub secondary_icon: Option<String>,
+    /// The item stack drawn on the category's tab, as vanilla's
+    /// `RecipeBookComponent.TabInfo` takes one: a registered item other than
+    /// `minecraft:air`, with its own count and component patch, so a machine's
+    /// tab can show what the category is about (a tank holding its chemical).
+    pub icon: ItemStack,
+    /// A second stack drawn beside `icon` on the tab, as vanilla's two-icon tabs
+    /// do: two icons share the tab side by side.
+    pub secondary_icon: Option<ItemStack>,
     /// The menu whose screen owns this category.
     pub target_menu: String,
     /// Registered book identity, separate from category identity and settings.

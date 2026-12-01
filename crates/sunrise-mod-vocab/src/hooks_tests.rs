@@ -341,7 +341,7 @@ fn recipe_book_categories_accept_mod_declarations() {
             event.categories.push(RecipeBookCategory {
                 id: "mymod:crushing".into(),
                 recipe_type: "mymod:crusher".into(),
-                icon: "minecraft:stone".into(),
+                icon: crate::ItemStack::of(crate::__private::parts_installation::item_key(0)),
                 secondary_icon: None,
                 target_menu: "mymod:crusher".into(),
                 book: crate::item::recipe_book::RecipeBookTypeKey {
@@ -361,7 +361,10 @@ fn recipe_book_categories_accept_mod_declarations() {
     assert_eq!(declarations.len(), 1);
     assert_eq!(declarations[0].id, "mymod:crushing");
     assert_eq!(declarations[0].recipe_type, "mymod:crusher");
-    assert_eq!(declarations[0].icon, "minecraft:stone");
+    assert_eq!(
+        declarations[0].icon.item(),
+        crate::__private::parts_installation::item_key(0)
+    );
 }
 
 #[test]

@@ -2,7 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::result::Result;
 use sunrise_gameplay_common::game::native_book_displays::Resources;
-use sunrise_sim::recipe_book::{DisplayResources, ModBookIndex, placement_sync as sync};
+use sunrise_sim::recipe_book::{
+    DisplayLoadError, DisplayResources, ModBookIndex, placement_sync as sync,
+};
 struct RemoteResources<'a, 'w> {
     inner: Resources<'a, 'w, crate::game::ClientGame<'w>>,
     recipes: BTreeMap<String, String>,
@@ -17,6 +19,12 @@ impl DisplayResources for RemoteResources<'_, '_> {
     }
     fn stack(&self, stack: &mod_api::ItemStack) -> bool {
         self.inner.stack(stack)
+    }
+    fn icon(
+        &self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<sunrise_sim::items::ItemStack, DisplayLoadError> {
+        self.inner.icon(stack)
     }
     fn tag(&self, id: &str) -> bool {
         self.inner.tag(id)
