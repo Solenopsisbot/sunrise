@@ -602,6 +602,8 @@ pub struct ClientMenu {
     pub(in crate::game) current: Option<(i32, String)>,
     pub generation: u64,
     pub(in crate::game) opening: Option<u64>,
+    /// The current opening's mod attachments (`Holder::Menu`), dropped when it ends.
+    pub(in crate::game) attachments: sunrise_mod_runtime::attachments::Attachments,
 }
 
 impl ClientMenu {
@@ -612,10 +614,22 @@ impl ClientMenu {
             .expect("menu generation exhausted");
         self.current = current;
         self.opening = None;
+        self.attachments = Default::default();
     }
 
     pub fn as_ref(&self) -> Option<&(i32, String)> {
         self.current.as_ref()
+    }
+
+    /// The attachment map of the menu opening `window`/`opening`, if that is the one open.
+    /// The local player has one menu, so a stale handle resolves to nothing.
+    pub fn attachments(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        let current = self.current.as_ref().map_or(0, |entry| entry.0);
+        (self.generation == opening && current == window).then_some(&mut self.attachments)
     }
 }
 

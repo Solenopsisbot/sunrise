@@ -154,6 +154,7 @@ impl<T: Clone + Send + Sync + 'static> AttachmentRowMut<'_, T> {
             AttachmentHolder::Chunk(chunk) => Holder::Chunk(chunk.pos()),
             AttachmentHolder::BlockEntity(entity) => Holder::BlockEntity(entity.position),
             AttachmentHolder::Level(_) => Holder::Level,
+            AttachmentHolder::Menu(menu) => menu.holder(),
         })
     }
     /// Replace through the ordinary write path. Refuses with `Unavailable` outside

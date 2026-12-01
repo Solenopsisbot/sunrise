@@ -623,6 +623,9 @@ impl crate::game::ServerGame<'_> {
         let Some(host) = self.server.lan.as_mut() else {
             return;
         };
+        // A menu opening that ended keeps no mod's value: the map goes, whichever way it
+        // ended, before anything this tick reads it. Every player, not only this level's.
+        host.hub.guests.drop_ended_menu_attachments();
         let sync_sample = sunrise_level::spans::SpanTotal::start_wall();
         host.hub.sync_initial_health_data();
         spans.sync.add_wall_sample(sync_sample);

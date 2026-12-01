@@ -450,6 +450,10 @@ pub struct Guest {
     pub ender_items: Vec<Option<ItemStack>>,
     /// What a native mod's menu shows (`Slots::Native`), while one is open.
     pub native_menu: Vec<Option<ItemStack>>,
+    /// A mod's attachments of the menu opening `menu_generation` names (`Holder::Menu`), and
+    /// the window and opening they belong to: each opening starts empty and the map goes when
+    /// the opening ends.
+    pub menu_attachments: Option<(i32, u64, sunrise_mod_runtime::attachments::Attachments)>,
     pub health: f32,
     /// The saved `AbsorptionAmount`, until the player's first body on the
     /// server takes it (the body holds the live amount).
@@ -717,6 +721,45 @@ impl Guest {
     pub fn next_container_counter(&mut self) -> i32 {
         self.next_window = self.next_window % 100 + 1;
         self.next_window
+    }
+
+    /// The attachment map of the menu opening `window`/`opening`, made empty for a new one.
+    ///
+    /// None when that opening is not the one this player has open: the map is the current
+    /// generation's, and the window is the menu it shows (0 for the player's own inventory
+    /// menu, which has no `menu`).
+    pub fn menu_attachments_mut(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        let current = self.menu.as_ref().map_or(0, |menu| menu.window);
+        if (current, self.menu_generation) != (window, opening) {
+            return None;
+        }
+        if self
+            .menu_attachments
+            .as_ref()
+            .is_none_or(|(w, o, _)| (*w, *o) != (window, opening))
+        {
+            self.menu_attachments = Some((window, opening, Default::default()));
+        }
+        self.menu_attachments.as_mut().map(|(_, _, map)| map)
+    }
+
+    /// Drop a menu opening's attachments once it ended, whichever way it ended, so a mod's
+    /// value never outlives the opening it was kept for.
+    pub fn drop_ended_menu_attachments(&mut self) {
+        let current = self.menu.as_ref().map_or(0, |menu| menu.window);
+        if self
+            .menu_attachments
+            .as_ref()
+            .is_some_and(|(window, opening, _)| {
+                (*window, *opening) != (current, self.menu_generation)
+            })
+        {
+            self.menu_attachments = None;
+        }
     }
 
     /// Allocate the next protocol window and a non-reusable menu identity.
@@ -1039,6 +1082,7 @@ impl Guest {
             craft_result: None,
             ender_items: vec![None; 27],
             native_menu: Vec::new(),
+            menu_attachments: None,
             health: 20.0,
             saved_absorption: None,
             food: 20,
@@ -1636,6 +1680,63 @@ mod tests {
             position,
             10,
         )
+    }
+
+    #[test]
+    fn a_menu_openings_attachments_are_its_own_and_go_when_it_ends() {
+        use mod_api::Holder;
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        let inventory = guest.menu_generation;
+        let holder = Holder::Menu {
+            window: 0,
+            opening: inventory,
+        };
+        PAGE.set(guest.menu_attachments_mut(0, inventory).unwrap(), holder, 5)
+            .unwrap();
+        assert_eq!(
+            PAGE.get(guest.menu_attachments_mut(0, inventory).unwrap(), holder),
+            Ok(5)
+        );
+
+        // Another window of the opening, and another player, read nothing of it.
+        assert!(guest.menu_attachments_mut(4, inventory).is_none());
+        let mut other = guest_at([0.5, 64.0, 0.5]);
+        other.menu_generation = inventory;
+        assert_eq!(
+            PAGE.get_existing(other.menu_attachments_mut(0, inventory).unwrap(), holder),
+            Ok(None)
+        );
+
+        // A menu that reused the window id is another opening, starting empty, and the
+        // handle to the one it replaced resolves to nothing.
+        guest.menu_generation = inventory + 1;
+        let replaced = guest.menu_generation;
+        assert_eq!(
+            PAGE.get_existing(
+                guest.menu_attachments_mut(0, replaced).unwrap(),
+                Holder::Menu {
+                    window: 0,
+                    opening: replaced,
+                }
+            ),
+            Ok(None)
+        );
+        assert!(guest.menu_attachments_mut(0, inventory).is_none());
+
+        // Ended, whichever way: the map itself goes, not only the handle's reach.
+        guest.menu_generation = inventory + 2;
+        guest.drop_ended_menu_attachments();
+        assert!(guest.menu_attachments.is_none());
+        assert!(guest.menu_attachments_mut(0, replaced).is_none());
     }
 
     #[test]
