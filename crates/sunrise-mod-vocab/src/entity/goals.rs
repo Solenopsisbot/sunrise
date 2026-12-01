@@ -64,7 +64,7 @@
 //!     }
 //! }
 //! ```
-use crate::{Host, LivingRef, MobRef, MoveToPathError, PathNode, RandomSource};
+use crate::{GoalSpec, Host, LivingRef, MobRef, MoveToPathError, PathNode, RandomSource};
 
 /// The MOVE, LOOK, JUMP and TARGET bits a [`Goal`] claims, as vanilla's
 /// `Goal.Flag` set does: at most one goal holding each flag runs at a time, and
@@ -186,6 +186,27 @@ impl<'a> GoalRegistrar<'a> {
         self.inner
             .add_target_goal(self.mod_id, self.part, priority, Box::new(goal));
     }
+    /// `GoalSelector.addGoal(priority, new LookAtPlayerGoal(this, Player.class, 8.0F))`:
+    /// one of vanilla's own goals, at `priority`, built by the engine for the
+    /// mob being registered.
+    ///
+    /// `goal` is a [`GoalSpec`], the same closed set a mob handle's
+    /// [`MobRef::add_goal`](crate::MobRef::add_goal) takes, so the goal runs
+    /// vanilla's own code instead of a second copy of it that drifts. A goal
+    /// the mob's class does not hold (a `PathfinderMob` goal for a bat, a
+    /// `Breed` for a mob that is no animal) and numbers vanilla's constructor
+    /// refuses are dropped rather than added; a goal that needs state of the
+    /// mod's own is the mod's [`Goal`]. The target selector's kinds
+    /// (`nearest_target`, `hurt_by_target`) go in through
+    /// [`vanilla_target_goal`](Self::vanilla_target_goal).
+    pub fn vanilla_goal(&mut self, priority: i32, goal: GoalSpec) {
+        self.inner.add_vanilla_goal(priority, goal);
+    }
+    /// `targetSelector.addGoal` with one of vanilla's own goals, as
+    /// [`vanilla_goal`](Self::vanilla_goal) adds one to the goal selector.
+    pub fn vanilla_target_goal(&mut self, priority: i32, goal: GoalSpec) {
+        self.inner.add_vanilla_target_goal(priority, goal);
+    }
     /// The mob being built, as far as construction goes: its entity type, the
     /// datum vanilla's per-species `registerGoals` branches on.
     pub fn mob(&self) -> RegistrarMob<'_> {
@@ -235,6 +256,11 @@ pub trait GoalRegistrarBackend {
     );
     /// The entity type id of the mob being built.
     fn mob_id(&self) -> &str;
+    /// `GoalRegistrar::vanilla_goal`: vanilla's goal kind, for the engine to
+    /// build for this mob.
+    fn add_vanilla_goal(&mut self, priority: i32, goal: GoalSpec);
+    /// `GoalRegistrar::vanilla_target_goal`, on the target selector.
+    fn add_vanilla_target_goal(&mut self, priority: i32, goal: GoalSpec);
     /// Checkpoint staged goal counts before a listener runs.
     fn checkpoint(&self) -> (usize, usize);
     /// Discard staged goals added since `checkpoint` when a listener aborts.
@@ -300,9 +326,46 @@ impl<'a> GoalContext<'a> {
     pub fn stop_navigation(&mut self) {
         self.inner.stop_navigation()
     }
+    /// `getNavigation().createPath(target, accuracy) != null`: whether a path
+    /// to the block of `at` exists, without starting it — the question a goal
+    /// asks before it commits. As [`MobRef::can_path_to`](crate::MobRef::can_path_to)
+    /// asks it on the handle, the search keeps nothing of itself: the path the
+    /// mob follows, its recompute target, stuck check and speed stay as they
+    /// were (a wall climber's climb target excepted, as vanilla's `createPath`
+    /// records it). The mob this goal runs on is always there, so the refusals
+    /// are `false`: a coordinate too large for the pathfinder's block
+    /// arithmetic and a negative accuracy.
+    pub fn can_path_to(&mut self, at: [f64; 3], accuracy: i32) -> bool {
+        self.inner.can_path_to(at, accuracy)
+    }
     /// `getLookControl().setLookAt(x, y, z)`.
     pub fn look_at(&mut self, at: [f64; 3]) {
         self.inner.look_at(at)
+    }
+    /// `getLookControl().setLookAt(x, y, z, yawSpeed, pitchSpeed)`: turn the
+    /// head toward `at` at `yaw_speed` degrees a tick and `pitch_speed`
+    /// degrees a tick, the rates vanilla's goals pass (`LookAtPlayerGoal`
+    /// hands 10.0 and the mob's head limit). Non-finite coordinates or rates
+    /// are not taken, as [`look_at`](Self::look_at) refuses them.
+    pub fn look_at_with(&mut self, at: [f64; 3], yaw_speed: f32, pitch_speed: f32) {
+        self.inner.look_at_with(at, yaw_speed, pitch_speed)
+    }
+    /// `getLookControl().setLookAt(entity, yawSpeed, pitchSpeed)`: the
+    /// wanted position is `at`'s eye position, as vanilla turns the head to
+    /// look a living entity in the eyes. A handle the tick's view does not
+    /// resolve, or non-finite rates, change nothing.
+    pub fn look_at_entity(&mut self, at: LivingRef, yaw_speed: f32, pitch_speed: f32) {
+        self.inner.look_at_entity(at, yaw_speed, pitch_speed)
+    }
+    /// `Entity.snapTo(x, y, z, yRot, xRot)` then `getNavigation().stop()`: put
+    /// the mob at `at`, facing `yaw` with `pitch` degrees (vanilla's
+    /// `getYRot`/`getXRot` values), and end the path it follows. The move is
+    /// one position update of its own, told to the section tracking as every
+    /// teleport is, so the players around see it. False, nothing changed,
+    /// when a coordinate or an angle is not finite; the navigation keeps its
+    /// path then, as a refused write changes nothing.
+    pub fn snap_to(&mut self, at: [f64; 3], yaw: f32, pitch: f32) -> bool {
+        self.inner.snap_to(at, yaw, pitch)
     }
     /// `setTarget`; `None` clears it. The target resolves through the tick's
     /// view: a mob, or the player the tick sees. False when the target cannot
@@ -353,8 +416,16 @@ pub trait GoalCxBackend {
     fn move_to_path(&mut self, path: Vec<PathNode>, speed: f64) -> Result<(), MoveToPathError>;
     /// `GoalContext::stop_navigation`.
     fn stop_navigation(&mut self);
+    /// `GoalContext::can_path_to`.
+    fn can_path_to(&mut self, at: [f64; 3], accuracy: i32) -> bool;
     /// `GoalContext::look_at`.
     fn look_at(&mut self, at: [f64; 3]);
+    /// `GoalContext::look_at_with`.
+    fn look_at_with(&mut self, at: [f64; 3], yaw_speed: f32, pitch_speed: f32);
+    /// `GoalContext::look_at_entity`.
+    fn look_at_entity(&mut self, at: LivingRef, yaw_speed: f32, pitch_speed: f32);
+    /// `GoalContext::snap_to`.
+    fn snap_to(&mut self, at: [f64; 3], yaw: f32, pitch: f32) -> bool;
     /// `GoalContext::set_target`.
     fn set_target(&mut self, target: Option<LivingRef>) -> bool;
     /// `GoalContext::jump`.
@@ -375,6 +446,7 @@ mod tests {
     struct Recording {
         goals: Vec<(i32, &'static str)>,
         targets: Vec<(i32, &'static str)>,
+        vanilla: Vec<(bool, i32, &'static str)>,
     }
     impl GoalRegistrarBackend for Recording {
         fn add_goal(
@@ -394,6 +466,12 @@ mod tests {
             goal: Box<dyn Goal>,
         ) {
             self.targets.push((priority, goal.name()));
+        }
+        fn add_vanilla_goal(&mut self, priority: i32, goal: GoalSpec) {
+            self.vanilla.push((false, priority, goal.id()));
+        }
+        fn add_vanilla_target_goal(&mut self, priority: i32, goal: GoalSpec) {
+            self.vanilla.push((true, priority, goal.id()));
         }
         fn mob_id(&self) -> &str {
             "minecraft:zombie"
@@ -426,6 +504,7 @@ mod tests {
         let mut backend = Recording {
             goals: Vec::new(),
             targets: Vec::new(),
+            vanilla: Vec::new(),
         };
         let mut goals = GoalRegistrar::new(&mut backend);
         goals.add_goal(3, Probe);
@@ -433,6 +512,25 @@ mod tests {
         assert_eq!(goals.mob().id(), "minecraft:zombie");
         assert_eq!(backend.goals, [(3, "Probe")]);
         assert_eq!(backend.targets, [(2, "Probe")]);
+    }
+
+    /// A vanilla kind reaches the selector it was given for, at its priority,
+    /// as `GoalSpec::id` names it: the engine builds the goal, not the mod.
+    #[test]
+    fn a_vanilla_goal_goes_to_the_selector_it_was_given_for() {
+        let mut backend = Recording {
+            goals: Vec::new(),
+            targets: Vec::new(),
+            vanilla: Vec::new(),
+        };
+        let mut goals = GoalRegistrar::new(&mut backend);
+        goals.vanilla_goal(2, GoalSpec::RandomLookAround);
+        goals.vanilla_target_goal(1, GoalSpec::RandomLookAround);
+        assert!(backend.goals.is_empty() && backend.targets.is_empty());
+        assert_eq!(
+            backend.vanilla,
+            [(false, 2, "random_look_around"), (true, 1, "random_look_around")]
+        );
     }
 
     #[test]

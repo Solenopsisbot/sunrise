@@ -1,0 +1,6 @@
+# Vanilla goals through the registrar, look rates, entity look, snap, and the pathfinder probe (#7779).
+sunrise-client cut_layout::game::server_side::native_goal_ticks::tests::a_part_adds_vanilla_goals_through_the_registrar lib daily resources
+sunrise-client cut_layout::game::server_side::native_goal_ticks::tests::a_goal_looks_with_its_own_rates_and_at_an_entitys_eyes lib daily resources
+sunrise-client cut_layout::game::server_side::native_goal_ticks::tests::a_goal_asks_the_pathfinder_before_it_commits lib daily resources
+sunrise-client cut_layout::game::server_side::native_goal_ticks::tests::a_goal_snaps_its_mob_and_stops_its_path lib daily resources
+sunrise-client cut_layout::game::server_side::native_mob_navigation::tests::can_path_to_answers_the_search_and_keeps_none_of_it lib daily resources
