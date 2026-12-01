@@ -23,8 +23,8 @@ use std::{
 
 // Bump a version and its file name for format changes or resolution changes not reflected by the fingerprint.
 const MAGIC: &[u8; 8] = b"HZBEHAV\0";
-const VERSION: u32 = 8;
-const FILE_NAME: &str = "behaviours-v8.bin";
+const VERSION: u32 = 9;
+const FILE_NAME: &str = "behaviours-v9.bin";
 const REGISTRY_MAGIC: &[u8; 8] = b"HZREGIS\0";
 const REGISTRY_VERSION: u32 = 1;
 const REGISTRY_FILE_NAME: &str = "registry-v1.bin";
@@ -34,7 +34,7 @@ static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 static CACHE: OnceLock<Cache> = OnceLock::new();
 
 /// Snapshot directory and its per-cache source-digest memo.
-struct Cache {
+pub(super) struct Cache {
     dir: PathBuf,
     /// Source hashes already computed for this cache: the client's tables and
     /// the world generator's are loaded from the same folder, and hashing its
@@ -44,7 +44,7 @@ struct Cache {
 }
 
 impl Cache {
-    fn new(dir: PathBuf) -> Self {
+    pub(super) fn new(dir: PathBuf) -> Self {
         Self {
             dir,
             sources: Mutex::new(Vec::new()),
@@ -146,6 +146,7 @@ struct Block {
     item: String,
     dynamic_shape: bool,
     declared_vegetation: bool,
+    declared_redstone_conductor: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -547,6 +548,7 @@ impl Snapshot {
                 item: block.item.to_string(),
                 dynamic_shape: block.dynamic_shape,
                 declared_vegetation: block.declared_vegetation,
+                declared_redstone_conductor: block.declared_redstone_conductor,
             })
             .collect();
         let items = behaviours
@@ -748,6 +750,7 @@ impl Snapshot {
                     item: Arc::from(wire.item),
                     dynamic_shape: wire.dynamic_shape,
                     declared_vegetation: wire.declared_vegetation,
+                    declared_redstone_conductor: wire.declared_redstone_conductor,
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -887,7 +890,7 @@ fn write_snapshot(
 type RegistryLoad = (BlockRegistry, Vec<(bool, bool)>);
 
 impl Cache {
-    fn load(&self, registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
+    pub(super) fn load(&self, registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
         let bytes = fs::read(self.dir.join(FILE_NAME)).ok()?;
         let fingerprint = self.fingerprint(registry, root).ok()?;
         let expanded = decode_snapshot(&bytes, MAGIC, VERSION, &fingerprint)?;
@@ -895,7 +898,7 @@ impl Cache {
         snapshot.restore(registry).ok()
     }
 
-    fn write(
+    pub(super) fn write(
         &self,
         registry: &BlockRegistry,
         root: &Path,

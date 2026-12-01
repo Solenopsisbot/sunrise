@@ -18,8 +18,8 @@ use crate::{
     Result,
     blocks::MAP_COLORS,
     mobs::data::{
-        PartAnswers, PathComputationType, STURDY_TOP, VALID_EMPTY_SPAWN, VALID_SPAWN,
-        VALID_SPAWN_ICE, VALID_SPAWN_LEAVES,
+        PartAnswers, PathComputationType, REDSTONE_CONDUCTOR, STURDY_TOP, VALID_EMPTY_SPAWN,
+        VALID_SPAWN, VALID_SPAWN_ICE, VALID_SPAWN_LEAVES,
     },
 };
 use mod_api::{

@@ -463,13 +463,20 @@ fn with_solid_bit(flags: i64, force: Option<bool>, shape: &VoxelShape) -> i64 {
     (flags & !1) | i64::from(definition.calculate_solid(Some(shape)))
 }
 
-/// `flags` with its redstone conductor bit (bit 2, `state_flags::CONDUCTOR`) set from `shape`:
-/// vanilla's default `isRedstoneConductor` is `isCollisionShapeFullBlock`, so a declared shape
-/// that is not the full cube stops conducting, and one that is starts (#7154).
-fn with_conductor_bit(flags: i64, shape: &VoxelShape) -> Result<i64> {
+/// Rewrites bit 2 (`CONDUCTOR`) and clears bit 20 (`CONDUCTOR_ERROR`) from `declared`, else `shape`, else keeps `flags`.
+fn with_conductor_bit(
+    flags: i64,
+    declared: Option<bool>,
+    shape: Option<&VoxelShape>,
+) -> Result<i64> {
     const CONDUCTOR: i64 = 1 << 2;
-    let full = !shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?;
-    Ok((flags & !CONDUCTOR) | if full { CONDUCTOR } else { 0 })
+    const CONDUCTOR_ERROR: i64 = 1 << 20;
+    let conducts = match (declared, shape) {
+        (Some(declared), _) => declared,
+        (None, Some(shape)) => !shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?,
+        (None, None) => return Ok(flags),
+    };
+    Ok((flags & !(CONDUCTOR | CONDUCTOR_ERROR)) | if conducts { CONDUCTOR } else { 0 })
 }
 
 /// Puts a declared state property's values on one of a block's state rows.

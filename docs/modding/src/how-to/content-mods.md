@@ -387,6 +387,15 @@ uses the template's top face and the declared `light` or `state_light` (the temp
 `dynamic_light` cell's (sunrise-org/sunrise#5518: a declared shape doesn't change the top face yet). Unset keeps
 the template's rule. In code, `BlockProperties::spawn_rule` takes the same rules as `SpawnRule`.
 
+`redstone_conductor` answers `BlockBehaviour.Properties.isRedstoneConductor` for the block: `false` makes every
+state of it pass no redstone through it, so a repeater or wire powering a machine cell activates that cell without
+relaying power through that one block to a wire or component on another face; `true` makes every state conduct. The
+answer is written once at load into `block-behaviours.json` (read by redstone and `is_redstone_conductor`, winning
+even over shulker-box templates) and into the spawn tables' own copy of the fact (`mob-data.json`); no hook runs per
+query. When unset, redstone and `is_redstone_conductor` follow vanilla's rule over a declared collision shape (a full
+cube conducts), else the template's answer, while the spawn tables keep the template's answer. In code,
+`BlockProperties::redstone_conductor` takes the same flag.
+
 `destroy_overlay: false` hides the breaking crack (`destroy_stage_0` to `9`) on the block, for one broken by use
 (a feast or a cake taken apart bite by bite). It is read once at load into the block's facts, and only the overlay
 is skipped: the mining progress, the server's progress and the destroy-progress packets other players see stay
