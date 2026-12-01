@@ -1228,10 +1228,18 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
 - `Record { fields }` is a nested object with the same field rules as the entry's own (a nested
   `RecordCodecBuilder`);
 - `Dispatch { key, variants }` is an object whose `key` field (usually `type`) names one of the
-  `DatapackVariant`s the schema lists, with that variant's fields beside it (`Codec.dispatch`). The id reads as
+  variants, with that variant's fields beside it (`Codec.dispatch`). The id reads as
   vanilla's `byNameCodec` reads one (`growing` is `minecraft:growing`), and an id no variant declares fails the
-  entry. `variant_id` names the variant, and `get` reads its fields. Only the declaring mod lists variants; there
-  is no way for another mod to add one;
+  entry. `variant_id` names the variant, and `get` reads its fields. `variants` is a
+  `DatapackVariants`: `Declared(list)` is the declaring mod's own variants, and
+  `Registry(key)` takes them from a custom registry of `DatapackVariantSchema` entries, so a
+  dependent mod adds a serializer the declaring mod never named (NeoForge's dispatch over a
+  `Registry<MapCodec<? extends T>>`, as vanilla's `BLOCK_PREDICATE_TYPE` is). Registration reads that
+  registry once custom registries freeze, so the installed schema, the snapshot a client receives
+  and every decode hold the variants themselves; a variant's id is its registry entry's id, and its
+  fields are the entry's. A dispatch over a registry is required: it has no default (the variants it
+  could default to are unknown when the schema is validated), so declare the field
+  `DatapackField::optional` to let an entry leave it out;
 - Four vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries) into
   small `Copy` handles you copy out of `level.datapack_read` and evaluate afterwards:
   - `IntProvider { min, max }` (`IntProviders.codec(min, max)`): `as_int_provider()` gives an `IntProviderValue`,
@@ -1245,12 +1253,37 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
   Handles carry the load's generation number: after `/reload` (or a client snapshot swap), evaluating an older
   handle returns `Err(DatapackValueError::Stale)` instead of panicking.
 
+A dispatch over a variant registry is how a serializer another mod writes joins one. The library mod declares the
+registry and publishes the key and the type, the declaring mod names the key, and any mod registers a variant with
+`register_entry`:
+
+```rust,ignore
+// In library mod `chem`: one serializer per variant of the chemical files.
+pub const CHEMICAL_SERIALIZERS: mod_api::RegistryKey<mod_api::DatapackVariantSchema> =
+    mod_api::RegistryKey::new("chem:chemical_serializers");
+
+// In the base mod's Hooks::register, beside `declare_registry(CHEMICAL_SERIALIZERS, ..)` and its own entries:
+r.declare_datapack_registry("chemical", DatapackRegistrySync::Required, vec![
+    DatapackField::required("type", DatapackFieldKind::Dispatch {
+        key: "type".into(),
+        variants: DatapackVariants::Registry(CHEMICAL_SERIALIZERS),
+    }),
+])?;
+
+// In any dependent mod's Hooks::register: `data/<ns>/chem/chemical/slurry.json` now names `addon:slurry`.
+r.register_entry(CHEMICAL_SERIALIZERS, "addon:slurry", mod_api::DatapackVariantSchema::new(vec![
+    DatapackField::required("thickness", DatapackFieldKind::Int { min: 0, max: 100 }),
+]));
+```
+
+A key no mod declared as a `DatapackVariantSchema` registry in this startup fails installation, naming the mod and
+the registry, and a registry with no entries cannot name a variant.
+
 Each field, at any depth, is required (`DatapackField::required`), given a default (`with_default`) or optional with
 no default (`DatapackField::optional`, `optionalFieldOf`), which reads as `None` when left out. An optional kind
 stands only for a whole field, never inside a list, a map or another optional. Defaults are checked against their
 kinds at every depth, and an id or reference default is normalised wherever it sits (`stone` is `minecraft:stone`,
-map keys included).
-A list has no per-list count limit unless its `max_len` sets one. Local loading does not impose network byte or
+map keys included).A list has no per-list count limit unless its `max_len` sets one. Local loading does not impose network byte or
 collection limits; the declared schema and the JSON parser's nesting limit still apply. Read nested values with `as_list`, `as_map`, `get` and the scalar accessors (`as_int`, `as_text`...):
 
 ```rust,ignore

@@ -121,6 +121,28 @@ impl DatapackRegistriesRegistrar for PartRegistrar {
     }
 }
 
+impl PartRegistrar {
+    /// Resolve each declaration's registry-backed dispatch variant sets now that custom registries
+    /// are frozen, so the installed schema holds its variants and a peer receives them.
+    pub(crate) fn resolve_datapack_dispatch_variants(
+        &mut self,
+        registries: &mod_vocab::__private::FrozenCustomRegistries,
+    ) {
+        let mut refused = Vec::new();
+        for declaration in &mut self.datapack_registries {
+            if let Err(error) =
+                mod_vocab::__private::resolve_dispatch_variants(&mut declaration.fields, registries)
+            {
+                refused.push(format!(
+                    "mod {} datapack registry {:?}: {error:?}",
+                    declaration.mod_id, declaration.key
+                ));
+            }
+        }
+        self.refused.extend(refused);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +460,135 @@ mod default_tests {
                 declaration.decode_entry(r#"{"id":"ice"}"#).unwrap()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod variant_registry_tests {
+    use super::*;
+    use crate::{
+        DatapackValue, DatapackVariantSchema, DatapackVariants, Hooks, ModEntry, Registrar,
+        RegistrationContext, RegistryKey, RegistryOptions,
+    };
+
+    const SERIALIZERS: RegistryKey<DatapackVariantSchema> = RegistryKey::new("chem:serializers");
+
+    fn energy() -> Vec<DatapackField> {
+        vec![DatapackField::required(
+            "energy",
+            DatapackFieldKind::Int { min: 0, max: 100 },
+        )]
+    }
+
+    struct Chem;
+    #[crate::__subscriptions]
+    impl Hooks for Chem {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.declare_registry(SERIALIZERS, RegistryOptions::new());
+            r.register_entry(
+                SERIALIZERS,
+                "chem:gas",
+                DatapackVariantSchema::new(energy()),
+            );
+            r.declare_datapack_registry(
+                "chemical",
+                DatapackRegistrySync::ServerOnly,
+                vec![DatapackField::required(
+                    "chemical",
+                    DatapackFieldKind::Dispatch {
+                        key: "type".into(),
+                        variants: DatapackVariants::Registry(SERIALIZERS),
+                    },
+                )],
+            )
+            .unwrap();
+        }
+    }
+
+    struct Addon;
+    #[crate::__subscriptions]
+    impl Hooks for Addon {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.register_entry(
+                SERIALIZERS,
+                "addon:slurry",
+                DatapackVariantSchema::new(energy()),
+            );
+        }
+    }
+
+    /// `#7677`: the declaring mod's dispatch reads a variant registry, and a JSON file names the
+    /// variant a dependent mod registered there, as NeoForge's dispatch over a
+    /// `Registry<MapCodec<? extends T>>` does.
+    #[test]
+    pub(crate) fn a_dependent_mod_adds_a_dispatch_variant_through_the_registry() {
+        crate::parts::install_parts(
+            &[
+                ModEntry::new("chem", Box::new(Chem)),
+                ModEntry::new("addon", Box::new(Addon)),
+            ],
+            &crate::parts::tests::rule_schema(),
+            |_| false,
+        )
+        .unwrap();
+
+        let declarations = mod_vocab::__private::datapack_registry_declarations();
+        let declaration = declarations
+            .iter()
+            .find(|declaration| declaration.key == "chem:chemical")
+            .expect("chem declared chem:chemical");
+        let DatapackFieldKind::Dispatch { variants, .. } = &declaration.fields[0].kind else {
+            panic!("the field is a dispatch");
+        };
+        let DatapackVariants::Declared(variants) = variants else {
+            panic!("installing resolves a registry set into its entries");
+        };
+        assert_eq!(
+            variants
+                .iter()
+                .map(|variant| variant.id.as_str())
+                .collect::<Vec<_>>(),
+            ["chem:gas", "addon:slurry"]
+        );
+        let entry = declaration
+            .decode_entry(r#"{"chemical":{"type":"addon:slurry","energy":7}}"#)
+            .unwrap();
+        let chemical = entry.get("chemical").unwrap();
+        assert_eq!(chemical.variant_id(), Some("addon:slurry"));
+        assert_eq!(chemical.get("energy"), Some(&DatapackValue::Int(7)));
+    }
+
+    struct Serializerless;
+    #[crate::__subscriptions]
+    impl Hooks for Serializerless {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.declare_datapack_registry(
+                "chemical",
+                DatapackRegistrySync::ServerOnly,
+                vec![DatapackField::required(
+                    "chemical",
+                    DatapackFieldKind::Dispatch {
+                        key: "type".into(),
+                        variants: DatapackVariants::Registry(RegistryKey::new("chem:undeclared")),
+                    },
+                )],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    pub(crate) fn a_dispatch_over_an_undeclared_registry_refuses_installation() {
+        let refused = crate::parts::install_parts(
+            &[ModEntry::new("chem", Box::new(Serializerless))],
+            &crate::parts::tests::rule_schema(),
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(
+            refused.iter().any(|reason| reason.contains("chem:chemical")
+                && reason.contains("UnknownVariantRegistry")),
+            "{refused:?}"
+        );
     }
 }

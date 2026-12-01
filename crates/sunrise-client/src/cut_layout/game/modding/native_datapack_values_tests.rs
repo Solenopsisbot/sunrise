@@ -2,8 +2,8 @@ use crate::game::server_side::native_entity_refs::tests::with_client_game;
 use mod_api::{
     __private::VanillaValueDecoder, BlockPredicateValue, BlockStateProviderValue, DatapackField,
     DatapackFieldKind, DatapackRegistrySync, DatapackValue, DatapackValueError, DatapackVariant,
-    HolderSetValue, Hooks, IntProviderValue, LegacyRandomSource, LevelRef, ModEntry, RandomSource,
-    Registrar, RegistrationContext,
+    DatapackVariants, HolderSetValue, Hooks, IntProviderValue, LegacyRandomSource, LevelRef,
+    ModEntry, RandomSource, Registrar, RegistrationContext,
 };
 use std::sync::Arc;
 use sunrise_client_gameplay::game::client_side::native_client_session::tests::logged_client;
@@ -82,14 +82,14 @@ impl Hooks for VanillaValuesMod {
                     "variant",
                     DatapackFieldKind::Dispatch {
                         key: "type".into(),
-                        variants: vec![DatapackVariant::new(
+                        variants: DatapackVariants::Declared(vec![DatapackVariant::new(
                             "ubm_test:random_tick",
                             vec![DatapackField::with_default(
                                 "growth_attempts",
                                 DatapackFieldKind::IntProvider { min: 1, max: 64 },
                                 DatapackValue::int_provider("1"),
                             )],
-                        )],
+                        )]),
                     },
                 ),
             ],
