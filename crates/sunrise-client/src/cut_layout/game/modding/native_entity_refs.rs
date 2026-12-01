@@ -3658,6 +3658,93 @@ pub(crate) mod tests {
         );
     }
 
+    /// #7781: a stack that carries one transformer runs another one by name, with the block
+    /// transformer registry's own rules, and a name the registry does not hold is a named
+    /// refusal rather than a no-op.
+    #[test]
+    #[ignore = "daily"]
+    fn a_named_transformer_runs_a_pass_the_stack_does_not_carry() {
+        use mod_api::{BlockHit, Hand, TransformError};
+        use sunrise_items::items::ItemStack;
+        use sunrise_level::chunk::Chunk;
+        with_game(|game| {
+            game.server.lan_acting_name = Some("Paxel".into());
+            game.server.lan_acting_permission = Some(0);
+            bind_local_player(game, 20, 123);
+            let epoch = game.native_lifecycle.epoch().unwrap();
+            let player = player_ref(EntityRef::new(epoch, 20), 123);
+            // The acting stack is a shovel: its own transformer is `minecraft:shovel`.
+            *game.held_mut() = Some(ItemStack::new("minecraft:iron_shovel", 1));
+            game.server
+                .streaming
+                .insert_remote(&mut game.common.world, Chunk::empty(0, 0));
+            let log = [2, 64, 2];
+            let oak_log = game.block_state_id("minecraft:oak_log").unwrap();
+            let stripped = game.block_state_id("minecraft:stripped_oak_log").unwrap();
+            let stripped_api = stripped.try_into_api().unwrap();
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            let level = game.level(game.dim.id()).unwrap();
+            // The top face, as a click names it.
+            let hit = BlockHit::new([2.5, 65.0, 2.5], [0, 1, 0], false);
+            let stack = ItemStack::new("minecraft:iron_shovel", 1)
+                .try_into_api()
+                .unwrap();
+
+            let preview = level
+                .block_transform_preview_with(
+                    &*game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .expect("the axe transformer is registered")
+                .expect("an axe strips a log");
+            assert_eq!(preview.state, stripped_api);
+            assert_eq!(
+                game.world.block(log[0], log[1], log[2]),
+                oak_log,
+                "a preview writes nothing"
+            );
+
+            let outcome = level
+                .block_transform_with(game, player, Hand::Main, &stack, log, hit, "minecraft:axe")
+                .expect("the axe transformer is registered")
+                .expect("an axe strips a log");
+            assert_eq!(outcome.state, stripped_api);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+
+            // A name the registry does not hold is refused by name, and changes nothing.
+            assert_eq!(
+                level.block_transform_preview_with(
+                    &*game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:pickaxe",
+                ),
+                Err(TransformError::UnknownTransformer)
+            );
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:pickaxe",
+                ),
+                Err(TransformError::UnknownTransformer)
+            );
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn level_clip_fluid_modes_shapes_and_solid_on_tie() {

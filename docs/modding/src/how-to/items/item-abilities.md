@@ -62,3 +62,12 @@ state, durability cost, sound, optional loot-table ID and particle or level-even
   not change the level during a simulation.
 - A stale or unavailable player or level, a player in another dimension, an inactive level, an unloaded position, an
   invalid face, or a tool with no transformation returns `None`.
+
+An item that is more than one tool asks for the pass it does not carry by name.
+`LevelRef::block_transform_preview_with` previews `block_transform`'s work for a named transformer
+(`minecraft:shovel`, `minecraft:axe`, `minecraft:hoe`, or a pack's own), and `LevelRef::block_transform_with` applies
+it: the same site, rules, loot, wear, sound and particle as a click with an item that carries that transformer, read
+from the level's `minecraft:block_transformer` registry rather than restated. A paxel (an axe and a shovel in one)
+runs its axe click, then the shovel pass when the axe declined. Both refuse an id the registry does not hold with
+`TransformError::UnknownTransformer`, and answer `Ok(None)` when the named transformer has no rule for the clicked
+block and face.

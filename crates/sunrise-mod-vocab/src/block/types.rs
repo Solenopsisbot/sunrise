@@ -294,6 +294,76 @@ impl BlockTransformPreview {
     }
 }
 
+/// What a named block transformation did (`LevelRef::block_transform_with`): the block that is
+/// there now and the effects the pass produced. The preview half, without applying it, is
+/// [`LevelRef::block_transform_preview_with`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct BlockTransformOutcome {
+    /// The state the level holds at the position after the pass, after any
+    /// `update_from_neighbours` fitting.
+    pub state: BlockState,
+    /// Sound the pass played.
+    pub sound: String,
+    /// The loot table the pass rolled, when it rolled one.
+    pub loot: Option<String>,
+    /// Durability the pass cost the stack; `0` for a pass that consumed the item instead.
+    pub durability: u32,
+    /// Particle or level-event identifier the pass sent.
+    pub particle: String,
+}
+
+impl BlockTransformOutcome {
+    /// Construct one from the effects the pass produced.
+    pub fn new(
+        state: BlockState,
+        sound: String,
+        loot: Option<String>,
+        durability: u32,
+        particle: String,
+    ) -> Self {
+        Self {
+            state,
+            sound,
+            loot,
+            durability,
+            particle,
+        }
+    }
+}
+
+/// Why a named block transformation could not run at all. A named transformation with no rule
+/// for the clicked block and face is `Ok(None)` from the call, not this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum TransformError {
+    /// The level's `minecraft:block_transformer` registry does not hold the named transformer
+    /// (`Registries.BLOCK_TRANSFORMER` has no such key). A misspelled or unloaded id is refused
+    /// here rather than answered as a transformation that changed nothing.
+    UnknownTransformer,
+    /// The level handle is gone or belongs to an earlier open of the world, or the player handle
+    /// is not live in that level.
+    Stale,
+    /// The call is unavailable from this host: a client, a level that is not the one in play, an
+    /// unloaded position, or a face that is not one of the six.
+    Unavailable,
+    /// The supplied detached item value cannot be converted for the pass.
+    InvalidStack(StackWriteError),
+}
+
+impl From<StackWriteError> for TransformError {
+    fn from(error: StackWriteError) -> Self {
+        Self::InvalidStack(error)
+    }
+}
+
+impl crate::NoBackend for TransformError {
+    fn no_backend() -> Self {
+        Self::Unavailable
+    }
+}
 /// What used bone meal on a block (`BonemealSource`), for `bonemeal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

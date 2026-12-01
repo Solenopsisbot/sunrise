@@ -878,6 +878,49 @@ impl crate::game::ServerGame<'_> {
         let _ = self.server_process_level_events();
         grown
     }
+    /// Apply `BlockTransformer.transformBlock` for the named transformer with `stack` on `hand`
+    /// of `player`: the held click's own work with the transformation named instead of read from
+    /// the stack's item. None when that transformer has no rule for the clicked block and face.
+    pub(in crate::game) fn level_block_transform_with(
+        &mut self,
+        level: LevelRef,
+        player: mod_api::PlayerRef,
+        hand: mod_api::Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: mod_api::BlockHit,
+        transformer: &str,
+    ) -> Result<Option<mod_api::BlockTransformOutcome>, mod_api::TransformError> {
+        use sunrise_gameplay_common::game::api_values::TryIntoApi as _;
+        if !self.common.res.transformers().is_registered(transformer) {
+            return Err(mod_api::TransformError::UnknownTransformer);
+        }
+        let (hit, sneaking) = self.block_transform_site(level, player, pos, hit)?;
+        let blocking = self.block_transform_blocking(sneaking);
+        let applied = self
+            .use_block_transformer_with(
+                stack,
+                &hit,
+                transformer,
+                Some(player.entity().id()),
+                hand,
+                blocking,
+            )
+            .map_err(|_| mod_api::TransformError::Unavailable)?;
+        let Some(applied) = applied else {
+            return Ok(None);
+        };
+        Ok(Some(mod_api::BlockTransformOutcome::new(
+            applied
+                .state
+                .try_into_api()
+                .map_err(|_| mod_api::TransformError::Unavailable)?,
+            applied.sound,
+            applied.loot,
+            applied.durability,
+            applied.particle,
+        )))
+    }
     /// Set the biome of the cell holding `pos` to `biome` (`/fillbiome` for one cell). False for a
     /// refused write, a stale or parked handle, a client, an unknown biome and an unchanged cell.
     pub fn level_set_biome(&mut self, level: LevelRef, pos: [i32; 3], biome: &str) -> bool {
