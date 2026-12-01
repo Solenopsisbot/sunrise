@@ -360,7 +360,7 @@ mod loot_context_tests;
 mod tests {
     use super::*;
     use sunrise_core::random::RandomSource;
-    use sunrise_gameplay_common::game::spill_common::BlockDropEntity;
+    use sunrise_gameplay_common::game::spill_common::{BlockDropEntity, BlockDropPolicy};
 
     #[test]
     #[ignore = "daily"]
@@ -411,7 +411,10 @@ mod tests {
                             None,
                             BlockDropEntity::None,
                             vec![ItemStack::new("minecraft:dirt", 1)],
-                            Some(5),
+                            BlockDropPolicy {
+                                experience: Some(5),
+                                ..Default::default()
+                            },
                         )
                     })
                 });

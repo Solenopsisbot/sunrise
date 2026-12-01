@@ -1,5 +1,5 @@
 use super::*;
-use sunrise_gameplay_common::game::spill_common::{BlockDropEntity, BlockDrops};
+use sunrise_gameplay_common::game::spill_common::{BlockDropEntity, BlockDropPolicy, BlockDrops};
 
 impl crate::game::ServerGame<'_> {
     pub fn entity_block_dropped(
@@ -24,7 +24,15 @@ impl crate::game::ServerGame<'_> {
             // with_level rebuilds GameLevel with both fields None on every call.
             level.drop_entity = breaker;
             level.drop_breaker_at = Some(pos);
-            level.block_dropped(pos, state, None, None, block_entity, drops, None)
+            level.block_dropped(
+                pos,
+                state,
+                None,
+                None,
+                block_entity,
+                drops,
+                BlockDropPolicy::default(),
+            )
         })
     }
     /// The block entity at `key` as a player's break finds it before the removal takes it out of
@@ -65,7 +73,10 @@ impl crate::game::ServerGame<'_> {
                 tool,
                 block_entity,
                 loot.0,
-                loot.1,
+                BlockDropPolicy {
+                    experience: loot.1,
+                    ..Default::default()
+                },
             )
         })
     }
