@@ -52,6 +52,8 @@ mod journal;
 mod level;
 #[path = "testing/players.rs"]
 mod players;
+#[path = "testing/recipes.rs"]
+mod recipes;
 #[path = "testing/registries.rs"]
 mod registries;
 #[path = "testing/scratch.rs"]
@@ -60,15 +62,19 @@ mod scratch;
 mod services;
 
 /// An item forward reference missing from a fake's load-owned catalog.
-pub use crate::parts::ItemKeyError;
-pub use journal::FakeJournal;
+pub use crate::parts::ItemKeyError;pub use journal::FakeJournal;
 pub use level::{
     FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
     FakeTank,
 };
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
+pub use recipes::FakeRecipes;
 pub use registries::FakeRegistries;
 pub use services::{FakeCommands, FakeMessages};
+
+#[cfg(test)]
+#[path = "testing/recipes_tests.rs"]
+mod recipes_tests;
 
 use crate::item::item_stack::component_edits::edit_item_components;
 use crate::item::transaction::{ScratchScopeError, TransactionContext, TransactionScopeError};
@@ -262,6 +268,8 @@ pub struct FakeHost {
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
+    /// The recipe tags and recipe files the test hands the host.
+    pub recipes: FakeRecipes,
     /// The transaction journal over the players, the level and the holders' attachments.
     pub journal: FakeJournal<(
         FakePlayers,
@@ -569,6 +577,25 @@ impl crate::prelude::LevelsHost for FakeHost {
         self.registries.is_loaded(id)
     }
 }
+/// The fake answers the recipe reads from its own tables and the files a test carried:
+/// `recipe_ingredient` walks the ingredient through the walk a recipe load uses, `recipes_of_type`
+/// hands back the test's files, and `known_recipes` is empty because the fake has no recipe book.
+/// `recipe_result` and `recipe_book_category` keep their no-answer panic: a result is read through
+/// the engine's item-template codec, which sits above this crate.
+impl crate::prelude::RecipesHost for FakeHost {
+    fn recipes_of_type(&self, kind: &str) -> std::sync::Arc<[crate::Recipe]> {
+        self.recipes.of_type(kind)
+    }
+    fn recipe_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<crate::Ingredient>, crate::RecipeJsonError> {
+        self.recipes.ingredient(json)
+    }
+    fn known_recipes(&mut self) -> std::sync::Arc<[i32]> {
+        std::sync::Arc::from([])
+    }
+}
 crate::impl_host_areas!(
     FakeHost,
     except(
@@ -579,6 +606,7 @@ crate::impl_host_areas!(
         levels,
         mod_state,
         players,
+        recipes,
         tags
     )
 );
@@ -1439,11 +1467,26 @@ crate::impl_backend_mut_areas!(
         entity_identity,
         fluids_energy,
         items,
+        level_block_updates,
         level_effects,
         level_ticking,
         player_messages
     )
 );
+
+/// The fake is a mock backend without push invalidation, so a capability cache there asks again
+/// rather than being told a position changed, as the read's own contract says.
+impl crate::prelude::LevelBlockUpdatesBackendMut for FakeHost {
+    fn level_register_capability_listener(
+        &mut self,
+        _: crate::BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )> {
+        None
+    }
+}
 
 /// Use the game fixture's completed Parts registration in place of its earlier probe.
 // hidden: only the game test fixture scopes the controller table after loading Parts.
