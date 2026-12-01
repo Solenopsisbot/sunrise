@@ -40,10 +40,24 @@ impl Properties {
                 continue;
             }
             let mut line = String::from(first);
-            while ends_in_continuation(&line) {
+            // The run is updated as lines are appended, so a file of continuation lines reads in
+            // linear time instead of rescanning the whole joined run on every join.
+            let mut trailing = trailing_backslashes(&line);
+            while trailing % 2 == 1 {
                 line.pop();
+                trailing -= 1;
                 match lines.next() {
-                    Some(next) => line.push_str(next.trim_start()),
+                    Some(next) => {
+                        let next = next.trim_start();
+                        let run = trailing_backslashes(next);
+                        // A line of nothing but backslashes extends the run it joins.
+                        trailing = if run == next.len() {
+                            trailing + run
+                        } else {
+                            run
+                        };
+                        line.push_str(next);
+                    }
                     None => break,
                 }
             }
@@ -75,9 +89,9 @@ impl Properties {
     }
 }
 
-/// An odd number of trailing backslashes.
-fn ends_in_continuation(line: &str) -> bool {
-    line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+/// The number of backslashes at the end of `line`; an odd one continues the line.
+fn trailing_backslashes(line: &str) -> usize {
+    line.bytes().rev().take_while(|&b| b == b'\\').count()
 }
 
 fn unescaped_equals(line: &str) -> Option<usize> {
@@ -172,6 +186,22 @@ mod tests {
         assert_eq!(p.get("tiles"), Some("0-46"));
         assert_eq!(p.get("weights"), Some("2"));
         assert_eq!(p.entries.len(), 4);
+    }
+
+    #[test]
+    fn continuation_run_parity_and_joining() {
+        // An even trailing run is an escaped backslash, not a continuation.
+        let p = Properties::parse("a=1\\\\\nb=2\n");
+        assert_eq!(p.get("a"), Some("1\\"));
+        assert_eq!(p.get("b"), Some("2"));
+        // An odd run continues, and each all-backslash line extends the run it joins.
+        let p = Properties::parse("k=v\\\n\\\n\\\nlast\n");
+        assert_eq!(p.get("k"), Some("vlast"));
+        assert_eq!(p.entries.len(), 1);
+        // A joined even run is an escaped backslash: the continuation ends there.
+        let p = Properties::parse("k=v\\\n\\\\\nx=1\n");
+        assert_eq!(p.get("k"), Some("v\\"));
+        assert_eq!(p.get("x"), Some("1"));
     }
 
     #[test]
