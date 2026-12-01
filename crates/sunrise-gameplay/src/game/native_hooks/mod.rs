@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod exp_drop_tests;
+#[cfg(test)]
 pub(in crate::game) mod item_picked_up_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod on_block_placed_by_tests;

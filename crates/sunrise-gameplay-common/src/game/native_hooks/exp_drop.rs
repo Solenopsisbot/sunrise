@@ -7,6 +7,13 @@ impl GameLevel<'_> {
 }
 
 impl GameLevel<'_> {
+    /// Whether `state`'s block has an authoritative `exp_drop` part subscription without dispatching.
+    pub fn part_break_experience_listens(&self, state: BlockStateId) -> bool {
+        self.native_authoritative
+            && crate::game::api_values::block_state::block_listens(mod_api::HookId::ExpDrop, state)
+    }
+
+    /// Ask the block's `exp_drop` parts (NeoForge `BlockState.getExpDrop`), lending the level's `random` stream; `None` if unanswered.
     pub fn part_break_experience(
         &self,
         pos: BlockPos,
@@ -14,10 +21,9 @@ impl GameLevel<'_> {
         breaker: Option<u128>,
         tool: Option<&ItemStack>,
         block_entity: BlockDropEntity<'_>,
+        random: &mut dyn mod_api::RandomSource,
     ) -> Option<u32> {
-        if !self.native_authoritative
-            || !crate::game::api_values::block_state::block_listens(mod_api::HookId::ExpDrop, state)
-        {
+        if !self.part_break_experience_listens(state) {
             return None;
         }
         let (block_entity, breaker) = self.drop_event_refs(pos, breaker, block_entity);
@@ -29,6 +35,7 @@ impl GameLevel<'_> {
             block_entity,
             breaker,
             tool,
+            random,
             experience: &mut experience,
         });
         experience.map(|value| value.max(0) as u32)

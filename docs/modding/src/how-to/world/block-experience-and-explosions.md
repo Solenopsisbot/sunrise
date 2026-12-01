@@ -4,18 +4,25 @@ Attach a `BlockPart` to the blocks that own the behavior.
 
 ## Experience
 
-`exp_drop(level, event)` answers `Some(points)` to replace the vanilla experience
+`exp_drop(level, event)` (NeoForge's `IBlockExtension.getExpDrop` /
+`BlockState.getExpDrop`) answers `Some(points)` to replace the vanilla experience
 sample, before enchantments. `None` leaves the answer to another attached part
 and then vanilla. The query receives the dimension, state, position, optional
-block entity, breaker entity handle and tool. The level host reads without writing;
+block entity, breaker entity handle, tool and the level's live random in
+`event.random`, lent where vanilla samples, so a port keeps Java's odds:
+`event.random.next_int_between_inclusive(3, 7)` for
+`Mth.nextInt(level.getRandom(), 3, 7)`. The draws advance the level's stream in
+vanilla's order, after the break's item positions and before the enchantments'.
+The level host reads without writing;
 `level.block_entity_data(entity)` reads the supplied entity's saved data without
 identity metadata and refuses stale handles. Negative answers are clamped to 0;
-positive values are awarded as given. Player breaks supply the part's answer to
-the global `break_block` event's `exp_to_drop`, after Silk Touch suppresses the
-starting amount (except for spawners). An explicit global override is applied as
-given. `block_drops` sees the resulting amount afterwards.
-Level and mob breaks use the shared resource-drop path. A canceled player break
-or a break that does not harvest produces no award.
+positive values are awarded as given. On player, level and mob breaks, `exp_drop`
+runs at the accepted drop phase through the shared resource-drop path, after
+item-drop positions are drawn and before enchantments such as Silk Touch apply
+(which spawners ignore). An explicit `break_block` `exp_to_drop` override
+replaces that sample as given, and `block_drops` sees the resulting amount
+afterwards. A canceled, creative, or non-harvesting player break does not invoke
+`exp_drop` and leaves the level random untouched.
 
 `block_drops(level, event)` hears the drops after that. Besides the breaking
 player's UUID (`breaker`), it carries `tool` as `Option<ItemStackView<'_>>`

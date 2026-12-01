@@ -1,0 +1,3 @@
+# `exp_drop` samples the level's own random at the accepted drop phase (#7747, prepared resources).
+sunrise-gameplay game::native_hooks::exp_drop_tests::a_part_samples_experience_from_the_levels_own_stream lib daily resources
+sunrise-gameplay game::native_hooks::exp_drop_tests::a_player_break_samples_after_item_positions_and_skips_aborted_breaks lib daily resources

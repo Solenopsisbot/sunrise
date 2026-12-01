@@ -10,8 +10,8 @@ pub trait Hooks {
     /// Set `canceled` (return `Flow::Cancel`) to keep the block: nothing is destroyed or
     /// dropped, and a guest sees it back. Set `exp_to_drop` to `Some(amount)` to replace
     /// the experience sample later, after item drops are prepared;
-    /// `None` keeps sampling. A subscribed block part's `exp_drop` answer is
-    /// supplied as this event's initial amount. `block_drops` sees and may change that
+    /// `None` keeps sampling (including any subscribed block part's `exp_drop`).
+    /// `block_drops` sees and may change that
     /// amount afterwards; cancellation or disabled block drops suppresses it. If a listener
     /// already removed the block or completed a nested player break at that position in
     /// that level (even if a non-air block or fluid remains), the outer break does not

@@ -69,28 +69,6 @@ impl crate::game::ServerGame<'_> {
             )
         })
     }
-    pub(crate) fn prepare_part_break_experience(
-        &mut self,
-        pos: [i32; 3],
-        state: BlockStateId,
-        experience: &mut Option<u32>,
-    ) {
-        if !self.native_authoritative()
-            || !sunrise_gameplay_common::game::api_values::block_state::block_listens(
-                mod_api::HookId::ExpDrop,
-                state,
-            )
-        {
-            return;
-        }
-        let tool = self.common.held().cloned();
-        let breaker = Some(self.native_acting_id());
-        *experience = self.with_level(|_, level, _| {
-            let pos = BlockPos::new(pos[0], pos[1], pos[2]);
-            let block_entity = level.resident_block_entity(pos);
-            Some(level.block_break_experience(pos, state, breaker, tool.as_ref(), block_entity))
-        });
-    }
 }
 
 /// A player's break, before the removal: the block entity (for what the drops copy from it),

@@ -105,7 +105,7 @@ impl Hooks for Parts {
     fn break_block(&self, _: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
         self.seen.lock().unwrap().push(*event.exp_to_drop);
         if self.add.load(Ordering::Relaxed) {
-            *event.exp_to_drop = Some(event.exp_to_drop.unwrap() + 3);
+            *event.exp_to_drop = Some(10);
         }
         Flow::Continue
     }
@@ -168,12 +168,13 @@ fn block_parts_xp_and_explosion_contract() {
             let mut canceled = false;
             let mut xp = None;
             game.native_break_block([1, 64, 1], ore, &mut canceled, &mut xp);
-            assert_eq!(xp, Some(7));
+            assert_eq!(xp, None);
             assert_eq!(drop(game, ore, None, xp), 7);
             add.store(true, Ordering::Relaxed);
             xp = None;
             game.native_break_block([1, 64, 1], ore, &mut canceled, &mut xp);
-            assert_eq!(seen.lock().unwrap().as_slice(), &[Some(7), Some(7)]);
+            assert_eq!(seen.lock().unwrap().as_slice(), &[None, None]);
+            assert_eq!(xp, Some(10));
             assert_eq!(drop(game, ore, None, xp), 10);
             let mut silk = sunrise_items::items::ItemStack::new("minecraft:diamond_pickaxe", 1);
             silk.extra
@@ -182,12 +183,13 @@ fn block_parts_xp_and_explosion_contract() {
                 .push(("minecraft:silk_touch".into(), 1));
             assert_eq!(drop(game, ore, Some(&silk), None), 0);
             assert_eq!(drop(game, ore, Some(&silk), xp), 10);
+            add.store(false, Ordering::Relaxed);
             *game.held_mut() = Some(silk.clone());
             xp = None;
             game.native_break_block([1, 64, 1], ore, &mut canceled, &mut xp);
-            assert_eq!(seen.lock().unwrap().last(), Some(&Some(0)));
-            assert_eq!(xp, Some(3));
-            assert_eq!(drop(game, ore, Some(&silk), xp), 3);
+            assert_eq!(seen.lock().unwrap().last(), Some(&None));
+            assert_eq!(xp, None);
+            assert_eq!(drop(game, ore, Some(&silk), xp), 0);
             *game.held_mut() = None;
             assert_eq!(drop(game, spawner, Some(&silk), None), 7);
             for (answer, expected) in [
