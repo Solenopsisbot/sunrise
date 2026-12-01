@@ -413,7 +413,7 @@ impl crate::game::ServerGame<'_> {
                     size_answer: None,
                     used_portal,
                     attachment_lifetime: Default::default(),
-                    rotation: [0.0, 0.0],
+                    rotation: entity_nbt::loaded_rotation(&tag),
                     no_gravity: entity_nbt::flag(&tag, "NoGravity"),
                     core: sunrise_sim::entity_core::EntityCore::new(
                         id,

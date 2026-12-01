@@ -360,15 +360,16 @@ impl ServerGame<'_> {
     }
 
     /// `Entity.teleportCrossDimension` for an entity that changes level alone
-    /// (`lone_traveller_box`: an item, a primed TNT, a trident, a firework, an
-    /// experience orb, an arrow or another saved projectile): saved, removed
-    /// from its level, and recreated at `at` in `destination` under a new id,
-    /// its stack, owner, thrower and portal cooldown kept (`restoreFrom`), its
-    /// motion as `motion` says, turned to `rotation` when there is one. None
-    /// for a target of another kind; Some(false) for one no level holds, one
-    /// already in `destination`, one with no saved form, or one carrying mobs;
-    /// Some(true) when it moved, or a mod canceled the travel
-    /// (`entity_travel_to_dimension`) and it stayed.
+    /// (`lone_traveller_box(..., LoneTravel::Teleport)`: an item, a primed TNT,
+    /// a trident, a firework, an experience orb, an armor stand, a falling
+    /// block, any other saved lone entity, or any projectile with a save
+    /// codec): saved, removed from its level, and recreated at `at` in
+    /// `destination` under a new id, its stack, owner, thrower and portal
+    /// cooldown kept (`restoreFrom`), its motion as `motion` says, turned to
+    /// `rotation` when there is one. None for a target of another kind;
+    /// Some(false) for one no level holds, one already in `destination`, one
+    /// with no saved form, or one carrying mobs; Some(true) when it moved, or
+    /// a mod canceled the travel (`entity_travel_to_dimension`) and it stayed.
     fn teleport_lone_across(
         &mut self,
         target: Target,
@@ -403,7 +404,9 @@ impl ServerGame<'_> {
             // Entity.teleportCrossDimension carries the riders; nothing rides
             // these kinds but a mob a server seats on a primed TNT.
             if source == destination
-                || game.lone_traveller_box(id).is_none()
+                || game
+                    .lone_traveller_box(id, super::nether_portal::LoneTravel::Teleport)
+                    .is_none()
                 || game.entities.mobs.iter().any(|m| m.extra.mount == Some(id))
             {
                 return Ok(Some(false));
@@ -422,7 +425,9 @@ impl ServerGame<'_> {
                 .entities
                 .get(&id)
                 .map_or(0, |s| s.cooldown);
-            let Some((mut tag, state)) = game.take_lone_traveller(id) else {
+            let Some((mut tag, state)) =
+                game.take_lone_traveller(id, super::nether_portal::LoneTravel::Teleport)
+            else {
                 return Ok(Some(false));
             };
             game.native_leaves_flush();
