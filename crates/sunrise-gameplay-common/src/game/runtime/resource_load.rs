@@ -504,6 +504,15 @@ fn finalize_attribute_catalog(
             )
             .map_err(|error| format!("mod entity attributes of {}: {error}", declaration.id))?;
     }
+    // A template-less living type a code mod declared
+    // (`Registrar::declare_living_entity`) starts from the bare `Mob`'s own
+    // attributes (`Mob.createMobAttributes`), with the bases it declared on
+    // top: no vanilla mob's row is copied.
+    for declaration in mod_api::__private::living_entity_type_declarations() {
+        catalog = catalog
+            .with_mob_row(&declaration.id, &declaration.declaration.attributes)
+            .map_err(|error| format!("mod living entity type {}: {error}", declaration.id))?;
+    }
     // #846: then the attributes mods add to existing types
     // (`EntityAttributeModificationEvent`, fired after the creation
     // event), on the same catalog rows.

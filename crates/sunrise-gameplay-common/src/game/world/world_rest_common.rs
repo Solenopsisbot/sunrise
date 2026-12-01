@@ -180,6 +180,17 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
             catalog,
             mod_api::__private::entity_attribute_modifications(),
         );
+        // A living type a code mod declared takes the bare `Mob`'s row the
+        // catalog built for it (`Catalog::with_mob_row`), so a mob of the type
+        // spawns with the vanilla bases its declaration left out.
+        for declaration in mod_api::__private::living_entity_type_declarations() {
+            if let (Some(kind), Some(row)) = (
+                types.types.get_mut(&declaration.id),
+                catalog.entity_row(&declaration.id),
+            ) {
+                kind.take_attribute_row(std::sync::Arc::new(row), catalog);
+            }
+        }
         let mob_types: HashMap<_, _> = types
             .types
             .into_iter()

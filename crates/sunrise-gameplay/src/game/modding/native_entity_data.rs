@@ -333,16 +333,7 @@ fn named_id(t: Target) -> Option<u32> {
 
 /// A mob type's `MobCategory` from its table name (`monster`); an unknown name is `Misc`.
 fn mob_category(name: &str) -> MobCategory {
-    match name {
-        "monster" => MobCategory::Monster,
-        "creature" => MobCategory::Creature,
-        "ambient" => MobCategory::Ambient,
-        "axolotls" => MobCategory::Axolotls,
-        "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-        "water_creature" => MobCategory::WaterCreature,
-        "water_ambient" => MobCategory::WaterAmbient,
-        _ => MobCategory::Misc,
-    }
+    MobCategory::from_name(name)
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt5 as _;

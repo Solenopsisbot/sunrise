@@ -765,6 +765,10 @@ struct Plan<'a> {
     effects: Vec<&'a MobEffect>,
     fluids: Vec<&'a FluidLook>,
     entity_types: Vec<&'a EntityType>,
+    /// The living entity types code mods declared
+    /// (`Registrar::declare_living_entity`): the rows and registry ids they add
+    /// beside the content types'.
+    living_entity_types: &'static [mod_api::__private::LivingEntityTypeDeclaration],
     block_entity_types: Vec<&'a BlockEntityType>,
     block_entity_factories: BTreeMap<&'a str, &'a str>,
     menu_types: Vec<&'a MenuType>,
@@ -1080,7 +1084,73 @@ impl Plan<'_> {
             out.push(b':');
             out.extend(mod_entity_row(row, t)?);
         }
+        // A living type a code mod declared has no template: its row is its own
+        // declaration, over the bare `Mob`'s attribute bases the catalog adds.
+        for declaration in self.living_entity_types {
+            if rows.contains_key(&declaration.id) {
+                return Err(format!(
+                    "living entity type {} is already a content type",
+                    declaration.id
+                ));
+            }
+            if !std::mem::take(&mut empty) {
+                out.push(b',');
+            }
+            out.extend(serde_json::to_vec(&declaration.id).map_err(|e| e.to_string())?);
+            out.push(b':');
+            out.extend(
+                serde_json::to_vec(&living_entity_row(declaration)?).map_err(|e| e.to_string())?,
+            );
+        }
         out.push(b'}');
         Ok(out)
     }
+}
+
+/// The `entity-types.json` row of a living entity type a code mod declared
+/// (`Registrar::declare_living_entity`): the type's base, category, box and
+/// attribute bases, with no vanilla template. The ambient sound is muted because
+/// a template-less type has none (`Mob.getAmbientSound` is null), while its hurt
+/// and death voices stay the base's.
+fn living_entity_row(
+    declaration: &mod_api::__private::LivingEntityTypeDeclaration,
+) -> std::result::Result<J, String> {
+    let t = &declaration.declaration;
+    let base = match t.base {
+        mod_api::LivingEntityBase::PathfinderMob => "pathfinder",
+        _ => {
+            return Err(format!(
+                "living entity type {}: unsupported base",
+                declaration.id
+            ));
+        }
+    };
+    let mut fields = vec![
+        ("base".to_owned(), J::Str(base.to_owned())),
+        ("category".to_owned(), J::Str(t.category.name().to_owned())),
+        ("width".to_owned(), J::f64(t.width)),
+        ("height".to_owned(), J::f64(t.height)),
+        ("eye_height".to_owned(), J::f64(t.eye_height)),
+        (
+            "attributes".to_owned(),
+            J::Obj(
+                t.attributes
+                    .iter()
+                    .map(|(id, base)| (id.clone(), J::f64(*base)))
+                    .collect(),
+            ),
+        ),
+        (
+            "allowed_in_peaceful".to_owned(),
+            J::Bool(t.allowed_in_peaceful),
+        ),
+    ];
+    if t.fire_immune {
+        fields.push(("fire_immune".to_owned(), J::Bool(true)));
+    }
+    fields.push((
+        "sounds".to_owned(),
+        J::Obj(vec![("ambient".to_owned(), J::Str("none".to_owned()))]),
+    ));
+    Ok(J::Obj(fields))
 }

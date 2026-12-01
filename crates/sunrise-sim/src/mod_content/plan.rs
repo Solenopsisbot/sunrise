@@ -740,6 +740,7 @@ impl<'a> Plan<'a> {
             effects,
             fluids: fluids(mods),
             entity_types: entity_types(mods),
+            living_entity_types: mod_api::__private::living_entity_type_declarations(),
             block_entity_types: block_entity_types
                 .into_iter()
                 .map(|(_, kind)| kind)
@@ -1426,8 +1427,12 @@ impl<'a> Plan<'a> {
                         .flat_map(|f| [f.id.clone(), f.flowing_id()]);
                     registries.push(("minecraft:fluid", new_fluids.collect()));
                 }
-                if !self.entity_types.is_empty() {
-                    let new_types = self.entity_types.iter().map(|t| t.id.clone());
+                if !self.entity_types.is_empty() || !self.living_entity_types.is_empty() {
+                    let new_types = self
+                        .entity_types
+                        .iter()
+                        .map(|t| t.id.clone())
+                        .chain(self.living_entity_types.iter().map(|d| d.id.clone()));
                     registries.push(("minecraft:entity_type", new_types.collect()));
                 }
                 // `ClientboundOpenScreenPacket` carries a menu type's id.
@@ -1490,7 +1495,16 @@ impl<'a> Plan<'a> {
                     );
                 }
                 // entity type arguments and `type=` in selectors.
-                let new_types = || self.entity_types.iter().map(|t| J::Str(t.id.clone()));
+                let new_types = || {
+                    self.entity_types
+                        .iter()
+                        .map(|t| J::Str(t.id.clone()))
+                        .chain(
+                            self.living_entity_types
+                                .iter()
+                                .map(|d| J::Str(d.id.clone())),
+                        )
+                };
                 if let Some(J::Arr(ids)) = doc.at("entity_types") {
                     ids.extend(new_types());
                 }

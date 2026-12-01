@@ -113,6 +113,7 @@ impl PartRegistrar {
             block_entity_ticker_selectors,
             entity_attributes,
             general_entity_types,
+            living_entity_types,
             world_fluids,
             fluid_interactions,
             entity_attribute_modifications,

@@ -76,6 +76,9 @@ pub enum Anim {
     Humanoid {
         zombie_arms: bool,
     },
+    /// No model of its own: a mod's template-less living type, drawn only by a
+    /// renderer a client mod registers for it.
+    None,
 }
 /// Client-side animation clocks advanced each tick.
 #[derive(Clone, Debug, Default)]
