@@ -3,3 +3,4 @@ sunrise-client cut_layout::game::native_block_use_criteria_tests::an_already_act
 sunrise-client cut_layout::game::native_block_use_criteria_tests::an_unreachable_guest_level_cannot_award_criteria_in_the_current_level lib daily child-process
 sunrise-client cut_layout::game::native_block_use_criteria_tests::block_use_resolves_saved_event_block_without_requiring_the_location_neighbour lib daily child-process
 sunrise-client cut_layout::game::native_block_use_criteria_tests::custom_trigger_borrows_conditions_and_uses_the_target_players_predicate lib daily child-process
+sunrise-client cut_layout::game::native_block_use_criteria_tests::custom_trigger_tests_entity_type_tags_lists_and_ids lib daily resources

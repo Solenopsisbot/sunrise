@@ -30,6 +30,19 @@ impl CriterionContext for NativeCriterion<'_> {
             self.world,
         ))
     }
+
+    fn entity_type(
+        &self,
+        key: &str,
+        kind: mod_api::EntityTypeKey,
+    ) -> Result<bool, CriterionTestError> {
+        let Some(id) = mod_api::__private::entity_type_key_id(kind) else {
+            return Err(CriterionTestError::Refused(
+                "the game has no registered entity type for this key".into(),
+            ));
+        };
+        Ok(adv::entity_type(&self.conditions[key], &id, self.world))
+    }
 }
 
 impl crate::game::ServerGame<'_> {
