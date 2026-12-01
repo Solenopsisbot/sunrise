@@ -54,6 +54,9 @@ impl crate::game::ClientGame<'_> {
             self.tick_advancements();
             self.tick_waiting_dialog();
             self.tick_win_screen()?;
+            // Screen.tick / AbstractContainerScreen.containerTick: every mounted widget's own
+            // clock ticks here, once per client tick, whether or not this frame draws.
+            self.tick_mounted_screen_widgets();
             self.native_configs_tick_client();
             // Gui.tick runs ChatListener.tick paused or not; Hud.tickCount advances
             // only when unpaused, including when there is no level on the title screen.

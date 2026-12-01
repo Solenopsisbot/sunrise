@@ -783,6 +783,26 @@ pub trait ScreenWidget: Send + 'static {
         let _ = (host, draw, mouse, hovered, focused, partial_tick);
     }
 
+    /// One client tick while the widget is mounted and [`visible`](Self::visible), whether or not
+    /// the screen draws (`Screen.tick` / `AbstractContainerScreen.containerTick`), paused or not.
+    ///
+    /// A widget's timer, sync or request belongs here, not in [`render`](Self::render): drawing
+    /// follows the frame rate, and a paused frame draws none.
+    fn tick(&mut self, host: &mut dyn ClientHost) {
+        let _ = host;
+    }
+
+    /// The widget's screen is going away (`Screen.removed`), whatever opened the close: the
+    /// player closed it, a mod replaced it, or the game left the world. The widget is not drawn
+    /// or ticked again and is disposed after this, while its siblings are still alive.
+    ///
+    /// This is the moment to close what the widget opened: a popup window of its own, or a
+    /// window it opened on the server (`AbstractContainerMenu.setSelectedWindow`). It follows
+    /// `Hooks::screen_closing` for the same close, which stays the screen-level listener.
+    fn removed(&mut self, host: &mut dyn ClientHost) {
+        let _ = host;
+    }
+
     /// Observe pointer movement over the screen (`GuiEventListener.mouseMoved`).
     fn mouse_moved(&mut self, host: &mut dyn ClientHost, mouse: [f32; 2]) {
         let _ = (host, mouse);

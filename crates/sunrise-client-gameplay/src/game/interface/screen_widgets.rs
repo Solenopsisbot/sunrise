@@ -10,7 +10,7 @@ use super::stations::tooltip::{
 use crate::game::host::draw::GameDrawContext;
 use mod_api::{
     __private::game::CallbackOwner,
-    ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
+    ClientHost, ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
         Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
         TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
@@ -3105,6 +3105,83 @@ impl crate::game::ClientGame<'_> {
             if let Some((tip, _)) = scheduled_tooltip {
                 inner.pending_tooltip = Some(tip);
             }
+        }
+    }
+
+    /// `Screen.tick` / `AbstractContainerScreen.containerTick` for every mounted visible custom
+    /// widget: once per client tick (`client_tick_steps`), paused or not, drawn or not.
+    pub fn tick_mounted_screen_widgets(&mut self) {
+        self.for_each_mounted_custom_widget("screen_widget_tick", |widget, host| {
+            if widget.visible() {
+                widget.tick(host);
+            }
+        });
+    }
+
+    /// `Screen.removed` for every mounted custom widget, then dispose them all: their screen is
+    /// going for good, whatever opened the close. Runs after `screen_closing` for the same close.
+    pub fn close_screen_widgets(&mut self) {
+        let generation = self.client.screen_state.0.widgets.generation();
+        self.for_each_mounted_custom_widget("screen_widget_removed", |widget, host| {
+            widget.removed(host);
+        });
+        // A `removed` that opened another screen cleared these already; keep its widgets.
+        if self.client.screen_state.0.widgets.generation() == generation {
+            self.clear_screen_widgets();
+        }
+    }
+
+    /// Run `f` on each mounted, enabled custom widget in insertion order, one at a time out of
+    /// the table so the callback can use its host, with the per-widget panic isolation every
+    /// screen widget callback has.
+    fn for_each_mounted_custom_widget(
+        &mut self,
+        operation: &'static str,
+        mut f: impl FnMut(&mut dyn ScreenWidget, &mut dyn ClientHost),
+    ) {
+        let len = self
+            .client
+            .screen_state
+            .0
+            .widgets
+            .inner
+            .borrow()
+            .entries
+            .len();
+        if len == 0 {
+            return;
+        }
+        let generation = self.client.screen_state.0.widgets.generation();
+        for idx in 0..len {
+            if self.client.screen_state.0.widgets.generation() != generation {
+                return;
+            }
+            let is_custom = matches!(
+                self.client
+                    .screen_state
+                    .0
+                    .widgets
+                    .inner
+                    .borrow()
+                    .entries
+                    .get(idx)
+                    .and_then(Option::as_ref),
+                Some(entry)
+                    if !entry.disabled
+                        && entry.owner.is_enabled()
+                        && matches!(entry.kind, MountedWidgetKind::Custom(_))
+            );
+            if !is_custom {
+                continue;
+            }
+            self.with_mounted_widget(idx, |game, entry| {
+                let MountedWidgetKind::Custom(widget) = &mut entry.kind else {
+                    return;
+                };
+                call_owner(&entry.owner, &mut entry.disabled, operation, || {
+                    f(widget.as_mut(), game);
+                });
+            });
         }
     }
 

@@ -575,12 +575,12 @@ impl crate::game::ClientGame<'_> {
         Ok(())
     }
     /// Commit a screen transition synchronously (`Gui.setScreen` / `Screen.init`):
-    /// bumps `screen_instance`, clears `last_click` and outgoing mounted widgets,
-    /// rebuilds layout, publishes `screen_state.observed`, and mounts the
-    /// incoming screen's widgets immediately.
+    /// bumps `screen_instance`, tells and clears `last_click` and outgoing mounted
+    /// widgets (`Screen.removed`, then disposal), rebuilds layout, publishes
+    /// `screen_state.observed`, and mounts the incoming screen's widgets immediately.
     pub(in crate::game) fn commit_screen_transition(&mut self) {
         self.client.screen_state.0.bump_instance();
-        self.clear_screen_widgets();
+        self.close_screen_widgets();
         self.build_screen();
         let observed = self.observed_now();
         self.client.screen_state.0.observed = observed.clone();
@@ -944,7 +944,8 @@ impl crate::game::ClientGame<'_> {
             }
             if revealed_suspended {
                 let overlay_next_id = self.client.screen_state.0.widgets.next_id.get();
-                self.clear_screen_widgets();
+                // The overlay closes: its widgets hear `Screen.removed` and go.
+                self.close_screen_widgets();
                 let (saved_obs, saved_widgets) = self
                     .client
                     .screen_state
@@ -972,7 +973,8 @@ impl crate::game::ClientGame<'_> {
                 return;
             }
             self.client.screen_state.0.suspended_under_overlay.clear();
-            self.clear_screen_widgets();
+            // The screen this observed replaced is gone for good: its widgets hear `removed`.
+            self.close_screen_widgets();
             self.client.screen_state.0.observed = current.clone();
             if let Some(new) = &current
                 && self.common.options.execution_role.is_client()
