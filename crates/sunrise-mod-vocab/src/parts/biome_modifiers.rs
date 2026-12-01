@@ -31,7 +31,8 @@ pub trait BiomeModifiersRegistrar {
     /// Declare a biome modifier `path` (`no_zombies` or `mymod:no_zombies`) in code: a bare name
     /// uses this mod's namespace, while an explicit valid `namespace:path` keeps its namespace.
     /// It performs the same operations as the data files in `data/<ns>/neoforge/biome_modifier/`
-    /// (add and remove features, add and remove spawns, add and remove spawn costs) on the biomes
+    /// (add and remove features, add and remove spawns, add and remove spawn costs, add and remove
+    /// carvers, Sunrise's derived spawns and `sunrise:modify_biome`) on the biomes
     /// it names.
     /// Code declarations share keys with effective `data/<ns>/neoforge/biome_modifier/` files;
     /// declaring a key that already has an effective file refuses the registration.

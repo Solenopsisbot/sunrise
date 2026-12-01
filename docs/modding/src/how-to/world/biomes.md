@@ -18,7 +18,8 @@ Use biome content, region declarations and level handles to control biome genera
 | Read a position's blended biome tint | [`ClientHost::biome_tint(pos, resolver)`](#read-blended-biome-tints-on-the-client), or `BlockAndTintGetter::block_tint(pos, resolver)` in `BlockTintSource` callbacks | Client |
 | Tint foliage, grass or water by biome | The `register_color_resolvers` hook for new colour resolvers, and the `biome_colors` hook to change a biome's own colours | Client |
 
-Code and file modifiers support features, spawns, spawn costs, carvers, climate and effects. They apply additions,
+Code and file modifiers support features, spawns (listed, or derived from the biome's own monster spawners), spawn
+costs, carvers, climate and effects. They apply additions,
 then removals, then modifications when the world loads, after its data packs. Mods cannot choose explicit phases
 or supply custom biome-modifier serializers ([content mods](../content-mods.md)). Colour-resolver handles
 refer to the slots of [successfully registered resolvers](../../concepts/load-phases.md#registration-and-setup);
