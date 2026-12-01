@@ -140,7 +140,7 @@ pub enum Frame {
 
 /// Bump when the placement frame or catalogue protocol changes. Part size is
 /// also included independently in `schema()`.
-const PROTOCOL: u64 = 4;
+const PROTOCOL: u64 = 5;
 
 /// Borrowed category view with concretized displays, avoiding deep copies of
 /// `PlacementInfo` trees before wire depth and size limits are enforced.
@@ -163,7 +163,7 @@ pub fn encode_borrowed_catalogue(
     let mut writer = mod_api::wire::Writer::new();
     // Start.total and Part.offset are u32; individual Parts fit the connection frame.
     writer.limit(u32::MAX as usize);
-    catalogue::write_borrowed_categories(&mut writer, declarations);
+    catalogue::write_borrowed_categories(&mut writer, declarations)?;
     if let Some(error) = writer.error() {
         log::warn!("[recipe book] cannot encode placement catalogue: {error}");
         return Err(Refusal::TooLarge);
@@ -176,7 +176,7 @@ pub fn encode_catalogue(declarations: &[mod_api::RecipeBookCategory]) -> Result<
     let mut writer = mod_api::wire::Writer::new();
     // Start.total and Part.offset are u32; individual Parts fit the connection frame.
     writer.limit(u32::MAX as usize);
-    catalogue::write_categories(&mut writer, declarations);
+    catalogue::write_categories(&mut writer, declarations)?;
     if let Some(error) = writer.error() {
         log::warn!("[recipe book] cannot encode placement catalogue: {error}");
         return Err(Refusal::TooLarge);
@@ -188,7 +188,7 @@ pub fn encode_catalogue(declarations: &[mod_api::RecipeBookCategory]) -> Result<
 pub fn decode_catalogue(bytes: &[u8]) -> Result<Vec<mod_api::RecipeBookCategory>, Refusal> {
     let categories: Vec<catalogue::Category> =
         mod_api::wire::Reader::decode(bytes).map_err(|_| Refusal::Invalid)?;
-    Ok(categories.into_iter().map(Into::into).collect())
+    categories.into_iter().map(TryInto::try_into).collect()
 }
 
 /// What the client and the server must agree on before either sends a frame.

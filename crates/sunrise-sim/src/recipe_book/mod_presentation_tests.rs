@@ -1,4 +1,5 @@
 use super::*;
+use crate::recipe_book::DisplayLoadError;
 use crate::recipe_book::{DisplayResources, ModBookIndex, RecipeBookCategory};
 use mod_api::item::recipe_book::RecipeBookTypeKey;
 struct Resources;
@@ -11,6 +12,18 @@ impl DisplayResources for Resources {
     }
     fn stack(&self, _: &mod_api::ItemStack) -> bool {
         true
+    }
+    fn icon(
+        &self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<crate::items::ItemStack, DisplayLoadError> {
+        // The fixture declares its icons by token slot; draw the stack each one names.
+        let id = match mod_api::__private::parts_installation::item_key_slot(stack.item()) {
+            0 => "demo:icon",
+            1 => "demo:sauce",
+            _ => "demo:other",
+        };
+        Ok(crate::items::ItemStack::new(id, 1))
     }
     fn tag(&self, _: &str) -> bool {
         true
@@ -100,7 +113,7 @@ fn category(book: &str, id: &str, recipe: &str) -> RecipeBookCategory {
         book: key(book),
         target_menu: "demo:menu".into(),
         search_group: format!("{book}_search"),
-        icon: "demo:icon".into(),
+        icon: crate::recipe_book::test_icon(0),
         secondary_icon: None,
         recipe_type: "demo:type".into(),
         displays: vec![mod_api::RecipeBookDisplayEntry {
@@ -136,7 +149,7 @@ fn five_layouts_have_independent_expected_cells() {
 #[test]
 fn a_category_tab_carries_its_secondary_icon() {
     let mut two_icons = category("demo:first", "demo:a", "demo:one");
-    two_icons.secondary_icon = Some("demo:sauce".into());
+    two_icons.secondary_icon = Some(crate::recipe_book::test_icon(1));
     let plain = category("demo:first", "demo:b", "demo:two");
     let index = ModBookIndex::build(vec![two_icons, plain], &Resources).unwrap();
     let book = key("demo:first");
@@ -144,7 +157,13 @@ fn a_category_tab_carries_its_secondary_icon() {
     let view = panel
         .prepare(&Resolver)
         .presentation(None, "", false, 0, &Resolver);
-    let icons: Vec<_> = view.tabs.iter().map(|t| t.icons.clone()).collect();
+    let icon = |tab: &TabView| {
+        (
+            tab.icons.primary.item.to_string(),
+            tab.icons.secondary.as_ref().map(|s| s.item.to_string()),
+        )
+    };
+    let icons: Vec<_> = view.tabs.iter().map(icon).collect();
     assert_eq!(
         icons,
         [

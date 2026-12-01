@@ -1,6 +1,7 @@
 //! Borrowed screen projection of a validated mod book. No callbacks or JSON
 //! interpretation occur while choosing tabs or searching a panel.
 use super::{ModBookIndex, RecipeBookCategory};
+use crate::recipe_book::mod_presentation::TabIcon;
 use mod_api::item::recipe_book::RecipeBookTypeKey;
 
 /// A panel is bound to both the screen's menu and its registered book identity.
@@ -24,12 +25,19 @@ impl ModBookIndex {
 }
 
 impl<'a> ModBookPanel<'a> {
-    /// Stable category order, shared by tabs and the per-book search tab.
-    pub fn categories(&self) -> impl Iterator<Item = &'a RecipeBookCategory> + '_ {
+    /// Stable category order with each category's load-resolved tab icons.
+    pub fn category_tabs(
+        &self,
+    ) -> impl Iterator<Item = (&'a RecipeBookCategory, &'a TabIcon)> + '_ {
         self.index
             .search_categories(self.book.as_str())
             .iter()
-            .filter_map(|id| self.index.category(id))
+            .filter_map(|id| self.index.category_tab(id))
+    }
+
+    /// Stable category order, shared by tabs and the per-book search tab.
+    pub fn categories(&self) -> impl Iterator<Item = &'a RecipeBookCategory> + '_ {
+        self.category_tabs().map(|(category, _)| category)
     }
 
     /// The search category declared for this book, never a global search union.

@@ -10,7 +10,7 @@ use crate::{
     recipe_book::{Book, BookType, Display, Entry},
     widgets::WidgetBucket,
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 /// A styled run of text: its characters, colour (`-1` for the call's own) and italics.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,7 +78,7 @@ pub enum Call {
     },
     Item {
         call: ItemCall,
-        stack: ItemStack,
+        stack: Arc<ItemStack>,
         x: i32,
         y: i32,
     },
@@ -185,7 +185,7 @@ pub struct Search {
     pub blink_ms: u64,
 }
 
-pub use crate::recipe_book::mod_presentation::{ButtonView, OverlayRecipe, TabView};
+pub use crate::recipe_book::mod_presentation::{ButtonView, OverlayRecipe, TabIcon, TabView};
 
 /// The alternatives overlay of a button, at the corner [`overlay_origin`] gives.
 #[derive(Clone, Debug)]
@@ -289,18 +289,18 @@ fn put_tab(x: i32, y: i32, tab: &TabView, put: &mut impl FnMut(Call, [f32; 6])) 
     };
     let left = if tab.selected { -2 } else { 0 };
     put(sprite_call(sprite, x + left, y, 35, 27), pose);
-    let fake = |id: &str, x: i32| Call::Item {
+    let fake = |stack: &Arc<ItemStack>, x: i32| Call::Item {
         call: ItemCall::Fake,
-        stack: ItemStack::new(id, 1),
+        stack: Arc::clone(stack),
         x,
         y: y + 5,
     };
-    match &tab.icons.1 {
+    match &tab.icons.secondary {
         Some(second) => {
-            put(fake(&tab.icons.0, x + 3 + left), pose);
+            put(fake(&tab.icons.primary, x + 3 + left), pose);
             put(fake(second, x + 14 + left), pose);
         }
-        None => put(fake(&tab.icons.0, x + 9 + left), pose),
+        None => put(fake(&tab.icons.primary, x + 9 + left), pose),
     }
 }
 
@@ -356,7 +356,7 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         widgets.push(BookWidget {
             range: start..out.len(),
             bucket: WidgetBucket::Button,
-            explicit_key: format!("recipe_book/tab:{}", tab.icons.0),
+            explicit_key: format!("recipe_book/tab:{}", tab.icons.primary.item),
             message: BookWidgetMessage::None,
             tooltip_key: None,
             rect: [x as f32, y as f32, 35.0, 27.0],
@@ -462,13 +462,13 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
             call: sprite_call(sprite, x, y, 25, 25),
             pose,
         });
-        let stack = display_stack(&b.entries, s.index);
+        let stack = Arc::new(display_stack(&b.entries, s.index));
         let mut offset = 4;
         if many && same_result_display(&b.entries) {
             out.push(Drawn {
                 call: Call::Item {
                     call: ItemCall::Item,
-                    stack: stack.clone(),
+                    stack: Arc::clone(&stack),
                     x: x + offset + 1,
                     y: y + offset + 1,
                 },
@@ -479,7 +479,7 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         out.push(Drawn {
             call: Call::Item {
                 call: ItemCall::Fake,
-                stack: stack.clone(),
+                stack: Arc::clone(&stack),
                 x: x + offset,
                 y: y + offset,
             },
@@ -569,7 +569,10 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         item_tooltip_call = Some(out.len());
         hovered_entry = Some(HoveredRecipeEntry::Button(btn_idx));
         out.push(Drawn {
-            call: Call::ItemTooltip { stack, more },
+            call: Call::ItemTooltip {
+                stack: (*stack).clone(),
+                more,
+            },
             pose: IDENTITY,
         });
     }
@@ -597,11 +600,11 @@ pub fn ghost(index: usize, left: i32, top: i32, big: bool, ghosts: &[GhostView])
         } else {
             put(fill(x, y, x + 16, y + 16, 822_018_048), pose);
         }
-        let stack = g.items[index % g.items.len()].clone();
+        let stack = Arc::new(g.items[index % g.items.len()].clone());
         put(
             Call::Item {
                 call: ItemCall::Fake,
-                stack: stack.clone(),
+                stack: Arc::clone(&stack),
                 x,
                 y,
             },
@@ -915,7 +918,7 @@ fn overlay(
             out.push(Drawn {
                 call: Call::Item {
                     call: ItemCall::Item,
-                    stack: items[s.index % items.len()].clone(),
+                    stack: Arc::new(items[s.index % items.len()].clone()),
                     x: 0,
                     y: 0,
                 },
@@ -976,11 +979,18 @@ mod overlay_tests;
 
 #[cfg(test)]
 mod tab_column_tests {
-    use super::{Drawn, IDENTITY, TabView, draw_tabs_for_test, is_tab_sprite, sprite_bounds};
+    use super::{
+        Drawn, IDENTITY, ItemStack, TabIcon, TabView, draw_tabs_for_test, is_tab_sprite,
+        sprite_bounds,
+    };
+
+    fn icons(item: &str) -> TabIcon {
+        TabIcon::single(ItemStack::new(item, 1))
+    }
 
     fn tab(selected: bool, anim: f32) -> TabView {
         TabView {
-            icons: ("minecraft:compass".into(), None),
+            icons: icons("minecraft:compass"),
             selected,
             anim,
         }
@@ -1041,12 +1051,12 @@ mod tab_column_tests {
         let search = Search::default();
         let tabs = [
             TabView {
-                icons: ("minecraft:compass".into(), None),
+                icons: icons("minecraft:compass"),
                 selected: true,
                 anim: 0.0,
             },
             TabView {
-                icons: ("minecraft:iron_axe".into(), None),
+                icons: icons("minecraft:iron_axe"),
                 selected: false,
                 anim: 0.0,
             },

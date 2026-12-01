@@ -1,5 +1,34 @@
 use super::*;
-struct Resources;
+/// An opaque item token: these fixtures never read the registry, so its identity is enough.
+fn stack(slot: u32) -> mod_api::ItemStack {
+    crate::recipe_book::test_icon(slot)
+}
+/// The fake registry's icon resolution, converting a declared icon into the stack the tab draws.
+type IconOf = fn(&mod_api::ItemStack) -> Result<crate::items::ItemStack, DisplayLoadError>;
+struct Resources {
+    icon: IconOf,
+}
+/// Slot 0 resolves to plain stone; slots 1 and 2 simulate `minecraft:air` and an unregistered item.
+fn resources() -> Resources {
+    Resources {
+        icon: |icon| match mod_api::__private::parts_installation::item_key_slot(icon.item()) {
+            0 => Ok(crate::items::ItemStack::new("minecraft:stone", 1)),
+            1 => Err(unknown("item", "minecraft:air")),
+            _ => Err(unknown("item", "demo:absent")),
+        },
+    }
+}
+/// Each icon resolves to a damaged stack carrying its token slot as the damage.
+fn damaged_icons() -> Resources {
+    Resources {
+        icon: |icon| {
+            Ok(crate::items::ItemStack {
+                damage: mod_api::__private::parts_installation::item_key_slot(icon.item()),
+                ..crate::items::ItemStack::new("minecraft:stone", 1)
+            })
+        },
+    }
+}
 impl DisplayResources for Resources {
     fn book(&self, key: &mod_api::item::recipe_book::RecipeBookTypeKey) -> bool {
         matches!(key.as_str(), "demo:pot" | "demo:oven")
@@ -9,6 +38,12 @@ impl DisplayResources for Resources {
     }
     fn stack(&self, _: &mod_api::ItemStack) -> bool {
         false
+    }
+    fn icon(
+        &self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<crate::items::ItemStack, DisplayLoadError> {
+        (self.icon)(stack)
     }
     fn tag(&self, id: &str) -> bool {
         id == "minecraft:logs"
@@ -33,7 +68,7 @@ fn category(book: &str, id: &str) -> RecipeBookCategory {
     RecipeBookCategory {
         id: id.into(),
         recipe_type: "demo:cooking".into(),
-        icon: "minecraft:stone".into(),
+        icon: stack(0),
         secondary_icon: None,
         target_menu: book.into(),
         book: {
@@ -67,7 +102,7 @@ fn each_search_contains_exactly_its_books_categories() {
             category("demo:oven", "demo:breads"),
             category("demo:pot", "demo:stews"),
         ],
-        &Resources,
+        &resources(),
     )
     .unwrap();
     assert_eq!(
@@ -96,31 +131,31 @@ fn invalid_declarations_refuse_the_whole_generation() {
         let mut invalid = valid.clone();
         invalid.id = id.into();
         assert!(matches!(
-            ModBookIndex::build(vec![valid.clone(), invalid], &Resources),
+            ModBookIndex::build(vec![valid.clone(), invalid], &resources()),
             Err(DisplayLoadError::InvalidId(_))
         ));
     }
-    for icon in ["", "minecraft:air", "demo:absent"] {
+    for (icon, expected) in [(stack(1), "minecraft:air"), (stack(2), "demo:absent")] {
         let mut invalid = valid.clone();
         invalid.id = "demo:stews".into();
-        invalid.icon = icon.into();
+        invalid.icon = icon;
         assert!(matches!(
-            ModBookIndex::build(vec![valid.clone(), invalid], &Resources),
-            Err(DisplayLoadError::UnknownResource { kind: "item", .. })
+            ModBookIndex::build(vec![valid.clone(), invalid], &resources()),
+            Err(DisplayLoadError::UnknownResource { kind: "item", id }) if id == expected
         ));
     }
-    for icon in ["minecraft:air", "demo:absent"] {
+    for (icon, expected) in [(stack(1), "minecraft:air"), (stack(2), "demo:absent")] {
         let mut invalid = valid.clone();
         invalid.id = "demo:stews".into();
-        invalid.secondary_icon = Some(icon.into());
+        invalid.secondary_icon = Some(icon);
         assert!(matches!(
-            ModBookIndex::build(vec![valid.clone(), invalid], &Resources),
-            Err(DisplayLoadError::UnknownResource { kind: "item", .. })
+            ModBookIndex::build(vec![valid.clone(), invalid], &resources()),
+            Err(DisplayLoadError::UnknownResource { kind: "item", id }) if id == expected
         ));
     }
     let mut second = valid.clone();
     second.id = "demo:stews".into();
-    let index = ModBookIndex::build(vec![valid.clone(), second], &Resources).unwrap();
+    let index = ModBookIndex::build(vec![valid.clone(), second], &resources()).unwrap();
     assert_eq!(
         index
             .panel("demo:pot", &valid.book)
@@ -131,10 +166,45 @@ fn invalid_declarations_refuse_the_whole_generation() {
     );
 }
 #[test]
+fn a_panel_category_keeps_the_icon_stack_the_load_boundary_resolved() {
+    use crate::recipe_book::mod_presentation::TabIcon;
+    let mut declared = category("demo:pot", "demo:soups");
+    declared.icon = stack(3);
+    declared.secondary_icon = Some(stack(4));
+    let book = declared.book.clone();
+    let index = ModBookIndex::build(vec![declared], &damaged_icons()).unwrap();
+    let category = index.category("demo:soups").unwrap();
+    let (_, icons) = index.category_tab("demo:soups").unwrap();
+    // The declaration is reused as written; the tab draws the resolved stack.
+    assert_eq!(category.icon, stack(3));
+    assert_eq!(category.secondary_icon, Some(stack(4)));
+    assert_eq!(
+        icons,
+        &TabIcon::new(
+            crate::items::ItemStack {
+                damage: 3,
+                ..crate::items::ItemStack::new("minecraft:stone", 1)
+            },
+            Some(crate::items::ItemStack {
+                damage: 4,
+                ..crate::items::ItemStack::new("minecraft:stone", 1)
+            }),
+        )
+    );
+    assert_eq!(
+        index
+            .panel("demo:pot", &book)
+            .unwrap()
+            .category_tabs()
+            .count(),
+        1
+    );
+}
+#[test]
 fn panels_reject_wrong_menu_and_stale_tabs() {
     let pot = category("demo:pot", "demo:soups");
     let oven = category("demo:oven", "demo:breads");
-    let index = ModBookIndex::build(vec![pot.clone(), oven.clone()], &Resources).unwrap();
+    let index = ModBookIndex::build(vec![pot.clone(), oven.clone()], &resources()).unwrap();
     let panel = index.panel("demo:pot", &pot.book).unwrap();
     assert_eq!(panel.search_group(), "demo:pot_search");
     assert_eq!(
@@ -145,16 +215,13 @@ fn panels_reject_wrong_menu_and_stale_tabs() {
         ["demo:soups"]
     );
     assert!(panel.category("demo:breads").is_none());
-    assert_eq!(
-        panel.category("demo:soups").unwrap().icon,
-        "minecraft:stone"
-    );
+    assert_eq!(panel.category("demo:soups").unwrap().icon, stack(0));
     assert!(index.panel("demo:oven", &pot.book).is_none());
     assert!(index.panel("demo:pot", &oven.book).is_none());
     let mut invalid = pot;
     invalid.recipe_type = "demo:absent".into();
     assert!(matches!(
-        ModBookIndex::build(vec![invalid], &Resources),
+        ModBookIndex::build(vec![invalid], &resources()),
         Err(DisplayLoadError::UnknownResource {
             kind: "recipe type",
             ..
@@ -167,17 +234,17 @@ fn shared_search_or_mismatched_menu_cannot_merge_books() {
     let mut b = category("demo:oven", "demo:breads");
     b.search_group = a.search_group.clone();
     assert!(matches!(
-        ModBookIndex::build(vec![a.clone(), b], &Resources),
+        ModBookIndex::build(vec![a.clone(), b], &resources()),
         Err(DisplayLoadError::ConflictingBook(_))
     ));
     let mut b = category("demo:pot", "demo:stews");
     b.target_menu = "demo:oven".into();
     assert!(matches!(
-        ModBookIndex::build(vec![a.clone(), b], &Resources),
+        ModBookIndex::build(vec![a.clone(), b], &resources()),
         Err(DisplayLoadError::ConflictingBook(_))
     ));
     assert!(matches!(
-        ModBookIndex::build(vec![a.clone(), a], &Resources),
+        ModBookIndex::build(vec![a.clone(), a], &resources()),
         Err(DisplayLoadError::DuplicateCategory(_))
     ));
 }
@@ -217,7 +284,7 @@ fn all_five_display_kinds_validate_and_unknown_nested_items_are_typed_errors() {
         displays,
         placement: None,
     });
-    assert!(ModBookIndex::build(vec![a.clone()], &Resources).is_ok());
+    assert!(ModBookIndex::build(vec![a.clone()], &resources()).is_ok());
     a.displays[0]
         .displays
         .push(shaped(vec![Slot::WithRemainder {
@@ -225,13 +292,13 @@ fn all_five_display_kinds_validate_and_unknown_nested_items_are_typed_errors() {
             remainder: Box::new(Slot::Composite(vec![Slot::Item("demo:missing".into())])),
         }]));
     assert!(
-        matches!(ModBookIndex::build(vec![a], &Resources), Err(DisplayLoadError::UnknownResource { kind: "item", id }) if id == "demo:missing")
+        matches!(ModBookIndex::build(vec![a], &resources()), Err(DisplayLoadError::UnknownResource { kind: "item", id }) if id == "demo:missing")
     );
 }
 #[test]
 fn malformed_layouts_and_wrong_recipe_ownership_are_refused() {
     assert!(matches!(
-        validate_display(&shaped(Vec::new()), "demo:soup", &Resources),
+        validate_display(&shaped(Vec::new()), "demo:soup", &resources()),
         Err(DisplayLoadError::InvalidLayout(_))
     ));
     let mut nested = item();
@@ -239,7 +306,7 @@ fn malformed_layouts_and_wrong_recipe_ownership_are_refused() {
         nested = Slot::WithAnyPotion(Box::new(nested));
     }
     assert!(matches!(
-        validate_display(&shaped(vec![nested]), "demo:soup", &Resources),
+        validate_display(&shaped(vec![nested]), "demo:soup", &resources()),
         Err(DisplayLoadError::InvalidLayout(_))
     ));
     let mut a = category("demo:pot", "demo:soups");
@@ -249,7 +316,7 @@ fn malformed_layouts_and_wrong_recipe_ownership_are_refused() {
         placement: None,
     });
     assert!(matches!(
-        ModBookIndex::build(vec![a], &Resources),
+        ModBookIndex::build(vec![a], &resources()),
         Err(DisplayLoadError::UnknownResource { kind: "recipe", .. })
     ));
 }

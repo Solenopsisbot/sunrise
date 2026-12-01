@@ -1,6 +1,25 @@
 //! Validate the complete mod recipe-book generation before publishing any tab.
 use super::*;
-use sunrise_sim::recipe_book::{DisplayResources, ModBookIndex};
+use std::result::Result;
+use sunrise_sim::recipe_book::{DisplayLoadError, DisplayResources, ModBookIndex};
+
+/// Resolve a category tab icon against known item ids, refusing `minecraft:air` and unrepresentable stacks.
+pub fn resolve_icon(
+    stack: &mod_api::ItemStack,
+    known_item: impl Fn(&str) -> bool,
+) -> Result<sunrise_sim::items::ItemStack, DisplayLoadError> {
+    let id = mod_api::__private::item_key_id(stack.item()).ok_or(DisplayLoadError::InvalidStack)?;
+    if id == "minecraft:air" {
+        return Err(DisplayLoadError::UnknownResource {
+            kind: "item",
+            id: id.to_owned(),
+        });
+    }
+    let icon = api_values::stack_value(stack).map_err(|_| DisplayLoadError::InvalidStack)?;
+    known_item(&icon.item)
+        .then_some(icon)
+        .ok_or(DisplayLoadError::InvalidStack)
+}
 
 pub struct Resources<'a, 'w, S: crate::game::SideGame<'w>>(
     pub &'a S,
@@ -17,6 +36,12 @@ impl<'__carrier, S: crate::game::SideGame<'__carrier>> DisplayResources
     }
     fn stack(&self, stack: &mod_api::ItemStack) -> bool {
         api_values::stack_value(stack).is_ok_and(|stack| self.item(&stack.item))
+    }
+    fn icon(
+        &self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<sunrise_sim::items::ItemStack, DisplayLoadError> {
+        resolve_icon(stack, |id| self.item(id))
     }
     fn tag(&self, id: &str) -> bool {
         self.0.items().item_tags.contains_key(id)

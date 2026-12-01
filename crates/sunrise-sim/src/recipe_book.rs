@@ -34,6 +34,12 @@ pub mod slot_layout;
 pub use custom_books::{BookFlags, CustomBooks};
 pub use mod_index::{DisplayLoadError, DisplayResources, ModBookIndex, ModBookPanel};
 
+/// A fixture tab icon: an opaque registered-item token for tests whose fake registry never resolves item names.
+#[cfg(test)]
+pub(crate) fn test_icon(slot: u32) -> mod_api::ItemStack {
+    mod_api::ItemStack::of(mod_api::__private::parts_installation::item_key(slot))
+}
+
 /// `RecipeBookType`: the menus with a recipe book and their own settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BookType {
@@ -166,7 +172,39 @@ pub enum Tab {
 }
 impl Tab {
     /// The tab's icon items (`TabInfo`).
-    pub fn icons(self) -> (&'static str, Option<&'static str>) {
+    pub fn icons(self) -> mod_presentation::TabIcon {
+        static CACHE: std::sync::LazyLock<[mod_presentation::TabIcon; 11]> =
+            std::sync::LazyLock::new(|| {
+                let make = |tab: Tab| {
+                    let (primary, secondary) = tab.icon_ids();
+                    mod_presentation::TabIcon::new(
+                        ItemStack::new(primary, 1),
+                        secondary.map(|id| ItemStack::new(id, 1)),
+                    )
+                };
+                [
+                    make(Tab::Search),
+                    make(Tab::Category(Category::CraftingEquipment)),
+                    make(Tab::Category(Category::CraftingBuilding)),
+                    make(Tab::Category(Category::CraftingMisc)),
+                    make(Tab::Category(Category::CraftingRedstone)),
+                    make(Tab::Category(Category::FurnaceFood)),
+                    make(Tab::Category(Category::FurnaceBlocks)),
+                    make(Tab::Category(Category::FurnaceMisc)),
+                    make(Tab::Category(Category::BlastBlocks)),
+                    make(Tab::Category(Category::BlastMisc)),
+                    make(Tab::Category(Category::SmokerFood)),
+                ]
+            });
+        let index = match self {
+            Self::Search => 0,
+            Self::Category(c) => 1 + c as usize,
+        };
+        CACHE[index].clone()
+    }
+
+    /// The ids vanilla's `RecipeBookCategories` names for the tab.
+    fn icon_ids(self) -> (&'static str, Option<&'static str>) {
         use Category::*;
         match self {
             Self::Search => ("minecraft:compass", None),

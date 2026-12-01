@@ -2307,17 +2307,14 @@ impl crate::game::ClientGame<'_> {
             .view
             .tabs
             .iter()
-            .map(|tab| {
-                let (a, b) = tab.icons();
-                TabView {
-                    icons: (a.to_owned(), b.map(str::to_owned)),
-                    selected: *tab == current,
-                    anim: ui
-                        .tab_anim
-                        .iter()
-                        .find(|e| e.0 == *tab)
-                        .map_or(0.0, |e| e.1),
-                }
+            .map(|tab| TabView {
+                icons: tab.icons(),
+                selected: *tab == current,
+                anim: ui
+                    .tab_anim
+                    .iter()
+                    .find(|e| e.0 == *tab)
+                    .map_or(0.0, |e| e.1),
             })
             .collect();
         let pages = ui.view.buttons.len().div_ceil(20);
@@ -2706,14 +2703,21 @@ impl crate::game::ClientGame<'_> {
                     x += atlas.font.width_text(&t);
                 }
             }
-            Call::Item { call, stack, x, y } => match call {
-                ItemCall::Item | ItemCall::Fake => {
-                    self.draw_item_model(batch, stack, *x as f32, *y as f32, 0)
-                }
-                ItemCall::Decorations => {
-                    self.draw_item_decorations(batch, stack, *x as f32, *y as f32, None)
-                }
-            },
+            Call::Item { call, stack, x, y } => paint_book_item(
+                batch,
+                *call,
+                stack,
+                *x as f32,
+                *y as f32,
+                |batch, stack, x, y, with_owner| {
+                    if with_owner {
+                        self.draw_item_model(batch, stack, x, y, 0);
+                    } else {
+                        self.draw_item_model_with_owner(batch, stack, x, y, None);
+                    }
+                },
+                |batch, stack, x, y| self.draw_item_decorations(batch, stack, x, y, None),
+            ),
             Call::Tooltip(lines) => {
                 if tooltip.is_none() {
                     *tooltip = Some(
@@ -2758,6 +2762,23 @@ impl crate::game::ClientGame<'_> {
     }
 }
 
+/// Dispatch a book item call: `fakeItem` passes no entity owner, matching vanilla 26.3.
+fn paint_book_item<B>(
+    batch: &mut B,
+    call: ItemCall,
+    stack: &ItemStack,
+    x: f32,
+    y: f32,
+    draw_model: impl FnOnce(&mut B, &ItemStack, f32, f32, bool),
+    draw_decorations: impl FnOnce(&mut B, &ItemStack, f32, f32),
+) {
+    match call {
+        ItemCall::Item => draw_model(batch, stack, x, y, true),
+        ItemCall::Fake => draw_model(batch, stack, x, y, false),
+        ItemCall::Decorations => draw_decorations(batch, stack, x, y),
+    }
+}
+
 /// An ARGB colour as a HUD vertex colour.
 pub(in crate::game) fn argb(c: i32) -> u32 {
     let c = c as u32;
@@ -2795,6 +2816,77 @@ pub(in crate::game) mod tests {
         assert!(super::escape_closes_book(super::NARROW - 1.0, true));
         assert!(!super::escape_closes_book(super::NARROW, true));
         assert!(!super::escape_closes_book(super::NARROW - 1.0, false));
+    }
+
+    #[test]
+    fn fake_item_tab_call_draws_without_player_owner() {
+        use std::{collections::BTreeMap, sync::Arc};
+        use sunrise_assets::item_model::{
+            ClientItem, Context, DisplayContext, ItemEnv, ItemModels, LayerContent, OwnerState,
+            StackView,
+        };
+        use sunrise_client::recipe_book_screen::ItemCall;
+        use sunrise_sim::items::ItemStack;
+
+        struct Env;
+        impl ItemEnv for Env {}
+
+        let definition = ClientItem::from_json(
+            r#"{"model":{
+                "type":"minecraft:select",
+                "property":"minecraft:context_entity_type",
+                "cases":[{"when":"minecraft:player","model":{"type":"minecraft:model","model":"demo:item/with_player"}}],
+                "fallback":{"type":"minecraft:model","model":"demo:item/without_owner"}
+            }}"#,
+        )
+        .unwrap();
+        let mut models = ItemModels::default();
+        models
+            .definitions
+            .insert("demo:tab_icon".into(), definition);
+        Arc::make_mut(&mut models.prototypes).insert(
+            "demo:tab_icon".into(),
+            BTreeMap::from([(
+                "minecraft:item_model".into(),
+                serde_json::Value::String("demo:tab_icon".into()),
+            )]),
+        );
+        let player_owner = OwnerState {
+            entity_type: "minecraft:player".into(),
+            ..OwnerState::default()
+        };
+        let stack = ItemStack::new("demo:tab_icon", 1);
+        let view = StackView::new("demo:tab_icon", 1);
+
+        let resolve_for = |call: ItemCall| {
+            let mut chosen = None;
+            super::paint_book_item(
+                &mut (),
+                call,
+                &stack,
+                0.0,
+                0.0,
+                |_, _, _, _, with_owner| {
+                    let ctx = Context {
+                        display: DisplayContext::Gui,
+                        owner: with_owner.then_some(&player_owner),
+                        level: None,
+                        seed: 0,
+                    };
+                    let resolved = models.resolve(&view, &ctx, &Env);
+                    assert_eq!(resolved.layers.len(), 1);
+                    let LayerContent::Model { model } = &resolved.layers[0].content else {
+                        panic!("expected model leaf");
+                    };
+                    chosen = Some(model.clone());
+                },
+                |_, _, _, _| panic!("unexpected decorations call"),
+            );
+            chosen.unwrap()
+        };
+
+        assert_eq!(resolve_for(ItemCall::Fake), "demo:item/without_owner");
+        assert_eq!(resolve_for(ItemCall::Item), "demo:item/with_player");
     }
 
     #[test]

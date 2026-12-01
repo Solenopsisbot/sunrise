@@ -393,7 +393,7 @@ paths = [
   "crates/sunrise-sim/src/menu.rs", "crates/sunrise-client/src/container_screen.rs", "crates/sunrise-client/src/creative.rs",
   "crates/sunrise-items/src/creative_catalog.rs",
   "crates/sunrise-sim/src/crafting.rs", "crates/sunrise-sim/src/crafting/*",
-  "crates/sunrise-client/src/recipe_book*", "crates/sunrise-sim/src/recipe_book.rs", "crates/sunrise-sim/src/recipe_book/*",
+  "crates/sunrise-client/src/recipe_book*", "crates/sunrise-client/examples/probe/recipe_book_render_fixture.rs", "crates/sunrise-sim/src/recipe_book.rs", "crates/sunrise-sim/src/recipe_book/*",
   "crates/sunrise-sim/src/stations.rs", "crates/sunrise-sim/src/stations/recipe_load_tests.rs",
   "crates/sunrise-level/src/containers.rs", "crates/sunrise-world/src/simple_container.rs",
   "crates/sunrise-client-gameplay/src/game/interface/container_hooks.rs", "crates/sunrise-client-gameplay/src/game/interface/container_layout.rs", "crates/sunrise-client/src/cut_layout/game/interface/container_hooks.rs",
