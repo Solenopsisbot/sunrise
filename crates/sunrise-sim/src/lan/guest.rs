@@ -403,6 +403,10 @@ pub struct Guest {
     /// before the player had a body (`Player.readAdditionalSaveData`'s `XpSeed` draw): its first
     /// body takes this stream instead of seeding a fresh one.
     pub loaded_random: Option<sunrise_core::random::EntityRandom>,
+    /// The stream the player's body had when the same player's body is replaced for another level
+    /// (`ServerPlayer.teleport`): `Entity.random` is final, so the replacement continues it. A
+    /// death respawn is a new player and clears it, seeding a fresh stream instead.
+    pub carried_random: Option<sunrise_core::random::EntityRandom>,
     /// The attribute list the player's last body hands to its next one
     /// (`ServerPlayer.restoreFrom`, `PlayerMotion::carried_attributes`),
     /// until that body exists: the scale a player has set stays through a
@@ -1019,6 +1023,7 @@ impl Guest {
             motion: None,
             loaded_body: None,
             loaded_random: None,
+            carried_random: None,
             carried_attributes: None,
             carried_tick_count: None,
             carried_body_yaw: None,
@@ -1413,13 +1418,17 @@ impl Guest {
     /// The player's body is replaced (`ServerPlayer.restoreFrom`): the next
     /// one starts from the old one's attributes, all of them when it is the
     /// same player in another level (`restore_all`), only their base values
-    /// after a death. The old body, for what else it hands over.
+    /// after a death. The same player's `Entity.random` stream moves with it
+    /// (`Entity.random` is final), while a death respawn starts a fresh one.
+    /// The old body, for what else it hands over.
     pub fn new_body(&mut self, restore_all: bool) -> Option<Box<PlayerMotion>> {
         if !restore_all {
             self.carried_tick_count = None;
             self.carried_body_yaw = Some(0.0);
             self.carried_hit = None;
             self.carried_last_hurt_mob = None;
+            // A death respawn is a new player: a fresh `Entity.random`.
+            self.carried_random = None;
             self.death_canceled = false;
             self.death_time = 0;
         }
@@ -1430,6 +1439,9 @@ impl Guest {
             self.carried_body_yaw = Some(m.body_yaw);
             self.carried_hit = m.health.accepted_hit.take();
             self.carried_last_hurt_mob = m.health.last_hurt_mob.take();
+            // `Entity.random` is final: the same player's next body (`ServerPlayer.teleport`)
+            // continues the stream instead of seeding another.
+            self.carried_random = Some(m.random.clone());
         } else {
             self.carried_tick_count = None;
         }
@@ -1882,6 +1894,47 @@ mod tests {
             body.apply_saved_attributes(Some(&old.carried_attributes(false)));
             assert_eq!(body.max_health(), want, "base {base}");
         }
+    }
+
+    /// #6739: `ServerPlayer.teleport` moves the same player, and `Entity.getRandom` returns the
+    /// entity's own final field, so the body that replaces the same player's in another level
+    /// (`new_body(true)`) continues its `Entity.random` stream. A death respawn is a new player
+    /// (`new_body(false)`) and starts a fresh one, carrying no stream.
+    #[test]
+    fn a_replaced_body_carries_the_players_random_stream() {
+        use sunrise_core::random::{EntityRandom, LegacyRandom, RandomSource as _};
+        // The clear half needs no body: a death respawn drops any stream a teleport left pending.
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        g.carried_random = Some(EntityRandom::own(LegacyRandom::new(0x6739)));
+        g.new_body(false);
+        assert!(
+            g.carried_random.is_none(),
+            "a death respawn seeds a fresh stream"
+        );
+
+        // The carry half, from a body: the next body continues the old one's stream.
+        let Some((_assets, resources)) = resources() else {
+            return;
+        };
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        let mut body = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5));
+        body.random = EntityRandom::own(LegacyRandom::new(0x6739));
+        g.motion = Some(Box::new(body));
+        let mut reference = LegacyRandom::new(0x6739);
+        let before: Vec<i32> = (0..2)
+            .map(|_| g.motion.as_mut().unwrap().random.next_int())
+            .collect();
+        g.new_body(true);
+        let mut carried = g
+            .carried_random
+            .take()
+            .expect("the same player's stream moves with them");
+        assert_eq!(before, [reference.next_int(), reference.next_int()]);
+        assert_eq!(
+            [carried.next_int(), carried.next_int()],
+            [reference.next_int(), reference.next_int()],
+            "the replacement continues the stream"
+        );
     }
 
     /// #3684: a glide the client announced (`START_FALL_FLYING`) is the

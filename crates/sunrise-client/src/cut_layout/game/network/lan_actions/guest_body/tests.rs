@@ -103,6 +103,48 @@ fn the_enchanting_seed_is_drawn_at_load_from_the_players_own_random() {
     assert_eq!(fresh.xp_seed, 0);
 }
 
+/// #6739: the same player's body replaced for another level (`ServerPlayer.teleport`) continues
+/// the `Entity.random` stream the old body had (`Entity.getRandom` returns the entity's own, final
+/// field); `initialize` hands the carried stream to the replacement. A death respawn is a new
+/// player and starts a fresh stream instead.
+#[test]
+#[ignore = "daily"]
+fn a_replaced_body_continues_the_players_random_stream() {
+    use sunrise_core::random::{EntityRandom, LegacyRandom, RandomSource as _};
+    let root = crate::prepared_test_root::prepared_root(&[]);
+    let assets = Assets::load(&root).unwrap();
+    let resources = MotionResources::load(&root, &assets).unwrap();
+    let mut guest = guest(2);
+    initialize(&resources, &mut guest);
+    // A chosen stream, so the expected next draws are independent of the seeding function.
+    guest.motion.as_mut().unwrap().random = EntityRandom::own(LegacyRandom::new(0x6739));
+    let mut reference = LegacyRandom::new(0x6739);
+    let before: Vec<i32> = (0..2)
+        .map(|_| guest.motion.as_mut().unwrap().random.next_int())
+        .collect();
+    // The same player in another level: the body is replaced and takes the stream over.
+    guest.new_body(true);
+    initialize(&resources, &mut guest);
+    let body = guest.motion.as_mut().unwrap();
+    assert_eq!(before, [reference.next_int(), reference.next_int()]);
+    assert_eq!(
+        [body.random.next_int(), body.random.next_int()],
+        [reference.next_int(), reference.next_int()],
+        "the replacement continues the stream"
+    );
+
+    // A death respawn is a new player: a fresh stream, not the old one's continuation.
+    guest.new_body(false);
+    initialize(&resources, &mut guest);
+    let mut fresh = sunrise_sim::mobs::entity_random(2, Vec3::new(0.5, 64.0, 0.5));
+    let body = guest.motion.as_mut().unwrap();
+    assert_eq!(
+        body.random.next_int(),
+        fresh.next_int(),
+        "a death respawn seeds a fresh stream"
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn co_located_guests_own_distinct_streams_and_restore_the_saved_body() {

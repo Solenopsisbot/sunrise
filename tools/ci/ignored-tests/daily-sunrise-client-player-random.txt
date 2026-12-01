@@ -1,0 +1,5 @@
+# Daily rows for #6739: a player's `Entity.random` stream moves with the same player across a body
+# replacement (`ServerPlayer.teleport`), and a death respawn starts fresh. Need prepared resources.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-client cut_layout::game::lan_actions::guest_body::tests::a_replaced_body_continues_the_players_random_stream lib daily resources
+sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::a_dimension_change_keeps_the_players_random_stream_and_death_resets_it lib daily resources

@@ -785,6 +785,72 @@ fn player_tick_count_survives_teleports_and_deferred_arrivals() {
     });
 }
 
+/// #6739: a player changing dimension keeps the `Entity.random` stream its body has
+/// (`ServerPlayer.teleport` moves the same player, and `Entity.getRandom` returns the entity's own,
+/// final field), so a mod's draw after the move continues the pre-travel stream. A death respawn
+/// is a new player and starts a fresh stream instead.
+#[test]
+#[ignore = "daily"]
+fn a_dimension_change_keeps_the_players_random_stream_and_death_resets_it() {
+    use sunrise_core::random::{EntityRandom, LegacyRandom, RandomSource as _};
+    let role = ExecutionRole::DedicatedServer;
+    with_server(role, |game| {
+        // A chosen stream, so the expected next draws are independent of the seeding function.
+        game.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(CONN, |g| {
+                g.motion.as_mut().unwrap().random = EntityRandom::own(LegacyRandom::new(0x6739));
+            })
+            .unwrap();
+        let mut reference = LegacyRandom::new(0x6739);
+        let draw = |game: &mut sunrise_gameplay::game::ServerGame<'_>, n| {
+            game.server
+                .lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(CONN, |g| {
+                    let body = g.motion.as_mut().unwrap();
+                    (0..n).map(|_| body.random.next_int()).collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        // The pre-travel stream moves on by these two draws.
+        assert_eq!(draw(game, 2), [reference.next_int(), reference.next_int()]);
+        run_as_player(
+            game,
+            role,
+            "execute in minecraft:the_nether run tp @s 8.5 70 8.5",
+        );
+        finish_trip(game, Dim::Nether);
+        // The same body continues the stream: the next draws are the pre-travel stream's.
+        assert_eq!(
+            draw(game, 2),
+            [reference.next_int(), reference.next_int()],
+            "the stream continues across the dimension change"
+        );
+
+        // A death respawn is a new player: a fresh stream, seeded from the entity and position.
+        game.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(CONN, |g| g.dead = true);
+        game.guest_respawn(CONN);
+        finish_trip(game, Dim::Overworld);
+        let mut fresh = sunrise_sim::mobs::entity_random(CONN, Vec3::ZERO);
+        assert_eq!(
+            draw(game, 1),
+            [fresh.next_int()],
+            "a death respawn seeds a fresh stream"
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn ordinary_end_exit_with_configured_respawn_keeps_player_tick_count() {
