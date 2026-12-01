@@ -1,0 +1,3 @@
+ids = ["hook:outline_shape", "method:BlockPart::outline_shape", "type:OutlineShapeEvent"]
+why = "A block's selection outline shape can depend on the querying entity and its held item (vanilla's BlockBehaviour.getShape with its CollisionContext): BlockPart::outline_shape answers a block-local VoxelShape for one selection query using the existing CollisionQuery, loop context and no Host, overriding published, context-keyed and declared outlines while keeping interaction shapes, camera-clip visual shapes, collision sweeps and block_highlight cancellation unchanged."
+migrate = "Nothing to change: a block with no part that answers outline_shape keeps its published, context-keyed or declared outline at zero cost."
