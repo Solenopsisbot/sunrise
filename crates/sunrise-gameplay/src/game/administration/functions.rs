@@ -118,7 +118,7 @@ pub(in crate::game) fn creation_stack(
     );
     let enabled = selected
         .iter()
-        .filter(|id| packs.iter().any(|pack| &pack.id == *id))
+        .filter(|id| id.as_str() == "vanilla" || packs.iter().any(|pack| &pack.id == *id))
         .cloned()
         .collect();
     PackStack::new(builtin_source, content_source, false, packs, enabled, &[])
@@ -256,11 +256,6 @@ impl crate::game::ServerGame<'_> {
             .as_ref()
             .map_or(&self.common.pack.data_changes, |root| root.data_changes())
             .clone();
-        if opening_world {
-            // `DataPackConfig` keeps `vanilla` in Disabled across opens.
-            self.server.cmds.0.vanilla_disabled =
-                datapack::vanilla_disabled(&self.server.world_root);
-        }
         let additional =
             sunrise_gameplay_common::game::pack_discovery::data_packs(&self.common.mods);
         let stack = pack_stack(
@@ -268,7 +263,7 @@ impl crate::game::ServerGame<'_> {
             &resources,
             data,
             &changes,
-            self.server.cmds.0.vanilla_disabled,
+            false,
             enabled_features,
             &additional,
         );
@@ -351,6 +346,7 @@ impl crate::game::ServerGame<'_> {
         }
         self.server.fns.0.packs = stack.packs.clone();
         self.server.fns.0.enabled = stack.enabled.clone();
+        self.server.cmds.0.vanilla_disabled = !stack.vanilla_enabled();
         self.common.pack.additional_data = additional.into();
         self.server.fns.0.loaded = true;
         self.server.fns.0.load_pending = true;
@@ -457,21 +453,34 @@ impl crate::game::ServerGame<'_> {
         self.server.fns.0.store = store;
         self.sync_function_registries();
     }
-    pub fn save_datapack_settings(&self) {
-        let disabled: Vec<&str> = self
+    /// `DataPackConfig` as the world saves it: every selected id in order
+    /// (`"vanilla"` among them at its place), and every available id left out.
+    pub(in crate::game) fn datapack_selection(&self) -> (Vec<String>, Vec<String>) {
+        let enabled = self.server.fns.0.enabled.clone();
+        let disabled: Vec<String> = self
             .server
             .fns
             .0
             .packs
             .iter()
-            .filter(|p| !self.server.fns.0.enabled.contains(&p.id))
-            .map(|p| p.id.as_str())
-            .chain(self.server.cmds.0.vanilla_disabled.then_some("vanilla"))
+            .filter(|p| !enabled.contains(&p.id))
+            .map(|p| p.id.clone())
+            .chain(
+                enabled
+                    .iter()
+                    .all(|id| id != "vanilla")
+                    .then_some("vanilla".to_owned()),
+            )
             .collect();
-        let json = serde_json::json!({"enabled": self.server.fns.0.enabled, "disabled": disabled});
+        (enabled, disabled)
+    }
+    pub fn save_datapack_settings(&self) {
+        let (enabled, disabled) = self.datapack_selection();
+        let json = serde_json::json!({"enabled": enabled, "disabled": disabled});
         let _ = std::fs::write(self.datapack_settings_path(), json.to_string());
     }
     pub fn sync_function_registries(&mut self) {
+        let (datapacks_enabled, datapacks_disabled) = self.datapack_selection();
         self.sync_schedule_registry();
         self.sync_enchantment_registries();
         let reg = &mut self.common.ui.registries;
@@ -527,27 +536,8 @@ impl crate::game::ServerGame<'_> {
             .map(|s| s.id.clone())
             .collect();
 
-        reg.datapacks_enabled = (!self.server.cmds.0.vanilla_disabled)
-            .then(|| "vanilla".to_owned())
-            .into_iter()
-            .chain(self.server.fns.0.enabled.iter().cloned())
-            .collect();
-        reg.datapacks_disabled = self
-            .server
-            .fns
-            .0
-            .packs
-            .iter()
-            .filter(|p| !self.server.fns.0.enabled.contains(&p.id))
-            .map(|p| p.id.clone())
-            .chain(
-                self.server
-                    .cmds
-                    .0
-                    .vanilla_disabled
-                    .then(|| "vanilla".to_owned()),
-            )
-            .collect();
+        reg.datapacks_enabled = datapacks_enabled;
+        reg.datapacks_disabled = datapacks_disabled;
         // A pack's worldgen ids join the completion registries
         // (`command-registries.json` lists only the game's own), and so do
         // its worldgen tag ids for the `#tag` completions. The packs are the
@@ -1285,13 +1275,9 @@ impl crate::game::ServerGame<'_> {
         .with_color(text::GRAY);
         bracketed(name).with_style(&style)
     }
-    /// The selected packs, lowest priority first.
+    /// The selected packs, lowest priority first, `"vanilla"` among them.
     fn selected_packs(&self) -> Vec<String> {
-        let vanilla = (!self.server.cmds.0.vanilla_disabled).then(|| "vanilla".to_owned());
-        vanilla
-            .into_iter()
-            .chain(self.server.fns.0.enabled.iter().cloned())
-            .collect()
+        self.server.fns.0.enabled.clone()
     }
     /// `FileUtil.isPathPartPortable`: no trailing dot and no Windows device
     /// name (CON, PRN, AUX, NUL, COM and LPT with a digit from 1 to 9).
@@ -1490,28 +1476,26 @@ impl crate::game::ServerGame<'_> {
             "datapack.enable" => {
                 let name = name.unwrap_or_default();
                 self.get_pack(&name, true, &selected)?;
-                let vanilla_disabled = name != "vanilla" && self.server.cmds.0.vanilla_disabled;
-                {
-                    let existing = match ctx.get("existing") {
-                        Some(Arg::Str(e)) => Some(e.clone()),
-                        _ => None,
-                    };
-                    if let Some(e) = &existing {
-                        self.get_pack(e, false, &selected)?;
-                    }
-                    let position = if ctx.has("first") {
-                        0
-                    } else if let Some(e) = &existing {
-                        // The selected index includes vanilla when enabled.
-                        let i = selected
-                            .iter()
-                            .position(|p| p == e)
-                            .expect("get_pack checked that existing is selected");
-                        let i = if ctx.has("before") { i } else { i + 1 };
-                        // `before` vanilla is the bottom of `enabled`.
-                        i.saturating_sub(selected.len() - enabled.len())
-                    } else if !ctx.has("last")
-                        && self
+                let existing = match ctx.get("existing") {
+                    Some(Arg::Str(e)) => Some(e.clone()),
+                    _ => None,
+                };
+                if let Some(e) = &existing {
+                    self.get_pack(e, false, &selected)?;
+                }
+                let position = if ctx.has("first") {
+                    0
+                } else if let Some(e) = &existing {
+                    // `selected` is the ordered selection with `"vanilla"`
+                    // at its real place (`DataPackCommand`: `list.indexOf`).
+                    let i = selected
+                        .iter()
+                        .position(|p| p == e)
+                        .expect("get_pack checked that existing is selected");
+                    if ctx.has("before") { i } else { i + 1 }
+                } else if !ctx.has("last")
+                    && (name == "vanilla"
+                        || self
                             .server
                             .fns
                             .0
@@ -1521,21 +1505,18 @@ impl crate::game::ServerGame<'_> {
                             .and_then(|pack| pack.selection.as_ref())
                             .is_some_and(|info| {
                                 info.position == sunrise_level::pack_meta::Position::Bottom
-                            })
-                    {
-                        0
-                    } else {
-                        enabled.len()
-                    };
-                    if name != "vanilla" {
-                        enabled.insert(position, name.clone());
-                    }
-                }
+                            }))
+                {
+                    0
+                } else {
+                    enabled.len()
+                };
+                enabled.insert(position, name.clone());
                 self.feedback(Text::translate(
                     "commands.datapack.modify.enable",
                     &[self.pack_link(&name, true)],
                 ));
-                self.apply_pack_change(&enabled, vanilla_disabled)?;
+                self.apply_pack_change(&enabled)?;
                 Ok(self.selected_packs().len() as i32)
             }
             _ => {
@@ -1553,13 +1534,12 @@ impl crate::game::ServerGame<'_> {
                 {
                     return Err(err("sunrise.datapack.required", &[&name]));
                 }
-                let vanilla_disabled = name == "vanilla" || self.server.cmds.0.vanilla_disabled;
                 enabled.retain(|p| p != &name);
                 self.feedback(Text::translate(
                     "commands.datapack.modify.disable",
                     &[self.pack_link(&name, true)],
                 ));
-                self.apply_pack_change(&enabled, vanilla_disabled)?;
+                self.apply_pack_change(&enabled)?;
                 Ok(self.selected_packs().len() as i32)
             }
         }
@@ -1567,7 +1547,7 @@ impl crate::game::ServerGame<'_> {
     /// `ReloadCommand.reloadPacks`: no message of its own. It reloads the
     /// server's data as `/reload` does (`reload_datapacks`), the content
     /// tables with the functions.
-    fn apply_pack_change(&mut self, enabled: &[String], vanilla_disabled: bool) -> R<()> {
+    fn apply_pack_change(&mut self, enabled: &[String]) -> R<()> {
         // One resolve for the store and the tables, as `/reload`'s is: the
         // timers already in memory stay, and none come back from disk
         // (`ServerFunctionManager` keeps its queue over a pack change).
@@ -1578,7 +1558,7 @@ impl crate::game::ServerGame<'_> {
             &self.common.options.resources,
             &self.common.pack.data_source,
             &self.common.pack.data_changes,
-            vanilla_disabled,
+            false,
             &self.common.level.enabled_features,
             &additional,
         );
@@ -1597,8 +1577,8 @@ impl crate::game::ServerGame<'_> {
         // `MinecraftServer.reloadResources`: publish the selection only after preparation succeeds.
         self.install_loop_context(context);
         self.server.fns.0.packs = stack.packs.clone();
+        self.server.cmds.0.vanilla_disabled = !stack.vanilla_enabled();
         self.server.fns.0.enabled = stack.enabled.clone();
-        self.server.cmds.0.vanilla_disabled = vanilla_disabled;
         self.common.pack.additional_data = additional.into();
         self.save_datapack_settings();
         self.server.fns.0.load_pending = true;
@@ -1823,10 +1803,10 @@ mod tests {
         with_game(|game| {
             open_datapack_world(game, &root);
             assert!(game.run_command("datapack enable \"file/b\" after \"vanilla\""));
-            assert_eq!(game.server.fns.0.enabled, ["file/b", "file/a"]);
+            assert_eq!(game.server.fns.0.enabled, ["vanilla", "file/b", "file/a"]);
             assert!(game.run_command("datapack disable \"file/b\""));
             assert!(game.run_command("datapack enable \"file/b\" before \"vanilla\""));
-            assert_eq!(game.server.fns.0.enabled, ["file/b", "file/a"]);
+            assert_eq!(game.server.fns.0.enabled, ["file/b", "vanilla", "file/a"]);
             // `getPack(existing, false)` runs whatever the name is.
             assert!(game.run_command("datapack disable vanilla"));
             assert!(!game.run_command("datapack enable vanilla after \"nosuchpack\""));
@@ -1834,6 +1814,109 @@ mod tests {
             assert!(!game.run_command("datapack enable vanilla after \"vanilla\""));
             assert!(game.run_command("datapack enable vanilla after \"file/a\""));
             assert!(!game.server.cmds.0.vanilla_disabled);
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #5683: `datapack enable X before vanilla` keeps `vanilla` as an
+    /// ordinary entry and places `X` below it, so vanilla's data overrides the
+    /// pack's. `after vanilla` (and the default) places `X` above it.
+    #[test]
+    #[ignore = "daily"]
+    fn datapack_enable_before_vanilla_keeps_vanilla_above_the_pack() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use sunrise_assets::resource_source::{Resource, ResourceSource};
+
+        let root = datapack_world("datapack-before-vanilla", &["z"]);
+        let probe = root.join("datapacks/z/data/test/function/probe.mcfunction");
+        std::fs::create_dir_all(probe.parent().unwrap()).unwrap();
+        std::fs::write(&probe, "say pack").unwrap();
+        std::fs::write(
+            root.join("datapacks.json"),
+            r#"{"enabled":[],"disabled":["file/z"]}"#,
+        )
+        .unwrap();
+        // The built-in pack and the world pack write the same function, so
+        // the selection's order decides which one the merged view reads.
+        let builtin = ResourceSource::indexed(
+            [(
+                "data/test/function/probe.mcfunction".to_owned(),
+                Resource::bytes(b"say vanilla".to_vec()),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let probe_id =
+            sunrise_core::identifier::Identifier::parse("test:function/probe.mcfunction").unwrap();
+        let winner = || {
+            let stack = pack_stack(
+                &root,
+                &root,
+                &builtin,
+                &ResourceSource::default(),
+                false,
+                &[],
+                &[],
+            );
+            String::from_utf8(stack.data_packs(Vec::new()).read(&probe_id).unwrap()).unwrap()
+        };
+        let listed = |game: &mut crate::game::ServerGame<'_>| {
+            game.server.chat_capture = Some(Vec::new());
+            assert!(game.run_command("datapack list enabled"));
+            game.server
+                .chat_capture
+                .take()
+                .unwrap()
+                .iter()
+                .map(|text| text.component().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        with_game(|game| {
+            open_datapack_world(game, &root);
+            assert!(game.run_command("datapack enable \"file/z\" before \"vanilla\""));
+            assert_eq!(game.server.fns.0.enabled, ["file/z", "vanilla"]);
+            // `vanilla` sits above the pack, so its function wins.
+            assert_eq!(winner(), "say vanilla");
+            let text = listed(game);
+            let pack_at = text.find("file/z").expect("the pack is listed");
+            let vanilla_at = text.find("vanilla").expect("vanilla is listed");
+            assert!(
+                pack_at < vanilla_at,
+                "the pack lists before vanilla: {text}"
+            );
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.join("datapacks.json")).unwrap())
+                    .unwrap();
+            assert_eq!(saved["enabled"], serde_json::json!(["file/z", "vanilla"]));
+            assert!(game.run_command("datapack disable \"file/z\""));
+            // `first` is the bottom too, below `vanilla`.
+            assert!(game.run_command("datapack enable \"file/z\" first"));
+            assert_eq!(game.server.fns.0.enabled, ["file/z", "vanilla"]);
+            assert_eq!(winner(), "say vanilla");
+        });
+        // The saved order reads back the same.
+        with_game(|game| {
+            open_datapack_world(game, &root);
+            assert_eq!(game.server.fns.0.enabled, ["file/z", "vanilla"]);
+            assert_eq!(winner(), "say vanilla");
+            // `after vanilla` (the default position is the top) lets the pack win.
+            assert!(game.run_command("datapack disable \"file/z\""));
+            assert!(game.run_command("datapack enable \"file/z\" after \"vanilla\""));
+            assert_eq!(game.server.fns.0.enabled, ["vanilla", "file/z"]);
+            assert_eq!(winner(), "say pack");
+            // Re-enabling `vanilla` with no explicit position uses `Position::Bottom`
+            // (`ServerPacksSource.VANILLA_SELECTION_CONFIG`), below existing packs.
+            assert!(game.run_command("datapack disable \"vanilla\""));
+            assert_eq!(game.server.fns.0.enabled, ["file/z"]);
+            assert!(game.run_command("datapack enable \"vanilla\""));
+            assert_eq!(game.server.fns.0.enabled, ["vanilla", "file/z"]);
+            assert_eq!(winner(), "say pack");
+        });
+        with_game(|game| {
+            open_datapack_world(game, &root);
+            assert_eq!(game.server.fns.0.enabled, ["vanilla", "file/z"]);
+            assert_eq!(winner(), "say pack");
         });
         let _ = std::fs::remove_dir_all(root);
     }

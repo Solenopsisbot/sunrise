@@ -31,7 +31,7 @@ impl PreparedServerReload {
 
 /// Logs individual vanilla function load failures and refuses invalid registry data.
 fn functions_store(stack: &PackStack) -> Result<DataStore, ReloadStageError> {
-    let packs: Vec<_> = stack.builtin.iter().chain(stack.enabled_packs()).collect();
+    let packs: Vec<_> = stack.selected_packs().collect();
     let store = DataStore::load(&DataPacks::new(&packs));
     for (id, e) in &store.errors {
         log::warn!("Sunrise: failed to load function {id}: {e}");
@@ -52,7 +52,7 @@ impl PackStackServerExt for PackStack {
         listener: &Identifier,
         converter: &FileToIdConverter,
     ) -> ServerReloadContext {
-        let packs: Vec<_> = self.builtin.iter().chain(self.enabled_packs()).collect();
+        let packs: Vec<_> = self.selected_packs().collect();
         ServerReloadContext::new(reload_files("data", &packs, listener, converter))
     }
 }

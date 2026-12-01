@@ -474,11 +474,24 @@ pub fn open_resource<'a>(
     lower: impl IntoIterator<Item = &'a ResourceSource>,
     id: &Identifier,
 ) -> io::Result<Option<Box<dyn Read + 'a>>> {
+    open_resource_ordered(selected, lower, std::iter::empty(), id)
+}
+
+/// Like [`open_resource`], with packs selected above `middle` checked first,
+/// then `middle` (mod content and built-in `vanilla`), then packs selected
+/// below `vanilla` (`/datapack enable X before vanilla`). Both pack halves
+/// are highest-priority first and honour pack `filter` blocks.
+pub fn open_resource_ordered<'a>(
+    above: impl IntoIterator<Item = &'a DataPack>,
+    middle: impl IntoIterator<Item = &'a ResourceSource>,
+    below: impl IntoIterator<Item = &'a DataPack>,
+    id: &Identifier,
+) -> io::Result<Option<Box<dyn Read + 'a>>> {
     let name = format!("data/{}/{}", id.namespace(), id.path());
     let Some(path) = ResourcePath::new(&name) else {
         return Ok(None);
     };
-    for pack in selected {
+    for pack in above {
         if let Some(reader) = pack.source.open_resource(path)? {
             return Ok(Some(reader));
         }
@@ -494,9 +507,25 @@ pub fn open_resource<'a>(
             return Ok(None);
         }
     }
-    for source in lower {
+    for source in middle {
         if let Some(reader) = source.open_resource(path)? {
             return Ok(Some(reader));
+        }
+    }
+    for pack in below {
+        if let Some(reader) = pack.source.open_resource(path)? {
+            return Ok(Some(reader));
+        }
+        if pack
+            .filter
+            .iter()
+            .any(|filter| filter.matches(id.namespace(), id.path()))
+        {
+            log::warn!(
+                "Resource {id} not found, but was filtered by pack {}",
+                pack.id
+            );
+            return Ok(None);
         }
     }
     Ok(None)
@@ -852,10 +881,7 @@ pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
     // `enabled_features`, and the flag-aware load re-adds the feature packs
     // it asks for (`for_recreate`'s selection only seeds the new world's
     // `datapacks.json`).
-    let mut selected = enabled_ids(world, &packs, &[]);
-    if !vanilla_disabled(world) {
-        selected.insert(0, "vanilla".into());
-    }
+    let selected = enabled_ids(world, &packs, &[]);
     if packs.is_empty() {
         return (None, selected);
     }
@@ -868,15 +894,6 @@ pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
         }
     });
     (dir, selected)
-}
-/// Whether the world's `datapacks.json` lists the built-in `vanilla` pack as
-/// disabled (`DataPackConfig` keeps it in `Disabled`).
-pub fn vanilla_disabled(world: &Path) -> bool {
-    std::fs::read(world.join("datapacks.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["disabled"].as_array().cloned())
-        .is_some_and(|a| a.iter().any(|id| id.as_str() == Some("vanilla")))
 }
 /// A file, or a folder and everything in it.
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
@@ -1564,8 +1581,14 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
 }
 
 /// The ids of `packs` (a world's, from `discover`) that are enabled, lowest
-/// priority first: those `<world>/datapacks.json` lists as enabled, in its
-/// order, then every pack it lists neither way, in name order.
+/// priority first, the built-in `vanilla` among them: those
+/// `<world>/datapacks.json` lists as enabled, in its order, then every pack it
+/// lists neither way, in name order.
+///
+/// `"vanilla"` is an ordinary ordered entry of the selection (vanilla's
+/// `DataPackConfig.Enabled`), so it can stand anywhere a pack can and is left
+/// out when `disabled` names it. A `datapacks.json` that never mentioned it
+/// kept it implicitly at the bottom; that reading is preserved.
 ///
 /// `enabled_features` are the world's feature flags
 /// (`WorldDataConfiguration.enabledFeatures`): a pack a pack file selected
@@ -1591,14 +1614,21 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
     let disabled = list("disabled");
     let mut enabled: Vec<String> = list("enabled")
         .into_iter()
-        .filter(|id| packs.iter().any(|p| &p.id == id))
+        .filter(|id| id == "vanilla" || packs.iter().any(|p| &p.id == id))
         .filter(|id| {
-            packs
-                .iter()
-                .find(|p| &p.id == id)
-                .is_none_or(|p| features_enabled(p, enabled_features))
+            id == "vanilla"
+                || packs
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .is_none_or(|p| features_enabled(p, enabled_features))
         })
         .collect();
+    // The built-in `vanilla` is an ordinary entry of the order. A selection
+    // that predates this (or never mentioned it) kept it implicitly at the
+    // bottom, and a `"vanilla"` in `disabled` leaves it out.
+    if !enabled.iter().any(|id| id == "vanilla") && !disabled.iter().any(|id| id == "vanilla") {
+        enabled.insert(0, "vanilla".into());
+    }
     for p in packs {
         // A pack nobody mentions comes on (`PackRepository.reload` selects
         // every new pack), but a feature pack stays off until the world
@@ -1624,13 +1654,15 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
 }
 
 /// Rebuild a data-pack selection, preserving its order and inserting required packs.
+/// The built-in `vanilla` is an ordinary optional entry here too, so a
+/// selection that drops it stays without it (`/datapack disable vanilla`).
 pub fn selected_ids<'a>(
     packs: impl Iterator<Item = &'a DataPack>,
     selected: &[String],
 ) -> Vec<String> {
     // Existing selections keep their order; mandatory additions use the same
     // insertion rules as the pack screen.
-    let available = packs
+    let mut available: Vec<_> = packs
         .map(|pack| {
             pack.selection.as_ref().map_or_else(
                 || crate::pack_meta::Selectable::optional(&pack.id, true),
@@ -1638,6 +1670,7 @@ pub fn selected_ids<'a>(
             )
         })
         .collect();
+    available.push(crate::pack_meta::Selectable::vanilla_datapack());
     crate::pack_meta::SelectionModel::new(available, selected)
         .selected
         .into_iter()
@@ -1843,6 +1876,72 @@ mod tests {
         .map(|(layer, text)| (layer.to_owned(), text.to_owned()));
         assert_eq!(texts(&data, &function("x")), expected);
         assert_eq!(data.read(&function("x")).unwrap(), b"second pack");
+    }
+
+    #[test]
+    fn a_pack_below_vanilla_is_overridden_by_it_and_a_pack_above_overrides_it() {
+        // The layers of a selection, lowest first. `vanilla` is an ordinary
+        // entry: a pack placed before it loses to it, one placed after wins.
+        let below = memory_pack(
+            "file/below",
+            &[("data/test/function/x.mcfunction", "below")],
+        );
+        let vanilla = memory_pack("vanilla", &[("data/test/function/x.mcfunction", "vanilla")]);
+        let above = memory_pack(
+            "file/above",
+            &[("data/test/function/x.mcfunction", "above")],
+        );
+        assert_eq!(
+            DataPacks::new(&[&below, &vanilla])
+                .read(&function("x"))
+                .unwrap(),
+            b"vanilla"
+        );
+        assert_eq!(
+            DataPacks::new(&[&vanilla, &above])
+                .read(&function("x"))
+                .unwrap(),
+            b"above"
+        );
+        assert_eq!(
+            DataPacks::new(&[&below, &vanilla, &above])
+                .read(&function("x"))
+                .unwrap(),
+            b"above"
+        );
+        // With the built-in pack off, the remaining packs keep their order.
+        assert_eq!(
+            DataPacks::new(&[&below, &above])
+                .read(&function("x"))
+                .unwrap(),
+            b"above"
+        );
+        assert_eq!(
+            DataPacks::new(&[&below]).read(&function("x")).unwrap(),
+            b"below"
+        );
+        // Tag files merge in layer order, so `vanilla` sits between the two.
+        let shared = |id: &str, value: &str| {
+            let tag = format!("{{\"values\":[\"test:{value}_entry\"]}}");
+            memory_pack(
+                id,
+                &[
+                    ("data/test/function/x.mcfunction", value),
+                    ("data/test/tags/function/t.json", tag.as_str()),
+                ],
+            )
+        };
+        let below = shared("file/below", "below");
+        let vanilla = shared("vanilla", "vanilla");
+        let above = shared("file/above", "above");
+        let store = DataStore::load(&DataPacks::new(&[&below, &vanilla, &above]));
+        assert_eq!(
+            store.function_tags["test:t"]
+                .iter()
+                .map(|(id, _, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["test:below_entry", "test:vanilla_entry", "test:above_entry"]
+        );
     }
 
     #[test]
@@ -2520,10 +2619,11 @@ mod tests {
         .unwrap();
         let packs = discover(&dir);
         let enabled = enabled_ids(&dir, &packs, &[]);
-        assert_eq!(enabled, ["file/b", "file/a"]);
+        // The built-in pack is an ordinary entry, kept at the bottom here.
+        assert_eq!(enabled, ["vanilla", "file/b", "file/a"]);
         let enabled: Vec<&DataPack> = enabled
             .iter()
-            .map(|id| packs.iter().find(|p| &p.id == id).unwrap())
+            .filter_map(|id| packs.iter().find(|p| &p.id == id))
             .collect();
         let (o, warnings) = worldgen_overrides(
             &DataPacks::new(&enabled),
@@ -2954,6 +3054,7 @@ mod tests {
         assert_eq!(
             selected,
             [
+                "vanilla",
                 "file/z-saved",
                 "file/a-new",
                 "file/\u{10000}",

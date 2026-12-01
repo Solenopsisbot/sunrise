@@ -1075,11 +1075,24 @@ impl Selectable {
             compatible,
         }
     }
-    /// The vanilla pack: required, at the bottom (`BuiltInPackSource`).
+    /// The vanilla resource pack: required, at the bottom (`ClientPackSource.VANILLA_SELECTION_CONFIG`).
     pub fn vanilla() -> Self {
         Self {
             id: "vanilla".into(),
             required: true,
+            position: Position::Bottom,
+            fixed: false,
+            compatible: true,
+        }
+    }
+    /// The built-in `vanilla` data pack: an ordinary, optional entry at the bottom
+    /// (`ServerPacksSource.VANILLA_SELECTION_CONFIG`: not required, `BOTTOM`,
+    /// not fixed). The data-pack selection itself keeps or drops it, never a
+    /// required-pack reinsertion.
+    pub fn vanilla_datapack() -> Self {
+        Self {
+            id: "vanilla".into(),
+            required: false,
             position: Position::Bottom,
             fixed: false,
             compatible: true,

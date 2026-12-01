@@ -12,15 +12,38 @@ impl SideOps for crate::game::server_side::ServerState {
         vanilla: Option<&'a ResourceSource>,
         id: &mod_api::Identifier,
     ) -> std::io::Result<Option<Box<dyn std::io::Read + 'a>>> {
-        let selected = logical_server
-            .then(|| self.fns.0.enabled_packs_highest_first())
-            .into_iter()
-            .flatten();
-        sunrise_level::datapack::open_resource(
-            selected,
-            std::iter::once(content).chain(vanilla),
-            id,
-        )
+        if !logical_server {
+            return sunrise_level::datapack::open_resource(
+                std::iter::empty(),
+                std::iter::once(content).chain(vanilla),
+                id,
+            );
+        }
+        let enabled = &self.fns.0.enabled;
+        let find_pack = |pack_id: &String| {
+            self.fns
+                .0
+                .packs
+                .iter()
+                .find(|pack| &pack.id == pack_id)
+                .map(std::sync::Arc::as_ref)
+        };
+        if let Some(at) = enabled.iter().position(|pack_id| pack_id == "vanilla") {
+            let above = enabled[at + 1..].iter().rev().filter_map(find_pack);
+            let below = enabled[..at].iter().rev().filter_map(find_pack);
+            sunrise_level::datapack::open_resource_ordered(
+                above,
+                std::iter::once(content).chain(vanilla),
+                below,
+                id,
+            )
+        } else {
+            sunrise_level::datapack::open_resource(
+                self.fns.0.enabled_packs_highest_first(),
+                std::iter::once(content).chain(vanilla),
+                id,
+            )
+        }
     }
     fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>) {
         to.extend(
