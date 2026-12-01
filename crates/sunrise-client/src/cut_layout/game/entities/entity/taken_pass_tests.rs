@@ -215,20 +215,13 @@ fn lifecycle_fixture_walks_other_owners() {
             game.server.others.0.clear();
             for &(id, at) in entries {
                 game.server.others.0.push(
-                    sunrise_gameplay_common::game::commands_common::OtherEntity {
-                        size_answer: None,
-                        attachment_lifetime: Default::default(),
-                        knot_check: None,
-                        eye: None,
-                        join: Default::default(),
+                    sunrise_gameplay_common::game::commands_common::OtherEntity::new(
                         id,
-                        kind: "minecraft:marker".into(),
-                        position: sunrise_core::geometry::Vec3::new(at[0], at[1], at[2]),
-                        yaw: 0.0,
-                        pitch: 0.0,
-                        display: None,
-                        interaction: None,
-                    },
+                        "minecraft:marker",
+                        sunrise_core::geometry::Vec3::new(at[0], at[1], at[2]),
+                        0.0,
+                        0.0,
+                    ),
                 );
             }
         },

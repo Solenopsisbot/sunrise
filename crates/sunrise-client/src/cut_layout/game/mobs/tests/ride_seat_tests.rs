@@ -129,20 +129,13 @@ fn a_marker_takes_no_rider() {
             return;
         };
         for (id, kind) in [(9, "minecraft:marker"), (10, "minecraft:item_display")] {
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
+            game.server.others.0.push(OtherEntity::new(
                 id,
-                kind: kind.into(),
-                position: Vec3::new(0.5, 64.0, 0.5),
-                yaw: 0.0,
-                pitch: 0.0,
-                display: None,
-                interaction: None,
-                knot_check: None,
-                eye: None,
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-            });
+                kind,
+                Vec3::new(0.5, 64.0, 0.5),
+                0.0,
+                0.0,
+            ));
         }
         let failed = game
             .ride_mount(Target::Player, Target::Other(9))

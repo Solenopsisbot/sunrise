@@ -537,7 +537,8 @@ pub(crate) mod tests {
                 dragon.id = base + 8;
                 dragon.join = sunrise_sim::join_seq::JoinSeq::next();
                 game.entities.dragon.replace(dragon);
-                game.server.next_entity = base + 8;
+                // Dragon owns `base + 8` plus its 8 part ids (`base + 9..=base + 16`).
+                game.server.next_entity = base + 16;
                 game.native_joins_flush(true, 0);
                 game.native_joins_flush(true, 0);
                 let seen = joins.lock().unwrap();
@@ -575,10 +576,10 @@ pub(crate) mod tests {
                     });
                 game.native_joins_flush(false, 0);
                 game.native_joins_flush(false, 0);
-                assert_eq!(game.entities.tnts.last().unwrap().core.id, base + 9);
+                assert_eq!(game.entities.tnts.last().unwrap().core.id, base + 17);
                 assert_eq!(
                     joins.lock().unwrap().last(),
-                    Some(&(base + 9, "minecraft:tnt".into(), false))
+                    Some(&(base + 17, "minecraft:tnt".into(), false))
                 );
                 assert_eq!(joins.lock().unwrap().len(), 9);
             });

@@ -417,20 +417,13 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
         assert_eq!(guest.body_yaw(game), Some(385.0));
 
         game.server.others.0.push(
-            sunrise_gameplay_common::game::commands_common::OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 41,
-                kind: "minecraft:marker".into(),
-                position: Vec3::ZERO,
-                yaw: 30.0,
-                pitch: 0.0,
-            },
+            sunrise_gameplay_common::game::commands_common::OtherEntity::new(
+                41,
+                "minecraft:marker",
+                Vec3::ZERO,
+                30.0,
+                0.0,
+            ),
         );
         let marker = game.entity(41).expect("the marker's handle");
         assert_eq!(marker.body_yaw(game), None);

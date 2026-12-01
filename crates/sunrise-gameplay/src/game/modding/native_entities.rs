@@ -140,6 +140,65 @@ enum Slot {
     Apart(Apart),
 }
 
+fn locate_walk_list<
+    T: super::entity::Entity + sunrise_sim::join_seq::Joined,
+    const DIRECT: bool,
+>(
+    list: &sunrise_sim::join_seq::JoinList<T, DIRECT>,
+    id: u32,
+    join: sunrise_sim::join_seq::JoinSeq,
+    hint: Option<usize>,
+) -> Option<usize> {
+    if let Some(i) = hint
+        && let Some(entity) = list.get(i)
+        && entity.id() == id
+        && entity.join_seq() == join
+    {
+        return Some(i);
+    }
+    let i = list.locate(join)?;
+    let entity = &list[i];
+    (entity.id() == id && entity.join_seq() == join).then_some(i)
+}
+
+fn locate_apart_list<T: sunrise_sim::join_seq::Joined>(
+    list: &sunrise_sim::join_seq::JoinList<T>,
+    id: u32,
+    join: sunrise_sim::join_seq::JoinSeq,
+    hint: Option<usize>,
+    entity_id: impl Fn(&T) -> u32,
+) -> Option<usize> {
+    if let Some(i) = hint
+        && let Some(entity) = list.get(i)
+        && entity_id(entity) == id
+        && entity.join_seq() == join
+    {
+        return Some(i);
+    }
+    let i = list.locate(join)?;
+    let entity = &list[i];
+    (entity_id(entity) == id && entity.join_seq() == join).then_some(i)
+}
+
+fn locate_other_slot(
+    list: &sunrise_sim::join_seq::ResidentList<super::commands::OtherEntity>,
+    id: u32,
+    join: sunrise_sim::join_seq::JoinSeq,
+    hint: Option<usize>,
+) -> Option<usize> {
+    if let Some(i) = hint
+        && let Some(entity) = list.get(i)
+        && entity.id == id
+        && entity.join == join
+        && !entity.is_quarantined()
+    {
+        return Some(i);
+    }
+    let i = list.locate(join)?;
+    let entity = &list[i];
+    (entity.id == id && entity.join == join && !entity.is_quarantined()).then_some(i)
+}
+
 /// Entities joining and leaving the level (`native_entity_join_level`,
 /// `native_entity_leave_level`), for every kind in the entity walk and the
 /// families kept apart from it. Kept out of `native_hooks.rs`, whose lines may not hold macros.
@@ -213,7 +272,7 @@ impl crate::game::ServerGame<'_> {
             self.common.persist.admitted_joins.push((seq, id));
         }
         self.common.native_lifecycle.admitting_joins.push(id);
-        let kept = self.admit_join(Slot::Walk(handle), id, false);
+        let kept = self.admit_join(Slot::Walk(handle), id, seq, false);
         self.common.native_lifecycle.admitting_joins.pop();
         kept
     }
@@ -234,6 +293,9 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         self.assign_pending_join_ids();
+        // Drain newly installed/spawned identities before sampling `JoinSeq::latest()`
+        // so residency admission sequence numbers are included in `observed`/`through`.
+        self.common.resident_entities.table.borrow_mut().drain();
         // Read before this call's own announcement is held: it reaches the entities to construct.
         let held_before = self.common.held_joins_through();
         if through.is_none()
@@ -247,20 +309,54 @@ impl crate::game::ServerGame<'_> {
             self.construct_held_join_batch(held_before);
             return true;
         }
+        let dim = self.common.dim.key();
         let latest = sunrise_sim::join_seq::JoinSeq::latest();
         let observed = through.map_or(latest, |through| through.min(latest));
+        let canceled_before = self.common.persist.joins_canceled;
+        let mut saw_watch = false;
         let mut kept = true;
         while let Some((slot, id, seq)) =
             self.next_unannounced(self.common.persist.joined_seq, removed, through)
         {
             self.common.persist.joined_seq = seq;
-            if !self.admit_join(slot, id, loaded_from_disk) && id == watch {
+            self.common
+                .resident_entities
+                .table
+                .borrow_mut()
+                .prune_pending_joins(dim, seq);
+            if id == watch {
+                saw_watch = true;
+            }
+            if !self.admit_join(slot, id, seq, loaded_from_disk) && id == watch {
                 kept = false;
             }
         }
+        // A listener during an earlier entity's join can trigger a nested `native_joins_flush(_, 0)`
+        // that cancels `watch` before the outer loop reaches it.
+        if watch != 0
+            && kept
+            && !saw_watch
+            && self.common.persist.joins_canceled != canceled_before
+            && matches!(
+                self.server_resident_entity(watch),
+                sunrise_sim::join_seq::residency::table::EntityLookup::Missing
+            )
+        {
+            kept = false;
+        }
         // A held toss is not past yet: the mark stays before it.
         if self.common.native_lifecycle.held_joins.is_empty() {
-            self.common.persist.joined_seq = self.common.persist.joined_seq.max(observed);
+            let ceiling = if through.is_none() && !self.has_unchecked_pending_ids() {
+                sunrise_sim::join_seq::JoinSeq::latest()
+            } else {
+                observed
+            };
+            self.common.persist.joined_seq = self.common.persist.joined_seq.max(ceiling);
+            self.common
+                .resident_entities
+                .table
+                .borrow_mut()
+                .prune_pending_joins(dim, self.common.persist.joined_seq);
         }
         self.common
             .persist
@@ -286,7 +382,13 @@ impl crate::game::ServerGame<'_> {
     /// The shared `PersistentEntitySectionManager.addEntity` boundary, for a fresh
     /// row or for a row waiting in a batch. NeoForge asks `EntityJoinLevelEvent`
     /// before filing the entity in its section.
-    fn admit_join(&mut self, slot: Slot, id: u32, loaded_from_disk: bool) -> bool {
+    fn admit_join(
+        &mut self,
+        slot: Slot,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+        loaded_from_disk: bool,
+    ) -> bool {
         let (kind, at) = self.slot_kind_and_position(slot);
         let kind = kind.into_owned();
         let mut canceled = false;
@@ -329,14 +431,14 @@ impl crate::game::ServerGame<'_> {
                     .remove(index)
             });
         if canceled || admission.is_err() {
-            self.retire_refused_join(slot, id, &admission);
+            self.retire_refused_join(slot, id, join, &admission);
             if let Err(payload) = admission {
                 std::panic::resume_unwind(payload);
             }
             self.common.persist.joins_canceled += 1;
             return false;
         }
-        if self.refresh_join_slot(id, slot).is_some() {
+        if self.refresh_join_slot(id, join, slot).is_some() {
             // A teleported candidate already went through admission in its destination.
             self.file_admitted_join(id, kind, at);
             if let Some((id, item, count, position)) = spawn {
@@ -370,119 +472,227 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub fn assign_pending_join_ids(&mut self) {
-        self.assign_dragon_and_crystal_ids();
+        self.publish_pending_dragon_id();
+        if !self.common.entities.crystals.is_empty()
+            && self.common.persist.pending_id_stamps[0]
+                != Some(self.common.entities.crystals.stamp())
+        {
+            self.assign_resident_crystal_ids();
+            self.common.persist.pending_id_stamps[0] = Some(self.common.entities.crystals.stamp());
+        }
         use super::entity_residency::assign_resident_core_ids;
-        assign_resident_core_ids!(
-            self.common.entities.tnts,
-            t,
-            &mut self.server.next_entity,
-            None
-        );
-        assign_resident_core_ids!(
+        macro_rules! assign_if_changed {
+            ($slot:expr, $list:expr, $entity:ident, $lifetime:expr) => {
+                if !$list.is_empty()
+                    && self.common.persist.pending_id_stamps[$slot] != Some($list.stamp())
+                {
+                    assign_resident_core_ids!(
+                        $list,
+                        $entity,
+                        &mut self.server.next_entity,
+                        $lifetime
+                    );
+                    self.common.persist.pending_id_stamps[$slot] = Some($list.stamp());
+                }
+            };
+        }
+        assign_if_changed!(1, self.common.entities.tnts, t, None);
+        assign_if_changed!(
+            2,
             self.common.entities.falling,
             f,
-            &mut self.server.next_entity,
             Some(&f.attachment_lifetime)
         );
-        assign_resident_core_ids!(
+        assign_if_changed!(
+            3,
             self.common.entities.projectiles,
             p,
-            &mut self.server.next_entity,
             Some(&p.attachment_lifetime)
         );
-        assign_resident_core_ids!(
-            self.common.entities.tridents,
-            t,
-            &mut self.server.next_entity,
-            None
-        );
-        assign_resident_core_ids!(
-            self.common.entities.rockets,
-            r,
-            &mut self.server.next_entity,
-            None
-        );
+        assign_if_changed!(4, self.common.entities.tridents, t, None);
+        assign_if_changed!(5, self.common.entities.rockets, r, None);
     }
+
+    #[inline(always)]
+    fn has_unchecked_pending_ids(&self) -> bool {
+        self.common
+            .entities
+            .dragon
+            .as_ref()
+            .is_some_and(|d| d.id == 0)
+            || (!self.common.entities.crystals.is_empty()
+                && self.common.persist.pending_id_stamps[0]
+                    != Some(self.common.entities.crystals.stamp()))
+            || (!self.common.entities.tnts.is_empty()
+                && self.common.persist.pending_id_stamps[1]
+                    != Some(self.common.entities.tnts.stamp()))
+            || (!self.common.entities.falling.is_empty()
+                && self.common.persist.pending_id_stamps[2]
+                    != Some(self.common.entities.falling.stamp()))
+            || (!self.common.entities.projectiles.is_empty()
+                && self.common.persist.pending_id_stamps[3]
+                    != Some(self.common.entities.projectiles.stamp()))
+            || (!self.common.entities.tridents.is_empty()
+                && self.common.persist.pending_id_stamps[4]
+                    != Some(self.common.entities.tridents.stamp()))
+            || (!self.common.entities.rockets.is_empty()
+                && self.common.persist.pending_id_stamps[5]
+                    != Some(self.common.entities.rockets.stamp()))
+    }
+
+    #[inline(always)]
+    fn is_pending_removal(&self, id: u32) -> bool {
+        (!self.common.persist.removals.is_empty()
+            && self
+                .common
+                .persist
+                .removals
+                .iter()
+                .any(|target| target_id(*target) == Some(id)))
+            || (!self.common.persist.destroying_vehicles.is_empty()
+                && self
+                    .common
+                    .persist
+                    .destroying_vehicles
+                    .iter()
+                    .any(|target| target_id(*target) == Some(id)))
+    }
+
+    /// Resolve a pending residency location in its one named family, checking both
+    /// `id` and `join` so a stale identity can never target a replacement at the same slot.
+    fn locate_join_slot(
+        &self,
+        location: sunrise_sim::join_seq::residency::table::Location,
+        id: u32,
+    ) -> Option<Slot> {
+        use super::entity::EntityHandle;
+        use sunrise_sim::join_seq::residency::Kind;
+        let join = location.join;
+        match location.owner.kind {
+            Kind::Mob => locate_walk_list(&self.common.entities.mobs, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Mob(i))),
+            Kind::Item => locate_walk_list(&self.common.entities.dropped, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Item(i))),
+            Kind::Boat => locate_walk_list(&self.common.entities.boats, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Boat(i))),
+            Kind::Cart => locate_walk_list(&self.common.entities.carts, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Cart(i))),
+            Kind::Stand => locate_walk_list(&self.common.entities.armor_stands, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::ArmorStand(i))),
+            Kind::Tnt => locate_walk_list(&self.common.entities.tnts, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Tnt(i))),
+            Kind::Falling => locate_walk_list(&self.common.entities.falling, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Falling(i))),
+            Kind::Orb => locate_walk_list(&self.common.entities.orbs, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Orb(i))),
+            Kind::Projectile => locate_walk_list(&self.common.entities.projectiles, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Projectile(i))),
+            Kind::Rocket => locate_walk_list(&self.common.entities.rockets, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Rocket(i))),
+            Kind::Trident => locate_walk_list(&self.common.entities.tridents, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::Trident(i))),
+            Kind::General => locate_walk_list(&self.common.entities.general.rows, id, join, None)
+                .map(|i| Slot::Walk(EntityHandle::General(i))),
+            Kind::Crystal => {
+                locate_apart_list(&self.common.entities.crystals, id, join, None, |e| e.id)
+                    .map(|i| Slot::Apart(Apart::Crystal(i)))
+            }
+            Kind::Cushion => {
+                locate_apart_list(&self.common.entities.cushions, id, join, None, |e| e.id)
+                    .map(|i| Slot::Apart(Apart::Cushion(i)))
+            }
+            Kind::Painting => {
+                locate_apart_list(&self.common.entities.paintings, id, join, None, |e| e.id)
+                    .map(|i| Slot::Apart(Apart::Painting(i)))
+            }
+            Kind::Frame => {
+                locate_apart_list(&self.common.entities.item_frames, id, join, None, |e| e.id)
+                    .map(|i| Slot::Apart(Apart::Frame(i)))
+            }
+            Kind::Dragon => self
+                .common
+                .entities
+                .dragon
+                .as_ref()
+                .filter(|d| d.id == id && d.join == join)
+                .map(|_| Slot::Apart(Apart::Dragon)),
+            Kind::Other => locate_other_slot(&self.server.others.0, id, join, None)
+                .map(|i| Slot::Apart(Apart::Other(i))),
+            Kind::Fangs
+            | Kind::Spawner
+            | Kind::Cloud
+            | Kind::Bolt
+            | Kind::Knot
+            | Kind::Player
+            | Kind::Hook
+            | Kind::DragonPart => None,
+        }
+    }
+
     /// The entity inserted earliest after `mark` (and, with a `through`, no later than it), but
-    /// the `skipped`.
+    /// the `skipped`. Consults the residency table's pending-join index in `JoinSeq` order instead
+    /// of scanning all resident families.
     fn next_unannounced(
         &self,
         mark: sunrise_sim::join_seq::JoinSeq,
         skipped: &[u32],
         through: Option<sunrise_sim::join_seq::JoinSeq>,
     ) -> Option<(Slot, u32, sunrise_sim::join_seq::JoinSeq)> {
-        use super::entity::Entity;
-        use sunrise_sim::join_seq::{JoinSeq, Joined};
-        let mut best: Option<(Slot, u32, JoinSeq)> = None;
-        let mut offer = |slot: Slot, id: u32, seq: JoinSeq| {
-            if skipped.contains(&id)
-                || self
-                    .common
-                    .persist
-                    .removals
-                    .iter()
-                    .chain(self.common.persist.destroying_vehicles.iter())
-                    .any(|target| target_id(*target) == Some(id))
+        let dim = self.common.dim.key();
+        let mut after = (mark, std::num::NonZeroU32::MAX);
+        loop {
+            let candidate = self
+                .common
+                .resident_entities
+                .table
+                .borrow_mut()
+                .level_join_candidate_after(dim, after, through);
+            let (seq, id_nz, location) = candidate?;
+            after = (seq, id_nz);
+            let id = id_nz.get();
+            if (!skipped.is_empty() && skipped.contains(&id))
+                || self.is_pending_removal(id)
+                || (!self.common.native_lifecycle.admitting_joins.is_empty()
+                    && self.common.native_lifecycle.admitting_joins.contains(&id))
+                || self.join_was_announced(id)
             {
-                return;
+                continue;
             }
-            if seq > mark
-                && through.is_none_or(|through| seq <= through)
-                && best.is_none_or(|(_, _, previous)| seq < previous)
-                && !self.common.native_lifecycle.admitting_joins.contains(&id)
-                && !self.join_was_announced(id)
+            let Some(slot) = self.locate_join_slot(location, id) else {
+                continue;
+            };
+            // A toss still being asked (`item_toss`) ends the flush: it and what joined after wait.
+            if !self.common.native_lifecycle.held_joins.is_empty()
+                && self.common.native_lifecycle.held_joins.contains(&id)
             {
-                best = Some((slot, id, seq));
+                return None;
             }
-        };
-        for handle in self.entity_handles() {
-            let (id, seq) = super::entity::with_entity!(self, handle, e => (e.id(), e.join_seq()));
-            offer(Slot::Walk(handle), id, seq);
+            return Some((slot, id, seq));
         }
-        for (i, c) in self.common.entities.crystals.iter().enumerate() {
-            offer(Slot::Apart(Apart::Crystal(i)), c.id, c.join);
-        }
-        for (i, c) in self.common.entities.cushions.iter().enumerate() {
-            offer(Slot::Apart(Apart::Cushion(i)), c.id, c.join);
-        }
-        for (i, p) in self.common.entities.paintings.iter().enumerate() {
-            offer(Slot::Apart(Apart::Painting(i)), p.id, p.join);
-        }
-        for (i, f) in self.common.entities.item_frames.iter().enumerate() {
-            offer(Slot::Apart(Apart::Frame(i)), f.id, f.join);
-        }
-        if let Some(d) = self.common.entities.dragon.as_ref() {
-            offer(Slot::Apart(Apart::Dragon), d.id, d.join);
-        }
-        for (i, other) in self
-            .server
-            .others
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !super::general::quarantined_kind(&e.kind))
-        {
-            offer(Slot::Apart(Apart::Other(i)), other.id, other.join);
-        }
-        // A toss still being asked (`item_toss`) ends the flush: it and what joined after wait.
-        best.filter(|&(_, id, _)| !self.common.native_lifecycle.held_joins.contains(&id))
     }
 
     fn join_was_announced(&self, id: u32) -> bool {
-        self.common
-            .persist
-            .live
-            .binary_search_by_key(&id, |entry| entry.0)
-            .is_ok()
-            || self
+        (self.common.persist.live.last().is_some_and(|l| l.0 >= id)
+            && self
                 .common
                 .persist
-                .admitted_joins
-                .iter()
-                .any(|&(_, admitted)| admitted == id)
+                .live
+                .binary_search_by_key(&id, |entry| entry.0)
+                .is_ok())
+            || (!self.common.persist.admitted_joins.is_empty()
+                && self
+                    .common
+                    .persist
+                    .admitted_joins
+                    .iter()
+                    .any(|&(_, admitted)| admitted == id))
     }
 
     fn remember_join(&mut self, id: u32, kind: String) {
+        if self.common.persist.live.last().is_none_or(|l| l.0 < id) {
+            self.common.persist.live.push((id, kind, true));
+            return;
+        }
         let index = self
             .common
             .persist
@@ -541,75 +751,126 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    fn refresh_join_slot(&self, id: u32, slot: Slot) -> Option<Slot> {
+    fn refresh_join_slot(
+        &self,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+        slot: Slot,
+    ) -> Option<Slot> {
+        use super::entity::EntityHandle;
         let apart = match slot {
-            Slot::Walk(handle) => return self.refresh_entity_handle(id, handle).map(Slot::Walk),
-            Slot::Apart(Apart::Crystal(_)) => self
-                .common
-                .entities
-                .crystals
-                .iter()
-                .position(|e| e.id == id)
-                .map(Apart::Crystal),
-            Slot::Apart(Apart::Cushion(_)) => self
-                .common
-                .entities
-                .cushions
-                .iter()
-                .position(|e| e.id == id)
-                .map(Apart::Cushion),
-            Slot::Apart(Apart::Painting(_)) => self
-                .common
-                .entities
-                .paintings
-                .iter()
-                .position(|e| e.id == id)
-                .map(Apart::Painting),
-            Slot::Apart(Apart::Frame(_)) => self
-                .common
-                .entities
-                .item_frames
-                .iter()
-                .position(|e| e.id == id)
-                .map(Apart::Frame),
-            Slot::Apart(Apart::Other(_)) => self
-                .server
-                .others
-                .0
-                .iter()
-                .position(|e| e.id == id)
-                .map(Apart::Other),
+            Slot::Walk(handle) => {
+                let refreshed = match handle {
+                    EntityHandle::Mob(i) => {
+                        locate_walk_list(&self.common.entities.mobs, id, join, Some(i))
+                            .map(EntityHandle::Mob)
+                    }
+                    EntityHandle::Item(i) => {
+                        locate_walk_list(&self.common.entities.dropped, id, join, Some(i))
+                            .map(EntityHandle::Item)
+                    }
+                    EntityHandle::Boat(i) => {
+                        locate_walk_list(&self.common.entities.boats, id, join, Some(i))
+                            .map(EntityHandle::Boat)
+                    }
+                    EntityHandle::Cart(i) => {
+                        locate_walk_list(&self.common.entities.carts, id, join, Some(i))
+                            .map(EntityHandle::Cart)
+                    }
+                    EntityHandle::ArmorStand(i) => {
+                        locate_walk_list(&self.common.entities.armor_stands, id, join, Some(i))
+                            .map(EntityHandle::ArmorStand)
+                    }
+                    EntityHandle::Tnt(i) => {
+                        locate_walk_list(&self.common.entities.tnts, id, join, Some(i))
+                            .map(EntityHandle::Tnt)
+                    }
+                    EntityHandle::Falling(i) => {
+                        locate_walk_list(&self.common.entities.falling, id, join, Some(i))
+                            .map(EntityHandle::Falling)
+                    }
+                    EntityHandle::Orb(i) => {
+                        locate_walk_list(&self.common.entities.orbs, id, join, Some(i))
+                            .map(EntityHandle::Orb)
+                    }
+                    EntityHandle::Projectile(i) => {
+                        locate_walk_list(&self.common.entities.projectiles, id, join, Some(i))
+                            .map(EntityHandle::Projectile)
+                    }
+                    EntityHandle::Rocket(i) => {
+                        locate_walk_list(&self.common.entities.rockets, id, join, Some(i))
+                            .map(EntityHandle::Rocket)
+                    }
+                    EntityHandle::Trident(i) => {
+                        locate_walk_list(&self.common.entities.tridents, id, join, Some(i))
+                            .map(EntityHandle::Trident)
+                    }
+                    EntityHandle::General(i) => {
+                        locate_walk_list(&self.common.entities.general.rows, id, join, Some(i))
+                            .map(EntityHandle::General)
+                    }
+                };
+                return refreshed.map(Slot::Walk);
+            }
+            Slot::Apart(Apart::Crystal(i)) => {
+                locate_apart_list(&self.common.entities.crystals, id, join, Some(i), |e| e.id)
+                    .map(Apart::Crystal)
+            }
+            Slot::Apart(Apart::Cushion(i)) => {
+                locate_apart_list(&self.common.entities.cushions, id, join, Some(i), |e| e.id)
+                    .map(Apart::Cushion)
+            }
+            Slot::Apart(Apart::Painting(i)) => {
+                locate_apart_list(&self.common.entities.paintings, id, join, Some(i), |e| e.id)
+                    .map(Apart::Painting)
+            }
+            Slot::Apart(Apart::Frame(i)) => {
+                locate_apart_list(&self.common.entities.item_frames, id, join, Some(i), |e| {
+                    e.id
+                })
+                .map(Apart::Frame)
+            }
+            Slot::Apart(Apart::Other(i)) => {
+                locate_other_slot(&self.server.others.0, id, join, Some(i)).map(Apart::Other)
+            }
             Slot::Apart(Apart::Dragon) => self
                 .common
                 .entities
                 .dragon
                 .as_ref()
-                .filter(|e| e.id == id)
+                .filter(|e| e.id == id && e.join == join)
                 .map(|_| Apart::Dragon),
         };
         apart.map(Slot::Apart)
     }
     #[inline(always)]
-    fn retire_refused_join(&mut self, slot: Slot, id: u32, admission: &std::thread::Result<()>) {
+    fn retire_refused_join(
+        &mut self,
+        slot: Slot,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+        admission: &std::thread::Result<()>,
+    ) {
         // A listener may have changed which row occupies the original index.
-        if let Some(slot) = self.refresh_join_slot(id, slot) {
+        if let Some(slot) = self.refresh_join_slot(id, join, slot) {
             let retained = admission.is_ok()
                 && matches!(slot, Slot::Walk(super::entity::EntityHandle::Mob(index))
                     if self.detach_natural_candidate(id, index));
             if !retained {
-                self.discard_slot(slot, id);
+                self.discard_slot(slot, id, join);
             }
         }
         self.forget_entity(id);
     }
 
     /// Takes the entity out of the level, before it ever ticked.
-    fn discard_slot(&mut self, slot: Slot, id: u32) {
+    fn discard_slot(&mut self, slot: Slot, id: u32, join: sunrise_sim::join_seq::JoinSeq) {
         match slot {
-            // A listener can cause another join or a removal; resolve by id
+            // A listener can cause another join or a removal; verify (id, join)
             // rather than discarding whatever now occupies the old index.
             Slot::Walk(hint) => {
-                if let Some(handle) = self.refresh_entity_handle(id, hint) {
+                if let Some(Slot::Walk(handle)) = self.refresh_join_slot(id, join, Slot::Walk(hint))
+                {
                     self.discard_entity(handle);
                 }
             }
@@ -625,9 +886,12 @@ impl crate::game::ServerGame<'_> {
     /// silent): everything now in the level counts as announced, and will
     /// be told when it leaves.
     pub fn native_joins_skip(&mut self) {
-        let observed = sunrise_sim::join_seq::JoinSeq::latest();
+        let dim = self.common.dim.key();
+        let mut observed = sunrise_sim::join_seq::JoinSeq::latest();
         if self.common.is_logical_server() && !mod_api::__private::mods().is_empty() {
             self.assign_pending_join_ids();
+            self.common.resident_entities.table.borrow_mut().drain();
+            observed = sunrise_sim::join_seq::JoinSeq::latest();
             while let Some((slot, id, seq)) =
                 self.next_unannounced(self.common.persist.joined_seq, &[], None)
             {
@@ -637,6 +901,11 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.common.persist.joined_seq = self.common.persist.joined_seq.max(observed);
+        self.common
+            .resident_entities
+            .table
+            .borrow_mut()
+            .prune_pending_joins(dim, self.common.persist.joined_seq);
         self.common
             .persist
             .admitted_joins
@@ -791,6 +1060,35 @@ mod tests {
     }
 
     #[test]
+    fn interaction_bounds_query_allocates_no_join_seq() {
+        use sunrise_gameplay_common::game::commands_common::OtherEntity;
+        use sunrise_gameplay_common::game::interactions_common::InteractionState;
+        use sunrise_sim::join_seq::JoinSeq;
+
+        let interaction = OtherEntity::new(
+            2,
+            "minecraft:interaction",
+            Vec3::new(3.0, 64.0, -2.0),
+            0.0,
+            0.0,
+        )
+        .with_interaction(Some(InteractionState {
+            width: 2.0,
+            height: 1.5,
+            response: true,
+            attack: None,
+            interaction: None,
+        }));
+        let before = JoinSeq::thread_allocations();
+        assert!(interaction.display_marker_or_interaction_bounds().is_some());
+        assert_eq!(
+            JoinSeq::thread_allocations(),
+            before,
+            "spatial box queries must not allocate JoinSeq values"
+        );
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn receiver_summon_refuses_a_tree_with_a_resident_passenger_uuid() {
         use sunrise_core::nbt::parse_snbt;
@@ -934,9 +1232,11 @@ mod departure_order_tests {
                     Tag::compound([("Tags", Tag::List(vec![Tag::String("candidate".into())]))]),
                 );
 
+                let join = game.common.entities.mobs[0].core.join;
                 game.retire_refused_join(
                     Slot::Walk(super::super::entity::EntityHandle::Mob(0)),
                     id,
+                    join,
                     &admission,
                 );
 
@@ -952,6 +1252,459 @@ mod departure_order_tests {
                 assert!(game.common.entities.mobs.is_empty());
                 assert!(!game.common.persist.raw.contains_key(&id));
             }
+        });
+    }
+}
+
+#[cfg(test)]
+mod pending_queue_tests {
+    use super::*;
+    use mod_api::{
+        EntityConstructingEvent, EntityJoinLevelEvent, EntityLeaveLevelEvent, Flow, Hooks,
+        HostSide, ServerHost,
+    };
+    use std::sync::{Arc, Mutex};
+    use sunrise_gameplay_common::game::commands_common::OtherEntity;
+    use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+    use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+    use sunrise_items::items::ItemStack;
+    use sunrise_level::chunk::Chunk;
+    use sunrise_sim::join_seq::residency::{Kind, Owner, Source, table::Location};
+
+    #[derive(Default)]
+    struct Log {
+        constructed: Vec<u32>,
+        joined: Vec<(u32, String, bool)>,
+        left: Vec<u32>,
+        cancel_id: Option<u32>,
+        discard_on_id: Option<(u32, u32)>,
+        summon_on_id: Option<u32>,
+        listener_spawned: Vec<u32>,
+    }
+
+    struct QueueObserver(Arc<Mutex<Log>>);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for QueueObserver {
+        fn entity_constructing(&self, _: HostSide<'_>, event: &mut EntityConstructingEvent) {
+            if let mod_api::Holder::Entity(id) = event.holder {
+                self.0.lock().unwrap().constructed.push(id);
+            }
+        }
+
+        fn entity_join_level(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut EntityJoinLevelEvent<'_>,
+        ) -> Flow {
+            let id = event.subject.id();
+            let (cancel, discard, do_summon) = {
+                let mut log = self.0.lock().unwrap();
+                assert!(
+                    log.constructed.contains(&id),
+                    "entity {id} must construct before entity_join_level"
+                );
+                log.joined
+                    .push((id, event.kind.to_owned(), event.loaded_from_disk));
+                let cancel = log.cancel_id == Some(id);
+                let discard = log
+                    .discard_on_id
+                    .and_then(|(trigger, victim)| (trigger == id).then_some(victim));
+                let do_summon = log.summon_on_id == Some(id);
+                if do_summon {
+                    log.summon_on_id = None;
+                }
+                (cancel, discard, do_summon)
+            };
+            if let Some(victim) = discard
+                && let Some(handle) = host.entity(victim)
+            {
+                assert!(handle.discard(host));
+            }
+            if do_summon
+                && let Some(level) = host.level(event.dimension)
+                && let Ok(Some(spawned)) =
+                    level.summon(host, "minecraft:text_display", event.pos, Compound::new())
+            {
+                self.0.lock().unwrap().listener_spawned.push(spawned.id());
+            }
+            if cancel { Flow::Cancel } else { Flow::Continue }
+        }
+
+        fn entity_leave_level(&self, _: HostSide<'_>, event: &mut EntityLeaveLevelEvent<'_>) {
+            self.0.lock().unwrap().left.push(event.entity);
+        }
+    }
+
+    fn with_queue_observer(test: impl FnOnce(&mut crate::game::ServerGame<'_>, &Arc<Mutex<Log>>)) {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "pending-queue-observer",
+            Box::new(QueueObserver(log.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                game.common
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                game.native_joins_skip();
+                {
+                    let mut g = log.lock().unwrap();
+                    g.constructed.clear();
+                    g.joined.clear();
+                    g.left.clear();
+                }
+                test(game, &log);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pending_queue_preserves_order_skips_quarantined_and_handles_listener_replacement_at_same_slot()
+     {
+        with_queue_observer(|game, log| {
+            let pos = Vec3::new(2.5, 64.0, 2.5);
+            let next_id = |g: &mut crate::game::ServerGame<'_>| {
+                g.server.next_entity += 1;
+                g.server.next_entity
+            };
+
+            let first = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                first,
+                "minecraft:block_display",
+                pos,
+                0.0,
+                0.0,
+            ));
+
+            let quarantined = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                quarantined,
+                "missing:object",
+                pos,
+                0.0,
+                0.0,
+            ));
+
+            // Delayed-ID TNT created between `first` and `canceled` must join in creation order.
+            game.common
+                .entities
+                .tnts
+                .push(sunrise_gameplay_common::game::tnt_common::PrimedTnt {
+                    size_answer: None,
+                    attachment_lifetime: Default::default(),
+                    rotation: [0.0, 0.0],
+                    core: sunrise_sim::entity_core::EntityCore::new(0, pos, Vec3::ZERO),
+                    previous: pos,
+                    fuse: 80,
+                    ticks: 0,
+                    ground: Default::default(),
+                    in_water: false,
+                    stuck: Vec3::ZERO,
+                    fall_distance: 0.0,
+                    owner: None,
+                    guest: None,
+                    no_gravity: false,
+                    power: 4.0,
+                    used_portal: false,
+                    block_state: None,
+                });
+
+            let canceled = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                canceled,
+                "minecraft:item_display",
+                pos,
+                0.0,
+                0.0,
+            ));
+
+            let listener_removed = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                listener_removed,
+                "minecraft:marker",
+                pos,
+                0.0,
+                0.0,
+            ));
+
+            // Push a pending row, drain residency, then remove it and reuse the exact same slot.
+            let stale_id = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                stale_id,
+                "minecraft:marker",
+                pos,
+                0.0,
+                0.0,
+            ));
+            let stale_index = game.server.others.0.len() - 1;
+            let stale_join = game.server.others.0[stale_index].join;
+            game.common.resident_entities.table.borrow_mut().drain();
+            let removed = game.server.others.0.remove(stale_index);
+            assert_eq!(removed.id, stale_id);
+            let replacement = next_id(game);
+            game.server.others.0.push(OtherEntity::new(
+                replacement,
+                "minecraft:block_display",
+                pos,
+                0.0,
+                0.0,
+            ));
+            assert_eq!(game.server.others.0[stale_index].id, replacement);
+
+            // Stale pending identity must never resolve or retire the replacement at `stale_index`.
+            let stale_slot = Slot::Apart(Apart::Other(stale_index));
+            let stale_location = Location {
+                owner: Owner {
+                    dimension: game.common.dim.key(),
+                    kind: Kind::Other,
+                },
+                join: stale_join,
+                source: Source::Ordinary,
+            };
+            assert!(
+                game.refresh_join_slot(stale_id, stale_join, stale_slot)
+                    .is_none()
+            );
+            assert!(game.locate_join_slot(stale_location, stale_id).is_none());
+            game.retire_refused_join(stale_slot, stale_id, stale_join, &Ok(()));
+            assert_eq!(
+                game.server.others.0[stale_index].id, replacement,
+                "retiring a stale pending identity must not touch the slot replacement"
+            );
+
+            {
+                let mut g = log.lock().unwrap();
+                g.cancel_id = Some(canceled);
+                g.discard_on_id = Some((first, listener_removed));
+                g.summon_on_id = Some(first);
+            }
+
+            let canceled_before = game.common.persist.joins_canceled;
+            assert!(!game.native_joins_flush(false, canceled));
+            assert_eq!(game.common.persist.joins_canceled, canceled_before + 1);
+
+            let tnt_id = game.common.entities.tnts[0].core.id;
+            assert_ne!(tnt_id, 0);
+            let g = log.lock().unwrap();
+            let [spawned] = g.listener_spawned.as_slice() else {
+                panic!(
+                    "expected one listener-spawned entity: {:?}",
+                    g.listener_spawned
+                );
+            };
+            let joined_ids: Vec<u32> = g.joined.iter().map(|(id, _, _)| *id).collect();
+            assert_eq!(
+                joined_ids,
+                vec![first, tnt_id, canceled, replacement, *spawned],
+                "joins must follow creation order, skip quarantined/removed/stale, and include listener spawns"
+            );
+            assert!(
+                !g.constructed.contains(&quarantined) && !joined_ids.contains(&quarantined),
+                "quarantined record must never construct or join"
+            );
+            assert!(
+                !joined_ids.contains(&stale_id) && !joined_ids.contains(&listener_removed),
+                "stale and listener-removed entities must not join"
+            );
+            for id in [first, tnt_id, canceled, replacement, *spawned] {
+                assert!(
+                    g.constructed.contains(&id),
+                    "entity {id} must construct before joining"
+                );
+            }
+            drop(g);
+
+            assert!(!game.server.others.0.iter().any(|o| o.id == canceled));
+            game.native_entity_left(canceled);
+            assert!(log.lock().unwrap().left.is_empty());
+            // Re-flushing with nothing new must notify nothing.
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(log.lock().unwrap().joined.len(), 5);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pending_queue_respects_held_joins_and_admit_fresh_join_ordering() {
+        with_queue_observer(|game, log| {
+            let pos = [2.5, 64.0, 2.5];
+            game.server.next_entity += 1;
+            let before_held = game.server.next_entity;
+            game.server.others.0.push(OtherEntity::new(
+                before_held,
+                "minecraft:marker",
+                Vec3::new(pos[0], pos[1], pos[2]),
+                0.0,
+                0.0,
+            ));
+
+            game.push_item_entity(ItemStack::new("minecraft:stone", 1), pos, None, 0, None);
+            let held_item = game.server.next_entity;
+            game.common.native_lifecycle.held_joins.push(held_item);
+
+            game.server.next_entity += 1;
+            let after_held = game.server.next_entity;
+            game.server.others.0.push(OtherEntity::new(
+                after_held,
+                "minecraft:block_display",
+                Vec3::new(pos[0], pos[1], pos[2]),
+                0.0,
+                0.0,
+            ));
+
+            // A synchronous fresh join bypasses the unrelated held toss and must not double-join later.
+            game.push_item_entity(ItemStack::new("minecraft:dirt", 1), pos, None, 0, None);
+            let fresh_item = game.server.next_entity;
+            let fresh_handle =
+                super::super::entity::EntityHandle::Item(game.common.entities.dropped.len() - 1);
+            assert!(game.admit_fresh_join(fresh_handle, fresh_item));
+
+            // While `held_item` is held, `before_held` flushes, but `held_item` and `after_held` wait.
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(
+                log.lock()
+                    .unwrap()
+                    .joined
+                    .iter()
+                    .map(|(id, _, _)| *id)
+                    .collect::<Vec<_>>(),
+                vec![fresh_item, before_held]
+            );
+
+            // Releasing `held_item` flushes `held_item` then `after_held` in order, without repeating `fresh_item`.
+            assert_eq!(
+                game.common.native_lifecycle.held_joins.pop(),
+                Some(held_item)
+            );
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(
+                log.lock()
+                    .unwrap()
+                    .joined
+                    .iter()
+                    .map(|(id, _, _)| *id)
+                    .collect::<Vec<_>>(),
+                vec![fresh_item, before_held, held_item, after_held]
+            );
+
+            // Canceling a held toss removes it before flush so only what followed joins.
+            game.push_item_entity(ItemStack::new("minecraft:apple", 1), pos, None, 0, None);
+            let canceled_toss = game.server.next_entity;
+            game.common.native_lifecycle.held_joins.push(canceled_toss);
+            game.server.next_entity += 1;
+            let behind_canceled = game.server.next_entity;
+            game.server.others.0.push(OtherEntity::new(
+                behind_canceled,
+                "minecraft:item_display",
+                Vec3::new(pos[0], pos[1], pos[2]),
+                0.0,
+                0.0,
+            ));
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(log.lock().unwrap().joined.len(), 4);
+
+            assert_eq!(
+                game.common.native_lifecycle.held_joins.pop(),
+                Some(canceled_toss)
+            );
+            let idx = game
+                .common
+                .entities
+                .dropped
+                .iter()
+                .rposition(|d| d.core.id == canceled_toss)
+                .unwrap();
+            game.common.entities.dropped.remove(idx);
+            game.forget_entity(canceled_toss);
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(
+                log.lock()
+                    .unwrap()
+                    .joined
+                    .iter()
+                    .map(|(id, _, _)| *id)
+                    .collect::<Vec<_>>(),
+                vec![
+                    fresh_item,
+                    before_held,
+                    held_item,
+                    after_held,
+                    behind_canceled,
+                ]
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pending_queue_preserves_nested_transaction_commit_abort_and_loaded_from_disk() {
+        with_queue_observer(|game, log| {
+            let pos = Vec3::new(3.5, 64.0, 3.5);
+            let push_other = |g: &mut crate::game::ServerGame<'_>, kind: &str, from_disk: bool| {
+                g.server.next_entity += 1;
+                let id = g.server.next_entity;
+                g.server
+                    .others
+                    .0
+                    .push(OtherEntity::new(id, kind, pos, 0.0, 0.0));
+                assert!(g.native_joins_flush(from_disk, id));
+                id
+            };
+
+            let (kept_fresh, aborted_nested, kept_disk, removed_in_tx) =
+                game.storage_scope(|game, _| {
+                    let a = push_other(game, "minecraft:block_display", false);
+                    assert_eq!(log.lock().unwrap().constructed, vec![a]);
+                    assert!(log.lock().unwrap().joined.is_empty());
+
+                    let b = game.storage_scope(|game, _| {
+                        let b = push_other(game, "minecraft:item_display", false);
+                        assert_eq!(log.lock().unwrap().constructed, vec![a, b]);
+                        (b, false)
+                    });
+                    assert!(
+                        !game.server.others.0.iter().any(|o| o.id == b),
+                        "aborted nested transaction must discard its entity"
+                    );
+
+                    let c = push_other(game, "minecraft:text_display", true);
+                    let d = push_other(game, "minecraft:marker", false);
+                    assert!(game.entity(d).unwrap().discard(game));
+                    assert!(log.lock().unwrap().joined.is_empty());
+                    ((a, b, c, d), true)
+                });
+
+            let g = log.lock().unwrap();
+            assert_eq!(
+                g.joined,
+                vec![
+                    (kept_fresh, "minecraft:block_display".into(), false),
+                    (kept_disk, "minecraft:text_display".into(), true),
+                ]
+            );
+            assert!(
+                !g.joined
+                    .iter()
+                    .any(|(id, _, _)| *id == aborted_nested || *id == removed_in_tx)
+            );
+            assert!(g.left.is_empty());
+            assert_eq!(
+                g.constructed
+                    .iter()
+                    .filter(|&&id| id == kept_fresh || id == kept_disk)
+                    .count(),
+                2,
+                "constructed entities must not construct twice at commit"
+            );
+            drop(g);
+
+            assert!(game.native_joins_flush(false, 0));
+            assert_eq!(log.lock().unwrap().joined.len(), 2);
         });
     }
 }

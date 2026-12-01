@@ -98,20 +98,13 @@ fn a_projectile_keeps_its_base_state() {
 fn a_marker_keeps_its_base_state_in_its_saved_tags() {
     with_game(|game| {
         open_chunk(game);
-        game.server.others.0.push(OtherEntity {
-            size_answer: None,
-            attachment_lifetime: Default::default(),
-            knot_check: None,
-            eye: None,
-            join: Default::default(),
-            id: 33,
-            kind: "minecraft:marker".into(),
-            position: Vec3::new(8.5, 65.0, 8.5),
-            yaw: 0.0,
-            pitch: 0.0,
-            display: None,
-            interaction: None,
-        });
+        game.server.others.0.push(OtherEntity::new(
+            33,
+            "minecraft:marker",
+            Vec3::new(8.5, 65.0, 8.5),
+            0.0,
+            0.0,
+        ));
         let entity = game.entity(33).unwrap();
         write_and_read_back(game, entity);
         let raw = game.common.persist.raw.get(&33).unwrap();

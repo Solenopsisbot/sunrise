@@ -776,20 +776,13 @@ pub(in crate::game) mod tests {
             );
 
             // Non-living entities keep entity yaw (west -> decoy stone at x=2).
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 43,
-                kind: "minecraft:marker".into(),
-                position: Vec3::new(4.5, eye_y, 4.5),
-                yaw: 90.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                43,
+                "minecraft:marker",
+                Vec3::new(4.5, eye_y, 4.5),
+                90.0,
+                0.0,
+            ));
             let marker = game.entity(43).unwrap();
             let marker_hit = marker.pick(game, 5.0, false).unwrap();
             assert!(!marker_hit.miss);

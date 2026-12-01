@@ -548,20 +548,13 @@ mod tests {
 
         with_game(|game| {
             fixture_resident_column(&mut game.world, (0, 0));
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 12,
-                kind: "minecraft:marker".into(),
-                position: Vec3::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                12,
+                "minecraft:marker",
+                Vec3::ZERO,
+                0.0,
+                0.0,
+            ));
             game.ui.registries.permission = 4;
             let selector = "execute if entity @e[type=minecraft:marker]";
             assert!(game.run_command(selector));
@@ -688,20 +681,13 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 12,
-                kind: "minecraft:text_display".into(),
-                position: Vec3::new(1.0, 70.0, 1.0),
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                12,
+                "minecraft:text_display",
+                Vec3::new(1.0, 70.0, 1.0),
+                0.0,
+                0.0,
+            ));
             let mut tag = Compound::new();
             tag.insert("teleport_duration".into(), Tag::Int(4));
             game.persist.raw.insert(12, Tag::Compound(tag));
@@ -893,20 +879,13 @@ mod tests {
         use sunrise_core::nbt::{Compound, Tag};
 
         with_game(|game| {
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 12,
-                kind: "minecraft:marker".into(),
-                position: Vec3::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                12,
+                "minecraft:marker",
+                Vec3::ZERO,
+                0.0,
+                0.0,
+            ));
             game.persist.raw.insert(12, Tag::Compound(Compound::new()));
             game.ui.registries.permission = 4;
             assert!(game.run_command("kill @e[type=minecraft:marker]"));

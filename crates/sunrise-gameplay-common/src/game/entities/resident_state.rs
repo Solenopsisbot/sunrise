@@ -52,15 +52,7 @@ macro_rules! bind_resident_list {
             $journal,
             $owner,
             |entity| (entity.id, entity.join_seq()),
-            |entity| {
-                use sunrise_sim::join_seq::residency::EntitySubtype;
-                match entity.kind.as_str() {
-                    "minecraft:block_display" => EntitySubtype::BlockDisplay,
-                    "minecraft:item_display" => EntitySubtype::ItemDisplay,
-                    "minecraft:text_display" => EntitySubtype::TextDisplay,
-                    _ => EntitySubtype::Ordinary,
-                }
-            },
+            |entity| entity.class().entity_subtype(),
         )
     };
     (Cart, $list:expr, $journal:expr, $owner:expr) => {

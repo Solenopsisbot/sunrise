@@ -128,6 +128,60 @@ pub fn teleport_velocity(velocity: Vec3, relative: [bool; 3], fall_flying: bool)
     )
 }
 
+/// Classification of an [`OtherEntity`] derived once from its entity kind at construction/load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherEntityClass {
+    /// Missing-mod opaque saved record (`quarantined_kind`); not live and never notifies.
+    Quarantined,
+    /// `minecraft:block_display` (zero-sized physical query box).
+    BlockDisplay,
+    /// `minecraft:item_display` (zero-sized physical query box).
+    ItemDisplay,
+    /// `minecraft:text_display` (zero-sized physical query box).
+    TextDisplay,
+    /// `minecraft:marker` (zero-sized physical query box).
+    Marker,
+    /// `minecraft:interaction` (scalable physical query box from `interaction` settings).
+    Interaction,
+    /// Live unsimulated fallback entity with no physical query box (e.g. eye of ender, leash knot).
+    Other,
+}
+
+impl OtherEntityClass {
+    /// Classify a fallback entity kind once at construction/load.
+    pub fn classify(kind: &str) -> Self {
+        if crate::game::general::quarantined_kind(kind) {
+            return Self::Quarantined;
+        }
+        match kind {
+            "minecraft:block_display" => Self::BlockDisplay,
+            "minecraft:item_display" => Self::ItemDisplay,
+            "minecraft:text_display" => Self::TextDisplay,
+            "minecraft:marker" => Self::Marker,
+            "minecraft:interaction" => Self::Interaction,
+            _ => Self::Other,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn is_quarantined(self) -> bool {
+        matches!(self, Self::Quarantined)
+    }
+
+    #[inline(always)]
+    pub const fn entity_subtype(self) -> sunrise_sim::join_seq::residency::EntitySubtype {
+        use sunrise_sim::join_seq::residency::EntitySubtype;
+        match self {
+            Self::BlockDisplay => EntitySubtype::BlockDisplay,
+            Self::ItemDisplay => EntitySubtype::ItemDisplay,
+            Self::TextDisplay => EntitySubtype::TextDisplay,
+            Self::Quarantined | Self::Marker | Self::Interaction | Self::Other => {
+                EntitySubtype::Ordinary
+            }
+        }
+    }
+}
+
 /// An entity of a type Sunrise does not simulate: raw compound lives in `persist.raw`.
 #[derive(Clone, Debug)]
 pub struct OtherEntity {
@@ -136,6 +190,8 @@ pub struct OtherEntity {
     pub join: sunrise_sim::join_seq::JoinSeq,
     pub id: u32,
     pub kind: String,
+    /// Cached classification from `kind`, resolved once at construction/load.
+    class: OtherEntityClass,
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
@@ -154,22 +210,77 @@ sunrise_sim::impl_joined!(OtherEntity);
 sunrise_mod_runtime::impl_attachment_lifetime!(OtherEntity);
 
 impl OtherEntity {
+    /// Construct an unsimulated fallback entity and classify its kind once.
+    pub fn new(id: u32, kind: impl Into<String>, position: Vec3, yaw: f32, pitch: f32) -> Self {
+        let kind = kind.into();
+        let class = OtherEntityClass::classify(&kind);
+        Self {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id,
+            kind,
+            class,
+            position,
+            yaw,
+            pitch,
+            display: None,
+            interaction: None,
+            knot_check: None,
+            eye: None,
+            size_answer: None,
+        }
+    }
+
+    pub fn with_display(
+        mut self,
+        display: Option<std::sync::Arc<sunrise_sim::text_display_data::resident::DisplayState>>,
+    ) -> Self {
+        self.display = display;
+        self
+    }
+
+    pub fn with_interaction(
+        mut self,
+        interaction: Option<super::interactions_common::InteractionState>,
+    ) -> Self {
+        self.interaction = interaction;
+        self
+    }
+
+    pub fn with_knot_check(mut self, knot_check: Option<u8>) -> Self {
+        self.knot_check = knot_check;
+        self
+    }
+
+    pub fn with_eye(mut self, eye: Option<super::end_state::SummonedEye>) -> Self {
+        self.eye = eye;
+        self
+    }
+
+    /// Cached kind classification computed at construction/load.
+    #[inline(always)]
+    pub const fn class(&self) -> OtherEntityClass {
+        self.class
+    }
+
+    /// Whether this record is a missing-mod quarantined save record (never live, never notifies).
+    #[inline(always)]
+    pub const fn is_quarantined(&self) -> bool {
+        self.class.is_quarantined()
+    }
+
     /// Physical query bounds, not display rendering/culling dimensions.
     pub fn display_marker_or_interaction_bounds(&self) -> Option<sunrise_core::geometry::Aabb> {
         let dimensions = self.vanilla_dimensions()?;
-        let vanilla = if let Some(settings) = self.interaction {
-            let mut interaction = crate::game::interactions_common::RemoteInteraction::new([
-                self.position.x,
-                self.position.y,
-                self.position.z,
-            ]);
-            interaction.width = settings.width;
-            interaction.height = settings.height;
-            interaction.response = settings.response;
-            interaction.bounds()
-        } else {
-            // Display and Marker have zero-sized physical dimensions.
-            sunrise_core::geometry::Aabb::new(self.position, self.position)
+        let vanilla = match (self.class, self.interaction) {
+            (OtherEntityClass::Interaction, Some(settings)) => {
+                crate::game::interactions_common::interaction_bounds(
+                    self.position,
+                    settings.width,
+                    settings.height,
+                )
+            }
+            _ => sunrise_core::geometry::Aabb::new(self.position, self.position),
         };
         Some(sunrise_sim::pose::SizeAnswer::sized_box(
             self.size_answer,
@@ -185,20 +296,17 @@ impl OtherEntity {
     /// every other kind the list keeps without simulating it (a leash knot, an eye of ender),
     /// which isn't asked.
     pub fn vanilla_dimensions(&self) -> Option<[f32; 3]> {
-        if !matches!(
-            self.kind.as_str(),
-            "minecraft:block_display"
-                | "minecraft:item_display"
-                | "minecraft:text_display"
-                | "minecraft:marker"
-                | "minecraft:interaction"
-        ) {
-            return None;
+        match self.class {
+            OtherEntityClass::BlockDisplay
+            | OtherEntityClass::ItemDisplay
+            | OtherEntityClass::TextDisplay
+            | OtherEntityClass::Marker => Some([0.0; 3]),
+            OtherEntityClass::Interaction => Some(match self.interaction {
+                Some(settings) => [settings.width, settings.height, settings.height * 0.85],
+                None => [0.0; 3],
+            }),
+            OtherEntityClass::Quarantined | OtherEntityClass::Other => None,
         }
-        Some(match self.interaction {
-            Some(settings) => [settings.width, settings.height, settings.height * 0.85],
-            None => [0.0; 3],
-        })
     }
 }
 
@@ -1130,3 +1238,91 @@ use crate::game::remote::general::GeneralGameExt1 as _;
 use crate::game::scoreboard_common::CommonGameExt1 as _;
 
 use crate::game::stack_names::StackNamesGameExt1 as _;
+
+#[cfg(test)]
+mod other_entity_class_tests {
+    use super::*;
+    use crate::game::interactions_common::InteractionState;
+    use sunrise_core::geometry::{Aabb, Vec3};
+    use sunrise_sim::join_seq::residency::EntitySubtype;
+
+    #[test]
+    fn other_entity_classifies_quarantine_and_physical_boxes_once() {
+        let pos = Vec3::new(3.0, 64.0, -2.0);
+        for (kind, expected_class, expected_subtype) in [
+            (
+                "minecraft:block_display",
+                OtherEntityClass::BlockDisplay,
+                EntitySubtype::BlockDisplay,
+            ),
+            (
+                "minecraft:item_display",
+                OtherEntityClass::ItemDisplay,
+                EntitySubtype::ItemDisplay,
+            ),
+            (
+                "minecraft:text_display",
+                OtherEntityClass::TextDisplay,
+                EntitySubtype::TextDisplay,
+            ),
+            (
+                "minecraft:marker",
+                OtherEntityClass::Marker,
+                EntitySubtype::Ordinary,
+            ),
+        ] {
+            let entity = OtherEntity::new(1, kind, pos, 0.0, 0.0);
+            assert_eq!(entity.class(), expected_class);
+            assert!(!entity.is_quarantined());
+            assert_eq!(entity.class().entity_subtype(), expected_subtype);
+            assert_eq!(entity.vanilla_dimensions(), Some([0.0; 3]));
+            assert_eq!(
+                entity.display_marker_or_interaction_bounds(),
+                Some(Aabb::new(pos, pos))
+            );
+        }
+
+        let interaction = OtherEntity::new(2, "minecraft:interaction", pos, 0.0, 0.0)
+            .with_interaction(Some(InteractionState {
+                width: 2.0,
+                height: 1.5,
+                response: true,
+                attack: None,
+                interaction: None,
+            }));
+        assert_eq!(interaction.class(), OtherEntityClass::Interaction);
+        assert!(!interaction.is_quarantined());
+        assert_eq!(
+            interaction.vanilla_dimensions(),
+            Some([2.0, 1.5, 1.5 * 0.85])
+        );
+        assert_eq!(
+            interaction.display_marker_or_interaction_bounds(),
+            Some(Aabb::new(
+                Vec3::new(2.0, 64.0, -3.0),
+                Vec3::new(4.0, 65.5, -1.0),
+            ))
+        );
+
+        for unboxed in [
+            "minecraft:eye_of_ender",
+            "minecraft:leash_knot",
+            "minecraft:mystery",
+            "marker",
+        ] {
+            let entity = OtherEntity::new(3, unboxed, pos, 0.0, 0.0);
+            assert_eq!(entity.class(), OtherEntityClass::Other);
+            assert!(!entity.is_quarantined());
+            assert_eq!(entity.vanilla_dimensions(), None);
+            assert_eq!(entity.display_marker_or_interaction_bounds(), None);
+        }
+
+        for missing in ["missing:object", "othermod:robot"] {
+            let entity = OtherEntity::new(4, missing, pos, 0.0, 0.0);
+            assert_eq!(entity.class(), OtherEntityClass::Quarantined);
+            assert!(entity.is_quarantined());
+            assert_eq!(entity.vanilla_dimensions(), None);
+            assert_eq!(entity.display_marker_or_interaction_bounds(), None);
+        }
+    }
+}

@@ -1050,26 +1050,20 @@ mod tests {
 
     #[test]
     fn other_entity_projection_matches_body() {
-        let interaction = OtherEntity {
-            attachment_lifetime: Default::default(),
-            join: Default::default(),
-            id: 215,
-            kind: "minecraft:interaction".into(),
-            position: Vec3::new(2.0, 65.0, -5.0),
-            yaw: 40.0,
-            pitch: -5.0,
-            display: None,
-            interaction: Some(crate::game::interactions_common::InteractionState {
-                width: 1.5,
-                height: 2.0,
-                response: true,
-                attack: None,
-                interaction: None,
-            }),
-            knot_check: None,
-            eye: None,
-            size_answer: None,
-        };
+        let interaction = OtherEntity::new(
+            215,
+            "minecraft:interaction",
+            Vec3::new(2.0, 65.0, -5.0),
+            40.0,
+            -5.0,
+        )
+        .with_interaction(Some(crate::game::interactions_common::InteractionState {
+            width: 1.5,
+            height: 2.0,
+            response: true,
+            attack: None,
+            interaction: None,
+        }));
         assert_eq!(interaction.projected_position(), interaction.position);
         assert_eq!(
             interaction.projected_rotation(),
@@ -1080,19 +1074,20 @@ mod tests {
             interaction.display_marker_or_interaction_bounds()
         );
 
-        let summoned_eye = OtherEntity {
-            id: 216,
-            kind: "minecraft:eye_of_ender".into(),
-            interaction: None,
-            eye: Some(crate::game::end_state::SummonedEye {
-                motion: Vec3::new(0.1, 0.2, 0.3),
-                life: 3,
-                fire_ticks: 27,
-                synced_fire: false,
-                has_visual_fire: false,
-            }),
-            ..interaction
-        };
+        let summoned_eye = OtherEntity::new(
+            216,
+            "minecraft:eye_of_ender",
+            interaction.position,
+            interaction.yaw,
+            interaction.pitch,
+        )
+        .with_eye(Some(crate::game::end_state::SummonedEye {
+            motion: Vec3::new(0.1, 0.2, 0.3),
+            life: 3,
+            fire_ticks: 27,
+            synced_fire: false,
+            has_visual_fire: false,
+        }));
         assert_eq!(summoned_eye.projected_bounds(), None);
     }
 

@@ -1206,9 +1206,17 @@ impl<T> IndexMut<usize> for JoinList<T> {
 
 impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     /// Find a resident by its stable join number, or return `None` while absent.
-    /// Usually lists are in join order: search them in logarithmic time. Lists
-    /// restored out of order, and missing joins, fall back to a linear walk.
+    /// Usually lists are in join order: check the tail first (common for freshly
+    /// pushed entries), then search in logarithmic time. Lists restored out of
+    /// order, and missing joins, fall back to a linear walk.
     pub fn locate(&self, join: JoinSeq) -> Option<usize> {
+        if self
+            .0
+            .last()
+            .is_some_and(|entity| entity.join_seq() == join)
+        {
+            return Some(self.0.len() - 1);
+        }
         match self.0.binary_search_by_key(&join, Joined::join_seq) {
             Ok(i) => Some(i),
             Err(_) => self.0.iter().position(|entity| entity.join_seq() == join),

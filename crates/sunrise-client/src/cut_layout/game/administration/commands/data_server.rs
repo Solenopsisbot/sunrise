@@ -45,20 +45,14 @@ pub(crate) mod tests {
             game.persist.raw.insert(12, raw);
             game.persist.uuids.insert(12, [1, 2, 3, 4]);
             game.server.others.0.push(
-                sunrise_gameplay_common::game::commands_common::OtherEntity {
-                    size_answer: None,
-                    attachment_lifetime: Default::default(),
-                    join: Default::default(),
-                    display,
-                    knot_check: None,
-                    eye: None,
-                    interaction: None,
-                    id: 12,
-                    kind: "minecraft:block_display".into(),
-                    position: Vec3::new(0.5, 64.0, 0.5),
-                    yaw: 0.0,
-                    pitch: 0.0,
-                },
+                sunrise_gameplay_common::game::commands_common::OtherEntity::new(
+                    12,
+                    "minecraft:block_display",
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                    0.0,
+                )
+                .with_display(display),
             );
             let mut merge = Compound::new();
             merge.insert(
@@ -122,20 +116,13 @@ pub(crate) mod tests {
             .insert(id, Tag::compound([("Pos", at_tag())]));
         game.persist.uuids.insert(id, [1, 2, 3, 4]);
         game.server.others.0.push(
-            sunrise_gameplay_common::game::commands_common::OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                display: None,
-                interaction: None,
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
+            sunrise_gameplay_common::game::commands_common::OtherEntity::new(
                 id,
-                kind: "minecraft:block_display".into(),
-                position: Vec3::new(AT[0], AT[1], AT[2]),
-                yaw: 0.0,
-                pitch: 0.0,
-            },
+                "minecraft:block_display",
+                Vec3::new(AT[0], AT[1], AT[2]),
+                0.0,
+                0.0,
+            ),
         );
     }
 

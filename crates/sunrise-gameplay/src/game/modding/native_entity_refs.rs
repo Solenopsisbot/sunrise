@@ -52,12 +52,16 @@ pub(in crate::game) fn entity_section_accessible(
         ))
 }
 
-pub(in crate::game::server_side) fn list_query_body<T: Entity + Joined, const DIRECT: bool>(
+pub(in crate::game::server_side) fn list_query_body<
+    T: Entity + Joined + sunrise_gameplay_common::game::entity::EntityProjection,
+    const DIRECT: bool,
+>(
     list: &JoinList<T, DIRECT>,
     join: JoinSeq,
+    accessible: impl FnOnce(Vec3) -> bool,
 ) -> Option<Aabb> {
     let entity = list.get(list.locate(join)?)?;
-    (!entity.is_removed()).then(|| entity.bounds())
+    (!entity.is_removed() && accessible(entity.projected_position())).then(|| entity.bounds())
 }
 
 impl crate::game::ServerGame<'_> {
@@ -242,7 +246,6 @@ impl crate::game::ServerGame<'_> {
             let (_, (_, id)) = key;
             let entity = EntityRef::new(level.epoch(), id.get());
             if let Some((target, Some(at))) = self.native_entity_target_with_location(entity)
-                && self.entity_target_accessible(target)
                 && self
                     .query_body(target, at.join, true)
                     .is_some_and(|body| bounds.intersects(body))
@@ -307,6 +310,8 @@ impl crate::game::ServerGame<'_> {
         join: JoinSeq,
         server: bool,
     ) -> Option<Aabb> {
+        use sunrise_gameplay_common::game::entity::EntityProjection as _;
+        let accessible = |pos: Vec3| self.entity_position_accessible([pos.x, pos.y, pos.z]);
         match target {
             Target::Player if self.common.mode_id() != 3 => {
                 let guest = self.native_target_guest(target)?;
@@ -323,45 +328,57 @@ impl crate::game::ServerGame<'_> {
                         && guest.game_mode != 3
                 })
                 .map(|guest| guest.bounds()),
-            Target::Other(_) if server => self
-                .server
-                .others
-                .0
-                .get(self.server.others.0.locate(join)?)?
-                .display_marker_or_interaction_bounds(),
-            Target::Hook(id) if server => self
-                .fishing_hooks_here()
-                .find_map(|(hook, _)| (hook.id() == id).then(|| hook.bounds())),
-            Target::Dragon(_) => self
+            Target::Other(_) if server => {
+                let other = self
+                    .server
+                    .others
+                    .0
+                    .get(self.server.others.0.locate(join)?)?;
+                let body = other.display_marker_or_interaction_bounds()?;
+                accessible(other.projected_position()).then_some(body)
+            }
+            Target::Hook(id) if server => self.fishing_hooks_here().find_map(|(hook, _)| {
+                (hook.id() == id && accessible(hook.projected_position())).then(|| hook.bounds())
+            }),
+            Target::Dragon(id) => self
                 .common
                 .entities
                 .dragon
                 .as_ref()
+                .filter(|d| d.id == id && accessible(d.projected_position()))
                 .map(|d| d.body_bounds()),
             Target::Frame(_) => self
                 .common
                 .entities
                 .item_frames
                 .get(self.common.entities.item_frames.locate(join)?)
+                .filter(|f| accessible(f.projected_position()))
                 .map(|f| aabb_extents(f.bounds())),
             Target::Painting(_) => self
                 .common
                 .entities
                 .paintings
                 .get(self.common.entities.paintings.locate(join)?)
+                .filter(|p| accessible(p.projected_position()))
                 .map(|p| aabb_extents(p.bounds())),
-            Target::Mob(_) => list_query_body(&self.common.entities.mobs, join),
-            Target::Item(_) => list_query_body(&self.common.entities.dropped, join),
-            Target::Orb(_) => list_query_body(&self.common.entities.orbs, join),
-            Target::Boat(_) => list_query_body(&self.common.entities.boats, join),
-            Target::Cart(_) => list_query_body(&self.common.entities.carts, join),
-            Target::Stand(_) => list_query_body(&self.common.entities.armor_stands, join),
-            Target::Tnt(_) => list_query_body(&self.common.entities.tnts, join),
-            Target::Falling(_) => list_query_body(&self.common.entities.falling, join),
-            Target::Projectile(_) => list_query_body(&self.common.entities.projectiles, join),
-            Target::Rocket(_) => list_query_body(&self.common.entities.rockets, join),
-            Target::Trident(_) => list_query_body(&self.common.entities.tridents, join),
-            Target::General(_) => list_query_body(&self.common.entities.general.rows, join),
+            Target::Mob(_) => list_query_body(&self.common.entities.mobs, join, accessible),
+            Target::Item(_) => list_query_body(&self.common.entities.dropped, join, accessible),
+            Target::Orb(_) => list_query_body(&self.common.entities.orbs, join, accessible),
+            Target::Boat(_) => list_query_body(&self.common.entities.boats, join, accessible),
+            Target::Cart(_) => list_query_body(&self.common.entities.carts, join, accessible),
+            Target::Stand(_) => {
+                list_query_body(&self.common.entities.armor_stands, join, accessible)
+            }
+            Target::Tnt(_) => list_query_body(&self.common.entities.tnts, join, accessible),
+            Target::Falling(_) => list_query_body(&self.common.entities.falling, join, accessible),
+            Target::Projectile(_) => {
+                list_query_body(&self.common.entities.projectiles, join, accessible)
+            }
+            Target::Rocket(_) => list_query_body(&self.common.entities.rockets, join, accessible),
+            Target::Trident(_) => list_query_body(&self.common.entities.tridents, join, accessible),
+            Target::General(_) => {
+                list_query_body(&self.common.entities.general.rows, join, accessible)
+            }
             _ => None,
         }
     }

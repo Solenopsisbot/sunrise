@@ -388,16 +388,8 @@ impl LevelProjection<'_, '_> {
             }
             MembershipBody::Other(row) => {
                 let kind = row.kind.as_str();
-                member.details.subtype = match kind {
-                    "minecraft:block_display" => EntitySubtype::BlockDisplay,
-                    "minecraft:item_display" => EntitySubtype::ItemDisplay,
-                    "minecraft:text_display" => EntitySubtype::TextDisplay,
-                    _ => EntitySubtype::Ordinary,
-                };
-                if kind
-                    .split_once(':')
-                    .is_some_and(|(ns, _)| ns != "minecraft")
-                {
+                member.details.subtype = row.class().entity_subtype();
+                if row.is_quarantined() {
                     member.policy.turn = TurnRoute::None;
                     member.policy.pairing = false;
                     member.policy.join_hook = false;

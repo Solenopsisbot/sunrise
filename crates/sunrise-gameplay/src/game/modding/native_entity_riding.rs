@@ -1046,20 +1046,13 @@ pub mod tests {
                         game.server
                             .others
                             .0
-                            .push(super::super::commands::OtherEntity {
-                                size_answer: None,
-                                attachment_lifetime: Default::default(),
-                                knot_check: None,
-                                eye: None,
-                                join: Default::default(),
-                                display: None,
-                                interaction: None,
+                            .push(super::super::commands::OtherEntity::new(
                                 id,
-                                kind: vehicle_kind.into(),
-                                position: Vec3::ZERO,
-                                yaw: 0.0,
-                                pitch: 0.0,
-                            });
+                                vehicle_kind,
+                                Vec3::ZERO,
+                                0.0,
+                                0.0,
+                            ));
                     }
                     let vehicle = game.entity(id).unwrap();
                     let rider = add_mob(game, id + 1, "minecraft:zombie", Vec3::ZERO);
@@ -2202,20 +2195,13 @@ pub mod tests {
             game.server
                 .others
                 .0
-                .push(super::super::commands::OtherEntity {
-                    size_answer: None,
-                    attachment_lifetime: Default::default(),
-                    knot_check: None,
-                    eye: None,
-                    join: Default::default(),
-                    display: None,
-                    interaction: None,
-                    id: 132,
-                    kind: "minecraft:marker".into(),
-                    position: at,
-                    yaw: 0.0,
-                    pitch: 0.0,
-                });
+                .push(super::super::commands::OtherEntity::new(
+                    132,
+                    "minecraft:marker",
+                    at,
+                    0.0,
+                    0.0,
+                ));
             let marker = game.entity(132).unwrap();
             assert_eq!(
                 marker.dismount_location(game, living),

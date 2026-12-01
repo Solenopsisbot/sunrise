@@ -136,7 +136,7 @@ impl OrderedCut {
                 .others
                 .0
                 .iter()
-                .filter(|o| super::native_ticks_server::other_ticks(&o.kind))
+                .filter(|o| super::native_ticks_server::other_ticks(o))
                 .for_each(|o| offer(o.join, Pending::Other));
         }
         pending.sort_unstable_by_key(|&(j, _)| j);

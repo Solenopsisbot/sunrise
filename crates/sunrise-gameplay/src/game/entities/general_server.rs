@@ -156,7 +156,7 @@ impl crate::game::ServerGame<'_> {
             .others
             .0
             .iter()
-            .filter(|other| quarantined_kind(&other.kind) && chunk_of(other.position) == chunk)
+            .filter(|other| other.is_quarantined() && chunk_of(other.position) == chunk)
             .count();
         if quarantined_here >= limits::QUARANTINE_CHUNK_LIMIT {
             log::warn!(

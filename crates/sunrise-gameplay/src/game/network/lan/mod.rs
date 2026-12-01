@@ -5496,23 +5496,21 @@ mod late_pairing_tests {
             }
             let display_id = game.server.next_entity + 1;
             game.server.next_entity = display_id;
-            game.server.others.0.push(OtherEntity {
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                size_answer: None,
-                eye: None,
-                join: Default::default(),
-                display: Some(Arc::new(DisplayState::new(DisplayContents::Item {
-                    stack: Some(Arc::new(ItemStack::new("minecraft:diamond", 3))),
-                    context: ItemDisplayContext::Head,
-                }))),
-                interaction: None,
-                id: display_id,
-                kind: "minecraft:item_display".into(),
-                position: Vec3::new(3.0, 64.0, 5.0),
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(
+                OtherEntity::new(
+                    display_id,
+                    "minecraft:item_display",
+                    Vec3::new(3.0, 64.0, 5.0),
+                    0.0,
+                    0.0,
+                )
+                .with_display(Some(Arc::new(DisplayState::new(
+                    DisplayContents::Item {
+                        stack: Some(Arc::new(ItemStack::new("minecraft:diamond", 3))),
+                        context: ItemDisplayContext::Head,
+                    },
+                )))),
+            );
             game.lan_note_joined();
 
             let mut values = Vec::new();

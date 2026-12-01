@@ -1219,21 +1219,14 @@ impl crate::game::ServerGame<'_> {
                 let fence = self.natural_knot(id)?;
                 let base = self.read_entity_base(Target::Knot(id))?.base;
                 let uuid = *self.common.persist.uuids.get(&id)?;
-                let knot = super::OtherEntity {
-                    size_answer: None,
-                    attachment_lifetime: Default::default(),
-                    // A serialization view, not a second resident entity.
-                    join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
+                // A serialization view, not a second resident entity.
+                let knot = super::OtherEntity::new(
                     id,
-                    kind: "minecraft:leash_knot".into(),
-                    position: sunrise_sim::mobs::leash::knot_state(fence).position,
-                    yaw: 0.0,
-                    pitch: 0.0,
-                    display: None,
-                    interaction: None,
-                    knot_check: None,
-                    eye: None,
-                };
+                    "minecraft:leash_knot",
+                    sunrise_sim::mobs::leash::knot_state(fence).position,
+                    0.0,
+                    0.0,
+                );
                 let mut tag = self.other_to_nbt(&knot, uuid);
                 // BlockAttachedEntity.tick has no baseTick, so only a mod changes the fire.
                 if let Tag::Compound(map) = &mut tag {

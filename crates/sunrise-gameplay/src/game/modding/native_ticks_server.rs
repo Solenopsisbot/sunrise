@@ -3,9 +3,20 @@ use crate::game::ServerGame;
 use sunrise_gameplay_common::game::native_ticks::{TickRound, Told};
 
 /// Whether an entity the server keeps without simulating it (`others`) is told its tick here.
-pub(in crate::game) fn other_ticks(kind: &str) -> bool {
-    !matches!(kind, "minecraft:leash_knot" | "minecraft:eye_of_ender")
-        && !super::general::quarantined_kind(kind)
+pub(in crate::game) fn other_ticks(other: &crate::game::commands::OtherEntity) -> bool {
+    use sunrise_gameplay_common::game::commands_common::OtherEntityClass;
+    match other.class() {
+        OtherEntityClass::Quarantined => false,
+        OtherEntityClass::BlockDisplay
+        | OtherEntityClass::ItemDisplay
+        | OtherEntityClass::TextDisplay
+        | OtherEntityClass::Marker
+        | OtherEntityClass::Interaction => true,
+        OtherEntityClass::Other => !matches!(
+            other.kind.as_str(),
+            "minecraft:leash_knot" | "minecraft:eye_of_ender"
+        ),
+    }
 }
 
 impl ServerGame<'_> {

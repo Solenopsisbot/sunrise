@@ -66,13 +66,23 @@ impl RemoteInteraction {
     /// x and z, from its feet up `height` (its position is the box's bottom
     /// centre, not the model's).
     pub fn bounds(&self) -> Aabb {
-        let half = f64::from(self.width) / 2.0;
-        let p = self.position;
-        Aabb::new(
-            Vec3::new(p.x - half, p.y, p.z - half),
-            Vec3::new(p.x + half, p.y + f64::from(self.height), p.z + half),
-        )
+        interaction_bounds(self.position, self.width, self.height)
     }
+}
+
+/// `Interaction.refreshDimensions`: `width` square about `position` in X/Z,
+/// extending upward by `height` from `position.y`.
+#[inline]
+pub fn interaction_bounds(position: Vec3, width: f32, height: f32) -> Aabb {
+    let half = f64::from(width) / 2.0;
+    Aabb::new(
+        Vec3::new(position.x - half, position.y, position.z - half),
+        Vec3::new(
+            position.x + half,
+            position.y + f64::from(height),
+            position.z + half,
+        ),
+    )
 }
 
 /// Whether an entity id names `minecraft:interaction`.

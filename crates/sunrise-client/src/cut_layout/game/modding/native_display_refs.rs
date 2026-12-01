@@ -22,20 +22,9 @@ mod tests {
         let display = game
             .read_display_nbt(kind, &Tag::Compound(Default::default()))
             .map(Arc::new);
-        game.server.others.0.push(OtherEntity {
-            size_answer: None,
-            attachment_lifetime: Default::default(),
-            knot_check: None,
-            eye: None,
-            join: Default::default(),
-            display,
-            interaction: None,
-            id,
-            kind: kind.into(),
-            position: Vec3::new(1.0, 70.0, 1.0),
-            yaw: 0.0,
-            pitch: 0.0,
-        });
+        game.server.others.0.push(
+            OtherEntity::new(id, kind, Vec3::new(1.0, 70.0, 1.0), 0.0, 0.0).with_display(display),
+        );
         let entity = game.entity(id).unwrap();
         game.display(entity).unwrap()
     }
@@ -52,20 +41,13 @@ mod tests {
             assert_eq!(block.kind(game), Some(DisplayKind::Block));
             assert_eq!(item.kind(game), Some(DisplayKind::Item));
             assert_eq!(text.entity(), game.entity(21).unwrap());
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display: None,
-                interaction: None,
-                id: 24,
-                kind: "minecraft:marker".into(),
-                position: Vec3::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                24,
+                "minecraft:marker",
+                Vec3::ZERO,
+                0.0,
+                0.0,
+            ));
             assert!(game.display(game.entity(24).unwrap()).is_none());
 
             assert_eq!(text.transformation(game), Some(Transformation::IDENTITY));

@@ -23,20 +23,10 @@ pub(in crate::game) mod tests {
             let display = game
                 .read_display_nbt("minecraft:text_display", &tag)
                 .map(std::sync::Arc::new);
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                knot_check: None,
-                eye: None,
-                join: Default::default(),
-                display,
-                interaction: None,
-                id: 12,
-                kind: "minecraft:text_display".into(),
-                position: Vec3::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-            });
+            game.server.others.0.push(
+                OtherEntity::new(12, "minecraft:text_display", Vec3::ZERO, 0.0, 0.0)
+                    .with_display(display),
+            );
             let entity = game.entity(12).unwrap();
             assert!(entity.teleport_to(game, [8.0, 0.0, 0.0], None));
             let mut metadata = Vec::new();

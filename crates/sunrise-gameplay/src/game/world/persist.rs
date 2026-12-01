@@ -1216,20 +1216,17 @@ impl crate::game::ServerGame<'_> {
         let interaction = is_interaction(kind).then(|| InteractionState::from_tag(tag));
         let rotation = entity_nbt::rotation(tag);
         Some(
-            sunrise_gameplay_common::game::commands_common::OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
+            sunrise_gameplay_common::game::commands_common::OtherEntity::new(
                 id,
-                kind: kind.to_owned(),
+                kind,
                 position,
-                yaw: rotation[0],
-                pitch: rotation[1],
-                display,
-                interaction,
-                knot_check,
-                eye: (kind == "minecraft:eye_of_ender").then(|| SummonedEye::load(tag)),
-            },
+                rotation[0],
+                rotation[1],
+            )
+            .with_display(display)
+            .with_interaction(interaction)
+            .with_knot_check(knot_check)
+            .with_eye((kind == "minecraft:eye_of_ender").then(|| SummonedEye::load(tag))),
         )
     }
 
@@ -2182,7 +2179,7 @@ impl crate::game::ServerGame<'_> {
                     .unwrap_or_else(random_uuid);
                 let (id, position, join) = (o.id, o.position, o.join_seq());
                 let key = chunk_of(position);
-                let tag = if super::general::quarantined_kind(&o.kind)
+                let tag = if o.is_quarantined()
                     && let Some(raw) = self.common.persist.raw.get(&o.id)
                 {
                     raw.clone()

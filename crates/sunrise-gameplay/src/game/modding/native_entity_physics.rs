@@ -452,20 +452,13 @@ mod tests {
             }
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
             crate::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
-            game.server.others.0.push(OtherEntity {
-                size_answer: None,
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: 14,
-                kind: "minecraft:marker".into(),
-                position: Vec3::new(0.5, 64.0, 0.5),
-                yaw: 0.0,
-                pitch: 0.0,
-                display: None,
-                interaction: None,
-                knot_check: None,
-                eye: None,
-            });
+            game.server.others.0.push(OtherEntity::new(
+                14,
+                "minecraft:marker",
+                Vec3::new(0.5, 64.0, 0.5),
+                0.0,
+                0.0,
+            ));
             let marker = game.entity(14).unwrap();
             assert_eq!(marker.no_physics(game), Some(false));
             // The write lands, and holds: no tick of the marker's own rewrites it.

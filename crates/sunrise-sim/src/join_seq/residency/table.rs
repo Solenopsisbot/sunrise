@@ -169,6 +169,22 @@ pub struct MembershipPolicy {
     pub freeze_exempt: bool,
 }
 
+/// Whether a residency family participates in `native_entity_join_level` / `native_entity_leave_level`.
+#[inline(always)]
+fn kind_has_join_hook(kind: Kind) -> bool {
+    !matches!(
+        kind,
+        Kind::DragonPart
+            | Kind::Player
+            | Kind::Hook
+            | Kind::Fangs
+            | Kind::Spawner
+            | Kind::Cloud
+            | Kind::Bolt
+            | Kind::Knot
+    )
+}
+
 impl MembershipPolicy {
     fn bound(location: Location) -> Self {
         let kind = location.owner.kind;
@@ -195,10 +211,7 @@ impl MembershipPolicy {
                 ..Self::default()
             },
             _ => {
-                let has_hooks = !matches!(
-                    kind,
-                    Kind::Fangs | Kind::Spawner | Kind::Cloud | Kind::Bolt | Kind::Knot
-                );
+                let has_hooks = kind_has_join_hook(kind);
                 Self {
                     directory: DirectoryRoute::Ordinary,
                     ordered: true,
@@ -739,6 +752,7 @@ pub struct EntityTable {
     uuids: UuidIndex,
     rows: FxHashMap<NonZeroU32, ResidentRow>,
     level_admissions: LevelAdmissions,
+    pending_joins: LevelAdmissions,
     spatial: SpatialIndex,
     extracted: FxHashMap<NonZeroU32, Location>,
     lifted: FxHashMap<Owner, usize>,
@@ -753,6 +767,7 @@ impl EntityTable {
             uuids: UuidIndex::default(),
             rows: FxHashMap::default(),
             level_admissions: FxHashMap::default(),
+            pending_joins: FxHashMap::default(),
             spatial: SpatialIndex::default(),
             extracted: FxHashMap::default(),
             lifted: FxHashMap::default(),
@@ -828,6 +843,7 @@ impl EntityTable {
             &mut self.rows,
             &mut self.uuids,
             &mut self.level_admissions,
+            &mut self.pending_joins,
             &mut self.spatial,
             id,
             location,
@@ -894,6 +910,12 @@ impl EntityTable {
                                 .insert((row.admission, identity.id));
                             self.spatial.unfile(identity.id, row);
                         }
+                        if kind_has_join_hook(location.owner.kind) && location.join.is_joined() {
+                            self.pending_joins
+                                .entry(location.owner.dimension)
+                                .or_default()
+                                .insert((location.join, identity.id));
+                        }
                     }
                     self.extracted.remove(&identity.id);
                 }
@@ -903,6 +925,7 @@ impl EntityTable {
                         &mut self.rows,
                         &mut self.uuids,
                         &mut self.level_admissions,
+                        &mut self.pending_joins,
                         &mut self.spatial,
                         identity.id,
                         location,
@@ -1056,6 +1079,49 @@ impl EntityTable {
         .copied()
     }
 
+    /// Copy the next pending join candidate in creation (`JoinSeq`) order for `dimension`,
+    /// strictly after `after` and bounded above by `through` when given.
+    /// Releases the borrow immediately so callers can validate storage and fire callbacks safely.
+    pub fn level_join_candidate_after(
+        &mut self,
+        dimension: DimensionKey,
+        after: (JoinSeq, NonZeroU32),
+        through: Option<JoinSeq>,
+    ) -> Option<(JoinSeq, NonZeroU32, Location)> {
+        self.drain();
+        let joins = self.pending_joins.get(&dimension)?;
+        for &(join, id) in joins.range((Excluded(after), Unbounded)) {
+            if through.is_some_and(|limit| join > limit) {
+                return None;
+            }
+            if let Some(row) = self.rows.get(&id)
+                && row.location.join == join
+                && row.location.owner.dimension == dimension
+            {
+                return Some((join, id, row.location));
+            }
+        }
+        None
+    }
+
+    /// Drop pending join entries at or below `through` for `dimension` after `joined_seq` advances.
+    pub fn prune_pending_joins(&mut self, dimension: DimensionKey, through: JoinSeq) {
+        self.drain();
+        if let Entry::Occupied(mut entry) = self.pending_joins.entry(dimension) {
+            let set = entry.get_mut();
+            if set.last().is_some_and(|&(seq, _)| seq <= through) {
+                entry.remove();
+            } else {
+                while set.first().is_some_and(|&(seq, _)| seq <= through) {
+                    set.pop_first();
+                }
+                if set.is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+    }
+
     /// Each admitted id's lookup admission, for callers that answer in lookup
     /// order (equip answers).
     pub fn admission_order(&mut self) -> impl Fn(u32) -> Option<JoinSeq> + '_ {
@@ -1145,6 +1211,7 @@ impl EntityTable {
         self.uuids = UuidIndex::default();
         self.rows.clear();
         self.level_admissions.clear();
+        self.pending_joins.clear();
         self.spatial = SpatialIndex::default();
         self.extracted.clear();
         self.lifted.clear();
@@ -1154,6 +1221,7 @@ fn forget_row(
     rows: &mut FxHashMap<NonZeroU32, ResidentRow>,
     uuids: &mut UuidIndex,
     level_admissions: &mut LevelAdmissions,
+    pending_joins: &mut LevelAdmissions,
     spatial: &mut SpatialIndex,
     id: NonZeroU32,
     location: Location,
@@ -1167,6 +1235,15 @@ fn forget_row(
             && let Entry::Occupied(mut level) = level_admissions.entry(location.owner.dimension)
         {
             level.get_mut().remove(&(row.admission, id));
+            if level.get().is_empty() {
+                level.remove();
+            }
+        }
+        if kind_has_join_hook(location.owner.kind)
+            && location.join.is_joined()
+            && let Entry::Occupied(mut level) = pending_joins.entry(location.owner.dimension)
+        {
+            level.get_mut().remove(&(location.join, id));
             if level.get().is_empty() {
                 level.remove();
             }
@@ -1766,5 +1843,109 @@ mod tests {
                 value: 42
             }
         );
+    }
+
+    #[test]
+    fn pending_joins_preserve_creation_order_prune_and_skip_non_hook_and_removed_rows() {
+        let mut f = Fixture::new();
+        let dim = HOME.dimension;
+        let collect_pending = |table: &mut EntityTable,
+                               mark: JoinSeq,
+                               through: Option<JoinSeq>|
+         -> Vec<(JoinSeq, u32, Kind)> {
+            let mut out = Vec::new();
+            let mut after = (mark, NonZeroU32::MAX);
+            while let Some((join, id, loc)) = table.level_join_candidate_after(dim, after, through)
+            {
+                out.push((join, id.get(), loc.owner.kind));
+                after = (join, id);
+            }
+            out
+        };
+
+        let first = f.admit(10, HOME);
+        // A late-ID entity created before `second` but given its ID afterwards must still
+        // sort by its original creation `JoinSeq`.
+        let delayed_join = JoinSeq::next();
+        let second = f.admit(
+            11,
+            Owner {
+                kind: Kind::Other,
+                ..HOME
+            },
+        );
+        // Non-hookable families and other dimensions must not appear in this level's queue.
+        f.admit(
+            12,
+            Owner {
+                kind: Kind::Bolt,
+                ..HOME
+            },
+        );
+        f.admit(
+            13,
+            Owner {
+                kind: Kind::DragonPart,
+                ..HOME
+            },
+        );
+        f.admit(
+            14,
+            Owner {
+                dimension: DimensionKey::NETHER,
+                kind: Kind::Mob,
+            },
+        );
+        let third = f.admit(
+            15,
+            Owner {
+                kind: Kind::Crystal,
+                ..HOME
+            },
+        );
+        let delayed_loc = Location {
+            owner: Owner {
+                kind: Kind::Tnt,
+                ..HOME
+            },
+            join: delayed_join,
+            source: Source::Ordinary,
+        };
+        f.emit(
+            delayed_loc,
+            Change::Spawned(Identity::new(16, delayed_join).unwrap()),
+        );
+
+        assert_eq!(
+            collect_pending(&mut f.table, JoinSeq::UNJOINED, None),
+            vec![
+                (first.join, 10, Kind::Mob),
+                (delayed_join, 16, Kind::Tnt),
+                (second.join, 11, Kind::Other),
+                (third.join, 15, Kind::Crystal),
+            ]
+        );
+        // Upper bound `through` stops without dropping later pending rows.
+        assert_eq!(
+            collect_pending(&mut f.table, JoinSeq::UNJOINED, Some(second.join)),
+            vec![
+                (first.join, 10, Kind::Mob),
+                (delayed_join, 16, Kind::Tnt),
+                (second.join, 11, Kind::Other),
+            ]
+        );
+
+        // Removing a pending entity retires it from the queue; pruning drops only `<= through`.
+        f.emit(
+            second,
+            Change::Remove(Identity::new(11, second.join).unwrap()),
+        );
+        f.table.prune_pending_joins(dim, delayed_join);
+        assert_eq!(
+            collect_pending(&mut f.table, JoinSeq::UNJOINED, None),
+            vec![(third.join, 15, Kind::Crystal)]
+        );
+        f.table.prune_pending_joins(dim, third.join);
+        assert!(collect_pending(&mut f.table, JoinSeq::UNJOINED, None).is_empty());
     }
 }

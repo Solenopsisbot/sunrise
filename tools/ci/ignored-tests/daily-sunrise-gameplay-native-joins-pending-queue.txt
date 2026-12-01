@@ -1,0 +1,4 @@
+# Pending join queue integration tests exercise the resource-backed game and native hooks.
+sunrise-gameplay game::server_side::native_entities::pending_queue_tests::pending_queue_preserves_nested_transaction_commit_abort_and_loaded_from_disk lib daily resources
+sunrise-gameplay game::server_side::native_entities::pending_queue_tests::pending_queue_preserves_order_skips_quarantined_and_handles_listener_replacement_at_same_slot lib daily resources
+sunrise-gameplay game::server_side::native_entities::pending_queue_tests::pending_queue_respects_held_joins_and_admit_fresh_join_ordering lib daily resources

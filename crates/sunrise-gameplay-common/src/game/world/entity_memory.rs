@@ -282,6 +282,10 @@ pub struct EntityMemory {
     pub joins_canceled: u32,
     /// The latest insertion considered for `native_entity_join_level`.
     pub joined_seq: sunrise_sim::join_seq::JoinSeq,
+    /// Last `ListStamp` at which `assign_pending_join_ids` verified each late-id
+    /// family (`crystals`, `tnts`, `falling`, `projectiles`, `tridents`, `rockets`)
+    /// had no `id == 0` entries, avoiding repeated scans when nothing changed.
+    pub pending_id_stamps: [Option<sunrise_sim::join_seq::ListStamp>; 6],
     /// Joins admitted synchronously (`admit_fresh_join`) whose `JoinSeq` is
     /// still ahead of `joined_seq`: kept independently of `live` so a later
     /// flush never re-announces an entity that already joined and left.

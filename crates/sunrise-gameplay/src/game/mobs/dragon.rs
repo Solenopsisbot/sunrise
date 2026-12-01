@@ -1291,7 +1291,7 @@ impl crate::game::ServerGame<'_> {
         self.assign_resident_crystal_ids();
     }
     #[inline(always)]
-    fn publish_pending_dragon_id(&mut self) {
+    pub(in crate::game::server_side) fn publish_pending_dragon_id(&mut self) {
         if let Some(d) = self.common.entities.dragon.as_mut()
             && d.id == 0
         {

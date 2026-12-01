@@ -937,20 +937,13 @@ pub(in crate::game) mod tests {
                 game.server
                     .others
                     .0
-                    .push(crate::game::commands::OtherEntity {
-                        size_answer: None,
-                        attachment_lifetime: Default::default(),
-                        knot_check: None,
-                        eye: None,
-                        join: Default::default(),
+                    .push(crate::game::commands::OtherEntity::new(
                         id,
-                        kind: kind.into(),
-                        position: Vec3::new(6.5, 70.0, 2.5),
-                        yaw: 0.0,
-                        pitch: 0.0,
-                        display: None,
-                        interaction: None,
-                    });
+                        kind,
+                        Vec3::new(6.5, 70.0, 2.5),
+                        0.0,
+                        0.0,
+                    ));
             }
             game.native_entity_sizes();
             // EntityType.ITEM: 0.25 by 0.25, eyes 0.2125; MINECART: 0.98 by 0.7, eyes 0.595;
