@@ -2,6 +2,7 @@
 use super::*;
 use mod_api::CrosshairTarget;
 use sunrise_gameplay_common::game::view_vector;
+use sunrise_gameplay_common::game::pick_entity_common::PickEntityCommonGameExt1 as _;
 use sunrise_gameplay_common::game::{Dim, commands_common::Target};
 
 #[derive(Default)]
@@ -163,9 +164,7 @@ impl crate::game::ClientGame<'_> {
         self.client.client_pick.entity_metadata = match result {
             Some(CrosshairTarget::Entity { entity, .. }) => (
                 !self.client.interactions.contains_key(&(entity.id() as i32))
-                    && sunrise_gameplay_common::game::pick_entity_common::has_pick_result(
-                        self.native_client_entity_target(entity),
-                    ),
+                    && self.has_pick_result(self.native_client_entity_target(entity)),
                 self.common.entities.dragon.as_ref().is_none_or(|d| {
                     sunrise_gameplay_common::game::dragon_common::dragon_part_index(
                         d.id,

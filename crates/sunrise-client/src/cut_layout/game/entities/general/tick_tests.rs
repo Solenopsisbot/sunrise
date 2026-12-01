@@ -142,6 +142,7 @@ impl Hooks for Declare {
                 0.8,
                 1.9,
                 None,
+                None,
                 if save {
                     GeneralSavePolicy::Save
                 } else {
@@ -149,6 +150,7 @@ impl Hooks for Declare {
                 },
                 true,
                 false,
+                None,
                 false,
                 None,
                 8,

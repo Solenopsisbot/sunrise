@@ -187,4 +187,119 @@ pub(crate) mod tests {
             },
         );
     }
+
+    /// A general entity type picks the item its declaration names
+    /// (`Entity.getPickResult`); a type that names none picks nothing, and
+    /// neither is offered the spawn egg a `Mob` gets. The declaration's eye
+    /// height is the type's, too.
+    #[test]
+    #[ignore = "daily"]
+    fn a_general_types_declared_pick_item_is_what_a_middle_click_picks() {
+        use mod_api::{GeneralEntityCategory, GeneralSavePolicy, Hooks, Registrar};
+        use sunrise_gameplay::game::{ServerGame, native_entity_refs::tests::with_game};
+        use sunrise_gameplay_common::game::Dim;
+        use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
+        use sunrise_gameplay_common::game::general::{
+            GeneralEntityRecord, GeneralTypeEnvelope, general_type_catalog,
+        };
+        use sunrise_gameplay_common::game::test_fixtures::fixture_resident_column;
+
+        struct Declare;
+        #[mod_api::__subscriptions]
+        impl Hooks for Declare {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                for (name, eye_height, pick_item) in [
+                    ("balloon", Some(0.6), Some("mymod:balloon")),
+                    ("bag", None, None),
+                ] {
+                    r.declare_general_entity(
+                        name,
+                        GeneralEntityCategory::Misc,
+                        0.9,
+                        1.2,
+                        eye_height,
+                        None,
+                        GeneralSavePolicy::Save,
+                        true,
+                        true,
+                        pick_item,
+                        false,
+                        None,
+                        8,
+                        3,
+                        1,
+                        &[],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        fn record(kind: &str, uuid: [i32; 4]) -> sunrise_core::nbt::Tag {
+            GeneralEntityRecord {
+                position: [2.5, 65.0, 2.5],
+                velocity: [0.0; 3],
+                rotation: [0.0, 180.0],
+                owner: None,
+                base: Default::default(),
+                on_ground: false,
+                fall_distance: 0.0,
+                custom_name: None,
+                custom_name_visible: false,
+                uuid,
+                envelope: GeneralTypeEnvelope {
+                    type_key: kind.to_owned(),
+                    payload_version: 1,
+                    payload_bytes: Vec::new(),
+                },
+                passengers: Vec::new(),
+            }
+            .to_tag()
+        }
+
+        mod_platform::__private::initialize()
+            .expect("test registration requires the mod API runtime");
+        let _phase = mod_platform::__private::RegistrationGuard::open();
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("mymod", Box::new(Declare))].into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game: &mut ServerGame<'_>| {
+                game.options.dedicated = Some(Vec::new());
+                game.native_level_opened(Dim::Overworld);
+                game.build_registries();
+                game.reset_entity_residency();
+                fixture_resident_column(&mut game.world, (0, 0));
+                for (n, kind) in ["mymod:balloon", "mymod:bag"].into_iter().enumerate() {
+                    game.load_listed(kind, None, None, record(kind, [1, 2, 3, n as i32]))
+                        .unwrap();
+                }
+                let row_id = |kind: &str| {
+                    game.entities
+                        .general
+                        .rows
+                        .iter()
+                        .find(|row| general_type_catalog().key(row.type_slot) == kind)
+                        .map(|row| row.core.id)
+                        .unwrap_or_else(|| panic!("no row of {kind}"))
+                };
+                let balloon = row_id("mymod:balloon");
+                assert_eq!(
+                    game.pick_result_of(balloon as i32),
+                    Some(ItemStack::new("mymod:balloon", 1))
+                );
+                assert!(game.has_pick_result(Some(Target::General(balloon))));
+                // Its declared eye height, not `0.85` of its 1.2 box.
+                let slot = general_type_catalog().slot("mymod:balloon").unwrap();
+                assert_eq!(general_type_catalog().eye_height(slot), 0.6_f32);
+                // A type that names no pick item picks nothing.
+                let bag = row_id("mymod:bag");
+                assert_eq!(game.pick_result_of(bag as i32), None);
+                assert!(!game.has_pick_result(Some(Target::General(bag))));
+                let bag_slot = general_type_catalog().slot("mymod:bag").unwrap();
+                assert_eq!(
+                    general_type_catalog().eye_height(bag_slot),
+                    1.2_f32 * 0.85_f32
+                );
+            });
+        });
+    }
 }

@@ -600,6 +600,18 @@ impl GeneralTypeCatalog {
         (entry.width, entry.height)
     }
 
+    /// `EntityDimensions.eyeHeight()` of the type: the eye height it declared,
+    /// else vanilla's `height * 0.85F`.
+    pub fn eye_height(&self, slot: usize) -> f32 {
+        self.entries[slot].resolved_eye_height()
+    }
+
+    /// `Entity.getPickResult` of a row of this type: the item the type named,
+    /// if it named one. A general row is no `Mob`, so no spawn egg stands in.
+    pub fn pick_item(&self, slot: usize) -> Option<&str> {
+        self.entries[slot].pick_item.as_deref()
+    }
+
     /// The type's local passenger point, defaulting to the top center of its box.
     pub(in crate::game) fn passenger_attachment(&self, slot: usize) -> [f64; 3] {
         let entry = &self.entries[slot];
@@ -751,24 +763,24 @@ impl EntityRules for GeneralRow {}
 impl_joined_core!(GeneralRow);
 
 impl GeneralRow {
-    /// `Entity.getEyeY`: the feet plus `EntityDimensions.defaultEyeHeight`, `height * 0.85F`.
-    fn eye_y(feet_y: f64, height: f64) -> f64 {
-        feet_y + f64::from(height as f32 * 0.85_f32)
+    /// `Entity.getEyeY`: the feet plus `EntityDimensions.eyeHeight`.
+    fn eye_y(feet_y: f64, eye_height: f32) -> f64 {
+        feet_y + f64::from(eye_height)
     }
 
     /// `Entity.commonTick` and `Entity.baseTick` for one tick of the row, before its type's
     /// tick runs: `tickCount`, the old position and rotation, the boarding cooldown, then
     /// `updateFluidInteraction` (a current pushes the velocity, as `isPushedByFluid` allows, also
     /// a riding row's, which is zeroed first as `rideTick` does; water resets the fall and lava
-    /// halves it) and `checkBelowWorld`. `bounds` is the row's box at its position and `height`
-    /// the type's declared height, whose `0.85F` is its eye height; `scan` measures the fluids for
-    /// the box, the position and the eye's height and may add a current to the velocity it is
-    /// given. False when the row fell below the world (`min_y - 64`): the caller discards it.
-    /// Gravity, drag and moves are the type's own tick.
+    /// halves it) and `checkBelowWorld`. `bounds` is the row's box at its position and
+    /// `eye_height` the type's own (`GeneralTypeCatalog::eye_height`); `scan` measures the
+    /// fluids for the box, the position and the eye's height and may add a current to the
+    /// velocity it is given. False when the row fell below the world (`min_y - 64`): the
+    /// caller discards it. Gravity, drag and moves are the type's own tick.
     pub fn base_tick(
         &mut self,
         bounds: Aabb,
-        height: f64,
+        eye_height: f32,
         mounted: bool,
         min_y: i32,
         scan: impl FnOnce(Aabb, Vec3, f64, &mut Vec3) -> sunrise_sim::mobs::living::Fluids,
@@ -784,7 +796,7 @@ impl GeneralRow {
         let was_eye_in_water = self.fluids.eye_in_water;
         let (at, eye) = (
             self.core.position,
-            Self::eye_y(self.core.position.y, height),
+            Self::eye_y(self.core.position.y, eye_height),
         );
         // `Entity.isPushedByFluid` is true for a general row, so the scan pushes its velocity.
         let mut fluids = scan(bounds, at, eye, &mut self.core.velocity);
@@ -1089,7 +1101,7 @@ impl Entity for GeneralRow {
     fn fluid_eye_y(&self) -> f64 {
         Self::eye_y(
             self.core.position.y,
-            general_type_catalog().dimensions(self.type_slot).1,
+            general_type_catalog().eye_height(self.type_slot),
         )
     }
     fn selector_target(&self) -> Option<Target> {
@@ -1287,10 +1299,13 @@ pub mod tests {
             category: mod_api::GeneralEntityCategory::Misc,
             width: 0.8,
             height: 1.9,
+            // Vanilla's defaults: the type's own eye height and no pick item.
+            eye_height: None,
             passenger_attachment: None,
             save_policy: mod_api::GeneralSavePolicy::Save,
             summonable: true,
             pickable: false,
+            pick_item: None,
             fire_immune: false,
             piston_push_reaction: mod_api::PushReaction::PushPull,
             tracking_chunks: 8,

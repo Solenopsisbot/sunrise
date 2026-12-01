@@ -1,5 +1,6 @@
 //! Client-side entity eye-height lookup (`Entity.getEyeHeight`).
 use sunrise_gameplay_common::game::commands_common::Target;
+use sunrise_gameplay_common::game::remote::general::GeneralGameExt1 as _;
 
 impl crate::game::ClientGame<'_> {
     pub(in crate::game) fn target_eye_height(&self, t: Target) -> f64 {
@@ -38,15 +39,7 @@ impl crate::game::ClientGame<'_> {
                 .interactions
                 .get(&(id as i32))
                 .map_or(0.0, |i| f64::from(i.eye_height())),
-            Target::General(id) => {
-                let ty = self
-                    .client
-                    .remote
-                    .as_ref()
-                    .and_then(|r| r.general.rows.get(&(id as i32)))
-                    .map_or("", |row| row.kind());
-                self.common.type_eye_height(ty)
-            }
+            Target::General(id) => self.general_eye_height(id).map_or(0.0, f64::from),
             Target::Projectile(id) => {
                 let ty = self
                     .common
