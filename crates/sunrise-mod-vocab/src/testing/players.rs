@@ -48,16 +48,27 @@ impl GameProfileFixture {
 const OFF_HAND: i32 = -106;
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// The players online in a test world, by UUID, and the one whose action is running.
+/// The players online in a test world, by UUID, the accounts the user cache knows, and the one
+/// whose action is running.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakePlayers {
     players: BTreeMap<u128, FakePlayer>,
+    /// The user cache: the account name each UUID the server knows was last seen with.
+    cached: BTreeMap<u128, String>,
     /// The player whose command or action is running (`Players::acting_player`).
     pub acting: Option<u128>,
 }
 
 impl FakePlayers {
+    /// Notes account `uuid` under the name `name` in the user cache, as a server keeps a
+    /// player who has left, so `Players::profile_by_uuid` and `Players::profile_by_name`
+    /// answer it while they are not online.
+    pub fn set_profile(&mut self, uuid: u128, name: impl Into<String>) -> &mut Self {
+        self.cached.insert(uuid, name.into());
+        self
+    }
+
     /// Player `uuid` online as entity `entity` in `level`, joined if missing.
     pub fn join(&mut self, uuid: u128, entity: u32, level: LevelRef) -> &mut FakePlayer {
         self.players.entry(uuid).or_insert_with(|| FakePlayer {
@@ -80,6 +91,28 @@ impl FakePlayers {
     /// Player `uuid` to change, if online.
     pub fn get_mut(&mut self, uuid: u128) -> Option<&mut FakePlayer> {
         self.players.get_mut(&uuid)
+    }
+    /// The profile of account `uuid`: the online player's name, else the user cache's entry,
+    /// with no login properties, as the game lends a user-cache profile.
+    fn profile_of(&self, uuid: u128) -> Option<GameProfile<'_>> {
+        match self.get(uuid) {
+            Some(player) => Some(game_profile(uuid, &player.name, &[])),
+            None => Some(game_profile(uuid, self.cached.get(&uuid)?, &[])),
+        }
+    }
+    /// The UUID of the account named `name`, any case: an online player first, then the user
+    /// cache.
+    fn uuid_by_name(&self, name: &str) -> Option<u128> {
+        self.players
+            .iter()
+            .find(|(_, player)| player.name.eq_ignore_ascii_case(name))
+            .map(|(&uuid, _)| uuid)
+            .or_else(|| {
+                self.cached
+                    .iter()
+                    .find(|(_, known)| known.eq_ignore_ascii_case(name))
+                    .map(|(&uuid, _)| uuid)
+            })
     }
 
     pub(super) fn handle(&self, uuid: u128) -> Option<PlayerRef> {
@@ -222,6 +255,12 @@ impl FakePlayer {
 impl Players for FakePlayers {
     fn server_players(&self) -> Vec<PlayerRef> {
         self.handles()
+    }
+    fn profile_by_uuid(&self, uuid: u128) -> Option<GameProfile<'_>> {
+        self.profile_of(uuid)
+    }
+    fn profile_by_name(&self, name: &str) -> Option<GameProfile<'_>> {
+        self.profile_of(self.uuid_by_name(name)?)
     }
     fn acting_player(&self) -> Option<PlayerRef> {
         self.handle(self.acting?)
