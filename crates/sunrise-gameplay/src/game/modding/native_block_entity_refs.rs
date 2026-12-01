@@ -2374,6 +2374,89 @@ mod tests {
             assert_eq!(part.ticks.load(Ordering::Relaxed), 2);
         });
     }
+
+    /// A block-state change through `set_block` that keeps the block entity and goes from one
+    /// ticking state to another (`Yes -> Yes`, a furnace lighting up) keeps an explicit
+    /// `set_ticking(false)` stop, the contract `BlockEntityRef::set_ticking` documents. Without
+    /// a stop the same change keeps the live slot, so tick order without mods is unchanged.
+    #[test]
+    #[ignore = "daily"]
+    fn a_ticking_to_ticking_state_change_keeps_a_stopped_ticker_stopped() {
+        use super::super::native_entity_refs::tests::{
+            fixture_root, run_fresh_cases, with_game_at,
+        };
+        use mod_api::{BlockUpdateFlags, Mods};
+
+        const NAME: &str = "game::server_side::native_block_entity_refs::tests::a_ticking_to_ticking_state_change_keeps_a_stopped_ticker_stopped";
+        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_STATE_CHILD", &["state"]) {
+            return;
+        }
+
+        let mods: Mods = Vec::new().into();
+        mod_platform::__private::install(mods.clone());
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
+                .unwrap();
+        with_game_at(root.prepared().to_path_buf(), |game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let level = game.level("minecraft:overworld").unwrap();
+            let host: &mut dyn ServerHost = game;
+            let unlit = host
+                .block_state_id("minecraft:furnace[facing=north,lit=false]")
+                .unwrap();
+            let lit = host
+                .block_state_id("minecraft:furnace[facing=north,lit=true]")
+                .unwrap();
+            let pos = (1, 64, 1);
+            let at = [1, 64, 1];
+            assert_eq!(
+                level.set_block(host, at, unlit, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            game.tick_block_entities_with(&mut ()).unwrap();
+            let handle = game.block_entity(level, at).unwrap();
+            let slot = game.world.block_entities.ticker_token(&pos);
+            assert!(slot.is_some(), "a placed furnace ticks");
+
+            // No stop: the change keeps the entity and its one live slot.
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(
+                level.set_block(host, at, lit, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert_eq!(game.block_entity(level, at), Some(handle));
+            assert_eq!(
+                game.world.block_entities.ticker_token(&pos),
+                slot,
+                "a ticking-to-ticking change keeps the live slot"
+            );
+
+            // Stopped: the same change back keeps the stop, and the pass that follows leaves it.
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(handle.set_ticking(host, false), Ok(true));
+            assert_eq!(
+                level.set_block(host, at, unlit, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert_eq!(game.block_entity(level, at), Some(handle));
+            assert!(
+                game.world.block_entities.ticker_token(&pos).is_none(),
+                "a ticking-to-ticking change keeps the stop"
+            );
+
+            // The explicit start still brings the ticker back.
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(handle.set_ticking(host, true), Ok(true));
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert!(game.world.block_entities.ticker_token(&pos).is_some());
+        });
+    }
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
