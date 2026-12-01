@@ -1,0 +1,4 @@
+# set_removed (#6257): the departing instance's notice on a replacement, an explicit removal
+# and a transaction abort, through a real game with a mod block entity part installed.
+sunrise-client cut_layout::game::native_hooks::set_removed_tests::a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag lib daily resources
+sunrise-client cut_layout::game::native_hooks::set_removed_tests::an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all lib daily resources
