@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::native_is_valid_spawn_tests::a_block_part_answers_the_spawn_rule_at_its_own_position lib daily resources
+sunrise-client cut_layout::game::native_is_valid_spawn_tests::natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits_on_refusal lib daily resources

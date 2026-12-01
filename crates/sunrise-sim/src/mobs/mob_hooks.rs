@@ -61,6 +61,16 @@ pub trait MobHooks {
     fn can_entity_destroy(&self, _mob: u32, _pos: [i32; 3], vanilla: bool) -> bool {
         vanilla
     }
+    /// `BlockState.isValidSpawn` of `state` at `pos` for `entity`, starting from `declared`.
+    fn block_spawnable(
+        &self,
+        _entity: &str,
+        _pos: [i32; 3],
+        _state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        declared
+    }
 }
 impl MobWorld<'_> {
     /// `IBlockExtension.canEntityDestroy` of the block at `pos` for mob `mob`:

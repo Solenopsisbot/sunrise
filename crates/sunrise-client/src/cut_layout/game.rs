@@ -307,6 +307,9 @@ mod native_is_fire_source_tests;
 #[path = "game/modding/native_is_piglin_currency_tests.rs"]
 mod native_is_piglin_currency_tests;
 #[cfg(test)]
+#[path = "game/modding/native_is_valid_spawn_tests.rs"]
+mod native_is_valid_spawn_tests;
+#[cfg(test)]
 #[path = "game/modding/native_item_bundle_tests.rs"]
 mod native_item_bundle_tests;
 #[cfg(test)]

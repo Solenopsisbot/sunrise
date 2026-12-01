@@ -224,6 +224,16 @@ impl SpawnLevel for PatrolCx<'_, '_, '_> {
     fn player_near(&self, x: f64, y: f64, z: f64, distance: f64) -> bool {
         self.level.player_near(x, y, z, distance)
     }
+    #[inline]
+    fn spawnable_at(
+        &self,
+        entity: &str,
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+        declared: bool,
+    ) -> bool {
+        self.level.spawnable_at(entity, pos, state, declared)
+    }
 }
 impl PatrolLevel for PatrolCx<'_, '_, '_> {
     #[inline]
@@ -1665,6 +1675,7 @@ impl SiegeLevel for ServerGame<'_> {
         );
         let lent = crate::game::server_side::native_level_spawning::LevelRandomLent::start();
         let ok = spawn_rules::monster_rules(
+            "minecraft:zombie",
             Species::Zombie,
             &self.mob_world_base(&[]),
             spawn_rules::Reason::Event,

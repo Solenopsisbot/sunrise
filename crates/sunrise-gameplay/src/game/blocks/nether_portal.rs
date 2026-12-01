@@ -1065,7 +1065,14 @@ impl crate::game::ServerGame<'_> {
         // per-state table the natural spawns read, so glowstone's 15 light and
         // bedrock's `isValidSpawn(never)` both refuse it.
         let w = self.mob_world_base(&[]);
-        if !spawn_rules::is_valid_spawn(Species::ZombifiedPiglin, &w, pos[0], y, pos[2]) {
+        if !spawn_rules::is_valid_spawn(
+            "minecraft:zombified_piglin",
+            Species::ZombifiedPiglin,
+            &w,
+            pos[0],
+            y,
+            pos[2],
+        ) {
             return;
         }
         let at = [
