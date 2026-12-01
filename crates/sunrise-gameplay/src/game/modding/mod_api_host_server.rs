@@ -110,6 +110,25 @@ impl ServerGame<'_> {
         if !self.native_authoritative() {
             return Err(mod_api::AttachmentError::MissingHolder);
         }
+        if let mod_api::Holder::Menu { window, opening } = holder {
+            let guests = &self
+                .server
+                .lan
+                .as_ref()
+                .ok_or(mod_api::AttachmentError::MissingHolder)?
+                .hub
+                .guests;
+            let index = guests
+                .iter()
+                .position(|guest| guest.menu_generation == opening)
+                .ok_or(mod_api::AttachmentError::MissingHolder)?;
+            let guest = &guests[index];
+            let current = guest.menu.as_ref().map_or(0, |menu| menu.window);
+            if current != window {
+                return Err(mod_api::AttachmentError::MissingHolder);
+            }
+            return Ok(guest.menu_attachments.as_ref().map(|(_, _, map)| map));
+        }
         match self.resolve_attachment_slot(holder)? {
             LocalAttachmentSlot::Entity(id) => Ok(self.common.entity_attachments.get(&id)),
             LocalAttachmentSlot::ActingPlayer => Ok(Some(&self.common.player_state.attachments)),
@@ -322,6 +341,14 @@ impl crate::game::ServerGame<'_> {
         access: AttachmentAccess,
     ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         use mod_api::AttachmentError;
+        if let mod_api::Holder::Menu { window, opening } = holder {
+            return self
+                .server
+                .lan
+                .as_mut()
+                .and_then(|host| host.hub.guests.menu_attachments_mut(window, opening))
+                .ok_or(AttachmentError::MissingHolder);
+        }
         match self.resolve_attachment_slot(holder)? {
             LocalAttachmentSlot::Entity(id) => {
                 if access == AttachmentAccess::Store {

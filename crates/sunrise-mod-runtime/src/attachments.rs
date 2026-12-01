@@ -120,6 +120,9 @@ pub enum AttachmentError {
     DuplicateSerializer,
     /// Attachment sync policy does not match its load-time declaration.
     InvalidSyncPolicy,
+    /// The holder has no client copy to sync a value to: a menu opening lives only on the
+    /// server, so a key with a sync codec is refused on it before anything is written.
+    UnsyncedHolder,
     /// The holder's physical storage is temporarily extracted or lifted.
     /// Retry after the current pass; the refused store writes no value.
     HolderBusy,
@@ -197,6 +200,18 @@ pub enum Holder {
     BlockEntity([i32; 3]),
     Chunk([i32; 2]),
     Level,
+    /// One opening of a menu, by window id and opening counter: not a save identity.
+    ///
+    /// The game keeps one map per open opening and drops it when that opening ends (closed,
+    /// replaced, or its player left, changed level or was torn down), so an opening that ended
+    /// resolves to nothing. Never written to a save, and a key that syncs is refused on it
+    /// ([`AttachmentError::UnsyncedHolder`]), since only the server has this opening.
+    Menu {
+        /// The menu's window id, as its open packet gave it.
+        window: i32,
+        /// The opening's counter, unique per opening even when the window id is reused.
+        opening: u64,
+    },
 }
 
 /// Whether borrowing a map may create publication authority for a new value.
@@ -597,6 +612,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         prepared: AttachmentStoreWrite<'_>,
     ) -> Result<(), AttachmentError> {
         self.validate_attachment_key(&prepared.key)?;
+        if prepared.form.policy.sync && matches!(holder, Holder::Menu { .. }) {
+            return Err(AttachmentError::UnsyncedHolder);
+        }
         if let Some(map) = self.read_only_attachments(holder) {
             map?;
             return Err(AttachmentError::ReadOnlyHolder);
@@ -640,6 +658,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         key: &AttachmentStoreKey<'_>,
     ) -> Result<(), AttachmentError> {
         self.validate_attachment_key(key)?;
+        if key.policy.sync && matches!(holder, Holder::Menu { .. }) {
+            return Err(AttachmentError::UnsyncedHolder);
+        }
         let (namespace, name) = key.id();
         if let Some(map) = self.read_only_attachments(holder) {
             map?;
@@ -671,6 +692,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         self.validate_attachment_key(key)?;
         if !key.policy.sync {
             return Ok(());
+        }
+        if matches!(holder, Holder::Menu { .. }) {
+            return Err(AttachmentError::UnsyncedHolder);
         }
         let (namespace, name) = key.id();
         if let Some(map) = self.read_only_attachments(holder) {
@@ -2559,6 +2583,33 @@ mod tests {
             .iter()
             .map(|row| (row.holder, *row.entry.read(key).unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn a_menu_opening_keeps_unsynced_values_and_refuses_synced_ones() {
+        let mut map = Attachments::default();
+        let holder = Holder::Menu {
+            window: 3,
+            opening: 11,
+        };
+        COUNTER.set(&mut map, holder, 5).unwrap();
+        assert_eq!(COUNTER.get(&mut map, holder), Ok(5));
+        assert_eq!(
+            SYNCED.set(&mut map, holder, 1),
+            Err(AttachmentError::UnsyncedHolder)
+        );
+        assert_eq!(
+            SYNCED.sync_data(&mut map, holder),
+            Err(AttachmentError::UnsyncedHolder)
+        );
+        // A read that would insert the default refuses before storing one.
+        assert_eq!(
+            SYNCED.get(&mut map, holder),
+            Err(AttachmentError::UnsyncedHolder)
+        );
+        // A refused write stores nothing, and the unsynced value stays as it was.
+        assert_eq!(SYNCED.has(&mut map, holder), Ok(false));
+        assert_eq!(COUNTER.get_existing(&mut map, holder), Ok(Some(5)));
     }
 
     /// A host that lends entity 1's map and entity 2 (which keeps none) only for reading.

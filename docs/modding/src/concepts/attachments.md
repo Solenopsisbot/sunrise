@@ -60,8 +60,10 @@ holder from one whose family does not support attachments at all. See `Attachmen
 ## Holders and persistence
 
 A `Holder` addresses a level, chunk, block entity, non-player entity ID or player UUID in the
-relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder`, which carries
-the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
+relevant storage scope. A menu opening is `MenuRef::holder`: its value lives while that opening
+is open and goes when it ends, never saved, and a key with a sync codec is refused on it. To
+retain a world-scoped identity, use `AttachmentHolder`, which carries the typed handle; it does
+not keep the object loaded. Mutable level hosts can reach their level,
 loaded chunks and block entities. Read-only level hosts cannot access attachments.
 
 Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,

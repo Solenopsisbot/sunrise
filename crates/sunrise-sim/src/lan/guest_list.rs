@@ -260,6 +260,28 @@ impl GuestList {
         Some(&mut self.rows.get_mut(index)?.native_menu)
     }
 
+    /// Borrow the attachment map of the player whose open menu is `window`/`opening`, without
+    /// exposing identity fields or the rest of the menu state. None when no player has that
+    /// opening open, or the opening's window is not the menu it shows now.
+    pub fn menu_attachments_mut(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        let index = self
+            .rows
+            .iter()
+            .position(|guest| guest.menu_generation == opening)?;
+        self.rows[index].menu_attachments_mut(window, opening)
+    }
+
+    /// Drop the menu attachments of every opening that ended, whichever way it ended.
+    pub fn drop_ended_menu_attachments(&mut self) {
+        for guest in &mut self.rows {
+            guest.drop_ended_menu_attachments();
+        }
+    }
+
     /// Borrow a body without exposing the guest's indexed fields or row replacement.
     pub fn motion_mut(&mut self, conn: u32) -> Option<&mut crate::motion::PlayerMotion> {
         let index = self.connection_index(conn)?;
