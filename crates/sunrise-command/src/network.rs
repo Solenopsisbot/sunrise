@@ -18,6 +18,8 @@ pub const SERVER_COMMAND: &str = "server";
 
 /// The dispatcher for a server's tree. `local` is the client's own tree
 /// (vanilla's), whose matching nodes lend their types and providers, not executor bindings.
+/// A tree whose merged children would form a cycle is refused, as an impossible
+/// tree (an empty dispatcher).
 pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     let count = packet.nodes.len();
     // A decoded packet always names a root node (`Commands::read`); a tree built in process
@@ -107,6 +109,11 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     // one child. Without this a crafted tree fans `parse_nodes` out along every
     // duplicate edge (issue #7725).
     d.merge_children();
+    // A hostile tree can make the merge point a child back at an ancestor. Vanilla's
+    // resolver would hold that cyclic object graph; refuse it like any impossible tree.
+    if !d.children_acyclic() {
+        return Dispatcher::new();
+    }
     d
 }
 
@@ -698,6 +705,43 @@ mod tests {
         let reg = crate::Registries::default();
         assert!(d.parse("top alpha", &reg).is_valid());
         assert!(d.parse("top beta", &reg).is_valid());
+    }
+
+    /// A redirect to a node that a parent merged away still names that node: vanilla
+    /// keeps the merged-away object and only copies its children into the child that
+    /// kept the name.
+    #[test]
+    fn a_redirect_keeps_the_node_a_sibling_absorbed() {
+        let packet = Commands {
+            nodes: vec![
+                CommandNode {
+                    kind: 0,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1, 3, 4],
+                    redirect: None,
+                    name: String::new(),
+                    parser: None,
+                    suggestions: None,
+                },
+                literal("top", vec![2], false),
+                literal("goal", Vec::new(), true),
+                literal("top", vec![2], false),
+                CommandNode {
+                    redirect: Some(3),
+                    ..literal("alias", Vec::new(), false)
+                },
+            ],
+            root: 0,
+        };
+        let d = from_packet(&packet, &Dispatcher::new());
+        assert_eq!(d.nodes[0].children, [1, 4], "the second top is merged");
+        assert_eq!(d.nodes[4].redirect, Some(3), "still the merged-away node");
+        assert_eq!(d.nodes[3].name(), "top");
+        assert!(
+            d.parse("alias goal", &crate::Registries::default())
+                .is_valid()
+        );
     }
 
     #[test]

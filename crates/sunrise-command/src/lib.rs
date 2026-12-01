@@ -989,28 +989,85 @@ impl Dispatcher {
         self.nodes[parent].children.push(id);
         id
     }
-    /// `CommandNode.addChild` over a tree that was built node by node: children are
-    /// keyed by name, so a child listed twice and two siblings of one name become one
-    /// node. The node that stays takes the later node's command (when set) and its
-    /// children, recursively the same way.
+    /// `CommandNode.addChild` over the tree `from_packet` built node by node. The
+    /// resolver builds a node's children before the node, so process the packet in
+    /// post-order and rebuild each node's children by name: a repeated index is
+    /// skipped, and a same-named sibling is not linked but merges its command and its
+    /// (already merged) children into the child that kept the name, as
+    /// `CommandNode.addChild` does. Nothing is remapped: a merged-away node stays where
+    /// its other parents and redirects reference it.
     pub(crate) fn merge_children(&mut self) {
-        fn surviving(kept: &mut [usize], mut node: usize) -> usize {
-            let mut root = node;
-            while kept[root] != root {
-                root = kept[root];
+        fn add_child(
+            nodes: &mut [Node],
+            names: &mut [HashMap<String, usize>],
+            parent: usize,
+            child: usize,
+        ) {
+            let mut pending = vec![(parent, child)];
+            // A hostile tree can make the merge revisit a pair; each pair does its
+            // work once, and the final acyclic check refuses the cycle it built.
+            let mut seen = std::collections::HashSet::new();
+            while let Some((parent, child)) = pending.pop() {
+                if !seen.insert((parent, child)) {
+                    continue;
+                }
+                let name = nodes[child].name().to_owned();
+                match names[parent].get(&name).copied() {
+                    Some(existing) if existing == child => {}
+                    Some(existing) => {
+                        // `node.getCommand() != null`: the later node's command wins.
+                        let command = nodes[child].command;
+                        if command.is_some() {
+                            nodes[existing].command = command;
+                        }
+                        // `node.getChildren().forEach(existing::addChild)`.
+                        pending.extend(
+                            nodes[child]
+                                .children
+                                .iter()
+                                .rev()
+                                .map(|&grandchild| (existing, grandchild)),
+                        );
+                    }
+                    None => {
+                        nodes[parent].children.push(child);
+                        names[parent].insert(name, child);
+                    }
+                }
             }
-            while kept[node] != node {
-                let next = kept[node];
-                kept[node] = root;
-                node = next;
-            }
-            root
         }
 
         let count = self.nodes.len();
-        let mut kept: Vec<usize> = (0..count).collect();
-        // Each node's children by name: the map `CommandNode.addChild` keeps, without
-        // scanning a large fan-out once per edge when a tree repeats its children.
+        // Post-order over the packet's children edges, as ClientboundCommandsPacket
+        // resolves them: a node's children are final before it is rebuilt. A cycle in
+        // an in-process tree still terminates here; `children_acyclic` refuses the
+        // result.
+        let mut order = Vec::with_capacity(count);
+        let mut state = vec![0u8; count];
+        for start in 0..count {
+            if state[start] != 0 {
+                continue;
+            }
+            state[start] = 1;
+            let mut stack = vec![(start, 0usize)];
+            while let Some(&(node, next)) = stack.last() {
+                if let Some(&child) = self.nodes[node].children.get(next) {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if state[child] == 0 {
+                        state[child] = 1;
+                        stack.push((child, 0));
+                    }
+                } else {
+                    stack.pop();
+                    state[node] = 2;
+                    order.push(node);
+                }
+            }
+        }
+        // Children by name: the map CommandNode.addChild keeps, without scanning a
+        // large fan-out once per edge when a tree repeats its children.
         let mut names: Vec<HashMap<String, usize>> = self
             .nodes
             .iter()
@@ -1024,59 +1081,49 @@ impl Dispatcher {
                 names
             })
             .collect();
-        for parent in 0..count {
-            let children = std::mem::take(&mut self.nodes[parent].children);
-            names[parent].clear();
-            // Depth first like CommandNode.addChild's recursion; the stack keeps the
-            // packet's order among siblings.
-            let mut pending: Vec<(usize, usize)> = children
-                .into_iter()
-                .rev()
-                .map(|child| (parent, child))
-                .collect();
-            while let Some((parent, child)) = pending.pop() {
-                let child = surviving(&mut kept, child);
-                let name = self.nodes[child].name().to_owned();
-                match names[parent].get(&name).copied() {
-                    Some(existing) => {
-                        let existing = surviving(&mut kept, existing);
-                        if existing == child {
-                            continue;
-                        }
-                        let command = self.nodes[child].command;
-                        if command.is_some() {
-                            self.nodes[existing].command = command;
-                        }
-                        kept[child] = existing;
-                        // `node.getChildren().forEach(existing::addChild)`: the absorbed
-                        // node's children move under the child that stayed.
-                        let moved = std::mem::take(&mut self.nodes[child].children);
-                        pending.extend(moved.into_iter().rev().map(|c| (existing, c)));
+        for node in order {
+            let children = std::mem::take(&mut self.nodes[node].children);
+            names[node].clear();
+            for child in children {
+                add_child(&mut self.nodes, &mut names, node, child);
+            }
+        }
+    }
+
+    /// Whether following the children edges from any node never comes back to it
+    /// (`ClientboundCommandsPacket`'s check, run after the merge).
+    pub(crate) fn children_acyclic(&self) -> bool {
+        const NEW: u8 = 0;
+        const ON_PATH: u8 = 1;
+        const DONE: u8 = 2;
+        let mut state = vec![NEW; self.nodes.len()];
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        for start in 0..self.nodes.len() {
+            if state[start] != NEW {
+                continue;
+            }
+            state[start] = ON_PATH;
+            path.push((start, 0));
+            while let Some(&(node, followed)) = path.last() {
+                let Some(&child) = self.nodes[node].children.get(followed) else {
+                    state[node] = DONE;
+                    path.pop();
+                    continue;
+                };
+                if let Some(top) = path.last_mut() {
+                    top.1 += 1;
+                }
+                match state.get(child).copied() {
+                    Some(ON_PATH) => return false,
+                    Some(NEW) => {
+                        state[child] = ON_PATH;
+                        path.push((child, 0));
                     }
-                    None => {
-                        self.nodes[parent].children.push(child);
-                        names[parent].insert(name, child);
-                    }
+                    _ => {}
                 }
             }
         }
-        // A child attached before a later merge absorbed it keeps its old id.
-        for node in &mut self.nodes {
-            let mut seen = std::collections::HashSet::with_capacity(node.children.len());
-            let mut i = 0;
-            while i < node.children.len() {
-                let child = surviving(&mut kept, node.children[i]);
-                node.children[i] = child;
-                if !seen.insert(child) {
-                    node.children.remove(i);
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(target) = &mut node.redirect {
-                *target = surviving(&mut kept, *target);
-            }
-        }
+        true
     }
     pub fn literal(&mut self, parent: usize, name: &str) -> usize {
         self.add(parent, NodeKind::Literal(name.to_owned()))
