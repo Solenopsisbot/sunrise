@@ -194,31 +194,21 @@ fn read_file(root: &ResourceSource, id: &Identifier, max_side: u32) -> Option<Fi
     ))
 }
 
-/// The `texture` section of a standalone texture's `.png.mcmeta`, as vanilla reads it for a
-/// texture it makes mip levels of (`MipmapStrategy`, `alpha_cutoff_bias`). A file with no
-/// section, an unreadable one or a value vanilla's codec refuses takes the defaults, as
+/// The `texture` section of a standalone texture's `.png.mcmeta` as vanilla reads it for the mip
+/// levels of a texture it loads (`TextureMetadataSection`, `MipmapStrategy`). A file with no
+/// section, an unreadable one, or a value vanilla's codec refuses takes the defaults, as
 /// [`super::TextureFlags::read_mcmeta`] takes them for its two flags.
 fn mip_settings(root: &ResourceSource, mcmeta: &str) -> crate::mipmap::Settings {
-    let Some(section) = root
+    let Some(meta) = root
         .read_to_string(mcmeta)
         .ok()
-        .and_then(|json| crate::packs::first_json(json.as_bytes()).ok())
-        .and_then(|meta| meta.get("texture").cloned())
+        .and_then(|json| crate::packs::first_json::<serde_json::Value>(json.as_bytes()).ok())
     else {
         return crate::mipmap::Settings::default();
     };
-    crate::mipmap::Settings {
-        strategy: section
-            .get("mipmap_strategy")
-            .and_then(serde_json::Value::as_str)
-            .and_then(crate::mipmap::Strategy::parse)
-            .unwrap_or_default(),
-        alpha_cutoff_bias: section
-            .get("alpha_cutoff_bias")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0) as f32,
-        ..crate::mipmap::Settings::default()
-    }
+    meta.get("texture")
+        .map(crate::mipmap::Settings::from_texture_section)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

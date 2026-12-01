@@ -899,19 +899,16 @@ impl Sprites {
             crate::hud::MAX_IMAGE_BYTES,
         )?;
         let texture = texture_section(metadata.as_ref());
+        let settings = texture
+            .as_ref()
+            .map(crate::mipmap::Settings::from_texture_section)
+            .unwrap_or_default();
         Ok(crate::sprite_cache::Decoded {
             side,
             frames,
             animation: animation_text,
-            strategy: texture
-                .as_ref()
-                .and_then(|t| t["mipmap_strategy"].as_str())
-                .and_then(crate::mipmap::Strategy::parse)
-                .unwrap_or_default(),
-            alpha_cutoff_bias: texture
-                .as_ref()
-                .and_then(|t| t["alpha_cutoff_bias"].as_f64())
-                .unwrap_or(0.0) as f32,
+            strategy: settings.strategy,
+            alpha_cutoff_bias: settings.alpha_cutoff_bias,
             has_transparent: pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0),
             opaque: pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
             translucent: pixels
