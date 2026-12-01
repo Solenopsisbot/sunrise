@@ -5,11 +5,10 @@ use mod_api::{
         BorrowedRandom, BoundParticleProvider, ParticleProviderFactory, TypedParticleOptions,
         game::CallbackValue,
     },
-    BlockState, CustomParticle, LightLayer, ParticleExtractView, ParticleFacing, ParticleKey,
-    ParticleLevelView, ParticleTickView, ParticleView, QuadParticleRenderState,
+    BlockState, CustomParticle, LightLayer, ParticleExtractView, ParticleFacing, ParticleLevelView,
+    ParticleTickView, ParticleView, QuadParticleRenderState,
 };
 use std::{
-    collections::HashMap,
     fmt::Debug,
     ops::Deref,
     sync::{
@@ -43,23 +42,21 @@ impl<T: ParticleController> Controller for T {
     }
 }
 
-/// The mods' particle providers by registered key: set once before the first resource load,
+/// The mods' particle provider table by registered key: set once before the first resource load,
 /// and read by every engine built after.
-static REGISTERED: OnceLock<HashMap<ParticleKey, Arc<ParticleProviderFactory>>> = OnceLock::new();
+static REGISTERED: OnceLock<mod_api::ParticleProviderTable> = OnceLock::new();
 
 /// Sets the mods' particle providers (`register_particle_providers`), once, before
 /// the resources first load; each engine then resolves its sprite sets' providers at every load.
 /// False when already set.
-pub fn register_particle_providers(
-    providers: HashMap<ParticleKey, Arc<ParticleProviderFactory>>,
-) -> bool {
+pub fn register_particle_providers(providers: mod_api::ParticleProviderTable) -> bool {
     REGISTERED.set(providers).is_ok()
 }
 
 /// What [`register_particle_providers`] set; none before.
-pub(super) fn registered() -> &'static HashMap<ParticleKey, Arc<ParticleProviderFactory>> {
-    static NONE: std::sync::LazyLock<HashMap<ParticleKey, Arc<ParticleProviderFactory>>> =
-        std::sync::LazyLock::new(HashMap::new);
+pub(super) fn registered() -> &'static mod_api::ParticleProviderTable {
+    static NONE: std::sync::LazyLock<mod_api::ParticleProviderTable> =
+        std::sync::LazyLock::new(mod_api::ParticleProviderTable::default);
     REGISTERED.get().unwrap_or(&NONE)
 }
 

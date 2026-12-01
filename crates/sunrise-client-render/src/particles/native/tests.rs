@@ -1260,7 +1260,9 @@ fn a_type_resolves_to_its_provider_at_load_and_other_types_stay_declarative() {
         ("mymod:particle/one".into(), rect),
         ("mymod:particle/two".into(), rect),
     ]);
-    let mut e = ParticleEngine::with_factories(&[], HashMap::from([(ty.key(), factory)]));
+    let mut registry = mod_api::ParticleProviderRegistry::default();
+    mod_api::ParticleProviders::add_sprite_set(&mut registry, ty.key(), factory);
+    let mut e = ParticleEngine::with_factories(&[], &registry.into_providers());
     e.reload(&root, &atlas, &HashSet::new());
     let scene = Scene::new();
     let level = scene.level();

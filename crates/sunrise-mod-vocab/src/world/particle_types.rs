@@ -185,7 +185,7 @@ pub struct TypedParticleOptions {
     value: Arc<dyn Value>,
 }
 impl TypedParticleOptions {
-    fn new<T: PartialEq + Send + Sync + 'static>(key: ParticleKey, value: T) -> Self {
+    pub(crate) fn new<T: PartialEq + Send + Sync + 'static>(key: ParticleKey, value: T) -> Self {
         Self {
             key,
             value: Arc::new(value),
