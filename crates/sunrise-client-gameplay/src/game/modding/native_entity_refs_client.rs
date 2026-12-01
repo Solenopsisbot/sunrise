@@ -126,6 +126,36 @@ impl crate::game::ClientGame<'_> {
         Ok(ControlFlow::Continue(()))
     }
 
+    /// `Level.getEntity(int)` on the client for [`LevelRef::entity_by_network_id`]: the entity
+    /// this client level holds under `id`, read from the rows the server reported for it, the
+    /// local player and the dragon's parts. No level walk and no result list.
+    pub(in crate::game) fn client_level_entity_by_network_id(
+        &self,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef> {
+        if !self.client_level_handle_current(level) || self.native_client_level() != Some(level) {
+            return None;
+        }
+        let remote = self
+            .client
+            .remote
+            .as_ref()
+            .filter(|remote| remote.has_level())?;
+        let key = id as i32;
+        let held = (key == remote.entity_id && self.common.player.is_some())
+            || remote.tracked(key).is_some()
+            || remote.general.rows.contains_key(&key)
+            || self.common.entities.dragon.as_ref().is_some_and(|dragon| {
+                dragon.id == id
+                    || sunrise_gameplay_common::game::dragon_common::dragon_part_index(
+                        dragon.id, id,
+                    )
+                    .is_some()
+            });
+        held.then(|| EntityRef::new(level.epoch(), id))
+    }
+
     /// Resolve a client section member's box without consulting server residency.
     pub(in crate::game::client_side) fn client_query_body(
         &self,

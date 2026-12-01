@@ -9,6 +9,80 @@ pub(crate) mod tests {
     use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1;
     use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1;
 
+    /// On a client the level answers the ids the server reported for it — a tracked mob, a
+    /// display and the local player — and stops answering one the server removed
+    /// (`LevelRef::entity_by_network_id`).
+    #[test]
+    #[ignore = "daily"]
+    fn the_client_level_reads_the_ids_the_server_reported() {
+        use mod_api::EntityRef;
+        use sunrise_core::geometry::Vec3;
+        use sunrise_protocol::{
+            connection::Pipe,
+            packets::play::{self, Clientbound as C},
+        };
+        use sunrise_sim::motion::PlayerMotion;
+
+        with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "NetworkIdTest").unwrap();
+            let remote = game.client.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            let mut local = PlayerMotion::new(game.motion, Vec3::ZERO);
+            local.entity_id = 7;
+            game.player = Some(local);
+            game.bind_local_player_residency();
+            for (id, name) in [(55, "minecraft:pig"), (31, "minecraft:item_display")] {
+                let kind = game
+                    .client
+                    .remote
+                    .as_ref()
+                    .unwrap()
+                    .builtin
+                    .get("minecraft:entity_type")
+                    .unwrap()
+                    .id(name)
+                    .unwrap();
+                game.handle_packet(C::AddEntity(play::AddEntity {
+                    id,
+                    uuid: id as u128,
+                    kind,
+                    position: [8.5, 65.0, 8.5],
+                    velocity: [0.0; 3],
+                    yaw: 0,
+                    pitch: 0,
+                    head_yaw: 0,
+                    data: 0,
+                }))
+                .unwrap();
+            }
+            let level = game.level("minecraft:overworld").unwrap();
+            let handle = |id: u32| Some(EntityRef::new(level.epoch(), id));
+            assert_eq!(level.entity_by_network_id(game, 55), handle(55));
+            assert_eq!(
+                level.entity_by_network_id(game, 31),
+                handle(31),
+                "a display the server tracks is an entity of the level"
+            );
+            assert_eq!(
+                level.entity_by_network_id(game, 7),
+                handle(7),
+                "the local player's id reads back"
+            );
+            assert_eq!(
+                level.entity_by_network_id(game, 91),
+                None,
+                "an id the server never reported"
+            );
+
+            game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![55] }))
+                .unwrap();
+            assert_eq!(level.entity_by_network_id(game, 55), None);
+            assert_eq!(level.entity_by_network_id(game, 31), handle(31));
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn client_box_queries_use_live_display_positions_and_section_order() {

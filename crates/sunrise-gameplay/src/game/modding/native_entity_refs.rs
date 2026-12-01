@@ -92,6 +92,31 @@ impl crate::game::ServerGame<'_> {
             after = Some(id);
         }
     }
+    /// `Level.getEntity(int)` for [`LevelRef::entity_by_network_id`]: the level's admitted
+    /// resident with this id, in place or parked, then the same resolution and visibility as any
+    /// handle of that level.
+    pub fn server_level_entity_by_network_id(&self, level: LevelRef, id: u32) -> Option<EntityRef> {
+        self.native_level_world(level)?;
+        let dimension = level.dimension();
+        let entity = EntityRef::new(level.epoch(), id);
+        // One row of the id index, checked for this level and still owned by its resident
+        // source: a taken or stale row is no entity of this level.
+        let EntityLookup::Found { value, .. } = self
+            .common
+            .resident_entities
+            .table
+            .borrow_mut()
+            .entity_lookup(&dimension, id, |at| self.locate_server_resident_owner(at))
+        else {
+            return None;
+        };
+        let (target, _) = value;
+        // The level in place asks that the entity's section is accessible, as `entity` does;
+        // a parked level's sections are not read here.
+        (self.resident_source_target_visible(dimension, target)
+            && (dimension != self.dim.key() || self.entity_target_accessible(target)))
+        .then_some(entity)
+    }
     pub(in crate::game::server_side) fn level_entity_candidates(
         &self,
         level: LevelRef,

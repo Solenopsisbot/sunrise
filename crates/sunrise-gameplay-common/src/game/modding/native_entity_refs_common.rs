@@ -471,6 +471,15 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         self.side_level_visit_entities_in(level, min, max, visit)
     }
 
+    /// The level's entity with network id `id` (`Level.getEntity(int)`), from the side's own id
+    /// index. Read [`LevelRef::entity_by_network_id`]'s doc for the contract.
+    fn level_entity_by_network_id(&self, level: LevelRef, id: u32) -> Option<EntityRef> {
+        if crate::game::Side::held_out(self.side_state()).contains(&id) {
+            return None;
+        }
+        self.side_level_entity_by_network_id(level, id)
+    }
+
     /// Where `entity` is resident now (`EntityPartState` / `EntityResidency`).
     fn entity_residency(&self, entity: EntityRef) -> mod_api::EntityResidency {
         self.side_entity_residency(entity)

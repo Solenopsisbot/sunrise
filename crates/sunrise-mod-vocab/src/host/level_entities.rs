@@ -10,6 +10,34 @@ pub trait LevelEntitiesBackend {
     /// The engine side of [`LevelRef::entity_by_uuid`], whose doc holds the contract.
     #[manual_handle]
     fn level_entity_by_uuid(&self, level: LevelRef, uuid: EntityUuid) -> Option<EntityRef>;
+    /// Side: both.
+    /// The entity of this level whose network id is `id` (`Level.getEntity(int)`): the entity
+    /// [`EntityRef::id`] gives that id, read through the level's own id index, whether the
+    /// server level is the one in place for this hook or parked while the server ticks another.
+    /// Vanilla defines it on `Level`, so `ServerLevel` and `ClientLevel` both answer it and
+    /// NeoForge adds nothing on top; this is the read a payload handler uses for the id its
+    /// packet carries.
+    ///
+    /// An id is unique within one level, not across the world: an entity resident in another
+    /// level is `None` here, as it is in vanilla's `Level.getEntity`. A payload names no level,
+    /// so a handler asks the level it accepts the payload for (the hook's own level); the id of
+    /// an entity that moved to another level is gone from this one.
+    ///
+    /// It reads one index row and runs the level's visibility checks: no walk over the level,
+    /// no result list and no allocation.
+    ///
+    /// Returns `None` for an id no entity of this level holds, and for everything
+    /// [`LevelRef::entity_by_uuid`] refuses: an entity in a hidden section of the level in
+    /// place or whose chunk is not loaded, a dragon part, an entity held out of lookup, taken
+    /// from its resident storage or queued for removal, a vehicle being destroyed, a stale
+    /// handle, a level that is not open, and outside server world access. On a client it also
+    /// answers `None` before login, for a level the client is not displaying, and for an id it
+    /// keeps no row for.
+    ///
+    /// The handle it returns is an ordinary [`EntityRef`]: the calls that read an entity of a
+    /// parked level answer for it, and the others refuse it while its level is parked, exactly
+    /// as they do for [`LevelRef::entity_by_uuid`]'s.
+    fn level_entity_by_network_id(&self, level: LevelRef, id: u32) -> Option<EntityRef>;
     /// Side: server.
     /// Visit members of the server level's entity lookup (`ServerLevel.getAllEntities`),
     /// including spectators and entities outside any spatial query. Dragon parts are not
