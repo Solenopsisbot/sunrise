@@ -1208,14 +1208,15 @@ pub(crate) mod mod_capability_tests {
             };
 
             let moved = host.transaction(|host, tx| {
-                move_resources(host, &tank, &vat, |c| *c == hydrogen, 250, Some(tx)).map_err(drop)
+                move_resources(host, &tank, &vat, |_, c| *c == hydrogen, 250, Some(tx))
+                    .map_err(drop)
             });
             assert_eq!(moved, Ok(250));
             assert_eq!(amounts(host), (350, 250));
             assert_eq!(vat.resource(host, 0), Some(hydrogen.clone()));
 
             let aborted = host.transaction(|host, tx| {
-                let moved = move_resources(host, &tank, &vat, |_| true, 100, Some(tx));
+                let moved = move_resources(host, &tank, &vat, |_, _| true, 100, Some(tx));
                 assert_eq!(moved.ok(), Some(100));
                 assert_eq!(amounts(host), (250, 350));
                 Err::<(), ()>(())

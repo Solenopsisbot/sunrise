@@ -1104,7 +1104,7 @@ fn timing_storage_against_items_across_barrel_cells() {
                             host,
                             &below,
                             &above,
-                            |_| true,
+                            |_, _| true,
                             8,
                             Some(tx),
                         )
