@@ -914,6 +914,8 @@ impl GameLevel<'_> {
             block_entity,
             block_components,
             storage: Some(self.loot_storage.clone()),
+            this_holder: None,
+            scores: None,
             level: Some(sunrise_world::loot::LootLevel {
                 dimension: self.location.dimension.to_owned(),
                 game_time: self.world.game_time,

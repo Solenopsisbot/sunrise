@@ -2929,6 +2929,47 @@ struct LootContext<'a, R> {
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
 }
+/// The scoreboard holder a `minecraft:score` provider's `target` names, when the
+/// roll can reach it: `this` is `THIS_ENTITY`, a `fixed` target keeps its name,
+/// and a `context` target names another `LootContext.EntityTarget` (only `this`
+/// is known here). A bare string is the `entity_target` form.
+fn score_target_holder<'a>(
+    target: &'a Value,
+    place: Option<&'a sunrise_world::loot::LootPlace>,
+) -> Option<&'a str> {
+    let this = place?.this_holder.as_deref();
+    match target {
+        Value::String(name) => (name == "this").then_some(this).flatten(),
+        Value::Object(o) => match o
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("minecraft:context")
+            .trim_start_matches("minecraft:")
+        {
+            "fixed" => o.get("name").and_then(Value::as_str),
+            _ => o
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|name| *name == "this")
+                .and(this),
+        },
+        _ => None,
+    }
+}
+/// `IntRangePredicate.test` with constant bounds: a bare number is an exact
+/// match, an object's `min`/`max` are inclusive bounds, and an absent bound is
+/// open. A range written with providers beyond the constant form matches none.
+fn score_in_range(range: &Value, value: i64) -> bool {
+    match range {
+        Value::Number(n) => i64::from(int_value(n) as i32) == value,
+        Value::Object(o) => {
+            let bound = |key: &str| o.get(key).and_then(Value::as_number).map(int_value);
+            bound("min").is_none_or(|min| value >= min)
+                && bound("max").is_none_or(|max| value <= max)
+        }
+        _ => false,
+    }
+}
 impl<R: RandomSource> LootContext<'_, R> {
     /// Level of an enchantment on the tool / killer's weapon.
     fn enchantment_level(&self, id: &str) -> u32 {
@@ -2969,6 +3010,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 "minecraft:constant" => {
                     o.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32
                 }
+                "minecraft:score" => Self::score_number(v, random) as f32,
                 "minecraft:uniform" => {
                     let min = Self::number(o.get("min").unwrap_or(&Value::Null), random);
                     let max = Self::number(o.get("max").unwrap_or(&Value::Null), random);
@@ -2995,6 +3037,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         if let Some(number) = v.as_number() {
             return int_value(number) as i32;
         }
+        if v["type"].as_str() == Some("minecraft:score") {
+            return Self::score_number(v, random);
+        }
         if v["type"].as_str() == Some("minecraft:constant") {
             return Self::int_number(&v["value"], random);
         }
@@ -3013,6 +3058,24 @@ impl<R: RandomSource> LootContext<'_, R> {
             };
         }
         Self::number(v, random).round() as i32
+    }
+    /// `minecraft:score` (`ScoreboardNameProvider` / `ContextScoreboardNameProvider`):
+    /// the `THIS_ENTITY` score in `score`, read from the board the roll's place
+    /// carries, else `fallback`. A roll that names no holder, an unknown
+    /// objective or a missing score uses the fallback.
+    fn score_number(v: &Value, random: &mut R) -> i32 {
+        let place = sunrise_world::loot::current_native_loot_place();
+        let place = place.as_deref();
+        let holder = score_target_holder(&v["target"], place).filter(|_| v["score"].is_string());
+        let found = holder
+            .zip(v["score"].as_str())
+            .and_then(|(holder, objective)| place?.scores.as_ref()?.get(holder)?.get(objective))
+            .copied();
+        match (found, v.get("fallback")) {
+            (Some(value), _) => value,
+            (None, Some(fallback)) => Self::int_number(fallback, random),
+            (None, None) => 0,
+        }
     }
     fn condition(&self, c: &Value, random: &mut R) -> bool {
         self.condition_with_bindings(c, random, self.local_bindings)
@@ -3172,6 +3235,35 @@ impl<R: RandomSource> LootContext<'_, R> {
                             && name == "this"
                             && c["predicate"].as_object().is_none_or(|p| p.is_empty())
                     }
+                }
+            }
+            // `EntityHasScoreCondition.test` for `THIS_ENTITY`: every named
+            // objective must hold and a missing score fails. The holder is the
+            // one the roll's place kept, so a removed direct source still reads
+            // its own score.
+            "minecraft:entity_scores" => {
+                if c["entity"].as_str().unwrap_or("this") != "this" {
+                    return false;
+                }
+                let place = sunrise_world::loot::current_native_loot_place();
+                let scores = place
+                    .as_deref()
+                    .and_then(|place| place.scores.as_deref())
+                    .zip(
+                        place
+                            .as_deref()
+                            .and_then(|place| place.this_holder.as_deref()),
+                    );
+                match scores {
+                    Some((scores, holder)) => c["scores"].as_object().is_some_and(|tests| {
+                        tests.iter().all(|(objective, range)| {
+                            scores
+                                .get(holder)
+                                .and_then(|objectives| objectives.get(objective))
+                                .is_some_and(|value| score_in_range(range, i64::from(*value)))
+                        })
+                    }),
+                    None => false,
                 }
             }
             // Entity flags, equipment and damage-source predicates: none hold

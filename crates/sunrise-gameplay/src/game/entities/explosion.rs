@@ -276,6 +276,45 @@ impl crate::game::ServerGame<'_> {
             )
     }
 
+    /// The scoreboard holder `id` already had before it is removed
+    /// (`ScoreHolder.getScoreboardName`), without giving it a UUID: the holder a
+    /// blast's block loot keeps across the removal. None when the entity has no
+    /// name yet.
+    pub(in crate::game) fn existing_blast_holder(&self, id: u32) -> Option<String> {
+        if let sunrise_sim::join_seq::residency::table::EntityLookup::Found { value, .. } =
+            self.server_resident_entity(id)
+            && let Some(name) = self.existing_holder_name(value)
+        {
+            return Some(name);
+        }
+        self.common
+            .persist
+            .uuids
+            .get(&id)
+            .copied()
+            .map(sunrise_sim::save::uuid_text)
+    }
+
+    /// The board's scores as a block's loot roll reads them
+    /// (`minecraft:score`, `minecraft:entity_scores`).
+    fn blast_scoreboard(&self) -> sunrise_world::loot::LootScores {
+        self.common
+            .score
+            .board
+            .scores
+            .iter()
+            .map(|(holder, scores)| {
+                (
+                    holder.clone(),
+                    scores
+                        .iter()
+                        .map(|(objective, score)| (objective.clone(), score.value))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     fn explosion_cause_resolves(&self, cause: &ExplosionCause) -> bool {
         if !cause.player {
             return self
@@ -2079,7 +2118,35 @@ impl crate::game::ServerGame<'_> {
         self.server.combat.0.blast_hit_list = outer;
         self.server.combat.0.blast_hit_ids = outer_ids;
         self.server.combat.0.blast_turn = outer_turn;
-        self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
+        // The direct entity may already be removed (a primed TNT, a TNT cart,
+        // an end crystal): its producer kept its holder. One still resident
+        // (a fireball, a skull, a live mob) is named once here so it stays
+        // available for every block roll in this blast.
+        let filled_direct = if let Some((id, _)) = self.server.combat.0.explosion_direct
+            && self.server.combat.0.explosion_direct_holder.is_none()
+        {
+            self.server.combat.0.explosion_direct_holder = self.existing_blast_holder(id);
+            true
+        } else {
+            false
+        };
+        let filled_source = if let Some(id) = self.server.combat.0.explosion_source
+            && self.server.combat.0.explosion_source_holder.is_none()
+        {
+            self.server.combat.0.explosion_source_holder = self.existing_blast_holder(id);
+            true
+        } else {
+            false
+        };
+        let block_result =
+            self.explosion_block_step(&mut targets, radius, interaction, fire, &start);
+        if filled_direct {
+            self.server.combat.0.explosion_direct_holder = None;
+        }
+        if filled_source {
+            self.server.combat.0.explosion_source_holder = None;
+        }
+        block_result?;
         let effects = self.blast_effects();
         if !source.silent {
             let pitch = (1.0 + (client_float() - client_float()) * 0.2) * 0.7;
@@ -2276,17 +2343,24 @@ impl crate::game::ServerGame<'_> {
             // tables' survives_explosion and explosion_decay draw from their
             // random sequence.
             let decay = (interaction == BlockInteraction::DestroyWithDecay).then_some(radius);
-            let place = self
+            let mut place = self
                 .common
                 .loot_place_at(pos.map(|v| f64::from(v) + 0.5), None);
-            // `Explosion.getDirectSourceEntity`.
-            let entity = self
-                .server
-                .combat
-                .0
-                .explosion_direct
-                .map(|(id, _)| id)
-                .or(self.server.combat.0.explosion_source);
+            // `Explosion.getDirectSourceEntity`: the holder the blast kept for
+            // the direct entity, or the exploding mob, across its removal.
+            let (entity, holder) = match self.server.combat.0.explosion_direct {
+                Some((id, _)) => (
+                    Some(id),
+                    self.server.combat.0.explosion_direct_holder.clone(),
+                ),
+                None => (
+                    self.server.combat.0.explosion_source,
+                    self.server.combat.0.explosion_source_holder.clone(),
+                ),
+            };
+            place.this_holder = holder;
+            place.scores = (!self.common.score.board.scores.is_empty())
+                .then(|| std::sync::Arc::new(self.blast_scoreboard()));
             let mut drops = sunrise_world::loot::with_native_loot_place(place, || {
                 let roll = sunrise_items::items::BlockLootRoll {
                     dynamic: &dynamic,

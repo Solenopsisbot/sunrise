@@ -418,6 +418,7 @@ impl ServerGame<'_> {
             })
         });
         self.server.combat.0.explosion_direct = None;
+        self.server.combat.0.explosion_direct_holder = None;
         self.server.combat.0.blast_resistance_cap = None;
         self.set_blast_by_player(false);
         self.server.combat.0.explosion_owner = None;

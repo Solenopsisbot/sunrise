@@ -321,3 +321,82 @@ fn weather_check_through_loot_place_at_picks_the_vanilla_drop() {
         assert_eq!(names, ["minecraft:diamond"]);
     });
 }
+
+/// The diamonds a blast left in the level, summed.
+fn diamonds(game: &ServerGame<'_>) -> u32 {
+    game.entities
+        .dropped
+        .iter()
+        .filter(|drop| &*drop.stack.item == "minecraft:diamond")
+        .map(|drop| drop.stack.count)
+        .sum()
+}
+
+/// `BlockBehaviour.onExplosionHit` supplies `Explosion.getDirectSourceEntity()`
+/// as `THIS_ENTITY` in the block's loot context. A `minecraft:score` provider on
+/// `this` reads the direct entity's own score - kept across the removal by both
+/// `PrimedTnt.tick` and `EndCrystal.hurtServer` - never the causing player's,
+/// while a blast with no direct source (a bed, an ownerless blast) still uses
+/// the provider's fallback.
+#[test]
+#[ignore = "daily"]
+fn explosion_block_loot_reads_the_direct_entitys_score() {
+    use crate::game::dragon::CrystalDamage;
+    use sunrise_game_data::who::Who;
+    use sunrise_gameplay_common::game::dragon_common::FightWho;
+
+    const TABLE: &str = r#"{"type":"minecraft:block","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+         "modifier":{"type":"minecraft:set_count","count":
+            {"type":"minecraft:score","target":"this","score":"points","fallback":64}}}]}]}"#;
+    with_tables(
+        "explosion-score",
+        &[("minecraft/blocks/dirt", TABLE)],
+        |game| {
+            assert!(game.run_command("scoreboard objectives add points dummy"));
+            // The causing player's own holder carries a different score: the
+            // provider on `this` must not read it.
+            assert!(game.run_command("scoreboard players set Steve points 5"));
+
+            // 1. Ordinary PrimedTnt.tick detonation: ignited by the player,
+            // removed before `explode`, keeps the TNT's own holder across removal.
+            game.entities.dropped.clear();
+            assert!(game.run_command("setblock 4 100 4 minecraft:dirt"));
+            game.add_primed_tnt(BlockPos::new(4, 101, 4), 0.0, 1, Some(Who::Player), None);
+            assert!(game.run_command("scoreboard players set @e[type=tnt] points 3"));
+            game.tick_one_tnt(0, &[]).unwrap();
+            assert!(game.entities.tnts.is_empty());
+            assert_eq!(
+                diamonds(game),
+                3,
+                "PrimedTnt blast must read the TNT's own score, never the igniting player's or fallback"
+            );
+
+            // 2. Ordinary EndCrystal.hurtServer detonation: broken by the player,
+            // removed before `explode`, keeps the crystal's own holder across removal.
+            game.entities.dropped.clear();
+            assert!(game.run_command("setblock 4 100 4 minecraft:dirt"));
+            assert!(game.run_command("summon minecraft:end_crystal 4.5 101 4.5"));
+            assert!(game.run_command("scoreboard players set @e[type=end_crystal] points 4"));
+            game.destroy_crystal(0, Some(FightWho::Host), CrystalDamage::Direct);
+            assert!(game.entities.crystals.is_empty());
+            assert_eq!(
+                diamonds(game),
+                4,
+                "EndCrystal blast must read the crystal's own score, never the attacking player's or fallback"
+            );
+
+            // 3. A blast with no direct entity keeps the provider's fallback.
+            let blast = crate::game::explosion::BlockInteraction::Destroy;
+            game.entities.dropped.clear();
+            assert!(game.run_command("setblock 4 100 4 minecraft:dirt"));
+            game.server_explode([4.5, 100.5, 4.5], 4.0, blast, false)
+                .unwrap();
+            assert_eq!(
+                diamonds(game),
+                64,
+                "a blast without a direct entity uses the provider's fallback"
+            );
+        },
+    );
+}

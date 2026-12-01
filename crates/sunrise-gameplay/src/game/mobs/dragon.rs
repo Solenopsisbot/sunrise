@@ -1405,6 +1405,9 @@ impl crate::game::ServerGame<'_> {
         {
             return;
         }
+        // `ServerExplosion.getDirectSourceEntity` still names the crystal after
+        // `EndCrystal.hurtServer` removes it: keep the holder it already had.
+        let direct_holder = self.existing_blast_holder(self.common.entities.crystals[index].id);
         let c = self.common.entities.crystals.remove(index);
         crate::game::record_departure!(
             self.common.dim,
@@ -1435,6 +1438,7 @@ impl crate::game::ServerGame<'_> {
                 Vec3::new(x + 1.0, y + 2.0, z + 1.0),
             ));
             self.server.combat.0.explosion_direct = Some((c.id, "minecraft:end_crystal"));
+            self.server.combat.0.explosion_direct_holder = direct_holder;
             let _ = self.server_explode_from(
                 at,
                 6.0,
@@ -1447,6 +1451,7 @@ impl crate::game::ServerGame<'_> {
                 ),
             );
             self.server.combat.0.explosion_direct = None;
+            self.server.combat.0.explosion_direct_holder = None;
             self.server.combat.0.explosion_in_water = false;
             self.server.fight.blast_by = None;
         }

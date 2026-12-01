@@ -274,6 +274,9 @@ impl ServerGame<'_> {
             let silent = self.entity_silent(id);
             let (owner, guest) = self.tnt_owner(id, owner, guest);
             let in_water = self.bounds_in_water(bounds);
+            // `ServerExplosion.getDirectSourceEntity` still names the TNT after
+            // PrimedTnt.tick removed it: keep the holder it already had.
+            let direct_holder = self.existing_blast_holder(id);
             if self.take_removed_tnt(id).is_none() {
                 return Ok(());
             }
@@ -291,6 +294,7 @@ impl ServerGame<'_> {
                 self.destroy_type(sunrise_game_data::gamerules::vanilla::TNT_EXPLOSION_DROP_DECAY);
             self.server.combat.0.explosion_in_water = in_water;
             self.server.combat.0.explosion_direct = Some((id, "minecraft:tnt"));
+            self.server.combat.0.explosion_direct_holder = direct_holder;
             self.set_blast_owner(owner, guest);
             let result = self.with_hive_emptying_blast(|g| {
                 g.server_explode_from(
@@ -313,6 +317,7 @@ impl ServerGame<'_> {
             self.server.combat.0.blast_guest = None;
             self.server.combat.0.explosion_in_water = false;
             self.server.combat.0.explosion_direct = None;
+            self.server.combat.0.explosion_direct_holder = None;
             result?;
         }
         Ok(())

@@ -2117,6 +2117,7 @@ impl crate::game::ServerGame<'_> {
                     kind,
                 } => {
                     self.server.combat.0.explosion_source = Some(mob);
+                    self.server.combat.0.explosion_source_holder = self.existing_blast_holder(mob);
                     self.server.combat.0.explosion_in_water = in_water;
                     // The creeper causes the blast's damage, but it is out of
                     // the mob list already: its name comes with the event.
@@ -2146,6 +2147,8 @@ impl crate::game::ServerGame<'_> {
                             .next()
                     });
                     self.server.combat.0.explosion_source = source_mob;
+                    self.server.combat.0.explosion_source_holder =
+                        source_mob.and_then(|id| self.existing_blast_holder(id));
                     self.server.combat.0.explosion_source_named = noted;
                     let portal_proof = species == Species::SulfurCube
                         && source_mob.is_some_and(|id| {
@@ -2202,6 +2205,7 @@ impl crate::game::ServerGame<'_> {
                         _ => self.explode(source_mob, at, radius, source),
                     };
                     self.server.combat.0.explosion_source = None;
+                    self.server.combat.0.explosion_source_holder = None;
                     self.server.combat.0.explosion_source_named = false;
                     self.server.combat.0.explosion_in_water = false;
                     self.server.combat.0.explosion_cause = None;
@@ -5976,6 +5980,7 @@ impl crate::game::ServerGame<'_> {
                         ),
                 );
                 self.server.combat.0.explosion_direct = None;
+                self.server.combat.0.explosion_direct_holder = None;
                 self.set_blast_by_player(false);
                 self.server.combat.0.explosion_owner = None;
                 self.server.combat.0.explosion_in_water = false;

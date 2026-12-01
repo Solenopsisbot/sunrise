@@ -601,7 +601,9 @@ mod loot_conditions;
 use loot_conditions::overlay_map;
 #[path = "loot_copy.rs"]
 pub mod copy;
-pub use copy::{LootLevel, LootPlace, current_native_loot_place, with_native_loot_place};
+pub use copy::{
+    LootLevel, LootPlace, LootScores, current_native_loot_place, with_native_loot_place,
+};
 #[path = "loot_item_predicates.rs"]
 pub mod item_predicates;
 mod predicates;
