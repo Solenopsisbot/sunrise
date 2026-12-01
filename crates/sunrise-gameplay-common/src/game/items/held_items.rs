@@ -643,6 +643,86 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
 
+    /// `LivingEntity.getItemBlockingWith`'s item rule: `stack`, used for `ticks`, raises its
+    /// `blocks_attacks` once the component's block delay has passed.
+    fn raised_blocking_component<'__loan>(
+        &'__loan self,
+        stack: &ItemStack,
+        ticks: u32,
+    ) -> Option<std::borrow::Cow<'__loan, sunrise_items::items::BlocksAttacks>>
+    where
+        '__sg: '__loan,
+    {
+        self.blocks_attacks(stack)
+            .filter(|component| block_delay_passed(component, ticks))
+    }
+
+    /// `LivingEntity.applyItemBlocking`'s resolution inputs for `component` (what
+    /// `BlocksAttacks.resolveBlockedDamage` reads): each reduction's damage-type set matched
+    /// against `damage_type`, the component's `bypassed_by`, and the angle between the head's
+    /// view at `head_yaw` from `position` and the source's `from` (nothing blocks a source
+    /// that names no position). `pierce`: the direct entity is an arrow that pierces.
+    fn blocking_inputs(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+        damage_type: &str,
+        position: sunrise_core::geometry::Vec3,
+        head_yaw: f32,
+        from: Option<[f64; 3]>,
+        pierce: bool,
+    ) -> sunrise_sim::health::Blocking {
+        use sunrise_world::blocking_rules::{BlockingRules, DamageReduction};
+        let tags = &self.stations().enchantments.damage_tags;
+        let matches = |spec: &str| match spec.strip_prefix('#') {
+            Some(tag) => tags.get(tag).is_some_and(|t| t.contains(damage_type)),
+            None => spec == damage_type,
+        };
+        // LivingEntity.applyItemBlocking: Math.acos of the flattened direction against
+        // calculateViewVector(0, yHeadRot), or (float)Math.PI with no source position.
+        let angle = match from {
+            Some(src) => sunrise_world::view_direction::blocking_angle(
+                sunrise_core::geometry::Vec3::new(src[0], src[1], src[2]),
+                position,
+                head_yaw,
+            ),
+            None => sunrise_world::view_direction::BLOCKING_FALLBACK_ANGLE,
+        };
+        sunrise_sim::health::Blocking {
+            rules: BlockingRules {
+                delay_seconds: component.delay_seconds,
+                disable_scale: component.disable_scale,
+                reductions: component
+                    .reductions
+                    .iter()
+                    .map(|r| DamageReduction {
+                        horizontal_angle: r.horizontal_angle,
+                        types: r.types.as_ref().map(|t| t.iter().any(|s| matches(s))),
+                        base: r.base,
+                        factor: r.factor,
+                    })
+                    .collect(),
+                item_damage: self.item_damage_function(component),
+            },
+            bypassed: component.bypassed_by.as_deref().is_some_and(matches),
+            pierce,
+            angle,
+        }
+    }
+
+    /// `BlocksAttacks.ItemDamageFunction`: the durability `hurtBlockingItem` wears for the
+    /// damage the item stopped, as the raw component numbers give it.
+    fn item_damage_function(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+    ) -> sunrise_world::blocking_rules::ItemDamageFunction {
+        let (threshold, base, factor) = component.item_damage;
+        sunrise_world::blocking_rules::ItemDamageFunction {
+            threshold,
+            base,
+            factor,
+        }
+    }
+
     /// Whether `kind` belongs to `#minecraft:redirectable_projectile`, reading the server's synced
     /// entity-type tags on a remote client when present, else the resolved flag of the bound
     /// entity tags. A type outside the tag, or a level with no such tag bound, is not in it.

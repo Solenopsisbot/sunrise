@@ -1,0 +1,10 @@
+ids = [
+    "handle:LivingRef::resolve_blocked_damage",
+    "handle:LivingRef::hurt_blocking_item",
+    "type:BlockedHit",
+    "type:BlockedHit.blocked",
+    "type:BlockedHit.damage",
+    "type:BlockedHit.shield_damage",
+]
+why = "#7793: a mod can ask what a raised shield (any `blocks_attacks` item) would stop of a hit before it lands, and charge the same cost the hit would. `LivingRef::resolve_blocked_damage` is `LivingEntity.applyItemBlocking`'s own `BlocksAttacks.resolveBlockedDamage`: the item the entity raises, the hit's damage type, amount, direct entity (a piercing arrow passes) and source position give `BlockedHit { blocked, damage, shield_damage }`, with no hook, no durability and no hurt. `LivingRef::hurt_blocking_item` is the `BlocksAttacks.hurtBlockingItem` the hit runs (the use counts, the item loses the durability, a break ends the use and breaks it), so a mod that applies a hit another way charges the item once. Server only."
+migrate = "Nothing to change: additive."

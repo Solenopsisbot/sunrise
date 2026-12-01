@@ -259,6 +259,32 @@ pub trait LivingBackend {
     /// [`crate::ClientItemUseBehavior`] does not make the player block. On a client, the local
     /// player's only. None for armor stands and the dragon, and for a stale handle.
     fn living_is_blocking(&self, living: LivingRef) -> Option<bool>;
+    /// Side: server.
+    /// What the item the entity raises would stop of a hit of `damage` of `damage_type`
+    /// arriving from `from`, before the hit lands: `BlocksAttacks.resolveBlockedDamage`
+    /// over the item's `blocks_attacks` reductions (nothing for a damage type it bypasses,
+    /// or for `direct` when that is a piercing arrow) and the item damage of what it stops
+    /// (`BlocksAttacks.ItemDamageFunction`, what `hurtBlockingItem` wears).
+    ///
+    /// This is the resolution the hit itself runs (`LivingEntity.applyItemBlocking`), so the
+    /// numbers are the ones the hit will use: a caller that pays for a hit it applies by
+    /// another path charges for `blocked` and then [`Self`]'s
+    /// [`hurt_blocking_item`](crate::LivingRef::hurt_blocking_item).
+    ///
+    /// It reads only: no `living_shield_block` fires, the item keeps its durability and the
+    /// entity is not hurt. `from` is the source's position (`DamageSource.getSourcePosition`),
+    /// `None` when the source names none, which blocks nothing, as in vanilla.
+    /// None when the entity raises no item (the same rule `is_blocking` uses: an item with
+    /// `blocks_attacks` in use past its block delay), for a stale handle, and on a client.
+    #[forward_api_output]
+    fn living_resolve_blocked_damage(
+        &self,
+        living: LivingRef,
+        damage_type: &str,
+        damage: f32,
+        direct: Option<EntityRef>,
+        from: Option<[f64; 3]>,
+    ) -> Option<BlockedHit>;
     /// Side: both.
     /// `LivingEntity.getDimensions(Pose)`: the box the living entity has in
     /// `pose` — its width, height and eye height, `minecraft:scale`
@@ -579,6 +605,25 @@ pub trait LivingBackendMut {
         slot: EquipmentSlot,
         amount: i32,
     ) -> Option<ItemStack>;
+    /// Side: server.
+    /// `BlocksAttacks.hurtBlockingItem` for the item the entity raises: it counts the use
+    /// (`Player.awardStat`, `ITEM_USED`, for a player) and loses `shield_damage` durability,
+    /// 0 or below meaning vanilla's `ItemDamageFunction` of `blocked` (what
+    /// [`resolve_blocked_damage`](crate::LivingRef::resolve_blocked_damage) predicted). A
+    /// broken item ends the use, breaks the equipment (`onEquippedItemBroken`) and is
+    /// destroyed, as a shield's own break in the hit is.
+    ///
+    /// This is the wear the hit itself runs after `applyItemBlocking`, so a caller that
+    /// resolved a hit it then applies another way charges the raised item exactly once. It
+    /// deals no damage, plays no sound and disables nothing: those are the hit's.
+    /// False when the entity raises no item (see `resolve_blocked_damage`), for a stale
+    /// handle, and on a client.
+    fn living_hurt_blocking_item(
+        &mut self,
+        living: LivingRef,
+        blocked: f32,
+        shield_damage: i32,
+    ) -> bool;
     /// Side: server.
     /// Throws `stack`, which the mod holds, from the eyes (`LivingEntity.drop`,
     /// `ServerPlayer.drop`), never through a slot: along the view with a
