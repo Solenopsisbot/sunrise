@@ -620,10 +620,17 @@ impl ServerGame<'_> {
                 });
             }
             PendingWrite::Sound { mut sound, seed } => {
-                // The network's sound seed advances only for a published sound, and not for one
-                // whose caller gave its seed.
-                if let Some(host) = &self.server.lan {
-                    sound.seed = seed.unwrap_or_else(|| host.hub.next_sound_seed());
+                // The receiving level's sound seed advances only for a published sound, and not
+                // for one whose caller gave its seed.
+                if self.server.lan.is_some() {
+                    let sound_seed = match seed {
+                        Some(seed) => Some(seed),
+                        None => self.next_level_sound_seed(sound.dimension),
+                    };
+                    let Some(sound_seed) = sound_seed else {
+                        return;
+                    };
+                    sound.seed = sound_seed;
                     if deliver_now {
                         self.send_resolved_native_sound(&sound);
                     } else if self.common.creatures.asking_level_sound {

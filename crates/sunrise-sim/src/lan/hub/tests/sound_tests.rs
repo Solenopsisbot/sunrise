@@ -1,6 +1,5 @@
-//! Sound delivery, seed order and emitter lifetime through the real hub.
+//! Sound delivery and emitter lifetime through the real hub.
 use super::*;
-use sunrise_core::random::RandomSource;
 
 fn decode_packet(bytes: &[u8]) -> C {
     let mut reader = sunrise_protocol::buf::Reader::new(bytes);
@@ -67,7 +66,7 @@ fn a_trident_joining_after_tracking_is_paired_before_its_throw_sound() {
             source: 7,
             entity: Some(37),
             except_entity: None,
-            seed: None,
+            seed: Some(0),
         },
         None,
     );
@@ -164,7 +163,7 @@ fn a_captured_sound_reaches_the_client_before_its_emitter_is_removed() {
         source: 7,
         entity: Some(37),
         except_entity: None,
-        seed: None,
+        seed: Some(0),
     };
     let mut sounds = vec![sound];
     hub.prepare_captured_sounds(&mut sounds, ctx.entities);
@@ -255,8 +254,6 @@ fn a_new_pair_does_not_reorder_sounds_or_remove_an_old_emitter_early() {
             assert!(hub.guests[0].tracker.is_tracking(37));
             assert!(hub.guests[0].tracker.is_tracking(39));
             while rx.try_recv().is_ok() {}
-            *hub.sound_seeds.lock().unwrap() = LegacyRandom::new(0);
-            let mut random = LegacyRandom::new(0);
             let old_sound = sunrise_game_data::sound_source::ServerSound {
                 event: "minecraft:entity.mooshroom.shear".into(),
                 position: old.position,
@@ -265,12 +262,13 @@ fn a_new_pair_does_not_reorder_sounds_or_remove_an_old_emitter_early() {
                 source: 7,
                 entity: Some(37),
                 except_entity: None,
-                seed: None,
+                seed: Some(0xA1),
             };
             let fresh_sound = sunrise_game_data::sound_source::ServerSound {
                 event: "minecraft:entity.ghastling.spawn".into(),
                 source: 4,
                 entity: Some(38),
+                seed: Some(0xB2),
                 ..old_sound.clone()
             };
             let mut sounds = if new_first {
@@ -334,11 +332,10 @@ fn a_new_pair_does_not_reorder_sounds_or_remove_an_old_emitter_early() {
                     vec![37, 38]
                 }
             );
-            assert_eq!(
-                heard.iter().map(|h| h.1).collect::<Vec<_>>(),
-                vec![random.next_long(), random.next_long()]
-            );
-            assert_eq!(hub.next_sound_seed(), random.next_long());
+            for (id, seed, _) in &heard {
+                let expected = if *id == 37 { 0xA1 } else { 0xB2 };
+                assert_eq!(*seed, expected, "entity {id} carries its own sound's seed");
+            }
             let old_sound = heard.iter().find(|h| h.0 == 37).unwrap().2;
             let new_sound = heard.iter().find(|h| h.0 == 38).unwrap().2;
             assert!(
@@ -372,7 +369,7 @@ fn direct_removals_split_the_sound_emitters_and_do_not_leak_into_the_next_batch(
             source: 6,
             entity: Some(38),
             except_entity: None,
-            seed: None,
+            seed: Some(0),
         };
         let mut sounds = vec![
             sound.clone(),
@@ -420,8 +417,6 @@ fn direct_removals_split_the_sound_emitters_and_do_not_leak_into_the_next_batch(
 #[test]
 fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
     let (mut hub, rx) = hub_with_a_guest();
-    *hub.sound_seeds.lock().unwrap() = LegacyRandom::new(0);
-    let mut random = LegacyRandom::new(0);
     let mut sound = sunrise_game_data::sound_source::ServerSound {
         event: "fixture:bound".into(),
         position: [0.0; 3],
@@ -430,7 +425,7 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         source: 6,
         entity: Some(37),
         except_entity: None,
-        seed: None,
+        seed: Some(0xD1),
     };
     hub.guests.update(0, |g| g.position = [0.0; 3]);
     // The server broadcasts by distance even if this player does not track
@@ -443,16 +438,14 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         (packet.id, packet.source, packet.volume, packet.pitch),
         (37, 6, 1.0, 1.2)
     );
-    assert_eq!(packet.seed, random.next_long());
+    assert_eq!(packet.seed, 0xD1);
     assert_eq!(packet.sound, (-1, Some(("fixture:bound".into(), None))));
 
     sound.except_entity = Some(hub.guests[0].entity_id as u32);
     hub.captured_sound(&sound, None);
-    random.next_long();
     assert!(rx.try_recv().is_err());
     sound.except_entity = None;
     hub.captured_sound(&sound, Some(hub.guests[0].conn));
-    random.next_long();
     assert!(rx.try_recv().is_err());
 
     {
@@ -460,7 +453,6 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         hub.guests.update(0, |g| g.position = value);
     }
     hub.captured_sound(&sound, None);
-    random.next_long();
     assert!(rx.try_recv().is_err(), "the radius itself is excluded");
     {
         let value = [15.99, 0.0, 0.0];
@@ -471,9 +463,8 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         panic!("expected entity sound")
     };
     assert_eq!(
-        packet.seed,
-        random.next_long(),
-        "rejected broadcasts still draw their seeds"
+        packet.seed, 0xD1,
+        "the sound carries the seed it was played with"
     );
 
     {
@@ -481,7 +472,6 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         hub.guests.update(0, |g| g.dimension = value);
     }
     hub.captured_sound(&sound, None);
-    random.next_long();
     assert!(rx.try_recv().is_err());
     {
         let value = "minecraft:overworld".into();
@@ -492,21 +482,17 @@ fn captured_entity_sound_routes_by_player_dimension_range_and_exclusion() {
         hub.guests.update(0, |g| g.placed = value);
     }
     hub.captured_sound(&sound, None);
-    random.next_long();
     assert!(rx.try_recv().is_err());
-    assert_eq!(hub.next_sound_seed(), random.next_long());
 }
 
 #[test]
-fn captured_and_direct_sounds_share_the_server_seed_stream_and_synced_registry() {
+fn captured_and_direct_sounds_carry_the_given_seed_and_synced_registry() {
     let mut sync = SyncData::empty();
     sync.builtin.registries.insert(
         "minecraft:sound_event".into(),
         sunrise_protocol::registry::Ids::from_names(vec!["fixture:bound".into()]),
     );
     let (hub, rx) = hub_with_sync(sync);
-    *hub.sound_seeds.lock().unwrap() = LegacyRandom::new(0);
-    let mut random = LegacyRandom::new(0);
     let sound = sunrise_game_data::sound_source::ServerSound {
         event: "fixture:bound".into(),
         position: [0.5, 64.0, 0.5],
@@ -515,24 +501,24 @@ fn captured_and_direct_sounds_share_the_server_seed_stream_and_synced_registry()
         source: 6,
         entity: Some(37),
         except_entity: None,
-        seed: None,
+        seed: Some(0xE1),
     };
-    hub.sound("fixture:bound", sound.position, 1.0, 1.0, 6, None);
+    hub.sound("fixture:bound", sound.position, 1.0, 1.0, 6, None, 0xE0);
     let C::Sound(packet) = next_sent_packet(&rx) else {
         panic!("expected positional sound")
     };
-    assert_eq!(packet.seed, random.next_long());
+    assert_eq!(packet.seed, 0xE0);
     hub.captured_sound(&sound, None);
     let C::SoundEntity(packet) = next_sent_packet(&rx) else {
         panic!("expected entity sound")
     };
     assert_eq!(packet.sound, (0, None));
-    assert_eq!(packet.seed, random.next_long());
-    hub.sound("fixture:bound", sound.position, 1.0, 1.0, 6, None);
+    assert_eq!(packet.seed, 0xE1);
+    hub.sound("fixture:bound", sound.position, 1.0, 1.0, 6, None, 0xE2);
     let C::Sound(packet) = next_sent_packet(&rx) else {
         panic!("expected positional sound")
     };
-    assert_eq!(packet.seed, random.next_long());
+    assert_eq!(packet.seed, 0xE2);
 }
 
 /// The global level event packet a lone guest at `at` in `dimension` gets for

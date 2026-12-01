@@ -209,7 +209,7 @@ pub(crate) mod tests {
             let sound = "minecraft:entity.player.burp";
             // The sound source's draws bookend the queue's: each queued sound
             // takes one of its own, distinct from every neighbour's.
-            let before = game.server.lan.as_ref().unwrap().hub.next_sound_seed();
+            let before = game.server.sound_seeds.lock().unwrap().next_long();
             let mut level_random = game.world.random.clone();
             for _ in 0..2 {
                 assert!(game.native_queue_sound(
@@ -247,7 +247,7 @@ pub(crate) mod tests {
                     p.seed
                 })
                 .collect();
-            let after = game.server.lan.as_ref().unwrap().hub.next_sound_seed();
+            let after = game.server.sound_seeds.lock().unwrap().next_long();
             assert_ne!(seeds[0], seeds[1], "each play draws its own seed");
             assert!(
                 seeds.iter().all(|seed| *seed != before && *seed != after),

@@ -11,7 +11,6 @@ use crate::{
 };
 use std::{collections::HashMap, sync::Arc};
 use sunrise_core::nbt::Tag;
-use sunrise_core::random::RandomSource;
 use sunrise_protocol::{
     item::{Hashed, Stack},
     menu_extra,
@@ -198,15 +197,6 @@ impl Hub {
             seed,
         })
     }
-    /// Replace the server sound-seed stream, for a probe that needs its draws known.
-    pub fn set_sound_seeds(&self, random: sunrise_core::random::LegacyRandom) {
-        *self.sound_seeds.lock().unwrap() = random;
-    }
-    /// Draw the next seed from the server sound source.
-    pub fn next_sound_seed(&self) -> i64 {
-        next_sound_seed(&mut *self.sound_seeds.lock().unwrap())
-    }
-
     /// The entity overload of `ServerLevel.playSeededSound`. The emitter stays
     /// an entity id on the wire; clients which do not know it drop the sound.
     pub fn captured_sound(
@@ -222,7 +212,11 @@ impl Hub {
                     .map(|g| g.conn)
             })
         });
-        let seed = sound.seed.unwrap_or_else(|| self.next_sound_seed());
+        // `Level.playSound` draws the seed at the call, in the receiving level's own stream,
+        // so it rides on the captured sound.
+        let seed = sound
+            .seed
+            .expect("a captured sound carries the seed drawn when it was played");
         let (packet, range) = captured_sound_packet(
             sound,
             self.sync.id("minecraft:sound_event", &sound.event),
@@ -241,7 +235,8 @@ impl Hub {
     }
 
     /// `Level.playSound` at `at` for the players within range in the level in place, and wrapped
-    /// for the clients that view it there (`send_viewed_sound`).
+    /// for the clients that view it there (`send_viewed_sound`). `seed` is the receiving level's
+    /// `soundSeedGenerator.nextLong`, drawn by the caller at the call.
     pub fn sound(
         &self,
         name: &str,
@@ -250,9 +245,8 @@ impl Hub {
         pitch: f32,
         source: i32,
         except: Option<u32>,
+        seed: i64,
     ) {
-        // Level.playSound: soundSeedGenerator.nextLong per call, not the tick.
-        let seed = self.next_sound_seed();
         let packet = self.sound_packet(name, at, volume, pitch, source, seed);
         let range = f64::from(volume.max(1.0)) * 16.0;
         self.broadcast_near(at, range, &packet, except);
@@ -1557,11 +1551,6 @@ fn menu_player_slot(n: usize) -> usize {
     }
 }
 
-/// `Level.soundSeedGenerator.nextLong` for `ClientboundSoundPacket.seed`.
-fn next_sound_seed(g: &mut impl RandomSource) -> i64 {
-    g.next_long()
-}
-
 /// `PlayerList.broadcast`'s distance test: the summed squared axis distances
 /// against the squared radius, and a player exactly at the radius is out.
 pub fn within_range(at: [f64; 3], pos: [f64; 3], range: f64) -> bool {
@@ -1599,10 +1588,10 @@ fn global_level_event_position(pos: [i32; 3], player: [f64; 3], same_level: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{Slots, Tag, next_sound_seed, within_range};
+    use super::{Slots, Tag, within_range};
     use crate::containers::{mod_menu_type, with_mod_menu_types};
     use crate::lan::{data::SyncData, hub::tests::hub_with_sync};
-    use sunrise_core::random::LegacyRandom;
+    use sunrise_core::random::{LegacyRandom, RandomSource};
     use sunrise_protocol::registry::Ids;
 
     /// A mod menu type's `player_equipment` slots show the guest's armour from head to feet and
@@ -1787,8 +1776,8 @@ mod tests {
     #[test]
     fn two_sounds_in_one_tick_get_different_seeds() {
         let mut g = LegacyRandom::new(0);
-        let a = next_sound_seed(&mut g);
-        let b = next_sound_seed(&mut g);
+        let a = g.next_long();
+        let b = g.next_long();
         assert_ne!(a, b);
         assert_ne!(a, 0);
         assert_ne!(b, 0);
@@ -1798,7 +1787,7 @@ mod tests {
     fn the_tick_is_not_the_sound_seed() {
         let ticks = 12i64;
         let mut g = LegacyRandom::new(0);
-        assert_ne!(next_sound_seed(&mut g), ticks);
+        assert_ne!(g.next_long(), ticks);
     }
 
     /// `PlayerList.broadcast` compares the squared distances with `ifge`, so a

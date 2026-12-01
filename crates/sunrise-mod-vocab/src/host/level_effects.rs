@@ -40,8 +40,9 @@ pub trait LevelEffectsBackendMut {
     /// and the stream has moved exactly as vanilla's would. [`LevelRef::play_sound`](crate::LevelRef::play_sound),
     /// [`EntityRef::play_sound`](crate::EntityRef::play_sound), [`EntityRef::play_bound_sound`](crate::EntityRef::play_bound_sound)
     /// draw from the same stream, and so do the sounds the game itself sends; the seeded plays
-    /// draw nothing. The server keeps one stream for all its levels, where vanilla gives each
-    /// level its own: a draw here also moves the seeds of sounds played in other levels.
+    /// draw nothing. Each level keeps its own stream, as vanilla gives each `Level` its own:
+    /// a draw here moves only this level's stream, and sounds played in other levels leave it
+    /// untouched.
     ///
     /// The draw happens at the call, inside an open transaction too, and is not undone when
     /// the transaction aborts, as with [`LevelRef::with_random`](crate::LevelRef::with_random).

@@ -75,7 +75,10 @@ impl crate::game::ServerGame<'_> {
     /// the level or send nothing.
     pub(in crate::game) fn level_next_sound_seed(&mut self, level: LevelRef) -> Option<i64> {
         self.native_level_dimension(level)?;
-        Some(self.server.lan.as_ref()?.hub.next_sound_seed())
+        // The stream belongs to the level (`Level.soundSeedGenerator`), not the hub; no LAN host
+        // means the server sends no sounds.
+        self.server.lan.as_ref()?;
+        self.next_level_sound_seed(level.dimension_id())
     }
     /// The connection a level sound leaves out for `except` (`Level.playSound(except, ...)`):
     /// `Some(None)` for no one, and for a fake player, who has no client to leave out; `None`

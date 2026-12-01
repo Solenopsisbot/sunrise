@@ -2609,7 +2609,11 @@ impl crate::game::ServerGame<'_> {
             loop_context: &self.common.loop_context,
             side: server_game_side!(self),
             native_particles: &mut self.server.pending_particles,
-            sound_seeds: self.server.lan.as_ref().map(|host| &host.hub),
+            sound_seeds: if self.server.lan.is_some() {
+                Some(&self.server.sound_seeds)
+            } else {
+                None
+            },
             drop_tool: None,
             drop_entity: None,
             interacting: None,

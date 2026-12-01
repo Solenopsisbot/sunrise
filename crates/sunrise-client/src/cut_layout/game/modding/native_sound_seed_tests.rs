@@ -2,7 +2,7 @@
 //! `EntityRef::play_seeded_bound_sound` through the handles a mod calls: a draw takes the next
 //! seed of the stream the level's sounds take theirs from (`Level.soundSeedGenerator.nextLong()`),
 //! and a seeded play (`ServerLevel.playSeededSound`) sends the caller's seed and draws nothing.
-//! The hub's stream is replaced by a known `LegacyRandom`, and a copy of it says which draw each
+//! The level's stream is replaced by a known `LegacyRandom`, and a copy of it says which draw each
 //! seed must be.
 
 use mod_api::{HostTransaction, LevelRef, ServerHost, SoundSource, WorldEpoch};
@@ -43,7 +43,7 @@ fn heard(rx: &mpsc::Receiver<Out>) -> Vec<(i32, i64, bool)> {
 }
 
 /// The guests' packet receivers (connections 12 and 13), the level, guest 13's handle, a cow
-/// beside them, and a copy of the sound-seed stream the hub now draws from.
+/// beside them, and a copy of the sound-seed stream the level now draws from.
 struct Fixture {
     pub rx12: mpsc::Receiver<Out>,
     rx13: mpsc::Receiver<Out>,
@@ -62,7 +62,7 @@ fn fixture(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> Fixture {
         .update(0, |g| g.sender = PlayerSender::new(tx12, Arc::default()));
     hub.guests
         .update(1, |g| g.sender = PlayerSender::new(tx13, Arc::default()));
-    hub.set_sound_seeds(LegacyRandom::new(STREAM_SEED));
+    *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(STREAM_SEED);
     let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
     game.entities
         .mobs
@@ -286,6 +286,85 @@ fn seed_draws_happen_at_the_call_inside_transactions_and_held_sounds_draw_at_com
                     "the bell leaves out guest 13"
                 );
                 assert_eq!(level.next_sound_seed(host), Some(stream.next_long()));
+            });
+        },
+    );
+}
+
+/// Each dimension keeps its own sound-seed stream (`Level.soundSeedGenerator`): a draw or a
+/// sound in one level moves only that level's stream, including a level parked while another is
+/// in place.
+#[test]
+#[ignore = "daily"]
+fn each_dimension_keeps_its_own_sound_seed_stream() {
+    use sunrise_gameplay_common::game::Dim;
+    sunrise_gameplay_common::game::in_own_process(
+        "cut_layout::game::native_sound_seed_tests::each_dimension_keeps_its_own_sound_seed_stream",
+        || {
+            with_resident_guests(|game| {
+                let Fixture { level, .. } = fixture(game);
+                const OVERWORLD: i64 = 0x1111_2222_3333;
+                const NETHER: i64 = 0x4444_5555_6666;
+
+                // Open the Nether beside the Overworld, giving each its own known stream.
+                game.server.world_root = game.server.save.0.root.clone();
+                *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(OVERWORLD);
+                game.enter_level(Dim::Nether).unwrap();
+                let nether = game.level("minecraft:the_nether").unwrap();
+                *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(NETHER);
+                game.enter_level(Dim::Overworld).unwrap();
+
+                let mut overworld_stream = LegacyRandom::new(OVERWORLD);
+                let mut nether_stream = LegacyRandom::new(NETHER);
+                let parked_nether_next = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+                    game.server
+                        .levels
+                        .0
+                        .parked
+                        .get(&Dim::Nether)
+                        .map(|parked| parked.sound_seeds.lock().unwrap().clone().next_long())
+                };
+
+                // A draw in the level in place moves only its own stream.
+                let drawn = {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    level.next_sound_seed(host)
+                };
+                assert_eq!(drawn, Some(overworld_stream.next_long()));
+                assert_eq!(parked_nether_next(game), Some(nether_stream.next_long()));
+
+                // A draw for the parked level takes the parked level's stream, leaving the level
+                // in place untouched.
+                let drawn = {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    nether.next_sound_seed(host)
+                };
+                assert_eq!(drawn, Some(nether_stream.next_long()));
+                let drawn = {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    level.next_sound_seed(host)
+                };
+                assert_eq!(drawn, Some(overworld_stream.next_long()));
+
+                // The same for a sound: `play_sound` in the parked Nether draws the Nether's
+                // stream, not the Overworld's.
+                {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    assert!(nether.play_sound(host, BELL, AT, SoundSource::Blocks, 1.0, 1.0, None));
+                }
+                assert_eq!(
+                    game.server
+                        .pending_native_sounds
+                        .last()
+                        .map(|sound| sound.seed),
+                    Some(nether_stream.next_long())
+                );
+                let drawn = {
+                    let host: &mut dyn ServerHost = &mut *game;
+                    level.next_sound_seed(host)
+                };
+                assert_eq!(drawn, Some(overworld_stream.next_long()));
+                assert_eq!(parked_nether_next(game), Some(nether_stream.next_long()));
             });
         },
     );

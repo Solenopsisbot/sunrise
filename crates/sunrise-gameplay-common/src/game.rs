@@ -1052,7 +1052,9 @@ pub struct GameLevel<'w> {
     /// This side's level data, for the read-only level a block's sound type is asked in.
     pub side: native_surface::GameSide<'w>,
     pub native_particles: &'w mut Vec<sunrise_sim::lan::server_effects::ServerQueuedParticle>,
-    pub sound_seeds: Option<&'w sunrise_sim::lan::hub::Hub>,
+    /// The level's own sound-seed stream (`Level.soundSeedGenerator`), when a LAN host can send
+    /// its sounds.
+    pub sound_seeds: Option<&'w std::sync::Mutex<sunrise_core::random::LegacyRandom>>,
     pub drop_entity: Option<mod_api::EntityRef>,
     /// `LootContextParams.INTERACTING_ENTITY` of a block-interaction drop: the
     /// player whose click `use_without_item` runs for.

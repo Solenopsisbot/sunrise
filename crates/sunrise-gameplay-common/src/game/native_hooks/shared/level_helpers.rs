@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_core::random::RandomSource as _;
 use sunrise_level::containers::ModBlockEntity;
 
 /// Server-level helpers for native mods.
@@ -18,8 +19,11 @@ impl GameLevel<'_> {
             return false;
         }
         // `Level.playSound` draws `soundSeedGenerator.nextLong` at the call;
-        // without a host nothing can be sent.
-        let Some(seed) = self.sound_seeds.map(|hub| hub.next_sound_seed()) else {
+        // without a level stream nothing can be sent.
+        let Some(seed) = self
+            .sound_seeds
+            .map(|seeds| seeds.lock().unwrap().next_long())
+        else {
             return false;
         };
         self.native_sounds

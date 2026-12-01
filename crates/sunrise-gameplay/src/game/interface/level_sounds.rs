@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use mod_api::{Identifier, SoundSource};
+use sunrise_core::random::RandomSource as _;
 use sunrise_gameplay_common::game::level_sounds_common::{HeardSound, LevelSound, listened};
 
 use crate::game::ServerGame;
@@ -75,6 +76,9 @@ impl ServerGame<'_> {
             return;
         };
         if let Some(host) = self.server.lan.as_ref() {
+            // `Level.playSound`: the level in place's own `soundSeedGenerator.nextLong`, drawn
+            // once the listener allowed the sound.
+            let seed = self.server.sound_seeds.lock().unwrap().next_long();
             host.hub.sound(
                 &heard.name,
                 at,
@@ -82,6 +86,7 @@ impl ServerGame<'_> {
                 heard.pitch,
                 heard.source as i32,
                 except,
+                seed,
             );
         }
     }

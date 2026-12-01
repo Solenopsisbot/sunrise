@@ -30,6 +30,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use sunrise_core::random::RandomSource as _;
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::GameGameExt3;
 use sunrise_gameplay_common::game::commands_common::{OtherEntity, Target};
@@ -186,6 +187,9 @@ pub struct LanEventLevelState {
 pub struct Parked {
     pub world: World,
     pub streaming: ChunkStreamer,
+    /// This level's own sound-seed stream (`Level.soundSeedGenerator`), swapped with the level in
+    /// place so each dimension draws its seeds independently.
+    pub sound_seeds: std::sync::Mutex<sunrise_core::random::LegacyRandom>,
     end: EndLevelState,
     pub save: Arc<SaveDir>,
     // Release streaming and the save reference before retiring entity bodies.
@@ -1085,6 +1089,7 @@ fn box_parked(
     Box::new(Parked {
         world,
         streaming,
+        sound_seeds: std::sync::Mutex::new(sunrise_sim::random_source::create()),
         end: EndLevelState::new(locator),
         save,
         entities: Default::default(),
@@ -1381,6 +1386,7 @@ impl crate::game::ServerGame<'_> {
         // level: a level swap keeps it.
         self.common.world.carrier_data_existed_at_open = p.world.carrier_data_existed_at_open;
         swap(&mut self.server.streaming, &mut p.streaming);
+        swap(&mut self.server.sound_seeds, &mut p.sound_seeds);
         self.common.end.swap_level(&mut p.end);
         self.share_spawn_conditions();
         swap(&mut self.server.save.0, &mut p.save);
@@ -1470,6 +1476,29 @@ impl crate::game::ServerGame<'_> {
         }
         self.sync_hub_clocks();
         Ok(())
+    }
+
+    /// The sound-seed stream of the level named by `dimension` (`Level.soundSeedGenerator`),
+    /// whether it is the level in place or parked. None when no level of that dimension is open.
+    pub(in crate::game) fn level_sound_seeds(
+        &self,
+        dimension: &str,
+    ) -> Option<&std::sync::Mutex<sunrise_core::random::LegacyRandom>> {
+        if dimension == self.common.dim.id() {
+            return Some(&self.server.sound_seeds);
+        }
+        self.server
+            .levels
+            .0
+            .parked_of(dimension)
+            .map(|level| &level.sound_seeds)
+    }
+
+    /// Draw the next seed from the named level's own sound-seed stream, or `None` when no level of
+    /// that dimension is open (`Level.playSound`'s `soundSeedGenerator.nextLong`).
+    pub(in crate::game) fn next_level_sound_seed(&self, dimension: &str) -> Option<i64> {
+        let stream = self.level_sound_seeds(dimension)?;
+        Some(stream.lock().unwrap().next_long())
     }
 
     /// Follow the direct mount of a travelling player through complete source objects.

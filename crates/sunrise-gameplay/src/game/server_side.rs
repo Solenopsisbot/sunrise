@@ -990,6 +990,10 @@ pub struct ServerState {
     pub(in crate::game::server_side) dedicated_services: Option<dedicated::Services>,
     pub streaming: sunrise_level::chunk_streamer::ChunkStreamer,
     pub be_anims: sunrise_level::block_entity_ticks::BlockEntityTicks,
+    /// The level in place's own sound-seed stream (`Level.soundSeedGenerator`,
+    /// `RandomSource.createThreadSafe`): a fresh `nextLong` per `playSound`. Swapped with a parked
+    /// level's own (`Levels::swap_level`), so each dimension draws its seeds independently.
+    pub sound_seeds: std::sync::Mutex<sunrise_core::random::LegacyRandom>,
     pub settings: sunrise_level::sim_settings::SimSettings,
     pub(in crate::game) profile: crate::game::server_side::profile_capture_server::ServerProfile,
     /// Contact hurts a vehicle tick queued; applied once its copy is stored.
@@ -1416,6 +1420,7 @@ impl ServerState {
             dedicated_services: None,
             streaming,
             be_anims,
+            sound_seeds: std::sync::Mutex::new(sunrise_sim::random_source::create()),
             settings,
             profile,
             structure_spawns,

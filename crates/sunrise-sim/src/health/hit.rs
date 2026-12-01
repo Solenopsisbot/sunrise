@@ -1,4 +1,5 @@
 // Included in health.rs to retain its private scope.
+use sunrise_core::random::RandomSource as _;
 /// What `LivingEntity.hurtServer` is about to hurt, for [`DamageHooks::incoming`], or
 /// `LivingEntity.knockback` to push, for [`DamageHooks::knockback`]: the entity and the
 /// hit's source.
@@ -252,8 +253,9 @@ impl<'a> HitLend<'a> {
 /// without one refuses every request.
 pub struct HitEffects<'a> {
     sounds: &'a mut (dyn SoundQueue + 'a),
-    /// The seed stream of `Level.playSound`; no host, no sound can be sent.
-    hub: Option<&'a crate::lan::hub::Hub>,
+    /// The hit's level's sound-seed stream (`Level.soundSeedGenerator`); no stream, no sound
+    /// can be sent. Shared behind a lock, since a hit site holds other borrows of the game.
+    sound_seeds: Option<&'a std::sync::Mutex<sunrise_core::random::LegacyRandom>>,
     dimension: &'static str,
     /// The open of the world the lent entity belongs to, to refuse a stale handle.
     epoch: Option<mod_api::WorldEpoch>,
@@ -262,14 +264,14 @@ pub struct HitEffects<'a> {
 impl<'a> HitEffects<'a> {
     pub fn new(
         sounds: &'a mut (dyn SoundQueue + 'a),
-        hub: Option<&'a crate::lan::hub::Hub>,
+        sound_seeds: Option<&'a std::sync::Mutex<sunrise_core::random::LegacyRandom>>,
         dimension: &'static str,
         epoch: Option<mod_api::WorldEpoch>,
         lent: Option<HitLend<'a>>,
     ) -> Self {
         Self {
             sounds,
-            hub,
+            sound_seeds,
             dimension,
             epoch,
             lent,
@@ -278,7 +280,7 @@ impl<'a> HitEffects<'a> {
     fn reborrow(&mut self) -> HitEffects<'_> {
         HitEffects {
             sounds: &mut *self.sounds,
-            hub: self.hub,
+            sound_seeds: self.sound_seeds,
             dimension: self.dimension,
             epoch: self.epoch,
             lent: self.lent.as_mut().map(HitLend::reborrow),
@@ -286,7 +288,7 @@ impl<'a> HitEffects<'a> {
     }
     /// Queue `sound` (already validated) at `at`, drawing its seed from the level's sound-seed
     /// stream now (`Level.soundSeedGenerator.nextLong`), never from the level's random. False
-    /// where no host can send it.
+    /// where no level stream can send it.
     pub fn play(
         &mut self,
         sound: &str,
@@ -296,9 +298,10 @@ impl<'a> HitEffects<'a> {
         pitch: f32,
         emitter: Option<i32>,
     ) -> bool {
-        let Some(hub) = self.hub else {
+        let Some(sound_seeds) = self.sound_seeds else {
             return false;
         };
+        let seed = sound_seeds.lock().unwrap().next_long();
         self.sounds.queue(HitSound {
             dimension: self.dimension,
             sound,
@@ -306,7 +309,7 @@ impl<'a> HitEffects<'a> {
             source: source.index() as i32,
             volume,
             pitch,
-            seed: hub.next_sound_seed(),
+            seed,
             emitter,
         });
         true
@@ -1109,5 +1112,95 @@ impl<'a> DamageLevel<'a> {
         }
         self.damage_post(hurting, &container);
         None
+    }
+}
+
+#[cfg(test)]
+mod hit_effects_tests {
+    use super::{HitEffects, HitSound};
+    use std::sync::Mutex;
+    use sunrise_core::random::{LegacyRandom, RandomSource as _};
+
+    struct Recorded {
+        dimension: &'static str,
+        seed: i64,
+    }
+
+    impl From<HitSound<'_>> for Recorded {
+        fn from(sound: HitSound<'_>) -> Self {
+            Self {
+                dimension: sound.dimension,
+                seed: sound.seed,
+            }
+        }
+    }
+
+    #[test]
+    fn hit_effects_draw_each_levels_own_sound_seed_stream() {
+        let overworld = Mutex::new(LegacyRandom::new(0x1111_2222));
+        let nether = Mutex::new(LegacyRandom::new(0x3333_4444));
+        let mut expected_overworld = LegacyRandom::new(0x1111_2222);
+        let mut expected_nether = LegacyRandom::new(0x3333_4444);
+        let mut sounds: Vec<Recorded> = Vec::new();
+
+        {
+            let mut effects = HitEffects::new(
+                &mut sounds,
+                Some(&overworld),
+                "minecraft:overworld",
+                None,
+                None,
+            );
+            assert!(effects.play(
+                "minecraft:entity.player.hurt",
+                [0.0; 3],
+                mod_api::SoundSource::Players,
+                1.0,
+                1.0,
+                None,
+            ));
+        }
+        {
+            let mut effects = HitEffects::new(
+                &mut sounds,
+                Some(&nether),
+                "minecraft:the_nether",
+                None,
+                None,
+            );
+            assert!(effects.play(
+                "minecraft:entity.player.hurt",
+                [0.0; 3],
+                mod_api::SoundSource::Players,
+                1.0,
+                1.0,
+                None,
+            ));
+        }
+        {
+            let mut effects = HitEffects::new(&mut sounds, None, "minecraft:overworld", None, None);
+            assert!(!effects.play(
+                "minecraft:entity.player.hurt",
+                [0.0; 3],
+                mod_api::SoundSource::Players,
+                1.0,
+                1.0,
+                None,
+            ));
+        }
+
+        assert_eq!(sounds.len(), 2);
+        assert_eq!(sounds[0].dimension, "minecraft:overworld");
+        assert_eq!(sounds[0].seed, expected_overworld.next_long());
+        assert_eq!(sounds[1].dimension, "minecraft:the_nether");
+        assert_eq!(sounds[1].seed, expected_nether.next_long());
+        assert_eq!(
+            overworld.lock().unwrap().next_long(),
+            expected_overworld.next_long()
+        );
+        assert_eq!(
+            nether.lock().unwrap().next_long(),
+            expected_nether.next_long()
+        );
     }
 }

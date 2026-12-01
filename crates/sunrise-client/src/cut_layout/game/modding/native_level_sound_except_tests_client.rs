@@ -363,12 +363,7 @@ fn entity_sounds_bound_sounds_particles_and_level_events_defer_inside_transactio
                 decode_packets(&rx12);
                 decode_packets(&rx13);
 
-                game.server
-                    .lan
-                    .as_ref()
-                    .unwrap()
-                    .hub
-                    .set_sound_seeds(LegacyRandom::new(0x5A17_CAFE));
+                *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(0x5A17_CAFE);
                 let mut expected_sound_seeds = LegacyRandom::new(0x5A17_CAFE);
                 let mut expected_level_random = game.world.random.clone();
 

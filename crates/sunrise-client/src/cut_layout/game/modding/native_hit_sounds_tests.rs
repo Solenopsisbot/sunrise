@@ -183,12 +183,7 @@ fn check(
             let _ = attacker_random.next_double();
             let mut seeds = LegacyRandom::new(0x5eed);
             let expected_seeds = [seeds.next_long(), seeds.next_long()];
-            game.server
-                .lan
-                .as_ref()
-                .unwrap()
-                .hub
-                .set_sound_seeds(LegacyRandom::new(0x5eed));
+            *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(0x5eed);
             let mut level_random = game.world.random.clone();
             game.server.pending_native_sounds.clear();
 

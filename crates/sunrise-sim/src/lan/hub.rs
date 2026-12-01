@@ -23,7 +23,6 @@ use crate::{
     world::World,
 };
 use std::sync::{Arc, Mutex, atomic::Ordering};
-use sunrise_core::random::LegacyRandom;
 use sunrise_protocol::ids::play::clientbound as ids;
 use sunrise_protocol::{
     entity_data::{Particle, ParticleData, Particles, Value, serializer},
@@ -450,8 +449,6 @@ pub struct Hub {
     /// The active world session rule definitions.
     pub rule_registry: Arc<crate::gamerules::RuleRegistry>,
     pub ticks: u64,
-    /// `Level.soundSeedGenerator`: a fresh `nextLong` per `playSound`.
-    pub(super) sound_seeds: Mutex<LegacyRandom>,
     pub(super) sound_order: Mutex<super::sound_order::SoundOrder>,
     /// The `player_movement_check` and `elytra_movement_check` game rules,
     /// set by the game before each tick.
@@ -1068,7 +1065,6 @@ impl Hub {
             sync,
             rule_registry: crate::gamerules::rule_registry(),
             ticks: 0,
-            sound_seeds: Mutex::new(crate::random_source::create()),
             sound_order: Mutex::default(),
             immediate_respawn: false,
             reduced_debug_info: false,

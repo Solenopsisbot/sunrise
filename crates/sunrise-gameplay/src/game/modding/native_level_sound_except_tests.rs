@@ -470,7 +470,7 @@ fn committed_effects_leave_unrelated_queues_intact_prevent_sound_recursion_and_k
 /// (playing a level sound and then stopping it for a player) or emits multiple follow-up sounds
 /// from inside its hook, listeners run synchronously at the call, commit replay runs no mod code
 /// with nothing piling up, mixed play/stop packet order holds on one connection, and rollback or
-/// cancellation leaves both packets and `hub.sound_seeds` untouched.
+/// cancellation leaves both packets and the level's sound-seed stream untouched.
 #[test]
 #[ignore = "daily"]
 fn sound_listener_transaction_preserves_mixed_play_and_stop_packet_order() {
@@ -645,13 +645,8 @@ fn sound_listener_transaction_preserves_mixed_play_and_stop_packet_order() {
                     };
 
                     // 1. Rolled-back outer transaction discards both the listener's committed nested
-                    // effects and the outer sound without advancing `hub.sound_seeds`.
-                    game.server
-                        .lan
-                        .as_ref()
-                        .unwrap()
-                        .hub
-                        .set_sound_seeds(LegacyRandom::new(0xBEEF_1234));
+                    // effects and the outer sound without advancing the level's sound-seed stream.
+                    *game.server.sound_seeds.lock().unwrap() = LegacyRandom::new(0xBEEF_1234);
                     let mut expected_seeds = LegacyRandom::new(0xBEEF_1234);
                     let aborted = game.storage_transaction(|game, _| {
                         assert!(game.level_play_sound(
@@ -719,7 +714,7 @@ fn sound_listener_transaction_preserves_mixed_play_and_stop_packet_order() {
                             expected_seeds.next_long(),
                             expected_seeds.next_long(),
                         ],
-                        "rollback left hub.sound_seeds untouched; committed sounds take draws 1..=3"
+                        "rollback left the level's sound-seed stream untouched; committed sounds take draws 1..=3"
                     );
 
                     // 3. Listener canceling the outer bell sound suppresses bell (and draws no seed for

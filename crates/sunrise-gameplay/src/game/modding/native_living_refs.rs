@@ -198,10 +198,11 @@ impl ServerGame<'_> {
             .resident_target_dimension(target)
             .unwrap_or(self.common.dim);
         let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
-        let world = if dimension == self.common.dim {
-            &mut self.common.world
+        let (world, sound_seeds) = if dimension == self.common.dim {
+            (&mut self.common.world, &self.server.sound_seeds)
         } else {
-            &mut self.server.levels.0.parked_mut(dimension)?.world
+            let parked = self.server.levels.0.parked_mut(dimension)?;
+            (&mut parked.world, &parked.sound_seeds)
         };
         let mut level = DamageLevel::of(
             world,
@@ -214,7 +215,7 @@ impl ServerGame<'_> {
         .with_knockback_credit(&mut credit)
         .with_effects(HitEffects::new(
             &mut self.server.pending_native_sounds,
-            Some(hub),
+            Some(sound_seeds),
             dimension.id(),
             self.common.native_lifecycle.epoch(),
             None,

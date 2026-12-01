@@ -1006,9 +1006,9 @@ fn a_viewed_sound_reaches_a_viewer_holding_its_chunk_within_its_distance() {
     }
     // Chunk (3, 0): 3 chunks, 48 blocks, from the centre of 1's square; 2 chunks from 2's.
     let at = [56.5, 64.0, 8.25];
-    hub.sound("minecraft:block.anvil.land", at, 1.0, 1.25, 4, None);
+    hub.sound("minecraft:block.anvil.land", at, 1.0, 1.25, 4, None, 0);
     assert_eq!(got(&rx[0]), [], "48 blocks is past 16 + 16");
-    hub.sound("minecraft:block.anvil.land", at, 2.0, 1.25, 4, None);
+    hub.sound("minecraft:block.anvil.land", at, 2.0, 1.25, 4, None, 0);
     let sent = got(&rx[0]);
     assert!(sent.iter().all(|g| !matches!(g, Got::Plain(_))), "{sent:?}");
     let sounds = wrapped_sounds(&sent);
@@ -1033,7 +1033,7 @@ fn a_viewed_sound_reaches_a_viewer_holding_its_chunk_within_its_distance() {
             source: 5,
             entity: Some(40),
             except_entity: None,
-            seed: None,
+            seed: Some(0),
         },
         None,
     );
