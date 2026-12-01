@@ -32,7 +32,37 @@ pub struct GameDrawContext<'a, 'g> {
     pub surface: &'a mut sunrise_client::hud::HudBatch,
     /// Only a scoped child owns a clip; its parent keeps the enclosing one.
     pub(in crate::game) clip: Option<crate::game::gui_clips::GuiClip>,
+    /// The frame this scope draws in (see [`GuiFrame`]).
+    pub(in crate::game) frame: GuiFrame,
     pub(in crate::game) tooltip_font: Option<&'a EngineTooltipFont<'a>>,
+}
+
+/// The frame a [`GameDrawContext`] draws in: `origin` is what the enclosing
+/// [`DrawContext::translated`] calls moved it by, in the batch's GUI pixels, and `clip` is the
+/// visible part of the clips around it in the batch's pixels, which
+/// [`DrawContext::contains_point`] tests.
+#[cfg(feature = "client")]
+#[derive(Clone, Copy, Default)]
+pub(in crate::game) struct GuiFrame {
+    pub(in crate::game) origin: [f32; 2],
+    pub(in crate::game) clip: Option<[f32; 4]>,
+}
+
+/// Translates a scope's vertices when it closes, by returning or by unwinding.
+#[cfg(feature = "client")]
+struct TranslatedTail<'a> {
+    surface: &'a mut sunrise_client::hud::HudBatch,
+    start: usize,
+    by: [f32; 2],
+}
+
+#[cfg(feature = "client")]
+impl Drop for TranslatedTail<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.surface
+            .translate_since(self.start, self.by[0], self.by[1]);
+    }
 }
 #[cfg(feature = "client")]
 impl DrawContext for GameDrawContext<'_, '_> {
@@ -212,14 +242,79 @@ impl DrawContext for GameDrawContext<'_, '_> {
         rect: [f32; 4],
         draw: &mut dyn FnMut(&mut dyn DrawContext),
     ) -> Result<(), GuiClipRefusal> {
-        let clip = crate::game::gui_clips::GuiClip::open(self.surface, rect, self.clip.as_ref())?;
+        let origin = self.frame.origin;
+        // `frame.clip` is in the batch's pixels; `rect` is in this frame's.
+        let outer = self.frame.clip.map(|[x0, y0, x1, y1]| {
+            [
+                x0 - origin[0],
+                y0 - origin[1],
+                x1 - origin[0],
+                y1 - origin[1],
+            ]
+        });
+        let clip = crate::game::gui_clips::GuiClip::open(self.surface, rect, outer)?;
+        let [x0, y0, x1, y1] = clip.rect();
+        let frame = GuiFrame {
+            origin,
+            clip: Some([
+                x0 + origin[0],
+                y0 + origin[1],
+                x1 + origin[0],
+                y1 + origin[1],
+            ]),
+        };
         draw(&mut GameDrawContext {
             game: self.game,
             surface: &mut *self.surface,
             clip: Some(clip),
+            frame,
             tooltip_font: self.tooltip_font,
         });
         Ok(())
+    }
+    #[inline]
+    fn translated(&mut self, by: [f32; 2], draw: &mut dyn FnMut(&mut dyn DrawContext)) {
+        // A frame that is not a number would move every vertex off the batch; refuse it whole.
+        if !by.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let origin = self.frame.origin;
+        let frame = GuiFrame {
+            origin: [origin[0] + by[0], origin[1] + by[1]],
+            clip: self.frame.clip,
+        };
+        let tail = TranslatedTail {
+            start: self.surface.vertices.len(),
+            by,
+            surface: &mut *self.surface,
+        };
+        draw(&mut GameDrawContext {
+            game: self.game,
+            surface: &mut *tail.surface,
+            clip: None,
+            frame,
+            tooltip_font: self.tooltip_font,
+        });
+    }
+    #[inline]
+    fn contains_point(&self, at: [f32; 2]) -> bool {
+        if !at.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let Some([x0, y0, x1, y1]) = self.frame.clip else {
+            return true;
+        };
+        let [x, y] = [at[0] + self.frame.origin[0], at[1] + self.frame.origin[1]];
+        x >= x0 && x < x1 && y >= y0 && y < y1
+    }
+    #[inline]
+    fn is_right_to_left(&self) -> bool {
+        self.game.language_right_to_left()
+    }
+    #[inline]
+    fn sprite_size(&self, name: &str) -> Option<[i32; 2]> {
+        let [w, h] = self.game.gui_sprite_pixels(name)?;
+        Some([w as i32, h as i32])
     }
     #[inline]
     fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
@@ -290,7 +385,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
             .native_sprite_region(&mut *self.surface, name, src, dst, tint)
     }
     #[inline]
-    fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
+    fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: [f32; 2], argb: u32) -> bool {
         self.game
             .native_tiled_sprite(&mut *self.surface, sprite, rect, size, argb)
     }
@@ -909,4 +1004,167 @@ pub fn canvas_test_font() -> sunrise_client::font::Font {
         (0, 0),
         pixel,
     )
+}
+
+#[cfg(all(test, feature = "client"))]
+mod tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::with_client_game;
+    use sunrise_client::hud::HudBatch;
+
+    fn positions(draw: &GameDrawContext<'_, '_>, from: usize) -> Vec<[f32; 2]> {
+        draw.surface.vertices[from..]
+            .iter()
+            .map(|v| v.pos)
+            .collect()
+    }
+
+    /// #7787: `translated` moves what the callback draws, nests, and leaves the enclosing
+    /// frame where it was.
+    #[test]
+    #[ignore = "daily"]
+    fn a_translated_scope_draws_in_its_own_frame() {
+        with_client_game(|game| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            let mut draw = GameDrawContext::new(game, &mut batch);
+            let start = draw.surface.vertices.len();
+            draw.translated([20.0, 30.0], &mut |panel| {
+                panel.fill([0.0, 0.0, 10.0, 10.0], 0xFFFF_FFFF);
+            });
+            let panel = positions(&draw, start);
+            assert_eq!(panel[0], [20.0, 30.0]);
+            assert_eq!(panel[2], [30.0, 40.0]);
+
+            let nested = draw.surface.vertices.len();
+            draw.translated([5.0, 7.0], &mut |panel| {
+                panel.translated([1.0, 2.0], &mut |row| {
+                    row.fill([0.0, 0.0, 2.0, 2.0], 0xFFFF_FFFF);
+                });
+            });
+            assert_eq!(positions(&draw, nested)[0], [26.0, 39.0]);
+
+            // The enclosing frame is back where it was.
+            let after = draw.surface.vertices.len();
+            draw.fill([0.0, 0.0, 1.0, 1.0], 0xFFFF_FFFF);
+            assert_eq!(positions(&draw, after)[0], [0.0, 0.0]);
+
+            // A frame that is not a number draws nothing.
+            let refused = draw.surface.vertices.len();
+            draw.translated([f32::NAN, 0.0], &mut |panel| {
+                panel.fill([0.0, 0.0, 1.0, 1.0], 0xFFFF_FFFF);
+            });
+            assert_eq!(draw.surface.vertices.len(), refused);
+
+            assert!(!draw.is_right_to_left(), "the default language");
+        });
+    }
+
+    /// #7787: `contains_point` is the clip's own test, in the frame the clip was opened in.
+    #[test]
+    #[ignore = "daily"]
+    fn a_clip_answers_whether_a_point_of_its_frame_is_inside_it() {
+        with_client_game(|game| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            let mut draw = GameDrawContext::new(game, &mut batch);
+            // No clip: every finite point is inside, and one that is not a number is not.
+            assert!(draw.contains_point([1000.0, 1000.0]));
+            assert!(!draw.contains_point([f32::NAN, 0.0]));
+
+            let start = draw.surface.vertices.len();
+            draw.with_scissor([100.0, 100.0, 10.0, 10.0], &mut |clipped| {
+                assert!(clipped.contains_point([101.0, 101.0]));
+                assert!(!clipped.contains_point([99.0, 101.0]));
+                // Bounds are half-open, as `Rectangle2D.contains` has them.
+                assert!(!clipped.contains_point([110.0, 105.0]));
+                assert!(!clipped.contains_point([105.0, 110.0]));
+                clipped.fill([100.0, 100.0, 40.0, 40.0], 0xFFFF_FFFF);
+            })
+            .unwrap();
+            assert_eq!(
+                draw.surface
+                    .scissors_in(start as u32..draw.surface.vertices.len() as u32)
+                    .collect::<Vec<_>>(),
+                [(
+                    start as u32..start as u32 + 6,
+                    Some([100.0, 100.0, 110.0, 110.0])
+                )]
+            );
+
+            // Inside a translated frame the point is in that frame, and the clip opened in it
+            // follows the pose while a point keeps its frame's coordinates.
+            draw.translated([20.0, 30.0], &mut |panel| {
+                panel
+                    .with_scissor([2.0, 3.0, 5.0, 5.0], &mut |clipped| {
+                        assert!(clipped.contains_point([3.0, 4.0]));
+                        assert!(!clipped.contains_point([7.0, 3.0]));
+                    })
+                    .unwrap();
+                // Back outside the clip, the panel is unclipped again.
+                assert!(panel.contains_point([100.0, 100.0]));
+            });
+
+            // A clip opened inside a moved frame is still cut to the clip around the frame.
+            let start = draw.surface.vertices.len();
+            draw.with_scissor([100.0, 100.0, 10.0, 10.0], &mut |viewport| {
+                viewport.translated([20.0, 30.0], &mut |panel| {
+                    panel
+                        .with_scissor([85.0, 75.0, 20.0, 20.0], &mut |clipped| {
+                            // Batch pixels 105..110 on both axes are all both clips show.
+                            assert!(clipped.contains_point([86.0, 76.0]));
+                            assert!(!clipped.contains_point([91.0, 76.0]));
+                            clipped.fill([85.0, 75.0, 20.0, 20.0], 0xFFFF_FFFF);
+                        })
+                        .unwrap();
+                });
+            })
+            .unwrap();
+            assert_eq!(
+                draw.surface
+                    .scissors_in(start as u32..draw.surface.vertices.len() as u32)
+                    .collect::<Vec<_>>(),
+                [(
+                    start as u32..start as u32 + 6,
+                    Some([105.0, 105.0, 110.0, 110.0])
+                )]
+            );
+        });
+    }
+
+    /// #7787: a sprite answers the size it is drawn at, so a tiled gauge repeats a tile that is
+    /// not square without stretching it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_sprite_answers_its_own_size_and_tiles_at_any_tile_size() {
+        with_client_game(|game| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            let mut draw = GameDrawContext::new(game, &mut batch);
+            // Vanilla's button sprite is 200 by 20 pixels.
+            assert_eq!(draw.sprite_size("widget/button"), Some([200, 20]));
+            assert_eq!(draw.sprite_size("no_such_mod/no_such_sprite"), None);
+
+            let start = draw.surface.vertices.len();
+            assert!(draw.tiled_sprite(
+                "widget/button",
+                [0.0, 0.0, 20.0, 10.0],
+                [10.0, 5.0],
+                0xFFFF_FFFF
+            ));
+            // Two tiles across and two down, so four quads of six vertices.
+            let tiles = positions(&draw, start);
+            assert_eq!(tiles.len(), 24);
+            assert_eq!(tiles[0], [0.0, 0.0]);
+            assert_eq!(tiles[2], [10.0, 5.0]);
+            assert_eq!(tiles[6], [0.0, 5.0]);
+            assert_eq!(tiles[12], [10.0, 0.0]);
+
+            let start = draw.surface.vertices.len();
+            assert!(!draw.tiled_sprite(
+                "no_such_mod/no_such_sprite",
+                [0.0, 0.0, 20.0, 10.0],
+                [10.0, 5.0],
+                0xFFFF_FFFF
+            ));
+            assert_eq!(draw.surface.vertices.len(), start);
+        });
+    }
 }

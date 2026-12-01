@@ -656,6 +656,38 @@ impl HudBatch {
             };
         }
     }
+    /// Move the vertices pushed since `start` by `(dx, dy)`, in GUI pixels (a GUI pose matrix of
+    /// translate). The scissor of a draw run that begins at or after `start` moves with its
+    /// geometry, so a clip opened inside the moved block follows the pose; one opened before
+    /// `start` keeps its rectangle, as vanilla's `enableScissor` fixes a clip in screen space
+    /// when it is pushed. A depth run moves with its geometry, snapped to whole device pixels.
+    pub fn translate_since(&mut self, start: usize, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for v in &mut self.vertices[start..] {
+            v.pos = [v.pos[0] + dx, v.pos[1] + dy];
+        }
+        let start = start as u32;
+        let first = self
+            .scissors
+            .partition_point(|(range, _)| range.end <= start);
+        for (range, rect) in &mut self.scissors[first..] {
+            if range.start >= start {
+                *rect = [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy];
+            }
+        }
+        let shift = |v: u32, by: f32| (v as f32 + by).max(0.0).round().min(u32::MAX as f32) as u32;
+        let (sdx, sdy) = (dx * self.scale, dy * self.scale);
+        for (range, blend) in &mut self.blends {
+            if range.start < start {
+                continue;
+            }
+            if let Blend::Depth(clip) | Blend::DepthGlint(clip) = blend {
+                *clip = [shift(clip[0], sdx), shift(clip[1], sdy), clip[2], clip[3]];
+            }
+        }
+    }
     /// Intersect `[x0, x1) × [y0, y1)` with the scissor of the draws since `start`.
     /// Like `GuiRenderer.executeDraw`, leave triangles and their attributes untouched: the
     /// rasterizer's scissor gates fragments without changing interpolation inside the rectangle.
@@ -1153,6 +1185,76 @@ mod bounds_tests {
         );
         batch.crop_since(before, [0.0, 0.0, 16.0, 16.0]);
         assert_eq!(batch.vertices.len(), before);
+    }
+
+    #[test]
+    fn translate_since_moves_a_clip_opened_inside_the_block_and_a_depth_run() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        let quad = |batch: &mut HudBatch, x: f32, y: f32, size: f32| {
+            batch.quad(
+                [[x, y], [x + size, y], [x + size, y + size], [x, y + size]],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                u32::MAX,
+            );
+        };
+        // A screen clip drawn before the block keeps its rectangle in screen pixels.
+        quad(&mut batch, 0.0, 0.0, 100.0);
+        batch.clip_since(0, 0.0, 0.0, 100.0, 100.0);
+        let start = batch.vertices.len();
+        quad(&mut batch, 10.0, 20.0, 4.0);
+        batch.clip_since(start, 12.0, 22.0, 14.0, 24.0);
+        // A depth run of an item drawn in the block, with its scissor in device pixels.
+        let item = batch.vertices.len();
+        batch.quad(
+            [[10.0, 20.0], [26.0, 20.0], [26.0, 36.0], [10.0, 36.0]],
+            [[0.0; 2]; 4],
+            u32::MAX,
+        );
+        batch.depth_since(item, [10.0, 20.0, 26.0, 36.0]);
+        let scale = batch.scale;
+        let before: Vec<_> = batch.vertices[..start].iter().map(|v| v.pos).collect();
+        batch.translate_since(start, 5.0, -7.0);
+
+        let moved: Vec<[f32; 2]> = batch.vertices[start..].iter().map(|v| v.pos).collect();
+        assert_eq!(moved[0], [15.0, 13.0]);
+        assert_eq!(moved[2], [19.0, 17.0]);
+        assert_eq!(
+            batch
+                .scissors_in(start as u32..batch.vertices.len() as u32)
+                .collect::<Vec<_>>(),
+            [
+                (start as u32..item as u32, Some([17.0, 15.0, 19.0, 17.0])),
+                (item as u32..batch.vertices.len() as u32, None),
+            ]
+        );
+        // Geometry outside the block, and the clip over it, are what they were.
+        assert_eq!(
+            batch.vertices[..start]
+                .iter()
+                .map(|v| v.pos)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert_eq!(
+            batch.scissors_in(0..6).collect::<Vec<_>>(),
+            [(0..6, Some([0.0, 0.0, 100.0, 100.0]))]
+        );
+        let Some((_, Blend::Depth(clip))) = batch
+            .blends
+            .iter()
+            .find(|(range, _)| range.start as usize == item)
+        else {
+            panic!("the item's depth run: {:?}", batch.blends);
+        };
+        assert_eq!(
+            *clip,
+            [
+                (15.0 * scale).round() as u32,
+                (13.0 * scale).round() as u32,
+                (16.0 * scale).round() as u32,
+                (16.0 * scale).round() as u32
+            ]
+        );
     }
 
     #[test]

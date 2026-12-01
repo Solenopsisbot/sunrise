@@ -243,6 +243,9 @@ mod tests {
         fn split(&self, _text: &Text, _max_width: i32) -> Result<Vec<Text>, TextFormError> {
             Ok(Vec::new())
         }
+        fn is_right_to_left(&self) -> bool {
+            false
+        }
     }
 
     #[test]
