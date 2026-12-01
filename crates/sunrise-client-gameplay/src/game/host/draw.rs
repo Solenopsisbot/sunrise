@@ -242,10 +242,18 @@ impl DrawContext for GameDrawContext<'_, '_> {
         rect: [f32; 4],
         draw: &mut dyn FnMut(&mut dyn DrawContext),
     ) -> Result<(), GuiClipRefusal> {
-        let clip = crate::game::gui_clips::GuiClip::open(self.surface, rect, self.clip.as_ref())?;
-        // The clip is given in this scope's frame; `contains_point` compares in the batch's.
-        let [x0, y0, x1, y1] = clip.rect();
         let origin = self.frame.origin;
+        // `frame.clip` is in the batch's pixels; `rect` is in this frame's.
+        let outer = self.frame.clip.map(|[x0, y0, x1, y1]| {
+            [
+                x0 - origin[0],
+                y0 - origin[1],
+                x1 - origin[0],
+                y1 - origin[1],
+            ]
+        });
+        let clip = crate::game::gui_clips::GuiClip::open(self.surface, rect, outer)?;
+        let [x0, y0, x1, y1] = clip.rect();
         let frame = GuiFrame {
             origin,
             clip: Some([
@@ -1081,6 +1089,31 @@ mod tests {
                 // Back outside the clip, the panel is unclipped again.
                 assert!(panel.contains_point([100.0, 100.0]));
             });
+
+            // A clip opened inside a moved frame is still cut to the clip around the frame.
+            let start = draw.surface.vertices.len();
+            draw.with_scissor([100.0, 100.0, 10.0, 10.0], &mut |viewport| {
+                viewport.translated([20.0, 30.0], &mut |panel| {
+                    panel
+                        .with_scissor([85.0, 75.0, 20.0, 20.0], &mut |clipped| {
+                            // Batch pixels 105..110 on both axes are all both clips show.
+                            assert!(clipped.contains_point([86.0, 76.0]));
+                            assert!(!clipped.contains_point([91.0, 76.0]));
+                            clipped.fill([85.0, 75.0, 20.0, 20.0], 0xFFFF_FFFF);
+                        })
+                        .unwrap();
+                });
+            })
+            .unwrap();
+            assert_eq!(
+                draw.surface
+                    .scissors_in(start as u32..draw.surface.vertices.len() as u32)
+                    .collect::<Vec<_>>(),
+                [(
+                    start as u32..start as u32 + 6,
+                    Some([105.0, 105.0, 110.0, 110.0])
+                )]
+            );
         });
     }
 

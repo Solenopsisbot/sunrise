@@ -209,9 +209,9 @@ pub trait DrawContext {
     /// where it was when the callback returns or unwinds, and what it drew stays as drawn.
     /// Nested calls compose, so a row inside a panel translates relative to the panel. A clip
     /// opened with [`with_scissor`](Self::with_scissor) inside takes its rectangle in the moved
-    /// frame and follows the pose; the point [`contains_point`](Self::contains_point) tests is in
-    /// the same frame. A `by` that is not finite refuses: the callback is not called and nothing
-    /// is drawn.
+    /// frame, follows the pose, and is still cut to the clip around the frame; the point
+    /// [`contains_point`](Self::contains_point) tests is in the same frame. A `by` that is not
+    /// finite refuses: the callback is not called and nothing is drawn.
     fn translated(&mut self, by: [f32; 2], draw: &mut dyn FnMut(&mut dyn DrawContext)) {
         let _ = (by, draw);
         unimplemented!("DrawContext::translated")
