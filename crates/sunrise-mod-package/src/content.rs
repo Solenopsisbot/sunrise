@@ -1265,6 +1265,13 @@ pub struct MenuType {
     /// mod names the containers (`native_menu_links`).
     #[serde(default)]
     pub links: Option<MenuLinks>,
+    /// For a block's menu, which container slot each menu slot shows: entry `i` is container
+    /// slot `block_slots[i]` for menu slot `i`, and `null` leaves that menu slot to the mod,
+    /// which backs it with `MenuRef::back_slots`. When present it has exactly `slots` entries,
+    /// every named container slot is below 256, and none repeats. A menu that names none keeps
+    /// today's mapping, menu slot `i` = container slot `i`.
+    #[serde(default)]
+    pub block_slots: Vec<Option<u16>>,
 }
 
 /// a mod menu type's linked slots (`links`): `count` slots from `from` on,
@@ -2215,6 +2222,13 @@ pub(crate) enum MenuTypeRefusal {
     },
     ResultsListLinkedSlot,
     LinksOverlapCrafting,
+    BlockSlotsLength {
+        len: usize,
+        slots: u16,
+    },
+    BlockSlotsConflict,
+    BlockSlotOutOfRange(u16),
+    DuplicateBlockSlot(u16),
 }
 
 impl std::fmt::Display for MenuTypeRefusal {
@@ -2275,6 +2289,20 @@ impl std::fmt::Display for MenuTypeRefusal {
             ),
             Self::ResultsListLinkedSlot => write!(f, "results lists a linked slot"),
             Self::LinksOverlapCrafting => write!(f, "links overlap the crafting slots"),
+            Self::BlockSlotsLength { len, slots } => write!(
+                f,
+                "block_slots must give one entry per menu slot ({len} for {slots} slots)"
+            ),
+            Self::BlockSlotsConflict => write!(
+                f,
+                "block_slots cannot be combined with owned_slots, crafting or links"
+            ),
+            Self::BlockSlotOutOfRange(slot) => {
+                write!(f, "block slot {slot} must be below 256")
+            }
+            Self::DuplicateBlockSlot(slot) => {
+                write!(f, "block slot {slot} is named by two menu slots")
+            }
         }
     }
 }
@@ -2363,6 +2391,26 @@ pub(crate) fn validate_menu_type(file: &MenuType) -> Result<(), MenuTypeRefusal>
                 || (u32::from(c.grid)..end).any(|s| linked.contains(&s))
             {
                 return Err(MenuTypeRefusal::LinksOverlapCrafting);
+            }
+        }
+    }
+    if !file.block_slots.is_empty() {
+        if file.block_slots.len() != usize::from(file.slots) {
+            return Err(MenuTypeRefusal::BlockSlotsLength {
+                len: file.block_slots.len(),
+                slots: file.slots,
+            });
+        }
+        if file.owned_slots.is_some() || file.crafting.is_some() || file.links.is_some() {
+            return Err(MenuTypeRefusal::BlockSlotsConflict);
+        }
+        let mut seen = BTreeSet::new();
+        for slot in file.block_slots.iter().flatten() {
+            if *slot >= 256 {
+                return Err(MenuTypeRefusal::BlockSlotOutOfRange(*slot));
+            }
+            if !seen.insert(*slot) {
+                return Err(MenuTypeRefusal::DuplicateBlockSlot(*slot));
             }
         }
     }
@@ -3689,6 +3737,36 @@ capabilities = ["registries"]
         );
         let error = smod("owned-overlap", MANIFEST_TEXT, &[(path, overlap)]).unwrap_err();
         assert!(error.contains("ruby:filter"), "{error}");
+    }
+
+    #[test]
+    fn menu_types_name_each_menu_slots_container_position() {
+        let named: MenuType = serde_json::from_slice(br#"{"slots":3,"block_slots":[2,null,0]}"#)
+            .expect("block_slots parses");
+        assert_eq!(named.block_slots, [Some(2), None, Some(0)]);
+        assert_eq!(validate_menu_type(&named), Ok(()));
+
+        for (json, refusal) in [
+            (
+                br#"{"slots":2,"block_slots":[0]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotsLength { len: 1, slots: 2 },
+            ),
+            (
+                br#"{"slots":2,"block_slots":[0,1],"owned_slots":[64,64]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotsConflict,
+            ),
+            (
+                br#"{"slots":1,"block_slots":[256]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotOutOfRange(256),
+            ),
+            (
+                br#"{"slots":2,"block_slots":[0,0]}"#.as_slice(),
+                MenuTypeRefusal::DuplicateBlockSlot(0),
+            ),
+        ] {
+            let menu: MenuType = serde_json::from_slice(json).expect("the shape parses");
+            assert_eq!(validate_menu_type(&menu), Err(refusal));
+        }
     }
 
     #[test]

@@ -71,6 +71,36 @@ fn mod_menus_are_slot_grids_and_furnaces() {
     assert_eq!(mod_menu("hopper"), None);
 }
 
+/// A block menu that names where its slots live may have more slots than the container names,
+/// as long as every named container slot exists; one that names none keeps the equal count.
+#[test]
+fn a_block_menu_names_its_slots_container_positions() {
+    use sunrise_gameplay_common::game::native_hooks::menu_fits_container;
+    let menu = (
+        "test:machine".into(),
+        "test".into(),
+        5,
+        0,
+        vec![],
+        vec![],
+        None,
+        None,
+        true,
+        None,
+    );
+    sunrise_level::containers::with_mod_menu_types([menu], || {
+        let named: &'static [Option<usize>] = &[None, None, Some(0), Some(1), Some(2)];
+        sunrise_level::containers::with_mod_menu_block_slots([("test:machine", named)], || {
+            assert!(menu_fits_container("test:machine", 3));
+            assert!(!menu_fits_container("test:machine", 2));
+        });
+        // A menu that names none is the container, slot for slot.
+        assert!(menu_fits_container("minecraft:hopper", 5));
+        assert!(!menu_fits_container("minecraft:hopper", 4));
+        assert!(!menu_fits_container("minecraft:brewing_stand", 5));
+    });
+}
+
 #[test]
 fn block_containers_cannot_bind_an_owned_menu_type() {
     let menu = |id: &str, limits| {

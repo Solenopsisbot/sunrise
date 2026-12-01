@@ -1746,6 +1746,24 @@ pub(in crate::game) fn register_menu_types(
             links,
         }
     }));
+    // Like the ids above, the block-slot table is process-lifetime registry data: the loader
+    // leaks its text once per content load, exactly as `register_mod_menu_types` does.
+    containers::register_mod_menu_block_slots(
+        menus
+            .iter()
+            .filter(|(menu, _)| !menu.block_slots.is_empty())
+            .map(|(menu, _)| {
+                let id: &'static str = Box::leak(menu.id.clone().into_boxed_str());
+                let slots: &'static [Option<usize>] = Box::leak(
+                    menu.block_slots
+                        .iter()
+                        .map(|slot| slot.map(usize::from))
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                );
+                (id, slots)
+            }),
+    );
     if !set
         && containers::mod_menu_types()
             .iter()

@@ -470,6 +470,14 @@ impl Hub {
             let window = g.next_menu_window();
             if slots == Slots::Native {
                 g.native_menu = items.clone();
+            } else if mod_type
+                .is_some_and(|kind| !crate::containers::mod_menu_block_slots(kind.id).is_empty())
+            {
+                // A block menu that names its slots keeps the mod-backed ones here, so its
+                // container slots are not mirrored; the declared ones read the container.
+                g.native_menu = vec![None; items.len()];
+            } else {
+                g.native_menu.clear();
             }
             let opening = (revision >= menu_extra::OPENING_REVISION).then_some(g.menu_generation);
             if opening.is_some() || extra.is_some() {
@@ -1041,7 +1049,7 @@ impl Hub {
                 .unwrap_or_default();
             let mut container_insert_rules = source
                 .map(|source| {
-                    source.container_insert_rules(world, items.as_ref().map_or(0, Vec::len))
+                    source.container_insert_rules(world, guest, items.as_ref().map_or(0, Vec::len))
                 })
                 .unwrap_or_default();
             if let Some(range) = guest

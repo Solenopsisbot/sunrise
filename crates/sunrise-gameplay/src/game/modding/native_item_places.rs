@@ -806,6 +806,11 @@ impl ServerGame<'_> {
                 return 0;
             }
             self.journal_menus(menu.fields().player);
+            if let Some(MenuSlotBacking::BlockEntity { pos, .. }) =
+                self.menu_slot_backing(*menu, *slot)
+            {
+                self.journal_block_entity((pos[0], pos[1], pos[2]));
+            }
             if let Some(held) = self.native_menu_storage(*menu, *slot) {
                 fill(held, &mut rest);
             }
@@ -944,6 +949,11 @@ impl ServerGame<'_> {
                 return 0;
             }
             self.journal_menus(menu.fields().player);
+            if let Some(MenuSlotBacking::BlockEntity { pos, .. }) =
+                self.menu_slot_backing(*menu, *slot)
+            {
+                self.journal_block_entity((pos[0], pos[1], pos[2]));
+            }
             if let Some(held) = self.native_menu_storage(*menu, *slot) {
                 *held = held.as_ref().map(|h| left(h, took)).filter(|h| h.count > 0);
             }

@@ -256,7 +256,7 @@ impl GuestList {
     pub fn native_menu_mut(
         &mut self,
         index: usize,
-    ) -> Option<&mut [Option<crate::items::ItemStack>]> {
+    ) -> Option<&mut Vec<Option<crate::items::ItemStack>>> {
         Some(&mut self.rows.get_mut(index)?.native_menu)
     }
 

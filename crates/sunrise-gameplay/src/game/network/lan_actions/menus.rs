@@ -249,14 +249,33 @@ impl crate::game::ServerGame<'_> {
                         return Err(MenuOpen::Refused);
                     }
                 }
-                let Some(items) = game
-                    .server
-                    .lan
-                    .as_ref()
-                    .and_then(|host| host.hub.guest(conn))
-                    .and_then(|g| slots.read(&game.common.world, g))
-                else {
-                    return Err(MenuOpen::Refused);
+                let block_slots = sunrise_level::containers::mod_menu_block_slots(menu);
+                let items = if block_slots.is_empty() {
+                    let Some(items) = game
+                        .server
+                        .lan
+                        .as_ref()
+                        .and_then(|host| host.hub.guest(conn))
+                        .and_then(|g| slots.read(&game.common.world, g))
+                    else {
+                        return Err(MenuOpen::Refused);
+                    };
+                    items
+                } else {
+                    // The menu names each container slot it shows, so its count need not match
+                    // the container's: read the named slots, and leave the mod's own empty until
+                    // it backs them.
+                    let Some(container) = game.common.world.block_entities.get(&pos) else {
+                        return Err(MenuOpen::Refused);
+                    };
+                    let stored = container.slots();
+                    let mut items = vec![None; block_slots.len()];
+                    for (slot, block) in block_slots.iter().enumerate() {
+                        if let Some(block) = block {
+                            items[slot] = stored.get(*block).cloned().flatten();
+                        }
+                    }
+                    items
                 };
                 // A mod menu type's block tells the client where it is, with what its
                 // mod writes (`openMenu` with an extra-data writer); a stock menu

@@ -225,6 +225,62 @@ pub fn mod_menu_type(id: &str) -> Option<&'static ModMenuType> {
     mod_menu_types().iter().find(|m| m.id == id)
 }
 
+static MOD_MENU_BLOCK_SLOTS: std::sync::OnceLock<HashMap<&'static str, &'static [Option<usize>]>> =
+    std::sync::OnceLock::new();
+
+/// Registers the block container slots each content menu type names, by menu id: entry `i` of
+/// the list is container slot `block_slots[i]` for menu slot `i`, and `None` leaves that menu
+/// slot to the mod ([`mod_menu_block_slots`]). Set once per process; false when it already was.
+pub fn register_mod_menu_block_slots(
+    entries: impl IntoIterator<Item = (&'static str, &'static [Option<usize>])>,
+) -> bool {
+    if MOD_MENU_BLOCK_SLOTS.get().is_some() {
+        return false;
+    }
+    MOD_MENU_BLOCK_SLOTS
+        .set(entries.into_iter().collect())
+        .is_ok()
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static SCOPED_MOD_MENU_BLOCK_SLOTS: std::cell::Cell<
+        Option<&'static HashMap<&'static str, &'static [Option<usize>]>>,
+    > = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `test` with `entries` as this thread's menu block slots, whatever the process-wide
+/// table holds (and without touching it). Only the calling thread sees them, and only for the
+/// call.
+#[cfg(feature = "test-support")]
+pub fn with_mod_menu_block_slots<R>(
+    entries: impl IntoIterator<Item = (&'static str, &'static [Option<usize>])>,
+    test: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<&'static HashMap<&'static str, &'static [Option<usize>]>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED_MOD_MENU_BLOCK_SLOTS.with(|scoped| scoped.set(self.0));
+        }
+    }
+    let table: &'static HashMap<_, _> = Box::leak(Box::new(entries.into_iter().collect()));
+    let _restore = Restore(SCOPED_MOD_MENU_BLOCK_SLOTS.with(|scoped| scoped.replace(Some(table))));
+    test()
+}
+
+/// The block container slot each menu slot of `id` shows, or `None` for a slot the mod backs
+/// itself; empty for a menu that names none, whose slots are its block container's by index.
+pub fn mod_menu_block_slots(id: &str) -> &'static [Option<usize>] {
+    #[cfg(feature = "test-support")]
+    if let Some(scoped) = SCOPED_MOD_MENU_BLOCK_SLOTS.with(std::cell::Cell::get) {
+        return scoped.get(id).copied().unwrap_or(&[]);
+    }
+    MOD_MENU_BLOCK_SLOTS
+        .get()
+        .and_then(|table| table.get(id).copied())
+        .unwrap_or(&[])
+}
+
 /// whether a client of `brand` can be sent menu type `menu`: a vanilla
 /// client reads the type through `ByteBufCodecs.registry(Registries.MENU)`,
 /// and an id it lacks (`IdMap.byIdOrThrow`) disconnects it, so it is sent
