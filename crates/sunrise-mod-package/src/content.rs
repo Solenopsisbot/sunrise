@@ -1243,7 +1243,6 @@ pub struct MenuType {
     /// Append the opening player's armour and off hand after the inventory slots
     /// (default: false): four `ArmorSlot`s from head to feet over `Inventory` 39 to 36,
     /// then the off hand (40), as `InventoryMenu` adds them. Needs `player_inventory`.
-    /// Only a block's menu shows them; a blockless open is refused.
     #[serde(default)]
     pub player_equipment: bool,
     /// Number of integer data slots synced by the menu (`ContainerData`), 0 by default.
