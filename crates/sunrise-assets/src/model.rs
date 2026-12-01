@@ -6,6 +6,7 @@
 use crate::{
     json::*,
     model_loaders::{LoaderProvider, LoaderSchema, RegisteredLoader},
+    resolve::MAX_LOADER_DEPTH,
 };
 use serde_json::value::RawValue;
 use std::{collections::BTreeMap, sync::Arc};
@@ -229,6 +230,8 @@ impl CuboidModel {
     /// optional inheritance fields, nullable children and f32 conversion.
     /// Like the native stream entry point, this reads one value and leaves
     /// trailing input unread. The pinned native entry point uses strict JSON.
+    /// Composite children nested deeper than the resolver's loader cap are
+    /// refused here, before their subtree is parsed.
     pub fn from_json(json: &str) -> Result<Self> {
         Self::from_json_with_loaders(json, &|_| None)
     }
@@ -243,10 +246,18 @@ impl CuboidModel {
             .next()
             .ok_or_else(|| error("empty model input"))??;
         validate_number_tokens(raw)?;
-        Self::decode(raw, loaders)
+        Self::decode(raw, loaders, 0)
     }
 
-    fn decode(raw: &RawValue, loaders: &dyn Fn(&str) -> Option<LoaderProvider>) -> Result<Self> {
+    /// `depth` counts composite children, the same way `resolve_chain` does.
+    fn decode(
+        raw: &RawValue,
+        loaders: &dyn Fn(&str) -> Option<LoaderProvider>,
+        depth: u8,
+    ) -> Result<Self> {
+        if depth > MAX_LOADER_DEPTH {
+            return Err(error("composite models nest too deeply"));
+        }
         let obj = object(raw)?;
         let loader = match obj.get("loader").filter(|raw| raw.get() != "null") {
             Some(declaration) => {
@@ -259,7 +270,7 @@ impl CuboidModel {
                         ..Self::default()
                     });
                 }
-                Loader::decode(id, optional, raw, &obj, loaders)?
+                Loader::decode(id, optional, raw, &obj, loaders, depth)?
             }
             None => None,
         };
@@ -383,13 +394,17 @@ impl Loader {
         model: &RawValue,
         obj: &Object<'_>,
         loaders: &dyn Fn(&str) -> Option<LoaderProvider>,
+        depth: u8,
     ) -> Result<Option<Self>> {
         let loader = match canonical.as_str() {
             "neoforge:composite" => {
                 let mut children = Vec::new();
                 if let Some(raw) = obj.get("children") {
                     for (name, raw) in ordered_object(raw)? {
-                        children.push((name, Arc::new(CuboidModel::decode(raw, loaders)?)));
+                        children.push((
+                            name,
+                            Arc::new(CuboidModel::decode(raw, loaders, depth + 1)?),
+                        ));
                     }
                 }
                 Self::Composite {

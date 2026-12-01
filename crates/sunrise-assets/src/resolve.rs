@@ -14,7 +14,7 @@ pub const MISSING_MODEL: &str = "minecraft:builtin/missing";
 /// `ItemModelGenerator.GENERATED_ITEM_MODEL_ID`.
 pub const GENERATED_MODEL: &str = "minecraft:builtin/generated";
 /// Composite children nest through parents that may name the composite again.
-const MAX_LOADER_DEPTH: u8 = 8;
+pub(crate) const MAX_LOADER_DEPTH: u8 = 8;
 
 /// Reads asset files that models point at (`namespace:path` is `assets/namespace/path`).
 pub trait AssetReader: Send + Sync {
@@ -913,6 +913,26 @@ mod tests {
         assert_eq!(
             (down.color, down.block_light, down.sky_light),
             (Some(-1), Some(15), None)
+        );
+    }
+    /// The issue's reproducer: `levels` composite wrappers around one empty model.
+    fn nested_composite(levels: u8) -> String {
+        let mut json = r#"{"elements":[]}"#.to_owned();
+        for _ in 0..levels {
+            json = format!(r#"{{"loader":"neoforge:composite","children":{{"c":{json}}}}}"#);
+        }
+        json
+    }
+    /// A pack model nested thousands deep overflows the stack while decoding. Refusing past
+    /// the cap here (as `resolve_chain` already does) keeps the recursion and its re-parsing
+    /// bounded to `MAX_LOADER_DEPTH` levels.
+    #[test]
+    fn composites_nested_past_the_loader_cap_are_refused_while_decoding() {
+        CuboidModel::from_json(&nested_composite(MAX_LOADER_DEPTH)).unwrap();
+        let too_deep = CuboidModel::from_json(&nested_composite(MAX_LOADER_DEPTH + 2));
+        assert_eq!(
+            too_deep.unwrap_err().to_string(),
+            "composite models nest too deeply"
         );
     }
 }
