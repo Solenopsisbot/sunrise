@@ -171,6 +171,103 @@ pub(crate) mod tests {
             );
         });
     }
+    /// `LivingRef::broadcast_item_break`: a mod that has already broken a stack asks the
+    /// game to announce it. A player gets the `broken` statistic once and the slot's break
+    /// event; a mob gets the event alone; a stale handle changes nothing. The notices are
+    /// not journaled, so an aborted transaction still announced the break.
+    #[test]
+    #[ignore = "daily"]
+    fn broadcast_item_break_announces_a_caller_broken_stack_once() {
+        use sunrise_sim::mobs::Mob as SimMob;
+        use sunrise_sim::motion::PlayerMotion;
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
+            sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
+            let living = game.living(game.entity(20).unwrap()).unwrap();
+            // The guest turn the game's own break runs in; `player_equipment_broke` queues
+            // its event for the acting guest.
+            game.server.lan_acting = Some(1);
+            game.server.audio_capture_active = true;
+            let stack = {
+                let mut stack = ItemStack::new("minecraft:diamond_pickaxe", 1);
+                stack.damage = game.items().get(&stack.item).unwrap().max_damage;
+                stack.try_into_api().unwrap()
+            };
+            let base = game.stats.get("broken", "minecraft:diamond_pickaxe");
+            for (slot, event) in [
+                (EquipmentSlot::MainHand, 47),
+                (EquipmentSlot::OffHand, 48),
+                (EquipmentSlot::Head, 49),
+                (EquipmentSlot::Chest, 50),
+                (EquipmentSlot::Legs, 51),
+                (EquipmentSlot::Feet, 52),
+                (EquipmentSlot::Body, 65),
+                (EquipmentSlot::Saddle, 68),
+            ] {
+                game.server.guest_equipment_breaks.clear();
+                let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
+                assert!(
+                    living.broadcast_item_break(game, slot, &stack),
+                    "{slot:?} is a slot a player can break in"
+                );
+                assert_eq!(game.server.guest_equipment_breaks, [event], "{slot:?}");
+                assert_eq!(
+                    game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                    before + 1,
+                    "{slot:?} awards the broken statistic once"
+                );
+            }
+
+            // A mob broadcasts its slot's event, without a statistic or a player notice.
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.entities
+                .mobs
+                .push(SimMob::new(21, kind, Vec3::ZERO, 0.0));
+            let mob = game.living(game.entity(21).unwrap()).unwrap();
+            game.server.lan_queues.entity_events.clear();
+            assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
+            assert_eq!(game.server.lan_queues.entity_events, [(21, 47)]);
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                base + 8
+            );
+
+            // The notices are not journaled: an aborted transaction still announced the
+            // break, as the game's own break paths do.
+            game.server.guest_equipment_breaks.clear();
+            let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
+            let aborted = game.storage_transaction(|game, _| {
+                let living = game.living(game.entity(20).unwrap()).unwrap();
+                assert!(living.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
+                Err::<(), ()>(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(game.server.guest_equipment_breaks, [47]);
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                before + 1
+            );
+
+            // A stale handle changes nothing.
+            let stale = LivingRef::new(mod_api::EntityRef::new(
+                mod_api::WorldEpoch::new(living.entity().epoch().get() + 1),
+                living.id(),
+            ));
+            game.server.guest_equipment_breaks.clear();
+            let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
+            assert!(!stale.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
+            assert!(game.server.guest_equipment_breaks.is_empty());
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                before
+            );
+        });
+    }
     #[test]
     #[ignore = "daily"]
     fn armor_hit_matches_old_draws_and_break_order() {

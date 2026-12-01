@@ -92,6 +92,16 @@ pub(in crate::game::server_side) fn alive_at(health: f32) -> bool {
     health > 0.0
 }
 
+/// The hand `slot` is, for a notice that reports one (`player_destroy_item`): the main
+/// hand, the off hand, or none for worn equipment and the body and saddle slots.
+pub(in crate::game::server_side) fn slot_hand(slot: EquipmentSlot) -> Option<Hand> {
+    match slot {
+        EquipmentSlot::MainHand => Some(Hand::Main),
+        EquipmentSlot::OffHand => Some(Hand::Off),
+        _ => None,
+    }
+}
+
 pub(in crate::game::server_side) fn equipment_stack(stack: Option<ItemStack>) -> Option<ItemStack> {
     stack.filter(|s| s.count > 0 && &*s.item != "minecraft:air")
 }
@@ -984,6 +994,36 @@ impl ServerGame<'_> {
         broken
     }
 
+    /// `LivingEntity.onEquippedItemBroken`, or `ServerPlayer.onEquippedItemBroken` for a
+    /// player, for a stack a mod has already broken, behind
+    /// [`LivingRef::broadcast_item_break`](mod_api::LivingRef::broadcast_item_break): the
+    /// break notice alone, with no slot write. See that method's documentation for the
+    /// player's statistic, event and `player_destroy_item`, and the mob's event.
+    pub fn living_broadcast_item_break(
+        &mut self,
+        living: LivingRef,
+        slot: EquipmentSlot,
+        stack: &ItemStack,
+    ) -> bool {
+        let Some(target) = self.native_living_target(living) else {
+            return false;
+        };
+        let world_slot = world_equipment_slot(slot);
+        match target {
+            Target::Player | Target::Guest(_) => self
+                .for_player(target, |game| {
+                    game.player_equipment_broke(world_slot, stack);
+                    game.player_item_destroyed(stack, slot_hand(slot));
+                })
+                .is_some(),
+            Target::Mob(_) | Target::Stand(_) | Target::Dragon(_) => {
+                let event = sunrise_sim::mobs::item_break::equipment_break_event(world_slot);
+                self.broadcast_entity_event_immediate(living.entity(), event as u8)
+            }
+            _ => false,
+        }
+    }
+
     pub fn damage_player_equipment(
         &mut self,
         slot: EquipmentSlot,
@@ -1026,12 +1066,7 @@ impl ServerGame<'_> {
         if let Some(ref broken) = broken {
             self.award_stat("broken", &broken.item, 1);
             self.player_equipment_broke(world_equipment_slot(slot), broken);
-            let hand = match slot {
-                EquipmentSlot::MainHand => Some(Hand::Main),
-                EquipmentSlot::OffHand => Some(Hand::Off),
-                _ => None,
-            };
-            self.player_item_destroyed(&stack, hand);
+            self.player_item_destroyed(&stack, slot_hand(slot));
             if armor_index(slot).is_some() {
                 self.apply_equipment();
             }

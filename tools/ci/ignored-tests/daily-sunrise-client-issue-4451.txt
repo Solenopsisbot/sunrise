@@ -1648,6 +1648,7 @@ sunrise-client cut_layout::game::server_side::native_living_refs::tests::a_wolf_
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_hit_matches_old_draws_and_break_order lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_stand_drop_does_not_swing lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_stand_first_tick_equipment_change_fires_after_base_tick lib daily resources
+sunrise-client cut_layout::game::server_side::native_living_refs::tests::broadcast_item_break_announces_a_caller_broken_stack_once lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::durability_handle_and_held_path_share_rng_and_damage lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::heal_uses_the_vanilla_signed_sum lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::immutable_host_attribute_read_refreshes_live_cache lib daily resources

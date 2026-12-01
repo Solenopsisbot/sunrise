@@ -439,6 +439,35 @@ fn run_isolated() {
             game.with_hand(Hand::Off, |g| g.use_hand(None)).unwrap();
             assert!(game.armor[0].is_some() && game.offhand.is_none());
             assert!(observer.0.lock().unwrap().notices.is_empty());
+
+            // A caller-broken stack asked the game to announce the break
+            // (`LivingRef::broadcast_item_break`): `player_destroy_item` reports the original
+            // stack and the slot's hand, and the broken statistic is counted once.
+            for (slot, hand) in [
+                (mod_api::EquipmentSlot::MainHand, Some(Hand::Main)),
+                (mod_api::EquipmentSlot::OffHand, Some(Hand::Off)),
+                (mod_api::EquipmentSlot::Head, None),
+                (mod_api::EquipmentSlot::Body, None),
+                (mod_api::EquipmentSlot::Saddle, None),
+            ] {
+                let original = named_stack("minecraft:diamond_pickaxe", 1);
+                let api = original.try_into_api().unwrap();
+                game.server.lan_acting = Some(1);
+                let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
+                {
+                    let server: &mut dyn mod_api::ServerHost = game;
+                    let entity = server.entity(71).unwrap();
+                    let living = server.living(entity).unwrap();
+                    assert!(living.broadcast_item_break(server, slot, &api), "{slot:?}");
+                }
+                assert_eq!(
+                    game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                    before + 1
+                );
+                let notice = take_notice(&observer, hand, "minecraft:diamond_pickaxe", 0);
+                assert_eq!(notice.original, api);
+            }
+            game.server.lan_acting = None;
         });
         native_entity_refs::tests::with_client_game(|game| {
             let (local, _peer) = Pipe::pair();
