@@ -251,3 +251,47 @@ fn a_spawn_eggs_entity_data_reaches_the_mob_it_spawned() {
     // A plain egg is unchanged.
     assert!(!spawn(&egg(None)).no_ai);
 }
+
+/// `Villager`/`ZombieVillager.applyImplicitComponent` (#6424): the
+/// `VILLAGER_VARIANT` component sets the type and finalizes the mob over the
+/// biome's type; an unrecognized variant leaves both unchanged.
+#[test]
+fn a_villager_spawn_egg_picks_its_variant_and_finalizes() {
+    for (id, species, egg_id) in [
+        (
+            "minecraft:villager",
+            crate::mobs::Species::Villager,
+            "minecraft:villager_spawn_egg",
+        ),
+        (
+            "minecraft:zombie_villager",
+            crate::mobs::Species::ZombieVillager,
+            "minecraft:zombie_villager_spawn_egg",
+        ),
+    ] {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let def = Arc::make_mut(&mut kind);
+        def.id = id.into();
+        def.species = species;
+        let mut m = Mob::new(1, Arc::clone(&kind), Vec3::new(0.0, 4.0, 0.0), 0.0);
+        // A plain spawn leaves the temperate biome's type (plains) unfinalized.
+        m.extra.variant = 0;
+        let mut bad_egg = crate::items::ItemStack::new(egg_id, 1);
+        bad_egg.data_mut().set_other(
+            "minecraft:villager/variant",
+            Some(string("minecraft:bogus")),
+        );
+        apply_item_components(&mut m, &bad_egg);
+        assert_eq!(m.extra.variant, 0);
+        assert!(!crate::mobs::villager::ext(&m).is_some_and(|e| e.data_finalized));
+
+        let mut egg = crate::items::ItemStack::new(egg_id, 1);
+        egg.data_mut().set_other(
+            "minecraft:villager/variant",
+            Some(string("minecraft:taiga")),
+        );
+        apply_item_components(&mut m, &egg);
+        assert_eq!(m.extra.variant, 6, "taiga, not the biome's plains");
+        assert!(crate::mobs::villager::ext(&m).unwrap().data_finalized);
+    }
+}

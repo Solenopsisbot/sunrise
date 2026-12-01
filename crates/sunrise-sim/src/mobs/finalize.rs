@@ -2901,7 +2901,13 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                     if reason == Reason::Breeding {
                         m.extra.profession = Default::default();
                     }
-                    self.villager_type(m);
+                    // `VillagerDataHolder.finalizeVillagerType`: only an
+                    // unfinalized villager takes the biome's type and becomes
+                    // finalized; a bred or loaded one keeps what it has.
+                    if !super::villager::ext(m).is_some_and(|e| e.data_finalized) {
+                        self.villager_type(m);
+                        super::villager::ext_mut(m).data_finalized = true;
+                    }
                 }
                 self.ageable(m, g.or(Some(Group::Ageable(Ageable::babies(false)))))
             }
@@ -2985,10 +2991,14 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
             }
             S::Zombie | S::ZombifiedPiglin => self.zombie(m, g, reason),
             S::ZombieVillager => {
-                // `ZombieVillager.finalizeSpawn` chooses the villager type and
-                // nothing else: the profession came from the constructor.
-                self.villager_type(m);
-                // The profession is drawn at construction, not finalizeSpawn.
+                // `ZombieVillager.finalizeSpawn` runs `finalizeVillagerType`,
+                // which only an unfinalized zombie villager takes the biome's
+                // type from and marks finalized; the profession came from the
+                // constructor.
+                if !super::villager::ext(m).is_some_and(|e| e.data_finalized) {
+                    self.villager_type(m);
+                    super::villager::ext_mut(m).data_finalized = true;
+                }
                 self.zombie(m, g, reason)
             }
             S::Husk => self.husk(m, g, reason),
@@ -3559,6 +3569,63 @@ mod tests {
         assert_eq!(villager_type("minecraft:badlands"), 1);
         assert_eq!(villager_type("minecraft:grove"), 4);
         assert_eq!(villager_type("minecraft:plains"), 0);
+    }
+    /// `VillagerDataHolder.finalizeVillagerType` (#6424): `finalizeSpawn`
+    /// finalizes an unfinalized villager with the biome's type, and leaves an
+    /// already finalized one's type and flag alone.
+    #[test]
+    fn finalize_spawn_finalizes_a_villager_once() {
+        let mut level = provider_test_level(&[]);
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.species = Species::Villager;
+        let kind = Arc::new(kind);
+        let difficulty = LocalDifficulty {
+            base: 0,
+            effective: 0.0,
+            normal: true,
+            hard: false,
+            id: 0,
+        };
+        // Not finalized: takes the biome's type (`ProviderTestLevel` is plains)
+        // and becomes finalized.
+        let mut m = Mob::new(
+            1,
+            Arc::clone(&kind),
+            sunrise_core::geometry::Vec3::ZERO,
+            0.0,
+        );
+        m.extra.variant = 5;
+        let mut rng = sunrise_core::random::LegacyRandom::new(1);
+        let mut cx = Ctx {
+            level: &mut level,
+            random: &mut rng,
+            difficulty,
+            created: Vec::new(),
+            jockey_rider: None,
+        };
+        finalize(&mut cx, &mut m, Reason::Natural, None);
+        assert!(crate::mobs::villager::ext(&m).unwrap().data_finalized);
+        assert_eq!(m.extra.variant, 0);
+        // Already finalized: keeps the type it has.
+        let mut m = Mob::new(
+            2,
+            Arc::clone(&kind),
+            sunrise_core::geometry::Vec3::ZERO,
+            0.0,
+        );
+        m.extra.variant = 3;
+        crate::mobs::villager::ext_mut(&mut m).data_finalized = true;
+        let mut rng = sunrise_core::random::LegacyRandom::new(2);
+        let mut cx = Ctx {
+            level: &mut level,
+            random: &mut rng,
+            difficulty,
+            created: Vec::new(),
+            jockey_rider: None,
+        };
+        finalize(&mut cx, &mut m, Reason::Natural, None);
+        assert!(crate::mobs::villager::ext(&m).unwrap().data_finalized);
+        assert_eq!(m.extra.variant, 3);
     }
     /// A worn piece that wears (Thorns' `ChangeItemDamage`) keeps its
     /// enchantments and trim, and the next wear adds to the last.

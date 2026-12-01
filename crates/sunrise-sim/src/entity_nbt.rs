@@ -2705,6 +2705,60 @@ mod tests {
         assert_eq!(villager_data(&mob), data);
     }
 
+    /// #6424: a summon built with plain NBT (`{}`) is unfinalized and saves
+    /// `VillagerDataFinalized: 0b`; a save carrying `VillagerData` or a true
+    /// `VillagerDataFinalized` finalizes it (with the default data when none is
+    /// saved), and the flag survives a save and reload.
+    #[test]
+    fn summoned_villager_data_finalized_follows_the_saved_fields() {
+        use crate::mobs::Species;
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let def = Arc::make_mut(&mut kind);
+        def.id = "minecraft:villager".into();
+        def.species = Species::Villager;
+        let types = [("minecraft:villager".into(), kind)].into();
+        let load = |fields: Vec<(&str, Tag)>| {
+            let mut entries = vec![
+                ("id", string("minecraft:villager")),
+                ("Pos", doubles(&[0.0, 100.0, 0.0])),
+            ];
+            entries.extend(fields);
+            mob_from_nbt(&Tag::compound(entries), &types, 7, None).unwrap()
+        };
+        let finalized =
+            |m: &crate::mobs::Mob| crate::mobs::villager::ext(m).unwrap().data_finalized;
+        // `{}` (a summon with plain NBT) stays unfinalized and writes `0b`.
+        let m = load(Vec::new());
+        assert!(!finalized(&m));
+        let saved = mob_to_nbt(&m, [0; 4], None, None, |_| None, &Default::default());
+        assert_eq!(number(saved.get("VillagerDataFinalized")), Some(0));
+        // `VillagerDataFinalized:1b` finalizes with the default data.
+        let m = load(vec![("VillagerDataFinalized", Tag::Byte(1))]);
+        assert!(finalized(&m));
+        assert_eq!(
+            villager_data(&m),
+            Tag::compound([
+                ("type", string("minecraft:plains")),
+                ("profession", string("minecraft:none")),
+                ("level", Tag::Int(1)),
+            ])
+        );
+        // `VillagerData` alone finalizes and keeps the type it carries.
+        let data = Tag::compound([
+            ("type", string("minecraft:taiga")),
+            ("profession", string("minecraft:cleric")),
+            ("level", Tag::Int(2)),
+        ]);
+        let m = load(vec![("VillagerData", data.clone())]);
+        assert!(finalized(&m));
+        assert_eq!(villager_data(&m), data);
+        let saved = mob_to_nbt(&m, [0; 4], None, None, |_| None, &Default::default());
+        assert_eq!(number(saved.get("VillagerDataFinalized")), Some(1));
+        let reloaded = mob_from_nbt(&saved, &types, 8, None).unwrap();
+        assert!(finalized(&reloaded));
+        assert_eq!(villager_data(&reloaded), data);
+    }
+
     #[test]
     fn unresolved_villager_profession_round_trips_through_entity_nbt() {
         let mut kind = crate::mobs::sensor_scan_tests::kind();
@@ -4713,6 +4767,20 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
             .position(|c| *c == name.trim_start_matches("minecraft:"))
     {
         m.extra.color = i as u8;
+    }
+    // Villager/ZombieVillager.applyImplicitComponent: `VILLAGER_VARIANT` sets
+    // the type and marks the mob finalized (the egg's component wins over the
+    // biome). An unknown variant leaves both untouched.
+    if matches!(
+        species,
+        crate::mobs::Species::Villager | crate::mobs::Species::ZombieVillager
+    ) && let Some(name) = text(components.other("minecraft:villager/variant"))
+        && let Some(i) = crate::mobs::villager::VILLAGER_TYPES
+            .iter()
+            .position(|v| *v == name.trim_start_matches("minecraft:"))
+    {
+        m.extra.variant = i as u8;
+        crate::mobs::villager::ext_mut(m).data_finalized = true;
     }
 }
 

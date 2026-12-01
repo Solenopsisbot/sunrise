@@ -516,7 +516,9 @@ fn a_baby_villager_keeps_its_age() {
     let tag = mob_to_nbt(&m, [1, 2, 3, 4], None, None, |_| None, &Default::default());
     assert_eq!(number(tag.get("Age")), Some(-21359));
     assert_eq!(number(tag.get("AgeLocked")), Some(0));
-    assert_eq!(number(tag.get("VillagerDataFinalized")), Some(1));
+    // A save with neither `VillagerData` nor `VillagerDataFinalized` leaves the
+    // villager unfinalized (`Villager.readAdditionalSaveData`).
+    assert_eq!(number(tag.get("VillagerDataFinalized")), Some(0));
 }
 
 /// `Dolphin.addAdditionalSaveData`: a fed dolphin stays fed and a wet one

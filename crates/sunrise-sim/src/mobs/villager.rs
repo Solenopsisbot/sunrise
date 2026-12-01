@@ -397,8 +397,10 @@ pub struct Ext {
     /// `CanContinueSleepingEvent.mayContinueSleeping`, set by the game before the tick
     /// when a native mod may overwrite the bed check; empty means vanilla's.
     pub may_continue_sleeping: Option<bool>,
-    /// `ZombieVillager.villagerDataFinalized`: only a save with
-    /// `VillagerDataFinalized` or `VillagerData` sets it.
+    /// `VillagerDataFinalized`, for villagers and zombie villagers: a save with
+    /// `VillagerDataFinalized` or `VillagerData` sets it
+    /// (`readAdditionalSaveData`), as does `finalizeSpawn`'s
+    /// `finalizeVillagerType`, a breed (`getBreedOffspring`) and a conversion.
     pub data_finalized: bool,
     /// The villager's brain, built at its first tick.
     pub brain: Option<Box<super::villager_brain::Brain>>,
@@ -1091,8 +1093,13 @@ pub fn write_nbt(
         );
     }
     map.insert("VillagerData".into(), professions::save::villager_data(m));
-    // A loaded villager with VillagerData is finalized.
-    map.insert("VillagerDataFinalized".into(), Tag::Byte(1));
+    // `addAdditionalSaveData`: the flag is the synched data, false until a load
+    // with `VillagerData`/`VillagerDataFinalized`, a `finalizeSpawn` or a breed
+    // sets it.
+    map.insert(
+        "VillagerDataFinalized".into(),
+        Tag::Byte(i8::from(extra.is_some_and(|e| e.data_finalized))),
+    );
     if let Some(e) = extra {
         map.insert(
             "FoodLevel".into(),
@@ -1244,6 +1251,14 @@ pub fn read_nbt(m: &mut Mob, tag: &sunrise_core::nbt::Tag) {
         |v| int(Some(v)),
     );
     let e = ext_mut(m);
+    // `Villager.readAdditionalSaveData`: a save with `VillagerDataFinalized` or
+    // a compound `VillagerData` (read by the caller) finalizes the villager and
+    // takes the default data when none is saved; otherwise the constructor's
+    // default data stays unfinalized.
+    e.data_finalized = matches!(
+        tag.get("VillagerData"),
+        Some(sunrise_core::nbt::Tag::Compound(_))
+    ) || crate::entity_nbt::flag(tag, "VillagerDataFinalized");
     // `getByteOr("FoodLevel", 0)`: any number, narrowed to a byte.
     e.food_level = i32::from(int(tag.get("FoodLevel")).unwrap_or(0) as i8);
     e.gossips = tag
@@ -1480,6 +1495,40 @@ mod tests {
             let mut loaded = villager();
             read_nbt(&mut loaded, &Tag::compound([("FoodLevel", saved)]));
             assert_eq!(ext(&loaded).unwrap().food_level, expected);
+        }
+    }
+
+    /// `Villager.readAdditionalSaveData`/`addAdditionalSaveData`: a save with
+    /// neither `VillagerData` nor `VillagerDataFinalized` stays unfinalized and
+    /// writes `0b`; either field finalizes it (#6424).
+    #[test]
+    fn villager_data_finalized_follows_the_saved_fields() {
+        use sunrise_core::nbt::Tag;
+        let save = |m: &Mob| {
+            crate::entity_nbt::mob_to_nbt(m, [0; 4], None, None, |_| None, &Default::default())
+        };
+        for (fields, finalized) in [
+            (Tag::Compound(sunrise_core::nbt::Compound::new()), false),
+            (
+                Tag::compound([("VillagerDataFinalized", Tag::Byte(1))]),
+                true,
+            ),
+            // A present but false flag with no `VillagerData` is still unfinalized.
+            (
+                Tag::compound([("VillagerDataFinalized", Tag::Byte(0))]),
+                false,
+            ),
+            // A non-compound `VillagerData` fails `VillagerData.CODEC` and does not finalize.
+            (Tag::compound([("VillagerData", Tag::Int(5))]), false),
+        ] {
+            let mut m = villager();
+            read_nbt(&mut m, &fields);
+            assert_eq!(ext(&m).unwrap().data_finalized, finalized, "{fields:?}");
+            assert_eq!(
+                save(&m).get("VillagerDataFinalized"),
+                Some(&Tag::Byte(i8::from(finalized))),
+                "{fields:?}"
+            );
         }
     }
 

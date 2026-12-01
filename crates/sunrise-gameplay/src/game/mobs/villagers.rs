@@ -284,6 +284,9 @@ impl ServerGame<'_> {
             child.extra.profession = Default::default();
             child.extra.age = -24000;
             child.extra.bed = Some(bed);
+            // `Villager.getBreedOffspring` sets the child finalized; the
+            // `finalizeSpawn` that follows keeps the type it chose.
+            villager::ext_mut(child).data_finalized = true;
         }
         // VillagerMakeLove.giveBirth: entity event 12 for the child.
         self.mob_event_particles(id, 12);

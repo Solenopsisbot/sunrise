@@ -385,12 +385,23 @@ fn carry_over(from: &Mob, to: &mut Mob) {
 /// stays a baby for good).
 pub(in crate::game::server_side) fn convert_to_zombie_villager(from: &Mob, to: &mut Mob) {
     carry_over(from, to);
+    villager::ext_mut(to).data_finalized = true;
     to.extra.age = if from.is_baby() { i32::MIN / 2 } else { 0 };
 }
 /// A cured zombie villager becomes a villager again, queasy for 10 seconds
 /// when `nausea` (the `canBeAffected` ask on the fresh villager) allows it.
 pub fn convert_to_villager(from: &Mob, to: &mut Mob, nausea: bool) -> Vec<ItemStack> {
+    // `finishConversion` copies the zombie's `VillagerDataFinalized` and its
+    // `VillagerData` before `finalizeSpawn`; a summon built with plain NBT is
+    // unfinalized, so `VillagerDataHolder.finalizeVillagerType` had already
+    // given the fresh villager the biome's type, kept over the copied one.
+    let from_finalized = villager::ext(from).is_some_and(|e| e.data_finalized);
+    let spawn_variant = to.extra.variant;
     carry_over(from, to);
+    if !from_finalized {
+        to.extra.variant = spawn_variant;
+    }
+    villager::ext_mut(to).data_finalized = true;
     let mut drops_out = Vec::new();
     // `EquipmentSlot.VALUES` order: main hand, off hand, feet, legs, chest, head.
     for (slot, name) in drops::SLOTS.iter().take(6).enumerate() {
@@ -669,5 +680,32 @@ mod tests {
         let kept = &villager::ext(&bare).unwrap().inventory;
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].item.as_ref(), "minecraft:iron_boots");
+    }
+
+    /// `finishConversion` copies the zombie's `VillagerData` before
+    /// `finalizeSpawn`: a finalized zombie keeps its type, while an unfinalized
+    /// one (a summon built with plain NBT) leaves the type the fresh villager's
+    /// `finalizeSpawn` took from the biome (#6424).
+    #[test]
+    fn the_cure_keeps_a_finalized_zombies_type_and_the_biome_type_otherwise() {
+        // Finalized zombie: its type carries over.
+        let mut zombie = test_mob(1, Species::ZombieVillager, "minecraft:zombie_villager", &[]);
+        zombie.extra.variant = 3;
+        villager::ext_mut(&mut zombie).data_finalized = true;
+        let mut cured = test_mob(2, Species::Villager, "minecraft:villager", &[]);
+        cured.extra.variant = 5;
+        villager::ext_mut(&mut cured).data_finalized = true;
+        convert_to_villager(&zombie, &mut cured, false);
+        assert_eq!(cured.extra.variant, 3);
+        assert!(villager::ext(&cured).unwrap().data_finalized);
+        // Unfinalized zombie: the fresh villager's biome type (5) is kept.
+        let mut zombie = test_mob(3, Species::ZombieVillager, "minecraft:zombie_villager", &[]);
+        zombie.extra.variant = 3;
+        let mut cured = test_mob(4, Species::Villager, "minecraft:villager", &[]);
+        cured.extra.variant = 5;
+        villager::ext_mut(&mut cured).data_finalized = true;
+        convert_to_villager(&zombie, &mut cured, false);
+        assert_eq!(cured.extra.variant, 5);
+        assert!(villager::ext(&cured).unwrap().data_finalized);
     }
 }
