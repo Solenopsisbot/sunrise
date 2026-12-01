@@ -176,7 +176,7 @@ pub fn attachment_compound(tag: Option<&Tag>) -> Result<Option<&Compound>, Attac
     }
 }
 
-/// A server holder in the host's current dimension.
+/// An attachment holder in the host's current scope (server or client).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 // no wire: addresses storage relative to the current host.
@@ -191,6 +191,13 @@ pub enum Holder {
     BlockEntity([i32; 3]),
     Chunk([i32; 2]),
     Level,
+    /// One menu opening by window id and opening counter: never saved, dropped on close/replace, and synced keys reach its viewer only.
+    Menu {
+        /// The menu's window id, as its open packet gave it.
+        window: i32,
+        /// The opening's non-reusable counter, unique across openings and connections.
+        opening: u64,
+    },
 }
 
 /// Whether borrowing a map may create publication authority for a new value.
@@ -717,9 +724,10 @@ pub struct AttachmentType<T: 'static> {
     /// Values travel on `sunrise:attachment_sync` (play, clientbound, version 1, optional) only to
     /// connections that negotiated it; vanilla clients receive none. Queued changes (from `get`
     /// inserting a default, `set`, `remove`, or [`AttachmentType::sync_data`]) are sent at the end
-    /// of the tick: an entity, player, chunk or level sends each accepted change in order, and a
-    /// block entity sends each changed key once at its final value. A client that starts tracking
-    /// a holder receives an initial pairing bundle of all synced values for that holder.
+    /// of the tick: an entity, player, chunk, level or menu opening sends each accepted change in
+    /// order (viewer-only for a menu opening), and a block entity sends each changed key once at
+    /// its final value. A client that starts tracking a holder receives an initial pairing bundle
+    /// of all synced values for that holder.
     ///
     /// Each message is prepared against the player's current connection epoch: inside a
     /// transaction it is published at root commit (a rolled-back edit sends nothing); outside a
@@ -2520,6 +2528,40 @@ mod tests {
             .iter()
             .map(|row| (row.holder, *row.entry.read(key).unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn a_menu_opening_keeps_unsynced_and_synced_values() {
+        let mut map = Attachments::default();
+        let holder = Holder::Menu {
+            window: 3,
+            opening: 11,
+        };
+        COUNTER.set(&mut map, holder, 5).unwrap();
+        assert_eq!(COUNTER.get(&mut map, holder), Ok(5));
+        assert!(!map.has_pending_sync());
+
+        assert_eq!(SYNCED.get(&mut map, holder), Ok(7));
+        assert!(map.has_pending_sync());
+        SYNCED.set(&mut map, holder, 9).unwrap();
+        assert_eq!(SYNCED.get_existing(&mut map, holder), Ok(Some(9)));
+        SYNCED.sync_data(&mut map, holder).unwrap();
+        assert_eq!(
+            map.take_sync_changes(project_standard),
+            vec![
+                change("synced", Some(7)),
+                change("synced", Some(9)),
+                change("synced", Some(9)),
+            ]
+        );
+
+        SYNCED.remove(&mut map, holder).unwrap();
+        assert_eq!(SYNCED.get_existing(&mut map, holder), Ok(None));
+        assert_eq!(
+            map.take_sync_changes(project_standard),
+            vec![change("synced", None)]
+        );
+        assert_eq!(COUNTER.get_existing(&mut map, holder), Ok(Some(5)));
     }
 
     /// A host that lends entity 1's map and entity 2 (which keeps none) only for reading.

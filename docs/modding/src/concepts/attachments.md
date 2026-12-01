@@ -49,10 +49,14 @@ holder from one whose family does not support attachments at all. See `Attachmen
 
 ## Holders and persistence
 
-A `Holder` addresses a level, chunk, block entity, non-player entity ID or player UUID in the
-relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder`, which carries
-the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
-loaded chunks and block entities. Read-only level hosts cannot access attachments.
+A `Holder` addresses a level, chunk, block entity, non-player entity ID, player UUID or menu
+opening in the relevant storage scope (server or client). A menu opening is `MenuRef::holder`: its
+value lives while that opening is open and is dropped immediately when it closes, is replaced, or
+its player leaves, changes level or reconnects. Menu openings are never saved, and keys with
+`.sync(codec)` sync only to the viewing player while that opening stays open. To retain a
+world-scoped identity, use `AttachmentHolder`, which carries the typed handle; it does not keep the
+object loaded. Mutable level hosts can reach their level, loaded chunks and block entities.
+Read-only level hosts cannot access attachments.
 
 Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,
 &CodecContext) -> Result<Option<Compound>, AttachmentError>` runs on the owning server thread when
@@ -100,8 +104,10 @@ current value when they start tracking its holder. A sync codec that panics is d
 session, and the mod is reported in the log and in a local error toast.
 
 Recipients are the clients that track the entity or chunk, the player and their trackers for
-player data, or everyone in the level for level data. The connection must negotiate attachment
-sync; vanilla clients get no attachment data. A client reads its local copy through the host.
+player data, everyone in the level for level data, or only the viewing player for an open menu
+opening (ignored by the client if the opening has already closed or been replaced). The connection
+must negotiate attachment sync; vanilla clients get no attachment data. A client reads its local
+copy through the host.
 Client writes affect only that copy, not the server; tracked copies go away with their holders.
 Restricted level hosts do not expose client attachment copies. The default takes no holder,
 and there is no custom copy handler, per-recipient predicate or partial update. For send limits,

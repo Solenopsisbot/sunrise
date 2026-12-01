@@ -429,4 +429,120 @@ pub(crate) mod tests {
             );
         });
     }
+
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
+    fn an_openings_attachment_lives_only_while_the_opening_does() {
+        use mod_api::__private::game::Fields as _;
+        use mod_api::{AttachmentError, Holder};
+        use sunrise_gameplay::game::native_entity_refs::tests::with_game_at;
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            let config = HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 4,
+                simulation_distance: 4,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: true,
+                seed: 0,
+                max_players: 10,
+                integrated: true,
+                levels: game.server.level_shapes.clone(),
+                level_seeds: game.server.levels.0.runtime.seeds(),
+            };
+            let mut net = NetConfig::lan(0, "test".into(), 10);
+            net.listen = false;
+            game.lan_host(
+                LanSettings {
+                    port: 0,
+                    guest_commands: false,
+                    force_game_mode: false,
+                },
+                net,
+                config,
+            )
+            .unwrap();
+            game.server.lan.as_mut().unwrap().hub.guests.push(guest());
+            let player = game.player(123).unwrap();
+            let title = sunrise_core::nbt::Tag::String("test".into());
+
+            let inventory = game.player_container_menu(player).unwrap();
+            PAGE.set(game, inventory.holder(), 4).unwrap();
+            assert_eq!(PAGE.get(game, inventory.holder()), Ok(4));
+
+            let host = game.server.lan.as_mut().unwrap();
+            let window = host
+                .hub
+                .open_native_menu(1, 1, title.clone(), vec![None])
+                .unwrap();
+            let first = game.player_container_menu(player).unwrap();
+            assert_eq!(
+                first.holder(),
+                Holder::Menu {
+                    window,
+                    opening: first.fields().generation,
+                }
+            );
+            // Immutable reads immediately after opening never leak the prior opening's values.
+            assert_eq!(PAGE.has(game, first.holder()), Ok(false));
+            assert_eq!(PAGE.get_existing(game, first.holder()), Ok(None));
+            assert_eq!(PAGE.get(game, first.holder()), Ok(0));
+            assert_eq!(
+                PAGE.get_existing(game, inventory.holder()),
+                Err(AttachmentError::MissingHolder)
+            );
+            PAGE.set(game, first.holder(), 7).unwrap();
+
+            // Reusing the same protocol window id starts a new empty opening.
+            let host = game.server.lan.as_mut().unwrap();
+            for _ in 0..100 {
+                host.hub
+                    .open_native_menu(1, 1, title.clone(), vec![None])
+                    .unwrap();
+            }
+            let wrapped = game.player_container_menu(player).unwrap();
+            assert_eq!(wrapped.fields().window, window);
+            assert_ne!(wrapped.holder(), first.holder());
+            assert_eq!(PAGE.has(game, wrapped.holder()), Ok(false));
+            assert_eq!(PAGE.get_existing(game, wrapped.holder()), Ok(None));
+            assert_eq!(PAGE.get(game, wrapped.holder()), Ok(0));
+            assert_eq!(
+                PAGE.get_existing(game, first.holder()),
+                Err(AttachmentError::MissingHolder)
+            );
+            PAGE.set(game, wrapped.holder(), 13).unwrap();
+
+            // Normal close retires the map immediately without any pruner pass.
+            let host = game.server.lan.as_mut().unwrap();
+            assert!(host.hub.remove_container_menu(1, window).is_some());
+            assert_eq!(PAGE.get_existing(game, wrapped.holder()), Ok(Some(13)));
+            game.server
+                .lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .finish_close_container(1, wrapped.fields().generation);
+            let host = game.server.lan.as_ref().unwrap();
+            assert!(host.hub.guests[0].menu_attachments.is_none());
+            assert_eq!(
+                PAGE.get_existing(game, wrapped.holder()),
+                Err(AttachmentError::MissingHolder)
+            );
+            let after_close = game.player_container_menu(player).unwrap();
+            assert_eq!(PAGE.has(game, after_close.holder()), Ok(false));
+            assert_eq!(PAGE.get_existing(game, after_close.holder()), Ok(None));
+        });
+    }
 }

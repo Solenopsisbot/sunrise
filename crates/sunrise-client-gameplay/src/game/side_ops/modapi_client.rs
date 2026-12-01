@@ -9,6 +9,15 @@ impl ClientGame<'_> {
         holder: mod_api::Holder,
         _access: AttachmentAccess,
     ) -> std::result::Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
+        if let mod_api::Holder::Menu { window, opening } = holder {
+            let Some(remote) = self.client.remote.as_mut() else {
+                return Err(mod_api::AttachmentError::MissingHolder);
+            };
+            return remote
+                .menu
+                .attachments(window, opening)
+                .ok_or(mod_api::AttachmentError::MissingHolder);
+        }
         let Some(remote) = self.client.remote.as_mut() else {
             return Err(mod_api::AttachmentError::MissingHolder);
         };

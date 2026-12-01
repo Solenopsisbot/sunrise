@@ -110,6 +110,16 @@ impl ServerGame<'_> {
         if !self.native_authoritative() {
             return Err(mod_api::AttachmentError::MissingHolder);
         }
+        if let mod_api::Holder::Menu { window, opening } = holder {
+            return self
+                .server
+                .lan
+                .as_ref()
+                .ok_or(mod_api::AttachmentError::MissingHolder)?
+                .hub
+                .guests
+                .menu_attachments(window, opening);
+        }
         match self.resolve_attachment_slot(holder)? {
             LocalAttachmentSlot::Entity(id) => Ok(self.common.entity_attachments.get(&id)),
             LocalAttachmentSlot::ActingPlayer => Ok(Some(&self.common.player_state.attachments)),
@@ -231,6 +241,14 @@ impl crate::game::ServerGame<'_> {
         access: AttachmentAccess,
     ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         use mod_api::AttachmentError;
+        if let mod_api::Holder::Menu { window, opening } = holder {
+            return self
+                .server
+                .lan
+                .as_mut()
+                .and_then(|host| host.hub.guests.menu_attachments_mut(window, opening))
+                .ok_or(AttachmentError::MissingHolder);
+        }
         match self.resolve_attachment_slot(holder)? {
             LocalAttachmentSlot::Entity(id) => {
                 if access == AttachmentAccess::Store {

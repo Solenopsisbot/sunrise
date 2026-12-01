@@ -696,6 +696,10 @@ impl crate::game::ServerGame<'_> {
             && let Some(host) = self.server.lan.as_mut()
         {
             host.hub.finish_close_container(conn, generation);
+        } else if removal != MenuRemoval::Live
+            && let Some(host) = self.server.lan.as_mut()
+        {
+            host.hub.retire_inventory_menu_attachments(conn, generation);
         }
         if let Some(menus) = self
             .server

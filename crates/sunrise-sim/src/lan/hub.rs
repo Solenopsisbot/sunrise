@@ -1339,6 +1339,16 @@ impl Hub {
                 Holder::BlockEntity([x, _, z]) => {
                     self.here(g) && g.sent_chunks.contains(&(x >> 4, z >> 4))
                 }
+                Holder::Menu { window, opening } => {
+                    window != 0
+                        && g.participates_online()
+                        && !g.disconnect_pending
+                        && g.menu_generation == opening
+                        && g.menu
+                            .as_ref()
+                            .is_some_and(|menu| menu.window == window && !menu.removed)
+                        && g.sender.menu_extra_rev >= sunrise_protocol::menu_extra::OPENING_REVISION
+                }
                 _ => false,
             };
             sees && g.negotiated_attachment_sync()
@@ -7942,6 +7952,126 @@ pub(super) mod tests {
                 "no stale badge after placement"
             );
         }
+    }
+
+    #[test]
+    fn menu_attachment_sync_routes_only_to_the_viewing_player() {
+        use sunrise_mod_runtime::attachments::Holder;
+        use sunrise_protocol::{
+            menu_extra,
+            payload_negotiation::{Control, Negotiation},
+        };
+
+        let mut sync = SyncData::empty();
+        sync.builtin.registries.insert(
+            "minecraft:menu".to_string(),
+            sunrise_protocol::registry::Ids::from_names(vec!["minecraft:generic_9x1".to_string()]),
+        );
+        let (mut hub, _bob_rx) = hub_with_sync(sync);
+        hub.sync_attachments = true;
+
+        let make_sender = || {
+            let local =
+                crate::raw_payloads::Local::capture(crate::raw_payloads::Side::Server).unwrap();
+            let mut neg = Negotiation::new(local.manifest.clone());
+            neg.receive(Control::Offer(local.manifest.clone())).unwrap();
+            let accepted = neg.accepted().unwrap().to_vec();
+            let transport = crate::raw_payloads::Transport::new(
+                local,
+                crate::raw_payloads::Side::Server,
+                crate::lan::PAYLOAD_RECORD_OVERHEAD,
+            );
+            transport.accept(&accepted).unwrap();
+            transport.finish_configuration().unwrap();
+            let (mut sender, _queued) =
+                crate::lan::PlayerSender::payload_executor_test_sender(transport);
+            sender.menu_extra_rev = menu_extra::OPENING_REVISION;
+            sender
+        };
+
+        let bob_conn = hub.guests[0].conn;
+        hub.guests.update(0, |g| g.sender = make_sender());
+        let mut ann = Guest::new(
+            crate::lan::Joined {
+                conn: 2,
+                uuid: 2,
+                name: "Ann".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "sunrise".into(),
+                sender: make_sender(),
+                latency: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                address: "127.0.0.1:25566".parse().unwrap(),
+                expected: false,
+            },
+            2,
+            [2.5, 64.0, 0.5],
+            8,
+        );
+        ann.dimension = hub.config.dimension.clone();
+        ann.placed = true;
+        hub.guests.push(ann);
+
+        let title = sunrise_core::nbt::Tag::String("Menu".into());
+        let bob_window = hub
+            .open_native_menu(bob_conn, 1, title.clone(), vec![None])
+            .unwrap();
+        let ann_window = hub.open_native_menu(2, 1, title, vec![None]).unwrap();
+        assert_eq!(bob_window, ann_window);
+        let bob_gen = hub.guest(bob_conn).unwrap().menu_generation;
+        let ann_gen = hub.guest(2).unwrap().menu_generation;
+        assert_ne!(bob_gen, ann_gen);
+
+        let recipients = |hub: &Hub, holder| -> Vec<u32> {
+            hub.attachment_recipient_rows(holder)
+                .map(|g| g.conn)
+                .collect()
+        };
+        let bob_holder = Holder::Menu {
+            window: bob_window,
+            opening: bob_gen,
+        };
+        let ann_holder = Holder::Menu {
+            window: ann_window,
+            opening: ann_gen,
+        };
+        assert_eq!(recipients(&hub, bob_holder), vec![bob_conn]);
+        assert_eq!(recipients(&hub, ann_holder), vec![2]);
+        assert!(
+            recipients(
+                &hub,
+                Holder::Menu {
+                    window: bob_window + 1,
+                    opening: bob_gen,
+                }
+            )
+            .is_empty()
+        );
+        assert!(
+            recipients(
+                &hub,
+                Holder::Menu {
+                    window: 0,
+                    opening: bob_gen,
+                }
+            )
+            .is_empty()
+        );
+
+        // Peers without menu_extra opening revision receive no menu attachment sync.
+        hub.guests.update(0, |g| {
+            g.sender.menu_extra_rev = menu_extra::OPENING_REVISION - 1
+        });
+        assert!(recipients(&hub, bob_holder).is_empty());
+        hub.guests.update(0, |g| {
+            g.sender.menu_extra_rev = menu_extra::OPENING_REVISION
+        });
+
+        // Removing or closing the opening stops routing sync to the viewer.
+        assert!(hub.remove_container_menu(bob_conn, bob_window).is_some());
+        assert!(recipients(&hub, bob_holder).is_empty());
+        hub.finish_close_container(bob_conn, bob_gen);
+        assert!(recipients(&hub, bob_holder).is_empty());
     }
 
     #[test]

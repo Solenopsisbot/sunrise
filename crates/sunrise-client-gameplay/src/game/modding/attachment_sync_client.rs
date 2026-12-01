@@ -9,6 +9,18 @@ impl ClientGame<'_> {
         let Some(remote) = self.client.remote.as_ref() else {
             return;
         };
+        if let Holder::Menu { window, opening } = message.holder {
+            let remote = self.client.remote.as_mut().unwrap();
+            if !remote
+                .menu
+                .apply_attachment_sync(window, opening, message.replace, message.changes)
+            {
+                log::warn!(
+                    "Sunrise: received attachment sync for stale menu opening ({window}, {opening})"
+                );
+            }
+            return;
+        }
         let foreign_player = match message.holder {
             Holder::Entity(id) => {
                 let id_i32 = id as i32;

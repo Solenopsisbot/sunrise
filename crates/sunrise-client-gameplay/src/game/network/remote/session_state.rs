@@ -1,7 +1,10 @@
 use super::{break_prediction::Prediction, general, level_format};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use sunrise_client_lib::net::Session;
@@ -597,25 +600,94 @@ pub(in crate::game) const BACKLOG_LIMIT: Duration = Duration::from_millis(50);
 /// How long a tick about to run waits for one chunk column still decoding;
 /// past it the column, and what came after it, wait for the next frame.
 pub(in crate::game) const TICK_DECODE_WAIT: Duration = Duration::from_millis(250);
-#[derive(Default)]
+/// Non-reusable across menu openings and reconnections in this process.
+static NEXT_CLIENT_MENU_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_client_menu_generation() -> u64 {
+    let mut generation = NEXT_CLIENT_MENU_GENERATION.load(Ordering::Relaxed);
+    loop {
+        let next = generation
+            .checked_add(1)
+            .expect("client menu generation exhausted");
+        match NEXT_CLIENT_MENU_GENERATION.compare_exchange_weak(
+            generation,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return generation,
+            Err(current) => generation = current,
+        }
+    }
+}
+
 pub struct ClientMenu {
     pub(in crate::game) current: Option<(i32, String)>,
     pub generation: u64,
     pub(in crate::game) opening: Option<u64>,
+    /// The current opening's mod attachments (`Holder::Menu`), dropped when it ends.
+    pub(in crate::game) attachments: sunrise_mod_runtime::attachments::Attachments,
+}
+
+impl Default for ClientMenu {
+    fn default() -> Self {
+        Self {
+            current: None,
+            generation: next_client_menu_generation(),
+            opening: None,
+            attachments: Default::default(),
+        }
+    }
 }
 
 impl ClientMenu {
     pub fn set(&mut self, current: Option<(i32, String)>) {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("menu generation exhausted");
+        self.generation = next_client_menu_generation();
         self.current = current;
         self.opening = None;
+        self.attachments = Default::default();
+    }
+
+    pub fn set_opening(&mut self, opening: Option<u64>) {
+        self.opening = opening;
     }
 
     pub fn as_ref(&self) -> Option<&(i32, String)> {
         self.current.as_ref()
+    }
+
+    /// Borrow the attachment map of the active menu opening `window`/`opening`, or None if stale.
+    pub fn attachments(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        let current = self.current.as_ref().map_or(0, |entry| entry.0);
+        (self.generation == opening && current == window).then_some(&mut self.attachments)
+    }
+
+    /// Apply synced menu attachments only when `(window, opening)` matches the active server opening.
+    pub fn apply_attachment_sync(
+        &mut self,
+        window: i32,
+        opening: u64,
+        replace: bool,
+        changes: Vec<sunrise_mod_runtime::attachments::AttachmentSync>,
+    ) -> bool {
+        let matches = window != 0
+            && self.opening == Some(opening)
+            && self.current.as_ref().is_some_and(|(w, _)| *w == window);
+        if !matches {
+            return false;
+        }
+        if replace {
+            self.attachments
+                .replace_contents(sunrise_mod_runtime::attachments::Attachments::default());
+        }
+        for change in changes {
+            self.attachments.apply_sync(change);
+        }
+        true
     }
 }
 

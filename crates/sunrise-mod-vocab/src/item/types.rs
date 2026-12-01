@@ -891,6 +891,8 @@ impl InteractionResult {
 /// One player's open menu, invalidated on close, replacement or reconnect.
 /// Client menu handles are also invalidated on respawn.
 ///
+/// Per-opening state lives on [`MenuRef::holder`] (and [`MenuRef::attachment_holder`]), dropped when the opening ends.
+///
 /// Clicks require a mutable client host, not a server or a read-only hook:
 /// ```compile_fail
 /// use mod_api::{MenuRef, ServerHost};

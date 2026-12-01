@@ -714,6 +714,7 @@ impl Hub {
             let carried = g.close_menu_cursor(menu.window);
             let processing_inputs = menu.take_processing_inputs(&mut g.native_menu);
             let closed = menu.native_removed(g.uuid, g.menu_generation, &mut g.native_menu, false);
+            g.drop_ended_menu_attachments();
             Some((
                 ClosedHubMenu {
                     carried,
@@ -772,6 +773,19 @@ impl Hub {
             if g.menu_generation == generation && g.menu.is_some() {
                 g.menu = None;
                 g.native_menu.clear();
+                g.drop_ended_menu_attachments();
+            }
+        });
+    }
+
+    /// Retire inventory-menu attachments when `Player.remove` ends the player's menus.
+    pub fn retire_inventory_menu_attachments(&mut self, conn: u32, generation: u64) {
+        let Some(i) = self.guests.connection_index(conn) else {
+            return;
+        };
+        self.guests.update(i, |g| {
+            if g.menu_generation == generation && g.menu.is_none() {
+                g.menu_attachments = None;
             }
         });
     }
@@ -1810,5 +1824,86 @@ mod tests {
         assert!(!within_range(at, at_radius, 16.0));
         assert!(within_range(at, [at[0] + 15.99, at[1], at[2]], 16.0));
         assert!(within_range(at, at, 16.0));
+    }
+
+    #[test]
+    fn menu_close_and_replace_immediately_retire_attachments() {
+        use mod_api::{AttachmentError, Holder};
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        const KIND: &str = "minecraft:generic_9x1";
+        let mut sync = SyncData::empty();
+        sync.builtin
+            .registries
+            .insert("minecraft:menu".into(), Ids::from_names(vec![KIND.into()]));
+        let (mut hub, _packets) = hub_with_sync(sync);
+        let conn = hub.guests[0].conn;
+        let title = Tag::String("Menu".into());
+
+        // Attachments live through remove_container_menu (close callbacks) and drop at finish_close_container.
+        let w1 = hub
+            .open_native_menu(conn, 1, title.clone(), vec![None])
+            .unwrap();
+        let gen1 = hub.guest(conn).unwrap().menu_generation;
+        let h1 = Holder::Menu {
+            window: w1,
+            opening: gen1,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w1, gen1).unwrap(), h1, 5)
+            .unwrap();
+        assert!(hub.remove_container_menu(conn, w1).is_some());
+        assert_eq!(
+            PAGE.get_existing(hub.guests.menu_attachments_mut(w1, gen1).unwrap(), h1),
+            Ok(Some(5))
+        );
+        hub.finish_close_container(conn, gen1);
+        assert!(hub.guests[0].menu_attachments.is_none());
+        assert_eq!(
+            hub.guests.menu_attachments(w1, gen1).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
+        assert!(hub.guests.menu_attachments(0, gen1).unwrap().is_none());
+
+        // A replacement opened during close callbacks keeps its own map when the outer close finishes.
+        let w2 = hub
+            .open_native_menu(conn, 1, title.clone(), vec![None])
+            .unwrap();
+        let gen2 = hub.guest(conn).unwrap().menu_generation;
+        let h2 = Holder::Menu {
+            window: w2,
+            opening: gen2,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w2, gen2).unwrap(), h2, 8)
+            .unwrap();
+        assert!(hub.remove_container_menu(conn, w2).is_some());
+        let w3 = hub.open_native_menu(conn, 1, title, vec![None]).unwrap();
+        let gen3 = hub.guest(conn).unwrap().menu_generation;
+        assert!(hub.guests[0].menu_attachments.is_none());
+        let h3 = Holder::Menu {
+            window: w3,
+            opening: gen3,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w3, gen3).unwrap(), h3, 11)
+            .unwrap();
+        hub.finish_close_container(conn, gen2);
+        assert_eq!(
+            PAGE.get_existing(hub.guests.menu_attachments_mut(w3, gen3).unwrap(), h3),
+            Ok(Some(11))
+        );
+
+        // Hub-side close_container retires the map immediately without any pruner pass.
+        hub.close_container(conn);
+        assert!(hub.guests[0].menu_attachments.is_none());
+        assert_eq!(
+            hub.guests.menu_attachments(w3, gen3).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
     }
 }
