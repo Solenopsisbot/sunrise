@@ -1835,6 +1835,9 @@ pub struct ClientState {
     /// the game's own draws during the call go through it (`with_lent_level_random`).
     pub lent_level_random:
         ClientOnly<Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>>,
+    /// Whether `add_running_effects` is being asked: a sprint particle a listener spawns draws
+    /// vanilla's crumb instead of asking the block parts again.
+    pub(in crate::game) sprint_hook_active: bool,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     pub live_scenes: ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     /// The shader pack's state and bound mod pipeline slots as the latest frame's render callbacks read them, set before `Renderer::render` takes `self.renderer` away (`ClientOptionsClientHost::shader_pack_state`, `RenderAssets::pipeline_pack_bound`).
@@ -2343,6 +2346,7 @@ impl ClientState {
             renderer: wr.renderer,
             skin_models: wc.skin_models,
             lent_level_random: wc.lent_level_random,
+            sprint_hook_active: false,
             live_scenes: wc.live_scenes,
             pack_frame_state: std::cell::Cell::new(None),
             pack_frame_slots: Default::default(),

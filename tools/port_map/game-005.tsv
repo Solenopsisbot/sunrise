@@ -28,7 +28,7 @@ Entity.shouldPlayAmethystStepSound	port	crates/sunrise-sim/src/motion.rs::Motion
 Entity.isInClouds	missing		minor: a happy ghast above the cloud layer should heal a point a second like in rain; only rain and snow count
 Entity.updateSwimming	port	crates/sunrise-world/src/swimming.rs::update	the player goes through update_player; mobs never swim in the player sense
 Entity.doWaterSplashEffect	port	crates/sunrise-world/src/water_splash.rs::water_splash	sound, bubbles, splashes and the splash event; arrows, mobs and the player each supply a world
-Entity.spawnSprintParticle	port	crates/sunrise-client-gameplay/src/game/interface/client_ambient.rs::Game::sprint_dust	gap: minor: players only; sprinting cats and ocelots raise no block dust
+Entity.spawnSprintParticle	port	crates/sunrise-client-gameplay/src/game/interface/client_ambient.rs::Game::sprint_particle	gap: minor: players only; sprinting cats and ocelots raise no block dust
 Entity.absSnapTo	skip:other		plain position setter; Sunrise writes position and previous position fields directly
 Entity.absSnapRotationTo	skip:other		plain rotation setter with the pitch clamp; teleports clamp pitch where they set it
 Entity.snapTo	skip:other		plain position and rotation setter; spawns and teleports write the fields (Mob::new, teleport_to_in_level)
