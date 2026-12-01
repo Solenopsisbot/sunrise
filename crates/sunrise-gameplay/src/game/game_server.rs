@@ -1870,14 +1870,53 @@ impl crate::game::ServerGame<'_> {
         }
     }
     pub fn use_block_transformer(&mut self, stack: &ItemStack, hit: &Hit) -> Result<bool> {
+        let Some(transformer) = self.item_block_transformer(stack) else {
+            return Ok(false);
+        };
+        let hand = self.common.hand;
+        let blocking = self.block_transform_blocking(self.server_acting_sneak());
+        let player = self
+            .common
+            .player
+            .is_some()
+            .then(|| self.side_own_entity_id() as u32);
+        Ok(self
+            .use_block_transformer_with(stack, hit, &transformer, player, hand, blocking)?
+            .is_some())
+    }
+    /// Apply `BlockTransformer.transformBlock` for `transformer` with `stack` on `hand`, as the
+    /// held pass runs it: the item's own click with the transformation named instead of read
+    /// from the stack's item, so a stack that carries another one (a paxel's shovel pass) runs
+    /// it too. `player` is the acting player's entity id, and `blocking` a raised blocking
+    /// offhand. None when the named transformer has no rule for the clicked block and face.
+    pub(in crate::game) fn use_block_transformer_with(
+        &mut self,
+        stack: &ItemStack,
+        hit: &Hit,
+        transformer: &str,
+        player: Option<u32>,
+        hand: Hand,
+        blocking: bool,
+    ) -> Result<Option<AppliedBlockTransform>> {
         let pos = hit.pos;
         let face = hit.face;
         let mut random = self.common.world.random.clone();
-        let candidate =
-            self.block_transform_with_random(stack, hit, self.server_acting_sneak(), &mut random);
+        let candidate = self.block_transform_in_with_random(
+            stack,
+            hit,
+            TransformContext {
+                world: &self.common.world,
+                player,
+                hand,
+                blocking,
+                simulated: false,
+            },
+            transformer,
+            &mut random,
+        );
         self.common.world.random = random;
         let Some((new, sound, loot, damage, particle, kind)) = candidate else {
-            return Ok(false);
+            return Ok(None);
         };
         // BlockTransformer.transformBlock: neighbor-shaped result is computed before action effects.
         let new = if kind.update_from_neighbors {
@@ -1888,10 +1927,10 @@ impl crate::game::ServerGame<'_> {
         };
         // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK before the swap.
         self.trigger_block("minecraft:item_used_on_block", pos, stack);
-        if let Some(table) = loot {
+        if let Some(table) = &loot {
             let state = self.common.world.block(pos[0], pos[1], pos[2]);
             let actor = self.interacting_loot_entity();
-            for drop in self.interact_loot_at(&table, pos, state, Some(actor), Some(stack)) {
+            for drop in self.interact_loot_at(table, pos, state, Some(actor), Some(stack)) {
                 if kind.drop_strategy == "clicked_face" {
                     self.pop_resource_from_face(pos, face, drop);
                 } else {
@@ -1915,7 +1954,7 @@ impl crate::game::ServerGame<'_> {
                 self.consume_held();
             }
         } else if damage > 0 {
-            let break_slot = match self.common.hand {
+            let break_slot = match hand {
                 mod_api::Hand::Main => sunrise_core::equipment_slot::EquipmentSlot::MainHand,
                 mod_api::Hand::Off => sunrise_core::equipment_slot::EquipmentSlot::OffHand,
             };
@@ -1945,7 +1984,13 @@ impl crate::game::ServerGame<'_> {
         if kind.transform_type == "copper_chest" {
             self.transform_copper_chest_neighbour(pos, old, &particle);
         }
-        Ok(true)
+        Ok(Some(AppliedBlockTransform {
+            state: self.common.world.block(pos[0], pos[1], pos[2]),
+            sound,
+            loot,
+            durability: damage,
+            particle,
+        }))
     }
     /// Block tool use: distinguish success, failure and fall-through for hand feedback.
     pub(in crate::game::server_side) fn use_tool(

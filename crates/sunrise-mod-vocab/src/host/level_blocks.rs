@@ -146,7 +146,9 @@ pub trait LevelBlocksBackend {
     /// block-tool hook fires with `simulated` true; listeners must not mutate the level in a
     /// simulation. The player must be live in the level in place, and the block must be loaded;
     /// parked levels cannot provide the hook's level context. A stale handle, invalid face,
-    /// unavailable player or level, or no transformation returns None.
+    /// unavailable player or level, or no transformation returns None. A stack whose item carries
+    /// no transformer returns None. This is the held stack's own pass; for a named one, see
+    /// [`LevelRef::block_transform_preview_with`].
     fn level_block_transform(
         &self,
         level: LevelRef,
@@ -156,6 +158,32 @@ pub trait LevelBlocksBackend {
         pos: [i32; 3],
         hit: BlockHit,
     ) -> Option<BlockTransformPreview>;
+    /// Side: server.
+    /// Preview `BlockTransformer.transformBlock` for the named transformer
+    /// (`minecraft:shovel`) with `stack`, without changing the block, the stack or the level: the
+    /// same pass [`LevelRef::block_transform`] previews from the stack's own transformer, with
+    /// the transformer named instead of read from the item. An item that is more than one tool
+    /// (a paxel is an axe and a shovel) previews the pass it does not carry, and the rules are
+    /// the level's `minecraft:block_transformer` entries, not a copy of them.
+    ///
+    /// `Ok(None)` when that transformer has no rule for the clicked block and face, and for
+    /// everything [`LevelRef::block_transform`] answers None for: a stale handle, a player not
+    /// live in the level in place, an unloaded block, an invalid face, or a parked level.
+    /// `Err(TransformError::UnknownTransformer)` when the level's registry does not hold the
+    /// name, so a misspelling is a named refusal and never a silent no-op.
+    ///
+    /// The block-tool hook fires with `ToolUse::simulated` set, as `block_transform`'s does.
+    #[forward_api_output]
+    fn level_block_transform_preview_with(
+        &self,
+        level: LevelRef,
+        player: PlayerRef,
+        hand: Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: BlockHit,
+        transformer: &str,
+    ) -> Result<Option<BlockTransformPreview>, TransformError>;
     /// Side: both.
     /// The block at `pos` without its properties: `minecraft:oak_stairs`.
     /// None as for `block_state`. API 381.
@@ -388,6 +416,38 @@ pub trait LevelBlocksBackendMut {
         tool: Option<&ItemStack>,
         entity: Option<EntityRef>,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
+    /// Side: server.
+    /// Apply `BlockTransformer.transformBlock` for the named transformer with `stack` on `hand`
+    /// of `player`, as the held pass runs it: the same neighbour-shape fitting, loot roll, item
+    /// wear or consumption, block write, particle, sound, `item_used_on_block` game event,
+    /// `block_change` game event and the item's `used` statistic.
+    ///
+    /// This is the item's own pass with the transformation named instead of read from its item,
+    /// so an item that is more than one tool (a paxel is an axe and a shovel) runs the pass it
+    /// does not carry: the rules are the level's `minecraft:block_transformer` entries, read by
+    /// the same code the held click uses, not a second copy of the table. A player's raised
+    /// blocking offhand suppresses the pass, as it does for `use_on`.
+    ///
+    /// `Ok(None)` when that transformer has no rule for the clicked block and face, and for
+    /// everything [`LevelRef::block_transform`] answers None for: a player not live in the level
+    /// in place, an unloaded block, an invalid face, or a parked level.
+    /// `Err(TransformError::UnknownTransformer)` when the level's registry does not hold the
+    /// name, so a misspelling is a named refusal and never a silent no-op.
+    ///
+    /// The pass publishes its loot, wear, sound and particle as it runs, exactly as a click does:
+    /// in an open Host transaction the block write is tentative with the level's other writes, but
+    /// those effects are not deferred and an abort does not undo them.
+    #[forward_api_output]
+    fn level_block_transform_with(
+        &mut self,
+        level: LevelRef,
+        player: PlayerRef,
+        hand: Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: BlockHit,
+        transformer: &str,
+    ) -> Result<Option<BlockTransformOutcome>, TransformError>;
     /// Side: both.
     /// Apply bone meal to the block at `pos` as a dispenser does (`BoneMealItem.growCrop`, then
     /// `growWaterPlant`), with no player and no item: the mods' `bonemeal` hook first, level event
