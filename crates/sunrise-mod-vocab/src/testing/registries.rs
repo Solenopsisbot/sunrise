@@ -13,6 +13,7 @@ pub struct FakeRegistries {
     components: HashMap<(String, String), Tag>,
     containers: HashMap<String, usize>,
     menus: BTreeMap<String, usize>,
+    menu_order: Vec<String>,
     loaded: HashSet<String>,
     fluid_sounds: HashMap<String, (&'static str, &'static str)>,
     fluid_buckets: HashMap<String, String>,
@@ -73,8 +74,11 @@ impl FakeRegistries {
                 crate::__private::parts_installation::InstalledInput::default(),
             );
         }
+        if !self.menus.contains_key(id) {
+            self.menu_order.push(id.to_owned());
+        }
         self.menus.insert(id.to_owned(), data_slots);
-        crate::content::registry_keys::resolve_menus(self.menus.keys().map(String::as_str))?;
+        crate::content::registry_keys::resolve_menus(self.menu_order.iter().map(String::as_str))?;
         let key = crate::content::registry_keys::menu_keys()
             .into_iter()
             .find(|key| {

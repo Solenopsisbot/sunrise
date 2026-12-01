@@ -243,7 +243,7 @@ impl MenusBackendMut for FakeHost {
 
 #[cfg(test)]
 mod tests {
-    use crate::prelude::PlayersHost;
+    use crate::prelude::{KeysHost, PlayersHost};
     use crate::testing::FakeHost;
     use crate::{Hand, MenuDataRefusal, MenuKey, ModMenuOpen, OpenMenuError, PlayerRef, Text};
 
@@ -263,6 +263,27 @@ mod tests {
         host.join(1, 10);
         let player = host.player(1).unwrap();
         (host, player)
+    }
+
+    #[test]
+    fn a_declared_menu_type_is_listed_by_key_and_found_by_id_before_opening() {
+        let (mut host, player) = joined();
+        let first = host.registries.menu_type("test:alpha", 0).unwrap();
+        let second = host.registries.menu_type("test:status", 2).unwrap();
+
+        assert_eq!(host.menu_keys(), [first, second], "declaration order");
+        assert_eq!(first.id(&host).as_deref(), Some("test:alpha"));
+        assert_eq!(second.id(&host).as_deref(), Some("test:status"));
+        let found = host
+            .menu_keys()
+            .into_iter()
+            .find(|key| key.id(&host).as_deref() == Some("test:status"))
+            .unwrap();
+        let menu = player
+            .open_mod_menu(&mut host, status(found))
+            .unwrap()
+            .unwrap();
+        assert_eq!(host.menus.get(menu).unwrap().kind, second);
     }
 
     #[test]

@@ -19,4 +19,6 @@ Menus are journaled with the players and the level: an open requested inside a t
 at the outermost commit, and an abort keeps the old menu and restores its data.
 
 Declare a content menu type for a test with `host.registries.menu_type(id, data_slots)`, which
-resolves the fake's menu registry and returns the `MenuKey` for `ModMenuOpen`.
+resolves the fake's menu registry and returns the `MenuKey` for `ModMenuOpen`. `host.menu_keys()`
+lists the declared types in declaration order and `MenuKey::id` names one, so a test finds the key
+the way a mod does before opening.

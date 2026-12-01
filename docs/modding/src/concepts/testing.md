@@ -49,7 +49,8 @@ player handle before and after the change.
 
 To test the code that opens a blockless mod menu and keeps its data fresh, declare your content menu
 type on the fake with `host.registries.menu_type("mymod:status", data_slots)`, which resolves the menu
-registry and returns the `MenuKey` for `ModMenuOpen`. `player.open_mod_menu(host, request)` then
+registry and returns the `MenuKey` for `ModMenuOpen`; `host.menu_keys()` lists the declared types in
+declaration order and `key.id(host)` names one. `player.open_mod_menu(host, request)` then
 answers the game's checks (declared type, data count, opening bytes, an online player) and keeps the
 open menu in `host.menus`; read it with `host.menus.get(menu)` for the type, title, extra, data, position
 and hand. `menu.set_data_slot(host, index, value)` writes the live data, and `menu.close_container(host)`

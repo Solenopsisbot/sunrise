@@ -583,6 +583,19 @@ impl crate::prelude::LevelsHost for FakeHost {
         self.registries.is_loaded(id)
     }
 }
+impl crate::prelude::KeysHost for FakeHost {
+    /// The menu types the fake declared, in declaration order. The other registry-wide reads
+    /// keep the generated default and fail by name.
+    fn menu_keys(&self) -> Vec<crate::MenuKey> {
+        crate::content::registry_keys::menu_keys()
+            .into_iter()
+            .filter(|key| {
+                crate::content::registry_keys::menu_key_id(*key)
+                    .is_some_and(|id| self.registries.menu_data_slots(&id).is_some())
+            })
+            .collect()
+    }
+}
 crate::impl_host_areas!(
     FakeHost,
     except(
@@ -590,6 +603,7 @@ crate::impl_host_areas!(
         block_states,
         entities,
         items,
+        keys,
         levels,
         mod_state,
         players,
@@ -976,6 +990,10 @@ impl crate::prelude::KeysBackend for FakeHost {
 
     fn item_key_id(&self, key: crate::ItemKey) -> Option<&str> {
         crate::content::registry_keys::item_id(key)
+    }
+
+    fn menu_key_id(&self, key: crate::MenuKey) -> Option<crate::RegistryName> {
+        crate::content::registry_keys::menu_key_id(key)
     }
 }
 impl crate::prelude::PlayerInventoryBackend for FakeHost {
