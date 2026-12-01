@@ -223,6 +223,107 @@ pub(crate) mod sweep_tests {
         });
     }
 
+    /// A mod world fluid's part is told at every cell the fluid fills, for both its source and
+    /// flowing forms, under the id its mod declared it with, after the block state's parts at the
+    /// same cell; and what it queues flushes in the same ordered list as theirs.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms() {
+        if fresh("a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms") {
+            return;
+        }
+        use std::sync::{Arc, Mutex};
+        use sunrise_core::geometry::Vec3;
+
+        /// What the cell's parts saw, in the order they were told and flushed.
+        #[derive(Clone, Default)]
+        struct Seen(Arc<Mutex<Vec<String>>>);
+        struct Hot(Seen);
+        #[mod_api::sunrise_part]
+        impl mod_api::FluidPart for Hot {
+            fn fluid_entity_inside(
+                &self,
+                _: &mut dyn mod_api::LevelRandomHost,
+                event: &mut mod_api::FluidEntityInsideEvent<'_>,
+            ) {
+                self.0.0.lock().unwrap().push(format!(
+                    "fluid {} ({}, {}, {})",
+                    event.fluid, event.pos.x, event.pos.y, event.pos.z
+                ));
+                let seen = self.0.clone();
+                event.run_after(mod_api::InsideEffect::Extinguish, move |_| {
+                    seen.0.lock().unwrap().push("flushed".into());
+                });
+            }
+        }
+        struct Liquid(Seen);
+        #[mod_api::sunrise_part]
+        impl mod_api::BlockPart for Liquid {
+            fn entity_inside(
+                &self,
+                _: &mut dyn mod_api::LevelRandomHost,
+                event: &mut mod_api::EntityInsideEvent<'_>,
+            ) {
+                self.0.0.lock().unwrap().push(format!(
+                    "block ({}, {}, {})",
+                    event.pos.x, event.pos.y, event.pos.z
+                ));
+            }
+        }
+        struct Oily(Seen);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Oily {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                r.declare_world_fluid("oil", mod_api::WorldFluid::default());
+                r.fluid_part("oily:oil", Hot(self.0.clone()));
+                let oil = r.block_key("oily:oil");
+                r.block_part(oil, Liquid(self.0.clone()));
+            }
+        }
+        let seen = Seen::default();
+        let entry = || mod_api::ModEntry::new("oily", Box::new(Oily(seen.clone())));
+        sunrise_gameplay_common::game::api_values::install_parts(&[entry()]).unwrap();
+        mod_platform::testing::with_mods(vec![entry()].into(), || {
+            sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+                let _ = sunrise_sim::block_contact::HOOKS.set(BLOCK_CONTACT_HOOKS);
+                let registry = game.pack.assets.registry;
+                let oil = registry.default_state("oily:oil").unwrap();
+                let flowing = registry
+                    .resolve(&sunrise_world::chunk::BlockState {
+                        name: "oily:oil".into(),
+                        properties: [("level".to_string(), "1".to_string())].into(),
+                    })
+                    .unwrap();
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+                );
+                game.world.set(1, 100, 0, oil).unwrap();
+                game.world.set(2, 100, 0, flowing).unwrap();
+                let mut item = sunrise_sim::entities::ItemEntity::new(
+                    7,
+                    sunrise_items::items::ItemStack::new("minecraft:stone", 1),
+                    Vec3::new(2.5, 100.0, 0.5),
+                    Vec3::ZERO,
+                    0.0,
+                );
+                item.previous = Vec3::new(0.5, 100.0, 0.5);
+                sunrise_sim::block_contact::in_level(
+                    sunrise_sim::parallel::TickThread::mint(),
+                    Some("minecraft:overworld"),
+                    || game.sweep_item_inside(&mut item, None),
+                );
+                // Both forms answer the one id the fluid was declared with, the block state's
+                // parts come first at each cell, and the queued callbacks flush in step order.
+                assert_eq!(
+                    seen.0.lock().unwrap().join("; "),
+                    "block (1, 100, 0); fluid oily:oil (1, 100, 0); \
+                     block (2, 100, 0); fluid oily:oil (2, 100, 0); flushed; flushed"
+                );
+            });
+        });
+    }
+
     /// Set up a single stone block at `(1, 100, 0)` and return an item sweeping strictly
     /// inside that cell.
     fn single_stone_item(

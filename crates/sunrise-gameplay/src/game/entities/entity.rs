@@ -171,16 +171,21 @@ impl sunrise_sim::block_contact::InsideWalk for ItemInside<'_, '_> {
         _: i32,
         effects: &mut mod_api::InsideEffects,
     ) -> Result<(), ()> {
-        sunrise_sim::block_contact::queue_fluid_effects(
-            effects,
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        // A mod fluid's own parts, where vanilla runs `FluidState.entityInside`.
+        if let Some(fluid) = kind.declared_mod_fluid() {
+            let id = self.item.core.id;
             self.game
-                .common
-                .res
-                .motion()
-                .fluids
-                .fluid(self.block(at))
-                .kind(),
-        );
+                .fire_batch_fluid_inside(id as i32, "minecraft:item", fluid, at, effects);
+        }
+        sunrise_sim::block_contact::queue_fluid_effects(effects, kind);
         Ok(())
     }
     fn entity_inside(
@@ -273,16 +278,22 @@ impl sunrise_sim::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         _: i32,
         effects: &mut mod_api::InsideEffects,
     ) -> Result<(), ()> {
-        sunrise_sim::block_contact::queue_fluid_effects(
-            effects,
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        // A mod fluid's own parts, where vanilla runs `FluidState.entityInside`, whatever
+        // this kind's own builtin effects are.
+        if let Some(fluid) = kind.declared_mod_fluid() {
+            let (id, name) = (self.shot.core.id, self.shot.entity_type());
             self.game
-                .common
-                .res
-                .motion()
-                .fluids
-                .fluid(self.block(at))
-                .kind(),
-        );
+                .fire_batch_fluid_inside(id as i32, name, fluid, at, effects);
+        }
+        sunrise_sim::block_contact::queue_fluid_effects(effects, kind);
         Ok(())
     }
     fn entity_inside(
@@ -2006,6 +2017,50 @@ impl crate::game::ServerGame<'_> {
                 &mut level, dimension, entity, kind, state, at, precise, effects,
             );
         }
+        lent.give_back(&mut self.common.world);
+    }
+
+    /// A `fluid_entity_inside` part's contact for a kind the batch ticks: the fluid the cell
+    /// holds, fired mid-walk over a lent level. Staged and lent exactly as [`Self::fire_batch_inside`].
+    pub(in crate::game::server_side) fn fire_batch_fluid_inside(
+        &mut self,
+        entity: i32,
+        kind: &'static str,
+        fluid: &'static str,
+        at: sunrise_core::position::BlockPos,
+        effects: &mut mod_api::InsideEffects,
+    ) {
+        let Some(dimension) = sunrise_sim::block_contact::current_level() else {
+            return;
+        };
+        let Some(hooks) = sunrise_sim::block_contact::HOOKS.get() else {
+            return;
+        };
+        if !(hooks.fluid_inside_listens)() {
+            return;
+        }
+        let mut lent = sunrise_sim::health::LentLevel::take(&mut self.common.world);
+        let mut level = sunrise_sim::health::DamageLevel::lent(
+            &self.common.world,
+            self.common.pack.assets.registry,
+            &mut lent,
+            Some(server_world_items!(self)),
+            Some(&self.common.pack.block_registries),
+            &self.common.damage_hooks,
+        )
+        .with_effects(crate::game::entity_server::hit_effects_of!(self, None))
+        .with_reads(crate::game::entity_server::hit_reads_of!(self));
+        (hooks.fluid_inside_fire)(
+            &mut level,
+            dimension,
+            sunrise_sim::block_contact::FluidInside {
+                entity,
+                kind,
+                fluid,
+                position: at,
+            },
+            effects,
+        );
         lent.give_back(&mut self.common.world);
     }
 }

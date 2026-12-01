@@ -1,11 +1,11 @@
-//! The typed inside-block effects and callbacks an `entity_inside` part queues.
+//! The typed inside-block effects and callbacks a sweep's parts queue.
 //!
-//! Vanilla's `Block.entityInside` runs mid-walk and queues its five
-//! `InsideBlockEffectType`s and the `runBefore`/`runAfter` callbacks around them
+//! Vanilla's `Block.entityInside` and `FluidState.entityInside` run mid-walk and queue the
+//! five `InsideBlockEffectType`s and the `runBefore`/`runAfter` callbacks around them
 //! (`InsideBlockEffectApplier.StepBasedCollector`). Callbacks run when the collector
 //! flushes (`apply_and_clear`), each lent an [`InsideEntityView`] over the swept entity
 //! and its live level, stopping as soon as the entity dies.
-use crate::{BlockState, DamageTypeKey, EffectKey, EntityRef};
+use crate::{BlockState, DamageTypeKey, EffectKey, EntityRef, FluidEntityInsideEvent};
 
 /// Exclusive loan of the swept entity and its live level, lent to queued `run_before`
 /// and `run_after` callbacks when `InsideBlockEffectApplier.StepBasedCollector.applyAndClear`
@@ -388,6 +388,44 @@ thread_local! {
     // Nested sweeps can take their own storage; no callback runs under the slot's borrow.
     static SPARE_SWEEP: std::cell::RefCell<Option<Box<SweepScratch>>> = const { std::cell::RefCell::new(None) };
 }
+
+/// The queueing methods of a sweep event that collects into [`InsideEffects`]: the block state's
+/// and the fluid's at one swept cell share them, and so share one ordered slot list.
+macro_rules! inside_effect_queue {
+    ($event:ident) => {
+        impl $event<'_> {
+            /// Queue one of the five inside-block effect types (`InsideBlockEffectApplier.apply`).
+            /// It applies to the swept entity inside its own tick, once per step, in the
+            /// collector's step and type order.
+            pub fn apply(&mut self, effect: InsideEffect) {
+                self.effects.apply(effect);
+            }
+            /// Queue a callback that runs just before `effect` in the flush order
+            /// (`InsideBlockEffectApplier.runBefore`), lent an [`InsideEntityView`] over the
+            /// swept entity and its live level.
+            pub fn run_before(
+                &mut self,
+                effect: InsideEffect,
+                callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
+            ) {
+                self.effects.run_before(effect, callback);
+            }
+            /// Queue a callback that runs just after `effect` in the flush order
+            /// (`InsideBlockEffectApplier.runAfter`), lent an [`InsideEntityView`] over the
+            /// swept entity and its live level.
+            pub fn run_after(
+                &mut self,
+                effect: InsideEffect,
+                callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
+            ) {
+                self.effects.run_after(effect, callback);
+            }
+        }
+    };
+}
+pub(crate) use inside_effect_queue;
+
+inside_effect_queue!(FluidEntityInsideEvent);
 
 /// `InsideBlockEffectApplier.StepBasedCollector`: the effects and owned callbacks of one
 /// block sweep. The walk advances a step per block it reaches; a step's effects flush
