@@ -39,7 +39,9 @@ impl crate::game::ClientGame<'_> {
             pos,
             title: remote.menu_title_snapshot(),
             backing_slots,
-            player_slots: mod_type.map_or(36, sunrise_level::containers::ModMenuType::player_slots),
+            player_slots: mod_type
+                .map_or(36, sunrise_level::containers::ModMenuType::inventory_slots),
+            declared_player_slots: mod_type.map_or(0, |kind| kind.player_slots.len()),
             data_slots: mod_type.map_or(0, |kind| kind.data_slots),
             extra: extra.as_ref().map_or(&[], |extra| extra.data.as_slice()),
         };

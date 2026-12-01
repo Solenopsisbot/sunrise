@@ -1429,6 +1429,18 @@ with `PlayerEquipmentWithoutBlock`.
 ```json
 { "slots": 4, "player_equipment": true }
 ```
+A menu whose own slots *are* the opening player's, as Mekanism's module tweaker has, declares `player_slots`: an
+ordered list of the player's `Inventory` indices (0..36 the inventory, 36..40 the armour from feet to head, 40 the
+off hand). Each entry becomes a menu slot over that index, after the container slots and before `player_inventory`'s
+group. The slot is display-only (`Slot.mayPickup` and `mayPlace` false): a click selects it, and nothing is taken or
+placed. `slots` may be 0, and a menu that shows only these sets `"player_inventory": false`; `player_inventory` and
+`player_equipment` stay the movable whole-group shortcuts. Indices must be 0..=40 and unique; a bad list is refused at
+load. The screen places them with the rest of the menu's slots ([screens](client/screens.md)).
+
+```json
+{ "slots": 0, "player_inventory": false, "player_slots": [39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40] }
+```
+
 The `data_slots` count is separate from `slots`. Larger declarations can be stored on the server,
 but each sync packet retains its index range: 0 through 32,767 for a block-backed menu and
 0 through 65,535 for the negotiated blockless payload.
@@ -1447,7 +1459,7 @@ a slot accepts or how clicks and item transfers work.
 
 It is the menu type `<id>:<name>`, with its network id after vanilla's. A mod block's container opens it when its
 `menu` names it with as many slots ([native mods](native-mods.md), `r.block_container(&block, container)`). The menu holds
-its slots, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
+its slots, then the opening player's declared `player_slots`, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 block entity container's faces and insertion rules, not the menu's `inputs` list. A block-backed menu syncs the block entity's
 `data` (16-bit on the network, as vanilla's). A [blockless menu](world/machine-menu-data.md#blockless-status-menus)

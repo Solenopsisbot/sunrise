@@ -165,6 +165,7 @@ fn constructing_a_menu_screen_requires_the_client() {
                         title: None,
                         backing_slots: 1,
                         player_slots: 36,
+                        declared_player_slots: 0,
                         data_slots: 0,
                         extra: &[],
                     },

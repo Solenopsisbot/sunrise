@@ -1736,6 +1736,7 @@ pub(in crate::game) fn register_menu_types(
             id: Box::leak(m.id.clone().into_boxed_str()),
             owner: Box::leak(owner.to_owned().into_boxed_str()),
             slots: m.slots.into(),
+            player_slots: m.player_slots.iter().map(|&i| usize::from(i)).collect(),
             player_inventory: m.player_inventory,
             player_equipment: m.player_equipment,
             data_slots: m.data_slots,

@@ -39,6 +39,7 @@ mod tests {
         MenuType {
             id: "demo:pot".into(),
             slots: 3,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -71,6 +72,7 @@ mod tests {
         );
         let slotless = MenuType {
             slots: 0,
+            player_slots: Vec::new(),
             player_inventory: false,
             results: vec![],
             ..short

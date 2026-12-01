@@ -475,6 +475,7 @@ mod recipe_check_tests {
                 id: "test:station",
                 owner: "test",
                 slots: 10,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,

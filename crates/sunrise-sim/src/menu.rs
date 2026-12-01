@@ -254,9 +254,10 @@ pub enum Kind {
     /// `CreativeModeInventoryScreen.ItemPickerMenu`: an item tab's 45
     /// display slots, then the hotbar.
     ItemPicker,
-    /// A content mod's menu type: its slots, then the inventory, then the
-    /// player's armour from head to feet (`ArmorSlot`s) and off hand, as
-    /// `InventoryMenu` lists them, when it declares `player_equipment`.
+    /// A content mod's menu type: its slots, the opening player's declared
+    /// `player_slots`, then the inventory, then the player's armour from head to feet
+    /// (`ArmorSlot`s) and off hand, as `InventoryMenu` lists them, when it declares
+    /// `player_equipment`.
     Mod(&'static crate::containers::ModMenuType),
 }
 
@@ -311,7 +312,7 @@ impl Kind {
         self.player_slot_start()
             + match self {
                 Self::Lectern => 0,
-                Self::Mod(t) => t.player_slots() + t.equipment_slots(),
+                Self::Mod(t) => t.player_slot_total(),
                 Self::ItemPicker => 9,
                 Self::Inventory | Self::Crafter | Self::CrafterBlock => 37,
                 _ => 36,
@@ -335,6 +336,19 @@ impl Kind {
         let start = self.player_slot_start();
         if s >= start {
             let i = s - start;
+            if let Self::Mod(t) = self
+                && let Some(&index) = t.player_slots.get(i)
+            {
+                return Some(Slot {
+                    container: PLAYER,
+                    index,
+                    role: Role::ModDisplay,
+                });
+            }
+            let i = match self {
+                Self::Mod(t) => i - t.player_slots.len(),
+                _ => i,
+            };
             return Some(match (self, i) {
                 (Self::Inventory, 36) => player(OFFHAND, Role::Plain),
                 // InventoryMenu's armour slots, head first, and its off-hand slot.
@@ -508,6 +522,9 @@ enum Role {
     MountEquip(&'static str),
     /// A mod menu type's slot.
     Mod,
+    /// A mod menu type's declared `player_slots` slot: a display of one of the player's own
+    /// `Inventory` indices that takes and places nothing (`Slot.mayPickup`/`mayPlace` false).
+    ModDisplay,
     /// A mod menu type's result (`results`): players only take from it.
     ModResult,
     /// A slot the mod's screen leaves out: no click reaches it.
@@ -780,6 +797,7 @@ fn vanilla_may_place_for_role(
         Role::CartoExtra => Menu::is_carto_extra(stack),
         Role::Hidden
         | Role::Inert
+        | Role::ModDisplay
         | Role::Output
         | Role::CraftResult
         | Role::ModResult
@@ -820,7 +838,7 @@ fn vanilla_may_pickup_for_role(
     merchant_satisfied: bool,
 ) -> bool {
     match role {
-        Role::Inert | Role::Hidden => false,
+        Role::Inert | Role::Hidden | Role::ModDisplay => false,
         Role::CombineResult if kind == Kind::Anvil => {
             anvil.is_some_and(|(levels, cost)| (creative || levels >= cost) && cost > 0)
         }
@@ -2542,8 +2560,15 @@ impl Menu {
                 after_take = true;
                 Self::map_crafted(env.maps, &mut stack);
                 self.state.containers[RESULT][0] = Some(stack.clone());
-                let inventory = t.slots + t.player_slots();
-                if !self.move_to(env, Some(index), &mut stack, t.slots, inventory, true) {
+                let inventory = t.slots + t.player_slots.len();
+                if !self.move_to(
+                    env,
+                    Some(index),
+                    &mut stack,
+                    inventory,
+                    inventory + t.inventory_slots(),
+                    true,
+                ) {
                     return None;
                 }
             }
@@ -2554,21 +2579,32 @@ impl Menu {
             Kind::Mod(t) => {
                 check_count = false;
                 let n = t.slots;
-                let inventory = n + t.player_slots();
+                let inventory = n + t.player_slots.len();
+                let inventory_end = inventory + t.inventory_slots();
                 if index < n {
-                    if !self.move_to(env, Some(index), &mut stack, n, inventory, true) {
+                    if !self.move_to(env, Some(index), &mut stack, inventory, inventory_end, true) {
                         return None;
                     }
-                } else if index >= inventory {
-                    if !self.move_to(env, Some(index), &mut stack, n, inventory, false) {
+                } else if index >= inventory_end {
+                    if !self.move_to(
+                        env,
+                        Some(index),
+                        &mut stack,
+                        inventory,
+                        inventory_end,
+                        false,
+                    ) {
                         return None;
                     }
+                } else if index < inventory {
+                    // A declared player slot is display-only: nothing to move.
+                    return None;
                 } else if !self.move_to(env, Some(index), &mut stack, 0, n, false) {
                     // The armour slots, head first, then the off hand.
                     let worn = match Self::equip(env, &clicked) {
                         _ if !t.player_equipment => None,
-                        Equip::Armor(eq) => Some(inventory + 3 - eq),
-                        Equip::Offhand => Some(inventory + 4),
+                        Equip::Armor(eq) => Some(inventory_end + 3 - eq),
+                        Equip::Offhand => Some(inventory_end + 4),
                         Equip::Other => None,
                     };
                     match worn {
@@ -4712,6 +4748,7 @@ pub(crate) mod tests {
             id: "test:context",
             owner: "test",
             slots: 2,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -4748,6 +4785,7 @@ pub(crate) mod tests {
             id: "test:charger",
             owner: "test",
             slots: 2,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: equipment,
             data_slots: 0,
@@ -4789,6 +4827,47 @@ pub(crate) mod tests {
             menu.set_slot(env, 42, Some(stone.clone()));
             assert_eq!(menu.player_item(39), Some(&head));
             assert_eq!(menu.player_item(40), Some(&stone));
+        });
+    }
+
+    /// A menu type's declared `player_slots` are its own, in declared order, over the player's
+    /// inventory; a click on one is display-only and moves nothing.
+    #[test]
+    fn a_mod_menus_declared_player_slots_show_the_player_and_take_nothing() {
+        let indices = [39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40];
+        let kind = Kind::Mod(Box::leak(Box::new(crate::containers::ModMenuType {
+            id: "test:tweaker",
+            owner: "test",
+            slots: 0,
+            player_slots: indices.to_vec(),
+            player_inventory: false,
+            player_equipment: false,
+            data_slots: 0,
+            owned_slots: None,
+            results: vec![],
+            inputs: Vec::new(),
+            links: None,
+            crafting: None,
+        })));
+        bare_env(|env| {
+            let mut menu = Menu::new(kind);
+            assert_eq!(menu.slot_count(), 14);
+            for (slot, &index) in indices.iter().enumerate() {
+                let stack = ItemStack::new("minecraft:stone", slot as u32 + 1);
+                menu.set_player_item(index, Some(stack.clone()));
+                assert_eq!(menu.slot(slot), Some(&stack), "slot {slot} shows {index}");
+            }
+            // A pickup takes nothing and places nothing, and the player's slots keep their stacks.
+            menu.click(env, 4, 0, Input::Pickup).unwrap();
+            assert!(menu.carried.is_none());
+            for (slot, &index) in indices.iter().enumerate() {
+                let stack = ItemStack::new("minecraft:stone", slot as u32 + 1);
+                assert_eq!(menu.player_item(index), Some(&stack), "player slot {index}");
+            }
+            // Nor does a quick move from one move anything.
+            menu.click(env, 4, 0, Input::QuickMove).unwrap();
+            assert!(menu.carried.is_none());
+            assert_eq!(menu.slot(4), Some(&ItemStack::new("minecraft:stone", 5)));
         });
     }
 
@@ -4965,6 +5044,7 @@ pub(crate) mod tests {
             id: "test:press",
             owner: "test",
             slots: 4,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -5077,6 +5157,7 @@ pub(crate) mod tests {
             id: "test:station",
             owner: "test",
             slots: 10,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,

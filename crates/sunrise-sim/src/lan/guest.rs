@@ -1501,6 +1501,14 @@ impl Guest {
             self.menu_sent[slot] = self.menu_slot(slot);
         }
     }
+    /// The same for a mod menu type's declared `player_slots`: each `Inventory` index as the
+    /// inventory menu numbers it.
+    pub fn declared_player_slots_told(&mut self, indices: &[usize]) {
+        for &index in indices {
+            let slot = super::menu::inventory_menu_slot(index);
+            self.menu_sent[slot] = self.menu_slot(slot);
+        }
+    }
     /// `ServerPlayer.drop(boolean)`: `setRemoteSlot` on the selected hotbar
     /// slot of the open menu (the inventory menu without one) records what the
     /// dropping client already predicted, so the next broadcast sends the slot
@@ -1510,9 +1518,9 @@ impl Guest {
         self.menu_sent[slot] = self.menu_slot(slot);
         let told = self.inventory.get(self.selected).cloned().flatten();
         if let Some(m) = self.menu.as_mut()
-            && m.player_slots() != 0
+            && m.inventory_slots() != 0
         {
-            let at = m.size + 27 + self.selected;
+            let at = m.size + m.declared_player_slots() + 27 + self.selected;
             if m.sent.len() <= at {
                 m.sent.resize(at + 1, None);
             }

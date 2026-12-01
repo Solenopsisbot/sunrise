@@ -289,14 +289,15 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         if slot >= open.size {
-            // A mod menu type's `player_equipment`: the armour from head to feet, then the
-            // off hand.
-            return match slot - open.size {
-                n @ 0..=26 => Some(MenuSlotBacking::Player(n + 9)),
-                n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
-                n @ 36..=39 => Some(MenuSlotBacking::Player(75 - n)),
-                40 => Some(MenuSlotBacking::Player(40)),
-                _ => None,
+            // A mod menu type's declared `player_slots`, then the inventory group and the
+            // armour/off hand (`player_equipment`).
+            return match open.mod_type {
+                Some(kind) => kind.player_index(slot).map(MenuSlotBacking::Player),
+                None => match slot - open.size {
+                    n @ 0..=26 => Some(MenuSlotBacking::Player(n + 9)),
+                    n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
+                    _ => None,
+                },
             };
         }
         if open
