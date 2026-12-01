@@ -15,6 +15,11 @@ pub struct FakeLevel {
     block_entities: BTreeMap<[i32; 3], ResidentBlockEntity>,
     last_block_entity_generation: u64,
     pub(super) entities: BTreeMap<u32, FakeEntity>,
+    /// The level's game rules, by `minecraft:` id: vanilla's defaults
+    /// (`content::game_rules::VANILLA_GAME_RULES`), and what
+    /// [`LevelRef::set_game_rule`](crate::LevelRef::set_game_rule) wrote. Kept with the level, so an
+    /// aborted transaction puts a rule back.
+    pub game_rules: BTreeMap<&'static str, crate::GameRuleValue>,
     /// Bucket sounds and game events queued for the outermost commit
     /// ([`LevelRef::play_fluid_effects`](crate::LevelRef::play_fluid_effects)): kept with the
     /// level, so an abort drops them.
@@ -55,6 +60,10 @@ impl FakeLevel {
             block_entities: BTreeMap::new(),
             last_block_entity_generation: 0,
             entities: BTreeMap::new(),
+            game_rules: crate::content::game_rules::VANILLA_GAME_RULES
+                .iter()
+                .map(|rule| (rule.id, rule.default))
+                .collect(),
             fluid_effects: Vec::new(),
         }
     }
@@ -182,6 +191,24 @@ impl FakeLevel {
     }
     pub(super) fn entity_at(&self, id: u32) -> Option<&FakeEntity> {
         self.entities.get(&id)
+    }
+    /// This level's rule table; `Stale` for a handle of another level.
+    pub(super) fn rules(
+        &self,
+        level: LevelRef,
+    ) -> Result<&BTreeMap<&'static str, crate::GameRuleValue>, crate::LevelReadError> {
+        (level == self.level)
+            .then_some(&self.game_rules)
+            .ok_or(crate::LevelReadError::Stale)
+    }
+    /// This level's rule table, to write; `Stale` for a handle of another level.
+    pub(super) fn rules_mut(
+        &mut self,
+        level: LevelRef,
+    ) -> Result<&mut BTreeMap<&'static str, crate::GameRuleValue>, crate::LevelReadError> {
+        (level == self.level)
+            .then_some(&mut self.game_rules)
+            .ok_or(crate::LevelReadError::Stale)
     }
 }
 
