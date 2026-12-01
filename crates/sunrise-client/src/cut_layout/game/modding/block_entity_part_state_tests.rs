@@ -525,6 +525,71 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
 
 #[test]
 #[ignore = "daily"]
+fn a_neighbour_changes_state_books_with_its_level_write() {
+    const NAME: &str = "cut_layout::game::server_side::block_entity_part_state_tests::a_neighbour_changes_state_books_with_its_level_write";
+    with_state_mod(NAME, |game, keys| {
+        let press_part = &keys.press;
+        let entity = press(game, (1, 64, 1));
+        assert_eq!(
+            press_part.edit_state(game, entity, |_, _tx, n| *n = 7),
+            Ok(())
+        );
+
+        // What `neighbor_changed` gets: the level writer of the write that is running.
+        let level = game.level(game.dim.id()).unwrap();
+        game.storage_scope(|game, _| {
+            let mut writer =
+                sunrise_gameplay::game::journal_level_write::JournalLevelWrite::new(game, level)
+                    .expect("neighbor_changed runs inside a level write");
+            assert_eq!(
+                press_part.edit_state_in(&mut writer, entity, |n| *n = 9),
+                Ok(())
+            );
+            assert_eq!(
+                press_part.state_in(&writer, entity, Clone::clone),
+                Ok(9),
+                "the write's own read half sees the edit in the same call"
+            );
+            ((), false)
+        });
+
+        // It booked with the level write, so aborting that write took it back.
+        assert_eq!(stored(press_part, game, entity), Some(7));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_neighbour_changes_state_before_and_after_its_level_write_ends() {
+    const NAME: &str = "cut_layout::game::server_side::block_entity_part_state_tests::a_neighbour_changes_state_before_and_after_its_level_write_ends";
+    with_state_mod(NAME, |game, keys| {
+        let press_part = &keys.press;
+        let entity = press(game, (1, 64, 1));
+        assert_eq!(
+            press_part.edit_state(game, entity, |_, _tx, n| *n = 7),
+            Ok(())
+        );
+        let level = game.level(game.dim.id()).unwrap();
+        game.storage_scope(|game, _| {
+            let mut writer =
+                sunrise_gameplay::game::journal_level_write::JournalLevelWrite::new(game, level)
+                    .expect("neighbor_changed runs inside a level write");
+            assert_eq!(
+                press_part.edit_state_in(&mut writer, entity, |n| *n = 9),
+                Ok(())
+            );
+            ((), true)
+        });
+        assert_eq!(
+            stored(press_part, game, entity),
+            Some(9),
+            "the commit books the edit with the write"
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn part_state_saves_with_its_chunk_and_reloads_under_a_fresh_handle() {
     const NAME: &str = "cut_layout::game::server_side::block_entity_part_state_tests::part_state_saves_with_its_chunk_and_reloads_under_a_fresh_handle";
     with_state_mod(NAME, |game, keys| {
