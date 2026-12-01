@@ -15,10 +15,20 @@ pub(in crate::game) enum Wearer {
     Nobody,
 }
 
+/// Planned result of `ItemStack.hurtAndBreak` before writing the slot or publishing criteria/break notices.
+pub(in crate::game) struct StackDamagePlan {
+    pub updated: Option<ItemStack>,
+    pub broken: Option<ItemStack>,
+    pub durability_changed: Option<i32>,
+    pub applied_wear: u32,
+}
+
 pub(in crate::game) struct World<'a, 'g> {
     pub(in crate::game) game: &'a mut crate::game::ServerGame<'g>,
     pub(in crate::game) original: &'a ItemStack,
     pub(in crate::game) wearer: Wearer,
+    pub(in crate::game) defer_criterion: bool,
+    pub(in crate::game) durability_changed: Option<i32>,
     pub(in crate::game) broken: Option<ItemStack>,
 }
 
@@ -47,7 +57,11 @@ impl DurabilityWorld for World<'_, '_> {
         _: &mut DurabilityStack,
         damage: i32,
     ) -> Result<(), Infallible> {
-        self.game.trigger_item_durability(self.original, damage);
+        if self.defer_criterion {
+            self.durability_changed = Some(damage);
+        } else {
+            self.game.trigger_item_durability(self.original, damage);
+        }
         Ok(())
     }
     fn broken(&mut self, _: &mut DurabilityStack, copy: DurabilityStack) -> Result<(), Infallible> {
@@ -81,6 +95,17 @@ impl crate::game::ServerGame<'_> {
         amount: i32,
         wearer: Wearer,
     ) -> (Option<ItemStack>, Option<ItemStack>) {
+        let planned = self.plan_stack_damage(stack, amount, wearer, false);
+        (planned.updated, planned.broken)
+    }
+    /// Computes durability wear for `stack`, optionally deferring `item_durability_changed` to the caller.
+    pub(in crate::game) fn plan_stack_damage(
+        &mut self,
+        stack: &ItemStack,
+        amount: i32,
+        wearer: Wearer,
+        defer_criterion: bool,
+    ) -> StackDamagePlan {
         let player = wearer == Wearer::Player;
         let component = |name| stack.data().and_then(|data| data.other(name));
         let item = self.items().get(&stack.item);
@@ -111,19 +136,37 @@ impl crate::game::ServerGame<'_> {
                             .any(|component| component == "minecraft:unbreakable")
                     })),
         };
+        let before_damage = projected.damage().max(0) as u32;
         let mut world = World {
             game: self,
             original: stack,
             wearer,
+            defer_criterion,
+            durability_changed: None,
             broken: None,
         };
         item_durability::hurt_and_break(&mut projected, &mut world, amount, player).unwrap();
+        let after_damage = world
+            .broken
+            .as_ref()
+            .map_or_else(|| projected.damage.unwrap_or(0).max(0) as u32, |b| b.damage);
+        let applied_wear =
+            if world.broken.is_some() || projected.damage != Some(stack.damage as i32) {
+                after_damage.saturating_sub(before_damage)
+            } else {
+                0
+            };
         let mut updated = stack.clone();
         updated.count = projected.count.max(0) as u32;
         if let Some(damage) = projected.damage {
             updated.damage = damage as u32;
         }
-        ((updated.count > 0).then_some(updated), world.broken)
+        StackDamagePlan {
+            updated: (updated.count > 0).then_some(updated),
+            broken: world.broken,
+            durability_changed: world.durability_changed,
+            applied_wear,
+        }
     }
 }
 

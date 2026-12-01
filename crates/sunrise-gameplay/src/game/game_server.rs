@@ -32,6 +32,24 @@ impl Drop for ActiveBreakGuard<'_, '_> {
     }
 }
 
+/// Explicit `(player, hand)` request shared by held-tool clicks and `LevelRef::block_transform_with`.
+pub(in crate::game) struct BlockTransformRequest<'a> {
+    pub stack: &'a ItemStack,
+    pub hit: Hit,
+    pub transformer: &'a str,
+    pub player: Option<mod_api::PlayerRef>,
+    pub turn: super::native_server_server::PlayerTurn,
+    pub hand: Hand,
+    pub require_live_slot: bool,
+    pub exclude_predicted_guest: bool,
+}
+
+/// Failure from [`ServerGame::execute_block_transform`]: typed API refusal or I/O error.
+pub(in crate::game) enum BlockTransformFailure {
+    Refused(mod_api::TransformError),
+    Io(Box<dyn std::error::Error>),
+}
+
 impl crate::game::ServerGame<'_> {
     /// The UUID of the player acting: the guest whose turn it is, else the host.
     pub fn acting_player_uuid(&mut self) -> [i32; 4] {
@@ -1869,82 +1887,418 @@ impl crate::game::ServerGame<'_> {
         }
     }
     pub fn use_block_transformer(&mut self, stack: &ItemStack, hit: &Hit) -> Result<bool> {
-        let pos = hit.pos;
-        let face = hit.face;
-        let mut random = self.common.world.random.clone();
-        let candidate =
-            self.block_transform_with_random(stack, hit, self.server_acting_sneak(), &mut random);
-        self.common.world.random = random;
-        let Some((new, sound, loot, damage, particle, kind)) = candidate else {
+        let Some(transformer) = self.item_block_transformer(stack) else {
             return Ok(false);
         };
-        // BlockTransformer.transformBlock: neighbor-shaped result is computed before action effects.
-        let new = if kind.update_from_neighbors {
-            let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
-            self.with_level(|b, level, ticks| b.update_from_neighbour_shapes(level, ticks, at, new))
-        } else {
-            new
+        let request = BlockTransformRequest {
+            stack,
+            hit: *hit,
+            transformer: &transformer,
+            player: self.server_acting_player_ref(),
+            turn: super::native_server_server::PlayerTurn::Acting,
+            hand: self.common.hand,
+            require_live_slot: false,
+            exclude_predicted_guest: true,
         };
-        // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK before the swap.
-        self.trigger_block("minecraft:item_used_on_block", pos, stack);
-        if let Some(table) = loot {
-            let state = self.common.world.block(pos[0], pos[1], pos[2]);
-            let actor = self.interacting_loot_entity();
-            for drop in self.interact_loot_at(&table, pos, state, Some(actor), Some(stack)) {
-                if kind.drop_strategy == "clicked_face" {
-                    self.pop_resource_from_face(pos, face, drop);
+        match self.execute_block_transform(request) {
+            Ok(applied) => Ok(applied.is_some()),
+            Err(BlockTransformFailure::Io(err)) => Err(err),
+            Err(BlockTransformFailure::Refused(_)) => Ok(false),
+        }
+    }
+
+    /// Shared `(player, hand)`-parameterized, transaction-journaled execution path for held-tool clicks and `LevelRef::block_transform_with`.
+    pub(in crate::game) fn execute_block_transform(
+        &mut self,
+        request: BlockTransformRequest<'_>,
+    ) -> std::result::Result<Option<AppliedBlockTransform>, BlockTransformFailure> {
+        use sunrise_gameplay_common::game::api_values::TryIntoApi as _;
+        use sunrise_gameplay_common::game::transactions::{After, BlockTransformEffects};
+        use sunrise_world::level::flags as level_flags;
+
+        let Some(outcome) = request.turn.run(self, |game| {
+            game.with_hand(request.hand, |game| {
+                let slot = game.common.held_slot();
+                if request.require_live_slot {
+                    let live = game
+                        .common
+                        .stack_in(slot)
+                        .filter(|s| s.count > 0 && &*s.item != "minecraft:air");
+                    if live != Some(request.stack) {
+                        return Err(BlockTransformFailure::Refused(
+                            mod_api::TransformError::Unavailable,
+                        ));
+                    }
+                }
+                if game.server.world_debug {
+                    return Ok(None);
+                }
+                let blocking = game.block_transform_blocking(
+                    request.hand,
+                    game.common.offhand.as_ref(),
+                    game.server_acting_sneak(),
+                );
+                let actor_entity_id = request.player.map(|p| p.entity().id()).or_else(|| {
+                    game.common
+                        .player
+                        .is_some()
+                        .then(|| game.side_own_entity_id() as u32)
+                });
+                let pos = request.hit.pos;
+                let face = request.hit.face;
+                let mut random = game.common.world.random.clone();
+                let candidate = game.block_transform_in_with_random(
+                    request.stack,
+                    &request.hit,
+                    TransformContext {
+                        world: &game.common.world,
+                        player: actor_entity_id,
+                        hand: request.hand,
+                        blocking,
+                        simulated: false,
+                    },
+                    request.transformer,
+                    &mut random,
+                );
+                if random.state() != game.common.world.random.state() {
+                    game.journal_level_random();
+                    game.common.world.random = random;
+                }
+                let Some((candidate_state, sound, loot, damage, particle, kind)) = candidate else {
+                    return Ok(None);
+                };
+                // BlockTransformer.transformBlock: neighbor-shaped result is computed before action effects.
+                let new = if kind.update_from_neighbors {
+                    let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+                    game.with_level(|b, level, ticks| {
+                        b.update_from_neighbour_shapes(level, ticks, at, candidate_state)
+                    })
                 } else {
-                    self.pop_resource(pos, drop);
+                    candidate_state
+                };
+                let old = game.common.world.block(pos[0], pos[1], pos[2]);
+                if !game.can_replace_block(pos, old, new) {
+                    return Ok(None);
+                }
+                // Validate API state conversion and live hand slot before running any side effects.
+                let api_state = new.try_into_api().map_err(|_| {
+                    BlockTransformFailure::Refused(mod_api::TransformError::Unavailable)
+                })?;
+                if request.require_live_slot {
+                    let live = game
+                        .common
+                        .stack_in(slot)
+                        .filter(|s| s.count > 0 && &*s.item != "minecraft:air");
+                    if live != Some(request.stack) {
+                        return Err(BlockTransformFailure::Refused(
+                            mod_api::TransformError::Unavailable,
+                        ));
+                    }
+                }
+                // Roll loot while the pre-swap block and block entity are still in place, with RNG journaled.
+                let drops = if let Some(table) = &loot {
+                    game.journal_block_loot_random();
+                    let actor = game.interacting_loot_entity();
+                    game.interact_loot_at(table, pos, old, Some(actor), Some(request.stack))
+                } else {
+                    Vec::new()
+                };
+                // Apply consumption or durability wear to the target player's hand slot, journaling inventory before mutation.
+                let items = game
+                    .common
+                    .server_items
+                    .as_deref()
+                    .unwrap_or_else(|| game.common.res.items());
+                let info = items.get(&request.stack.item);
+                let is_damageable = items.stack_max_damage(request.stack) > 0;
+                let is_stackable = request.stack.effective_max_stack_size(info).unwrap_or(1) > 1
+                    && (!is_damageable || request.stack.damage == 0);
+                let in_tx = game.has_level_transaction();
+                let mut actual_durability = 0u32;
+                let mut durability_trigger = None;
+                let mut broke_tool = None;
+                let mut consumed_last = None;
+                if is_stackable {
+                    if kind.consume_on_use
+                        && !game.common.creative
+                        && game.common.stack_in(slot).is_some()
+                    {
+                        let uuid = game.native_acting_id();
+                        game.journal_player(uuid);
+                        let before = game.common.stack_in(slot).cloned();
+                        if in_tx {
+                            let cell = game.common.stack_in_mut(slot);
+                            if let Some(stack) = cell.as_mut() {
+                                stack.count = stack.count.saturating_sub(1);
+                                if stack.count == 0 {
+                                    *cell = None;
+                                }
+                            }
+                        } else {
+                            game.server_consume_held_slot(1);
+                        }
+                        if game.common.stack_in(slot).is_none_or(|s| s.count == 0)
+                            && let Some(original) = before
+                        {
+                            consumed_last = Some(original);
+                        }
+                    }
+                } else if damage > 0
+                    && let Some(before) = game.common.stack_in(slot).cloned()
+                {
+                    game.journal_level_random();
+                    let planned = game.plan_stack_damage(
+                        &before,
+                        damage.min(i32::MAX as u32) as i32,
+                        super::durability::Wearer::Player,
+                        true,
+                    );
+                    if game.common.held_slot() == slot
+                        && game.common.stack_in(slot) == Some(&before)
+                    {
+                        if planned.updated.as_ref() != Some(&before) {
+                            let uuid = game.native_acting_id();
+                            game.journal_player(uuid);
+                            let edit = |cell: &mut Option<ItemStack>| {
+                                if let Some(original) = cell.as_mut() {
+                                    if let Some(updated) = &planned.updated {
+                                        original.damage = original
+                                            .damage
+                                            .saturating_add(
+                                                updated.damage.saturating_sub(before.damage),
+                                            )
+                                            .saturating_sub(
+                                                before.damage.saturating_sub(updated.damage),
+                                            );
+                                        original.count = original.count.saturating_sub(
+                                            before.count.saturating_sub(updated.count),
+                                        );
+                                        if original.count == 0 {
+                                            *cell = None;
+                                        }
+                                    } else {
+                                        *cell = None;
+                                    }
+                                }
+                            };
+                            if in_tx {
+                                edit(game.common.stack_in_mut(slot));
+                            } else {
+                                game.edit_block_use_stack(edit);
+                            }
+                            actual_durability = planned.applied_wear;
+                        }
+                        if let Some(new_damage) = planned.durability_changed {
+                            durability_trigger = Some((before.clone(), new_damage));
+                        }
+                        if let Some(broken) = planned.broken {
+                            broke_tool = Some((before, broken));
+                        }
+                    }
+                }
+                let exclude_predicted_guest = request
+                    .exclude_predicted_guest
+                    .then_some(game.server.lan_acting)
+                    .flatten();
+                let effects = BlockTransformEffects {
+                    player: request.player,
+                    hand: request.hand,
+                    stack: request.stack.clone(),
+                    pos,
+                    face,
+                    old,
+                    new,
+                    drops,
+                    drop_from_face: kind.drop_strategy == "clicked_face",
+                    durability_trigger,
+                    broke_tool,
+                    consumed_last,
+                    sound: sound.clone(),
+                    particle: particle.clone(),
+                    copper_chest: kind.transform_type == "copper_chest",
+                    exclude_predicted_guest,
+                    fallback_actor: game.sculk_actor(),
+                };
+                if in_tx {
+                    if !game.journal_replace_block(pos, old, new, level_flags::UPDATE_ALL) {
+                        return Ok(None);
+                    }
+                    game.after_commit(After::BlockTransform(Box::new(effects)));
+                } else {
+                    game.publish_block_transform_pre_effects(&effects);
+                    game.set_block_live(pos, new, level_flags::UPDATE_ALL, false);
+                    game.server_process_level_events()
+                        .map_err(BlockTransformFailure::Io)?;
+                    game.publish_block_transform_post_effects(&effects);
+                }
+                let final_state = game
+                    .common
+                    .world
+                    .block(pos[0], pos[1], pos[2])
+                    .try_into_api()
+                    .unwrap_or(api_state);
+                Ok(Some(AppliedBlockTransform {
+                    state: final_state,
+                    sound,
+                    loot,
+                    durability: actual_durability,
+                    particle,
+                }))
+            })
+        }) else {
+            return Err(BlockTransformFailure::Refused(
+                mod_api::TransformError::Stale,
+            ));
+        };
+        outcome
+    }
+
+    /// Publishes deferred block-transformer effects at outermost root commit in the target player's scope.
+    pub(in crate::game) fn commit_block_transform_effects(
+        &mut self,
+        effects: sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+    ) {
+        let run = |game: &mut Self| {
+            game.with_hand(effects.hand, |game| {
+                game.publish_block_transform_pre_effects(&effects);
+                game.publish_block_transform_post_effects(&effects);
+            });
+        };
+        match effects.player {
+            Some(player) => {
+                if !self.native_as_player_handle(player, run) {
+                    self.publish_block_transform_world_effects(&effects);
                 }
             }
+            None => run(self),
         }
-        // BlockTransformer.transformBlock: apply consumption or wear (with the acting hand's
-        // equipment slot) after loot and before `setBlock`, branching on effective `isStackable`.
-        let items = self
-            .common
-            .server_items
-            .as_deref()
-            .unwrap_or_else(|| self.common.res.items());
-        let info = items.get(&stack.item);
-        let is_damageable = items.stack_max_damage(stack) > 0;
-        let is_stackable = stack.effective_max_stack_size(info).unwrap_or(1) > 1
-            && (!is_damageable || stack.damage == 0);
-        if is_stackable {
-            if kind.consume_on_use {
-                self.consume_held();
+    }
+
+    fn publish_block_transform_pre_effects(
+        &mut self,
+        effects: &sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+    ) {
+        // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK evaluated against the pre-swap block state.
+        self.trigger_block_with_state(
+            "minecraft:item_used_on_block",
+            effects.pos,
+            &effects.stack,
+            effects.old,
+        );
+        for drop in &effects.drops {
+            if effects.drop_from_face {
+                self.pop_resource_from_face(effects.pos, effects.face, drop.clone());
+            } else {
+                self.pop_resource(effects.pos, drop.clone());
             }
-        } else if damage > 0 {
-            let break_slot = match self.common.hand {
+        }
+        if let Some((before, new_damage)) = &effects.durability_trigger {
+            self.trigger_item_durability(before, *new_damage);
+        }
+        if let Some((before, broken)) = &effects.broke_tool {
+            let break_slot = match effects.hand {
                 mod_api::Hand::Main => sunrise_core::equipment_slot::EquipmentSlot::MainHand,
                 mod_api::Hand::Off => sunrise_core::equipment_slot::EquipmentSlot::OffHand,
             };
-            self.damage_held_in_slot(damage, break_slot);
+            self.player_equipment_broke(break_slot, broken);
+            self.player_item_destroyed(before, Some(effects.hand));
         }
-        let old = self.common.world.block(pos[0], pos[1], pos[2]);
-        self.level_set(pos, new)?;
-        // BlockTransformer.TransformParticle.send.
-        self.transform_particle(&particle, pos);
-        // `Level.playSound(player, ...)`: the actor's client already played
-        // the strip/scrape/till sound in `predict_item_on_block` (#4681).
+        if let Some(original) = &effects.consumed_last {
+            self.player_item_destroyed(original, Some(effects.hand));
+        }
+    }
+
+    fn publish_block_transform_post_effects(
+        &mut self,
+        effects: &sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+    ) {
+        let source = effects
+            .exclude_predicted_guest
+            .and(self.server.lan_acting_uuid)
+            .map(sunrise_world::level::LevelEventPlayer);
+        self.transform_particle(source, &effects.particle, effects.pos);
         let at = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 0.5,
-            f64::from(pos[2]) + 0.5,
+            f64::from(effects.pos[0]) + 0.5,
+            f64::from(effects.pos[1]) + 0.5,
+            f64::from(effects.pos[2]) + 0.5,
         ];
-        if self.server.lan_acting.is_some() {
-            self.server
-                .guest_player_sounds
-                .push((sound.clone(), at, 1.0, 1.0));
+        // Exclude the acting guest only for client-predicted held-tool clicks, never for server-side named transforms.
+        if let Some(conn) = effects.exclude_predicted_guest {
+            if self.server.lan_acting == Some(conn) {
+                self.server
+                    .guest_player_sounds
+                    .push((effects.sound.clone(), at, 1.0, 1.0));
+            } else {
+                let sound = sunrise_gameplay_common::game::level_sounds_common::LevelSound::new(
+                    &effects.sound,
+                    at,
+                    1.0,
+                    1.0,
+                )
+                .in_source(mod_api::SoundSource::Players);
+                self.send_level_sound(sound, Some(conn));
+            }
         } else {
-            self.server_play_sound(&sound, at, 1.0, 1.0);
+            self.server_play_sound(&effects.sound, at, 1.0, 1.0);
         }
         // ItemStack.useOn: a use that acted counts as one of the item.
-        self.award_stat("used", &stack.item, 1);
-        self.post_block_game_event("minecraft:block_change", pos, self.sculk_actor(), Some(new));
-        if kind.transform_type == "copper_chest" {
-            self.transform_copper_chest_neighbour(pos, old, &particle);
+        self.award_stat("used", &effects.stack.item, 1);
+        let who = if effects.player.is_some() {
+            Some(sunrise_sim::mobs::Who::Player)
+        } else {
+            effects.fallback_actor
+        };
+        self.post_block_game_event(
+            "minecraft:block_change",
+            effects.pos,
+            who,
+            Some(effects.new),
+        );
+        if effects.copper_chest {
+            self.transform_copper_chest_neighbour(
+                effects.pos,
+                effects.old,
+                &effects.particle,
+                source,
+                who,
+            );
         }
-        Ok(true)
+    }
+
+    /// Fallback when the target player disconnected or died before a deferred transaction committed.
+    fn publish_block_transform_world_effects(
+        &mut self,
+        effects: &sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+    ) {
+        for drop in &effects.drops {
+            if effects.drop_from_face {
+                self.pop_resource_from_face(effects.pos, effects.face, drop.clone());
+            } else {
+                self.pop_resource(effects.pos, drop.clone());
+            }
+        }
+        self.transform_particle(None, &effects.particle, effects.pos);
+        let at = [
+            f64::from(effects.pos[0]) + 0.5,
+            f64::from(effects.pos[1]) + 0.5,
+            f64::from(effects.pos[2]) + 0.5,
+        ];
+        self.server_play_sound(&effects.sound, at, 1.0, 1.0);
+        self.post_block_game_event(
+            "minecraft:block_change",
+            effects.pos,
+            None,
+            Some(effects.new),
+        );
+        if effects.copper_chest {
+            self.transform_copper_chest_neighbour(
+                effects.pos,
+                effects.old,
+                &effects.particle,
+                None,
+                None,
+            );
+        }
     }
     /// Block tool use: distinguish success, failure and fall-through for hand feedback.
     pub(in crate::game::server_side) fn use_tool(

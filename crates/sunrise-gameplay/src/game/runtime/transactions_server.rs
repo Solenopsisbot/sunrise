@@ -2009,6 +2009,7 @@ impl crate::game::ServerGame<'_> {
                 self.post_destroy_block_game_event(pos, state, breaker);
             }
             After::BlockDropSpawns(items, orbs) => self.publish_block_spawns(items, orbs),
+            After::BlockTransform(effects) => self.commit_block_transform_effects(*effects),
             After::Changed(pos) => self.container_changed(pos),
             After::ChangedWithoutHook(pos) => self.container_changed_without_hook(pos),
             After::ChangedHolder { holder, silent } => {

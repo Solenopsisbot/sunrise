@@ -146,7 +146,9 @@ pub trait LevelBlocksBackend {
     /// block-tool hook fires with `simulated` true; listeners must not mutate the level in a
     /// simulation. The player must be live in the level in place, and the block must be loaded;
     /// parked levels cannot provide the hook's level context. A stale handle, invalid face,
-    /// unavailable player or level, or no transformation returns None.
+    /// unavailable player or level, or no transformation returns None. A stack whose item carries
+    /// no transformer returns None. This is the held stack's own pass; for a named one, see
+    /// [`LevelRef::block_transform_preview_with`].
     fn level_block_transform(
         &self,
         level: LevelRef,
@@ -156,6 +158,18 @@ pub trait LevelBlocksBackend {
         pos: [i32; 3],
         hit: BlockHit,
     ) -> Option<BlockTransformPreview>;
+    /// Side: server. Preview `BlockTransformer.transformBlock` for a named `minecraft:block_transformer` entry (`minecraft:shovel` for dirt paths, `minecraft:axe`, `minecraft:hoe`, or a pack entry) without writing anything; `BlockTransformPreview::state` is the raw candidate before `update_from_neighbors` fitting and `durability` is the rule's requested cost. Fires `block_tool_modification` with `simulated = true`; returns `Ok(None)` when no rule matches, main-hand offhand blocking suppresses it, or a hook cancels it, `Err(TransformError::UnknownTransformer)` for an unregistered id, `Err(TransformError::Stale)` for a stale level or stale/wrong-dimension player, `Err(TransformError::Unavailable)` for a client, parked level, unloaded position, or invalid face, and `Err(TransformError::InvalidStack(_))` for an invalid stack.
+    #[forward_api_output]
+    fn level_block_transform_preview_with(
+        &self,
+        level: LevelRef,
+        player: PlayerRef,
+        hand: Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: BlockHit,
+        transformer: &str,
+    ) -> Result<Option<BlockTransformPreview>, TransformError>;
     /// Side: both.
     /// The block at `pos` without its properties: `minecraft:oak_stairs`.
     /// None as for `block_state`. API 381.
@@ -388,6 +402,18 @@ pub trait LevelBlocksBackendMut {
         tool: Option<&ItemStack>,
         entity: Option<EntityRef>,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
+    /// Side: server. Apply `BlockTransformer.transformBlock` for a named `minecraft:block_transformer` entry (`minecraft:shovel` matches vanilla's `BlockTransformers.SHOVEL` dirt-path pass; campfire dousing is separate via `SHOVEL_DOUSE`) using `stack` in `player`'s live `hand` slot, with neighbour-shape fitting, loot, actual durability wear or stackable consumption, block write, particle, sound, criteria, `used` statistic, and `block_change` game event attributed to `(player, hand)`. Returns `Ok(None)` when no rule matches, main-hand offhand blocking suppresses it, a hook cancels it, or the level refuses the block write (e.g. debug world or unchanged state); `Err(TransformError::UnknownTransformer)` for an unregistered id; `Err(TransformError::Stale)` for a stale level or stale/dead/wrong-dimension player; `Err(TransformError::Unavailable)` for a client, parked level, unloaded position, invalid face, carrier-fenced cell, cross-dimension transaction mismatch, or live hand stack mismatch; and `Err(TransformError::InvalidStack(_))` for an invalid stack. Inside an open Host transaction on that level, block, RNG/loot-sequence, and hand-slot mutations are journaled while loot drops, sound, particles, criteria, break notices, stats, and game events defer to the outermost root commit and roll back cleanly on abort.
+    #[forward_api_output]
+    fn level_block_transform_with(
+        &mut self,
+        level: LevelRef,
+        player: PlayerRef,
+        hand: Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: BlockHit,
+        transformer: &str,
+    ) -> Result<Option<BlockTransformOutcome>, TransformError>;
     /// Side: both.
     /// Apply bone meal to the block at `pos` as a dispenser does (`BoneMealItem.growCrop`, then
     /// `growWaterPlant`), with no player and no item: the mods' `bonemeal` hook first, level event

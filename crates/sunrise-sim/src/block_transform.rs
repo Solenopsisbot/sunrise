@@ -1170,6 +1170,11 @@ impl Transformers {
         self
     }
 
+    /// Whether `id` is registered in `minecraft:block_transformer` (base entry or `neoforge:block_transform_appenders`).
+    pub fn is_registered(&self, id: &str) -> bool {
+        self.transformers.contains_key(id) || self.extra.contains_key(id)
+    }
+
     /// Fast O(1) load-time hint for HUD prompts: whether `id` has any rule that may act on
     /// `block_name`, without walking transformer lists, predicates, or block tags during draw.
     pub fn may_transform_hint(&self, id: &str, block_name: &str) -> bool {
@@ -1542,5 +1547,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn is_registered_recognizes_base_and_extra_transformers() {
+        let registry = registry();
+        let rules = hammer("test:hammer_drops");
+        let mut transformers = Transformers::build([("minecraft:axe", &rules)], &registry).unwrap();
+        assert!(transformers.is_registered("minecraft:axe"));
+        assert!(!transformers.is_registered("minecraft:pickaxe"));
+        assert!(!transformers.is_registered("test:appended"));
+
+        let mut extra = HashMap::new();
+        extra.insert("test:appended".to_owned(), Vec::new());
+        transformers = transformers.with_extra(extra, None);
+        assert!(transformers.is_registered("test:appended"));
+        assert!(!transformers.is_registered("minecraft:pickaxe"));
     }
 }

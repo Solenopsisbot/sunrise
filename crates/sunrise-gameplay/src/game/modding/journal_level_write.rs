@@ -46,20 +46,7 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
     }
 
     fn can_replace_block(&self, pos: [i32; 3], old: BlockStateId, state: BlockStateId) -> bool {
-        let [x, y, z] = pos;
-        old != state
-            && !self.game.server.world_debug
-            && (-30_000_000..30_000_000).contains(&x)
-            && (-30_000_000..30_000_000).contains(&z)
-            && self.game.world.shape.contains_y(y)
-            && self
-                .game
-                .world
-                .chunks
-                .get(&(x >> 4, z >> 4))
-                .is_some_and(|chunk| chunk.section_index(y).is_some())
-            && !self.game.world.carrier_fences.locks_cell(&pos)
-            && self.game.pack.assets.registry.state(state).is_some()
+        self.game.can_replace_block(pos, old, state)
     }
 
     fn replace_block(
@@ -69,31 +56,7 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
         state: BlockStateId,
         flags: i32,
     ) -> bool {
-        if !self.game.journal_set_block_flags(pos, state, flags, true) {
-            return false;
-        }
-        let [x, y, z] = pos;
-        let key = (x, y, z);
-        let replaces_entity = !self.game.res.behaviours().keeps_block_entity(old, state);
-        if replaces_entity && self.game.world.block_entities.contains_key(&key) {
-            self.game.journal_block_replacement(key);
-        }
-        if self.game.captures_placement() && !self.game.world.block_entities.contains_key(&key) {
-            self.game.ensure_stateful_entity_table();
-            let entity = self.game.with_placement_preview_level(|_, level, _| {
-                level.new_block_entity_for_state(state)
-            });
-            self.game.journal_stage_block_entity(key, entity);
-        } else if replaces_entity {
-            self.game.ensure_stateful_entity_table();
-            if !self.game.world.block_entities.stateful_entity(state.0)
-                && self.game.res.facts().get(old).name != self.game.res.facts().get(state).name
-                && let Some(entity) = self.game.new_block_entity_for_state(state)
-            {
-                self.game.journal_stage_block_entity(key, Some(entity));
-            }
-        }
-        true
+        self.game.journal_replace_block(pos, old, state, flags)
     }
 
     /// `Level.destroyBlock` in this level's journal. Resolve the loot and experience while
@@ -195,6 +158,65 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
 
     fn queue(&mut self, write: PendingWrite) -> bool {
         self.game.after_commit(After::LevelWrite(Box::new(write)));
+        true
+    }
+}
+
+impl ServerGame<'_> {
+    /// Whether `pos` admits replacing `old` with `state` (in bounds, loaded, unfenced, non-debug, changed, valid state).
+    pub(in crate::game) fn can_replace_block(
+        &self,
+        pos: [i32; 3],
+        old: BlockStateId,
+        state: BlockStateId,
+    ) -> bool {
+        let [x, y, z] = pos;
+        old != state
+            && !self.server.world_debug
+            && (-30_000_000..30_000_000).contains(&x)
+            && (-30_000_000..30_000_000).contains(&z)
+            && self.world.shape.contains_y(y)
+            && self
+                .world
+                .chunks
+                .get(&(x >> 4, z >> 4))
+                .is_some_and(|chunk| chunk.section_index(y).is_some())
+            && !self.world.carrier_fences.locks_cell(&pos)
+            && self.pack.assets.registry.state(state).is_some()
+    }
+
+    /// Writes `old -> state` into the active level transaction journal, staging any block-entity replacement or creation.
+    pub(in crate::game) fn journal_replace_block(
+        &mut self,
+        pos: [i32; 3],
+        old: BlockStateId,
+        state: BlockStateId,
+        flags: i32,
+    ) -> bool {
+        if !self.journal_set_block_flags(pos, state, flags, true) {
+            return false;
+        }
+        let [x, y, z] = pos;
+        let key = (x, y, z);
+        let replaces_entity = !self.res.behaviours().keeps_block_entity(old, state);
+        if replaces_entity && self.world.block_entities.contains_key(&key) {
+            self.journal_block_replacement(key);
+        }
+        if self.captures_placement() && !self.world.block_entities.contains_key(&key) {
+            self.ensure_stateful_entity_table();
+            let entity = self.with_placement_preview_level(|_, level, _| {
+                level.new_block_entity_for_state(state)
+            });
+            self.journal_stage_block_entity(key, entity);
+        } else if replaces_entity {
+            self.ensure_stateful_entity_table();
+            if !self.world.block_entities.stateful_entity(state.0)
+                && self.res.facts().get(old).name != self.res.facts().get(state).name
+                && let Some(entity) = self.new_block_entity_for_state(state)
+            {
+                self.journal_stage_block_entity(key, Some(entity));
+            }
+        }
         true
     }
 }

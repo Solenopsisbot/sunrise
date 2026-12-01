@@ -352,13 +352,14 @@ impl crate::game::ServerGame<'_> {
         .collect()
     }
 
-    /// `BlockTransformer.transformBlock`'s `COPPER_CHEST` extra: a double
-    /// chest's other half hears a block change and gets the same particle.
+    /// `BlockTransformer.transformBlock`'s `COPPER_CHEST` extra: notifies the connected neighbour half with explicit particle source and game-event actor.
     pub(in crate::game) fn transform_copper_chest_neighbour(
         &mut self,
         pos: [i32; 3],
         old: BlockStateId,
         particle: &str,
+        source: Option<sunrise_world::level::LevelEventPlayer>,
+        actor: Option<sunrise_sim::mobs::Who>,
     ) {
         let old = self.common.pack.assets.registry.state(old).cloned();
         let Some(old) = old else { return };
@@ -392,13 +393,8 @@ impl crate::game::ServerGame<'_> {
             .common
             .world
             .block(neighbour[0], neighbour[1], neighbour[2]);
-        self.side_post_block_game_event(
-            "minecraft:block_change",
-            neighbour,
-            self.side_sculk_actor(),
-            Some(state),
-        );
-        self.transform_particle(particle, neighbour);
+        self.side_post_block_game_event("minecraft:block_change", neighbour, actor, Some(state));
+        self.transform_particle(source, particle, neighbour);
     }
 
     /// `ServerLevel.destroyBlockProgress`: breaker `breaker`'s crack on `pos`

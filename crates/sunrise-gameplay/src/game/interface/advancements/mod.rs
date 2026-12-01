@@ -2227,7 +2227,17 @@ impl crate::game::ServerGame<'_> {
     }
     /// `ItemUsedOnLocationTrigger` (placed_block, item_used_on_block).
     pub(in crate::game) fn trigger_block(&mut self, name: &str, pos: [i32; 3], stack: &ItemStack) {
-        let _ = self.trigger_block_use(name, pos, Some(stack));
+        let _ = self.trigger_block_use_state(name, pos, Some(stack), None);
+    }
+    /// `ItemUsedOnLocationTrigger` evaluated against an explicit pre-swap block state (for deferred commit triggers).
+    pub(in crate::game) fn trigger_block_with_state(
+        &mut self,
+        name: &str,
+        pos: [i32; 3],
+        stack: &ItemStack,
+        state: sunrise_world::registry::BlockStateId,
+    ) {
+        let _ = self.trigger_block_use_state(name, pos, Some(stack), Some(state));
     }
     /// `DefaultBlockInteractionTrigger` (default_block_use): the player, and
     /// the block's `BLOCK_USE` context at its centre, with no tool.
@@ -2250,6 +2260,15 @@ impl crate::game::ServerGame<'_> {
         pos: [i32; 3],
         stack: Option<&ItemStack>,
     ) -> Result<(), mod_api::TriggerCriterionError> {
+        self.trigger_block_use_state(name, pos, stack, None)
+    }
+    fn trigger_block_use_state(
+        &mut self,
+        name: &str,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+        state_override: Option<sunrise_world::registry::BlockStateId>,
+    ) -> Result<(), mod_api::TriggerCriterionError> {
         #[cfg(any(test, feature = "test-support"))]
         block_use_recording::record(name, stack);
         if self.server.lan_acting_fake || self.no_player_here() {
@@ -2269,7 +2288,9 @@ impl crate::game::ServerGame<'_> {
         let in_bounds = self.common.world.shape.contains_y(y)
             && column.0.abs().max(column.1.abs()) <= MAX_CHUNK_COORDINATE;
         let registry = self.common.pack.assets.registry;
-        let state = if !in_bounds {
+        let state = if let Some(state) = state_override {
+            Some(state)
+        } else if !in_bounds {
             registry.default_state("minecraft:void_air")
         } else if self.load_full_column(column) {
             self.common

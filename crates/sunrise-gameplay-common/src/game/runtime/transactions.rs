@@ -966,6 +966,8 @@ pub enum After {
         breaker: Option<mod_api::EntityRef>,
     },
     BlockDropSpawns(Vec<super::spill_common::Spawn>, Vec<([f64; 3], u32, i32)>),
+    /// Deferred publication effects of a committed block transformation (`BlockTransformer.transformBlock`).
+    BlockTransform(Box<BlockTransformEffects>),
     /// Save, remesh and resend a changed biome column.
     Biome((i32, i32)),
     /// Deferred interaction effects, replayed in the same root-commit order.
@@ -1046,12 +1048,34 @@ impl After {
                 | Self::BlockGameEvent(..)
                 | Self::DestroyBlockGameEvent { .. }
                 | Self::BlockDropSpawns(..)
+                | Self::BlockTransform(_)
                 | Self::Biome(_)
                 | Self::Drop(..)
                 | Self::Spawn(..)
                 | Self::Emptied(_)
         )
     }
+}
+
+/// Deferred publication effects of a committed block transformation (`BlockTransformer.transformBlock`).
+pub struct BlockTransformEffects {
+    pub player: Option<PlayerRef>,
+    pub hand: mod_api::Hand,
+    pub stack: ItemStack,
+    pub pos: [i32; 3],
+    pub face: [i32; 3],
+    pub old: BlockStateId,
+    pub new: BlockStateId,
+    pub drops: Vec<ItemStack>,
+    pub drop_from_face: bool,
+    pub durability_trigger: Option<(ItemStack, i32)>,
+    pub broke_tool: Option<(ItemStack, ItemStack)>,
+    pub consumed_last: Option<ItemStack>,
+    pub sound: String,
+    pub particle: String,
+    pub copper_chest: bool,
+    pub exclude_predicted_guest: Option<u32>,
+    pub fallback_actor: Option<sunrise_sim::mobs::Who>,
 }
 
 /// Effects shared by transactional interaction contexts.

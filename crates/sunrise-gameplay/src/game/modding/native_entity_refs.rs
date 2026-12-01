@@ -910,6 +910,56 @@ impl crate::game::ServerGame<'_> {
             None => self.brush_block(pos, face, tool, false),
         }
     }
+    /// Apply `BlockTransformer.transformBlock` for a named transformer on `(player, hand)` through the shared transaction-journaled path.
+    pub(in crate::game) fn level_block_transform_with(
+        &mut self,
+        level: LevelRef,
+        player: mod_api::PlayerRef,
+        hand: mod_api::Hand,
+        stack: &ItemStack,
+        pos: [i32; 3],
+        hit: mod_api::BlockHit,
+        transformer: &str,
+    ) -> Result<Option<mod_api::BlockTransformOutcome>, mod_api::TransformError> {
+        if !self.block_transformer_registered(transformer) {
+            return Err(mod_api::TransformError::UnknownTransformer);
+        }
+        if !self.common.transactions.is_empty() && !self.current_transaction_is_here() {
+            return Err(mod_api::TransformError::Unavailable);
+        }
+        let site = self.block_transform_site(level, player, hand, pos, hit, true)?;
+        if self.common.world.carrier_fences.locks_cell(&pos) {
+            return Err(mod_api::TransformError::Unavailable);
+        }
+        let request = super::game_server::BlockTransformRequest {
+            stack,
+            hit: site.hit,
+            transformer,
+            player: Some(player),
+            turn: site.turn,
+            hand,
+            require_live_slot: true,
+            exclude_predicted_guest: false,
+        };
+        let Some(applied) = self
+            .execute_block_transform(request)
+            .map_err(|err| match err {
+                super::game_server::BlockTransformFailure::Refused(err) => err,
+                super::game_server::BlockTransformFailure::Io(_) => {
+                    mod_api::TransformError::Unavailable
+                }
+            })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(mod_api::BlockTransformOutcome::new(
+            applied.state,
+            applied.sound,
+            applied.loot,
+            applied.durability,
+            applied.particle,
+        )))
+    }
     /// Set the biome of the cell holding `pos` to `biome` (`/fillbiome` for one cell). False for a
     /// refused write, a stale or parked handle, a client, an unknown biome and an unchanged cell.
     pub fn level_set_biome(&mut self, level: LevelRef, pos: [i32; 3], biome: &str) -> bool {

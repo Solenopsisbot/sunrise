@@ -1,0 +1,8 @@
+ids = [
+    "handle:LevelRef::block_transform_with",
+    "handle:LevelRef::block_transform_preview_with",
+    "type:BlockTransformOutcome",
+    "type:TransformError",
+]
+why = "A mod can apply or preview one named block transformer instead of only the held stack's own (#7781). LevelRef::block_transform_with runs BlockTransformer.transformBlock for a named minecraft:block_transformer entry (minecraft:shovel for dirt paths, minecraft:axe, minecraft:hoe, or a pack entry; campfire dousing stays separate via SHOVEL_DOUSE) on the supplied (player, hand) through the shared transaction-journaled path, validating the live hand slot and block write admission before any side effect, reporting actual durability spent, deferring effects to root commit, and rolling back cleanly on abort. LevelRef::block_transform_preview_with is the non-mutating raw-candidate preview half, and LevelRef::block_transform wraps it for the stack's own transformer. Unregistered ids return TransformError::UnknownTransformer, stale handles return TransformError::Stale, unavailable/mismatched-slot calls return TransformError::Unavailable, and no-rule or refused-write passes return Ok(None)."
+migrate = "Rebuild against the new SDK. LevelRef::block_transform keeps its signature and answers the stack's own pass; to run another transformer, call block_transform_with or block_transform_preview_with with its id."

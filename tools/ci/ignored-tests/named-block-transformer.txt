@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::native_entity_refs::tests::a_named_transformer_runs_a_pass_the_stack_does_not_carry lib daily resources
+sunrise-client cut_layout::game::server_side::native_entity_refs::tests::named_block_transformer_scopes_player_hand_blocking_and_transactions lib daily resources

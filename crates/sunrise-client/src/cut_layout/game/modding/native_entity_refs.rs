@@ -3661,6 +3661,472 @@ pub(crate) mod tests {
         );
     }
 
+    /// #7781: named transformer preview/apply, unknown/no-rule/mismatched-slot/creative/debug-world refusal.
+    #[test]
+    #[ignore = "daily"]
+    fn a_named_transformer_runs_a_pass_the_stack_does_not_carry() {
+        use mod_api::{BlockHit, Hand, TransformError};
+        use sunrise_items::items::ItemStack;
+        use sunrise_level::chunk::Chunk;
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.server.lan_acting_name = Some("Paxel".into());
+            game.server.lan_acting_permission = Some(0);
+            bind_local_player(game, 20, 123);
+            game.start_audio_capture();
+            let epoch = game.native_lifecycle.epoch().unwrap();
+            let player = player_ref(EntityRef::new(epoch, 20), 123);
+            let shovel_engine = ItemStack::new("minecraft:iron_shovel", 1);
+            *game.held_mut() = Some(shovel_engine.clone());
+            game.server
+                .streaming
+                .insert_remote(&mut game.common.world, Chunk::empty(0, 0));
+            let log = [2, 64, 2];
+            let stone_pos = [3, 64, 2];
+            let oak_log = game.block_state_id("minecraft:oak_log").unwrap();
+            let stripped = game.block_state_id("minecraft:stripped_oak_log").unwrap();
+            let stone = game.block_state_id("minecraft:stone").unwrap();
+            let stripped_api = stripped.try_into_api().unwrap();
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            game.world
+                .set(stone_pos[0], stone_pos[1], stone_pos[2], stone)
+                .unwrap();
+            let level = game.level(game.dim.id()).unwrap();
+            let hit = BlockHit::new([2.5, 65.0, 2.5], [0, 1, 0], false);
+            let stack = shovel_engine.clone().try_into_api().unwrap();
+
+            let preview = level
+                .block_transform_preview_with(
+                    &*game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .expect("the axe transformer is registered")
+                .expect("an axe strips a log");
+            assert_eq!(preview.state, stripped_api);
+            assert_eq!(preview.durability, 1);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), oak_log);
+            assert!(game.server.pending_sounds.is_empty());
+
+            // Mismatched live hand stack is refused before any side effect.
+            let wrong_stack = ItemStack::new("minecraft:diamond_shovel", 1)
+                .try_into_api()
+                .unwrap();
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    player,
+                    Hand::Main,
+                    &wrong_stack,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                ),
+                Err(TransformError::Unavailable)
+            );
+            assert_eq!(game.world.block(log[0], log[1], log[2]), oak_log);
+            assert_eq!(game.held().unwrap().damage, 0);
+            assert!(game.server.pending_sounds.is_empty());
+
+            // No-rule target returns Ok(None) with no wear, sound, or stat.
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    stone_pos,
+                    BlockHit::new([3.5, 65.0, 2.5], [0, 1, 0], false),
+                    "minecraft:axe",
+                ),
+                Ok(None)
+            );
+            assert_eq!(game.held().unwrap().damage, 0);
+            assert_eq!(game.stats.get("used", "minecraft:iron_shovel"), 0);
+            assert!(game.server.pending_sounds.is_empty());
+
+            // Debug world refuses block write before any side effect.
+            game.server.world_debug = true;
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:axe"
+                ),
+                Ok(None)
+            );
+            game.server.world_debug = false;
+            assert_eq!(game.world.block(log[0], log[1], log[2]), oak_log);
+            assert_eq!(game.held().unwrap().damage, 0);
+            assert_eq!(game.stats.get("used", "minecraft:iron_shovel"), 0);
+            assert!(game.server.pending_sounds.is_empty());
+
+            // Normal apply strips the log, wears the live stack, records actual durability, plays sound, and awards stat.
+            let outcome = level
+                .block_transform_with(game, player, Hand::Main, &stack, log, hit, "minecraft:axe")
+                .expect("the axe transformer is registered")
+                .expect("an axe strips a log");
+            assert_eq!(outcome.state, stripped_api);
+            assert_eq!(outcome.durability, 1);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+            assert_eq!(game.held().unwrap().damage, 1);
+            assert_eq!(game.stats.get("used", "minecraft:iron_shovel"), 1);
+            assert_eq!(game.server.pending_sounds.len(), 1);
+            game.server.pending_sounds.clear();
+
+            // Creative mode applies the transform with actual durability 0 and leaves the stack unworn.
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            *game.held_mut() = Some(shovel_engine.clone());
+            game.common.creative = true;
+            let creative_outcome = level
+                .block_transform_with(game, player, Hand::Main, &stack, log, hit, "minecraft:axe")
+                .unwrap()
+                .unwrap();
+            game.common.creative = false;
+            assert_eq!(creative_outcome.durability, 0);
+            assert_eq!(game.held().unwrap().damage, 0);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+
+            // Unknown transformer id is refused by name and changes nothing.
+            assert_eq!(
+                level.block_transform_preview_with(
+                    &*game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:pickaxe",
+                ),
+                Err(TransformError::UnknownTransformer)
+            );
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    player,
+                    Hand::Main,
+                    &stack,
+                    log,
+                    hit,
+                    "minecraft:pickaxe",
+                ),
+                Err(TransformError::UnknownTransformer)
+            );
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+        });
+    }
+
+    /// #7781: two-player attribution, guest/main/offhand isolation, vanilla main-hand blocking intent, guest sound delivery, and transaction commit/abort rollback.
+    #[test]
+    #[ignore = "daily"]
+    fn named_block_transformer_scopes_player_hand_blocking_and_transactions() {
+        use mod_api::{BlockHit, Hand};
+        use serde_json::json;
+        use std::sync::Arc;
+        use sunrise_gameplay::game::native_guest_turn_tests;
+        use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+        use sunrise_items::items::ItemStack;
+        use sunrise_level::chunk::Chunk;
+        use sunrise_sim::block_transform::Transformers;
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            native_guest_turn_tests::open_fixture_hub(game);
+            native_guest_turn_tests::add_fixture_guests(game);
+            bind_local_player(game, 20, 123);
+            game.start_audio_capture();
+            let level = game.level(game.dim.id()).unwrap();
+            let guest = game.player(12).unwrap();
+            game.server
+                .streaming
+                .insert_remote(&mut game.common.world, Chunk::empty(0, 0));
+            let log = [2, 64, 2];
+            let oak_log = game.block_state_id("minecraft:oak_log").unwrap();
+            let stripped = game.block_state_id("minecraft:stripped_oak_log").unwrap();
+            let hit = BlockHit::new([2.5, 65.0, 2.5], [0, 1, 0], false);
+            let shovel = ItemStack::new("minecraft:iron_shovel", 1);
+            let shovel_api = shovel.clone().try_into_api().unwrap();
+
+            // Host holds a shield in offhand and an iron shovel in main hand; guest 12 has no shield.
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            *game.held_mut() = Some(shovel.clone());
+            game.common.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = None;
+                g.sneaking = false;
+            });
+
+            // Guest preview & apply must read guest.offhand (empty), not host's shield, and charge/attribute only guest 12.
+            assert!(
+                level
+                    .block_transform_preview_with(
+                        &*game,
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            let outcome = level
+                .block_transform_with(
+                    game,
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(outcome.durability, 1);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+            assert_eq!(game.held().unwrap().damage, 0, "host hand stays untouched");
+            assert_eq!(game.stats.get("used", "minecraft:iron_shovel"), 0);
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1,
+                "guest main hand takes wear"
+            );
+            assert_eq!(
+                game.as_guest(12, |g| g.stats.get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                1
+            );
+            // Server-side named transform sound reaches all players (not excluded via guest_player_sounds).
+            assert!(game.server.guest_player_sounds.is_empty());
+            assert_eq!(game.server.pending_sounds.len(), 1);
+            game.server.pending_sounds.clear();
+
+            // Guest's own shield suppresses Hand::Main when not sneaking, but NEVER suppresses Hand::Off.
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            game.common.offhand = None;
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = Some(ItemStack::new("minecraft:shield", 1));
+                g.sneaking = false;
+            });
+            assert_eq!(
+                level.block_transform_preview_with(
+                    &*game,
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                ),
+                Ok(None)
+            );
+            assert_eq!(
+                level.block_transform_with(
+                    game,
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                ),
+                Ok(None)
+            );
+            assert_eq!(game.world.block(log[0], log[1], log[2]), oak_log);
+
+            // Offhand apply wears ONLY guest's offhand and leaves main hand untouched.
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = Some(shovel.clone());
+            });
+            let offhand_out = level
+                .block_transform_with(
+                    game,
+                    guest,
+                    Hand::Off,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(offhand_out.durability, 1);
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                0,
+                "guest main hand stays unworn on offhand apply"
+            );
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0]
+                    .offhand
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1,
+                "guest offhand takes wear"
+            );
+            game.server.pending_sounds.clear();
+
+            // Stackable consume_on_use on Hand::Off shrinks ONLY offhand and reports durability 0.
+            let prev_transformers = game.common.res.transformers();
+            let wand_rules = json!([{
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": { "type": "minecraft:matching_blocks", "blocks": "minecraft:stone" },
+                        "then": { "id": "minecraft:cobblestone" }
+                    }]
+                },
+                "sound": "minecraft:item.axe.strip",
+                "update_from_neighbors": false,
+                "consume_on_use": true,
+                "item_damage_per_use": 0
+            }]);
+            let wand_transformers =
+                Transformers::build([("test:wand", &wand_rules)], game.pack.assets.registry)
+                    .unwrap();
+            game.common
+                .res
+                .set_transformers(Arc::new(wand_transformers));
+            let stone = game.block_state_id("minecraft:stone").unwrap();
+            let cobble = game.block_state_id("minecraft:cobblestone").unwrap();
+            game.world.set(log[0], log[1], log[2], stone).unwrap();
+            let sticks = ItemStack::new("minecraft:stick", 4);
+            let sticks_api = sticks.clone().try_into_api().unwrap();
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.inventory[0] = Some(sticks.clone());
+                g.offhand = Some(sticks.clone());
+            });
+            let consume_out = level
+                .block_transform_with(game, guest, Hand::Off, &sticks_api, log, hit, "test:wand")
+                .unwrap()
+                .unwrap();
+            game.common.res.set_transformers(prev_transformers);
+            assert_eq!(consume_out.durability, 0);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), cobble);
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                    .as_ref()
+                    .map(|s| s.count),
+                Some(4),
+                "main hand sticks stay untouched"
+            );
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0]
+                    .offhand
+                    .as_ref()
+                    .map(|s| s.count),
+                Some(3),
+                "offhand sticks shrink by 1"
+            );
+            game.server.pending_sounds.clear();
+
+            // Transaction abort rolls back block, hand wear, and discards deferred sound/stat effects.
+            game.world.set(log[0], log[1], log[2], oak_log).unwrap();
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = None;
+            });
+            let used_before = game
+                .as_guest(12, |g| g.stats.get("used", "minecraft:iron_shovel"))
+                .unwrap();
+            let aborted: Result<(), ()> = game.storage_transaction(|game, _| {
+                let out = level
+                    .block_transform_with(
+                        game,
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(out.durability, 1);
+                assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+                assert_eq!(
+                    game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                        .as_ref()
+                        .unwrap()
+                        .damage,
+                    1
+                );
+                assert!(
+                    game.server.pending_sounds.is_empty(),
+                    "sound must defer until root commit"
+                );
+                Err(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(game.world.block(log[0], log[1], log[2]), oak_log);
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                0,
+                "guest hand wear rolls back on abort"
+            );
+            assert!(game.server.pending_sounds.is_empty());
+            assert_eq!(
+                game.as_guest(12, |g| g.stats.get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                used_before,
+                "used stat must not fire on abort"
+            );
+
+            // Transaction commit publishes block, hand wear, deferred sound, and deferred stat at root commit.
+            let committed: Result<(), ()> = game.storage_transaction(|game, _| {
+                let out = level
+                    .block_transform_with(
+                        game,
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(out.durability, 1);
+                assert!(game.server.pending_sounds.is_empty());
+                Ok(())
+            });
+            assert!(committed.is_ok());
+            assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+            assert_eq!(
+                game.server.lan.as_ref().unwrap().hub.guests[0].inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1
+            );
+            assert_eq!(game.server.pending_sounds.len(), 1);
+            assert_eq!(
+                game.as_guest(12, |g| g.stats.get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                used_before + 1
+            );
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn level_clip_fluid_modes_shapes_and_solid_on_tie() {
