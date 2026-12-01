@@ -142,9 +142,9 @@ impl BiomeInfo {
         self.temperature_settings().height_adjusted(pos, sea_level)
     }
 
-    /// `Biome.getPrecipitationAt`: None without precipitation, otherwise whether it snows.
-    /// `Biome.getTemperature` retains the temperature per biome, thread and packed position.
-    pub fn snows_at(&self, pos: BlockPos, sea_level: i32) -> Option<bool> {
+    /// Vanilla's per-biome, per-thread temperature cache (`Biome.temperatureCache`): the value is
+    /// a pure function of the position and the settings, so the cache only saves work.
+    fn with_temperature_cache<T>(&self, read: impl FnOnce(&mut BiomeTemperature) -> T) -> T {
         TEMPERATURE_CACHES.with_borrow_mut(|caches| {
             let key = Arc::as_ptr(&self.temperature_cache_key);
             let cache = if let Some((_, cache)) = caches.get_mut(&key) {
@@ -163,12 +163,28 @@ impl BiomeInfo {
                     })
                     .1
             };
-            match cache.precipitation_at(pos, sea_level) {
-                Precipitation::None => None,
-                Precipitation::Rain => Some(false),
-                Precipitation::Snow => Some(true),
-            }
+            read(cache)
         })
+    }
+
+    /// `Biome.getPrecipitationAt`: none without precipitation, otherwise whether the position
+    /// snows, from the height-adjusted temperature vanilla retains per position.
+    pub fn precipitation_at(&self, pos: BlockPos, sea_level: i32) -> mod_api::Precipitation {
+        self.with_temperature_cache(|cache| match cache.precipitation_at(pos, sea_level) {
+            Precipitation::None => mod_api::Precipitation::None,
+            Precipitation::Rain => mod_api::Precipitation::Rain,
+            Precipitation::Snow => mod_api::Precipitation::Snow,
+        })
+    }
+
+    /// `Biome.getPrecipitationAt` as the weather asks it: None without precipitation, otherwise
+    /// whether it snows at the position.
+    pub fn snows_at(&self, pos: BlockPos, sea_level: i32) -> Option<bool> {
+        match self.precipitation_at(pos, sea_level) {
+            mod_api::Precipitation::None => None,
+            mod_api::Precipitation::Rain => Some(false),
+            mod_api::Precipitation::Snow => Some(true),
+        }
     }
 }
 /// The game's biomes, by id. The built-in (vanilla) biomes come first, in
@@ -1045,6 +1061,51 @@ mod precipitation_tests {
             biomes.get(0).snows_at(BlockPos::new(0, 64, 0), 63),
             Some(true)
         );
+    }
+
+    /// `Biome.getPrecipitationAt` reads the height-adjusted temperature at the position: the
+    /// biome's own climate at and below `sea_level + 17`, and vanilla's altitude drop above it,
+    /// so one biome rains low down and snows near the top of the world.
+    #[test]
+    fn precipitation_at_a_position_follows_the_height_adjusted_temperature() {
+        let biomes = Biomes::from_jsons(&[
+            (
+                "minecraft:plains",
+                json!({"temperature": 0.8, "downfall": 0.4, "has_precipitation": true}),
+            ),
+            (
+                "minecraft:desert",
+                json!({"temperature": 2.0, "downfall": 0.0, "has_precipitation": false}),
+            ),
+            (
+                "minecraft:windswept_hills",
+                json!({"temperature": 0.2, "downfall": 0.3, "has_precipitation": true}),
+            ),
+            (
+                "minecraft:frozen_ocean",
+                json!({"temperature": 0.0, "downfall": 0.5, "has_precipitation": true,
+                    "temperature_modifier": "frozen"}),
+            ),
+        ]);
+        let at = |name: &str, y: i32| {
+            biomes
+                .get(biomes.id(name))
+                .precipitation_at(BlockPos::new(8, y, 8), 63)
+        };
+        use mod_api::Precipitation::{None as NoPrecipitation, Rain, Snow};
+        // 63 + 17 = 80: at or below it a position keeps the biome's own temperature.
+        for y in [0, 64, 80] {
+            assert_eq!(at("minecraft:plains", y), Rain, "plains at {y}");
+            assert_eq!(at("minecraft:windswept_hills", y), Rain, "hills at {y}");
+        }
+        assert_eq!(at("minecraft:desert", 64), NoPrecipitation);
+        assert_eq!(at("minecraft:desert", 319), NoPrecipitation);
+        // Above it the drop is at least (319 - 80 - 8) * 0.05 / 40, whatever the noise gives:
+        // the hills reach snow at the top of the world, and plains, 0.6 warmer, still rain.
+        assert_eq!(at("minecraft:windswept_hills", 319), Snow);
+        assert_eq!(at("minecraft:plains", 319), Rain);
+        // The frozen modifier gives 0.2 or keeps 0.0, and either snows.
+        assert_eq!(at("minecraft:frozen_ocean", 64), Snow);
     }
 
     #[test]
