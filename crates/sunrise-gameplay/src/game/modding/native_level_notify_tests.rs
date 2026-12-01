@@ -328,4 +328,61 @@ fn biome_negative_min_y_and_unwind_restore_without_publication() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn chunk_mark_unsaved_marks_a_loaded_chunk_and_the_tile_change_walk_answers_for_its_position() {
+    with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(5, 64, 5, stone).unwrap();
+        game.world.modified.clear();
+        let level = game.level(game.dim.id()).unwrap();
+        let (chunk, unloaded) = {
+            let host: &mut dyn mod_api::ServerHost = game;
+            (
+                level.chunk_ref(host, [0, 0]).unwrap(),
+                level.chunk_ref(host, [7, 7]).unwrap(),
+            )
+        };
+        {
+            let host: &mut dyn mod_api::ServerHost = game;
+            assert_eq!(chunk.mark_unsaved(host), Ok(()));
+        }
+        assert!(game.world.modified.contains(&(0, 0)));
+        // A chunk that is not resident is refused and marks nothing.
+        {
+            let host: &mut dyn mod_api::ServerHost = game;
+            assert_eq!(
+                unloaded.mark_unsaved(host),
+                Err(mod_api::ChunkRefusal::NotLoaded)
+            );
+        }
+        assert!(!game.world.modified.contains(&(7, 7)));
+        game.world.modified.clear();
+        {
+            let host: &mut dyn mod_api::ServerHost = game;
+            assert_eq!(chunk.mark_unsaved(host), Ok(()));
+        }
+        assert_eq!(
+            game.world.modified.iter().copied().collect::<Vec<_>>(),
+            vec![(0, 0)],
+            "marking a chunk unsaved touches only that chunk"
+        );
+        // The tile-change walk runs for a loaded position and not for one outside the world.
+        {
+            let host: &mut dyn mod_api::ServerHost = game;
+            assert_eq!(level.notify_tile_change(host, [5, 64, 5]), Ok(true));
+            assert_eq!(level.notify_tile_change(host, [5, -1000, 5]), Ok(false));
+        }
+    });
+}
+
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

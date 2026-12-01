@@ -1549,6 +1549,7 @@ sunrise-gameplay game::server_side::native_level_notify_tests::biome_negative_mi
 sunrise-gameplay game::server_side::native_level_notify_tests::biome_writes_roll_back_and_only_the_root_commit_notifies_clients lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::bone_meal_on_an_invalid_block_changes_nothing lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::break_progress_waits_for_commit_but_explicit_block_updates_survive_abort lib daily resources
+sunrise-gameplay game::server_side::native_level_notify_tests::chunk_mark_unsaved_marks_a_loaded_chunk_and_the_tile_change_walk_answers_for_its_position lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::crack_packets_wait_for_root_commit_and_preserve_fifo lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_players::tests::chunk_watchers_follow_sent_chunks_inside_the_view lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_players::tests::level_players_leave_out_fake_players lib daily resources

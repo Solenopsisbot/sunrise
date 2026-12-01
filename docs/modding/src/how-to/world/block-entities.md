@@ -15,6 +15,13 @@ belongs to the farther block. Reading that cell never loads a chunk.
 These correspond to NeoForge's `IBlockExtension.onNeighborChange` and
 `getWeakChanges`. With no parts, vanilla's comparator rules are unchanged.
 
+A block entity that changed its own state tells its neighbours without writing a
+block with `LevelRef::notify_tile_change`: one call runs the walk for the six
+neighbours, the same notice and `neighbor_changed` per neighbour, then the
+weak-changes forwarding through a conductor. Call it once per change, not once per
+neighbour. It writes nothing and reaches no client: `set_changed` is the save mark
+and the comparators, and `send_block_updated` is the client half.
+
 ## Extending block entity validity
 
 Use `Hooks::block_entity_type_add_blocks` after retaining block and type keys from
