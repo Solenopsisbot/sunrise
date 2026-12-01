@@ -200,15 +200,15 @@ pub(super) enum PreparedPass<'a> {
     Oit(super::oit::Stage),
     Pack {
         pipelines: &'a PrimitivePipelines,
-        bound_slots: &'a [usize],
+        bound_slots: &'a super::mod_pipelines::BoundSlots,
     },
 }
 
 impl<'a> PreparedPass<'a> {
-    pub(super) fn skip_slots(self) -> &'a [usize] {
+    pub(super) fn skip_slots(self) -> &'a super::mod_pipelines::BoundSlots {
         match self {
             Self::Pack { bound_slots, .. } => bound_slots,
-            Self::World | Self::Oit(_) => &[],
+            Self::World | Self::Oit(_) => super::mod_pipelines::BoundSlots::empty(),
         }
     }
 }
@@ -246,8 +246,9 @@ pub struct WorldPrimitives {
     pub(super) pipelines: super::mod_pipelines::ModPipelines,
     pack_uniforms: Vec<(&'static str, mod_api::PackUniformValue)>,
     /// Pipeline slots currently bound to an active shader pack's translated mod passes,
-    /// refreshed per frame without allocating so fallback engine passes never double-draw them.
-    bound_mod_slots: Vec<usize>,
+    /// refreshed per frame in place as a per-slot flag table so fallback engine passes never
+    /// double-draw them.
+    bound_mod_slots: super::mod_pipelines::BoundSlots,
 }
 
 struct AtlasGroup {
@@ -436,7 +437,7 @@ impl WorldPrimitives {
             oit_stage_ends: [[0; 4]; OIT_STAGES - 1],
             pipelines: super::mod_pipelines::ModPipelines::new(device, (color_format, linear)),
             pack_uniforms: Vec::new(),
-            bound_mod_slots: Vec::new(),
+            bound_mod_slots: super::mod_pipelines::BoundSlots::new(),
         }
     }
 
@@ -954,7 +955,7 @@ impl WorldPrimitives {
         let Some((_, pipelines)) = &self.pack_pipelines else {
             return false;
         };
-        let bound_slots = self.bound_mod_slots.as_slice();
+        let bound_slots = &self.bound_mod_slots;
         if self.group.is_none()
             || !draws.iter().any(|draw| {
                 draw.primitives.iter().any(|range| !range.is_empty())
@@ -1003,20 +1004,20 @@ impl WorldPrimitives {
         &self.pack_uniforms
     }
 
-    /// Cache the active shader pack's bound mod pipeline slots for this frame (reusing capacity).
+    /// Rebuild the active shader pack's per-slot bound table for this frame (reusing capacity).
     pub(super) fn set_bound_mod_slots(&mut self, slots: &[usize]) {
-        self.bound_mod_slots.clear();
-        self.bound_mod_slots.extend_from_slice(slots);
+        self.bound_mod_slots.set(slots);
     }
 
-    /// Append uploaded vertex chunks for mod pipelines bound to translated shader-pack passes.
-    pub(super) fn pack_bound_chunks_into(
-        &self,
-        bound_slots: &[usize],
-        out: &mut Vec<super::pack_post::ModDrawChunk>,
-    ) {
+    /// Active shader pack's per-slot bound table rebuilt by [`Self::set_bound_mod_slots`].
+    pub(super) fn bound_mod_slots(&self) -> &super::mod_pipelines::BoundSlots {
+        &self.bound_mod_slots
+    }
+
+    /// Append uploaded vertex chunks for mod pipelines bound via [`Self::set_bound_mod_slots`].
+    pub(super) fn pack_bound_chunks_into(&self, out: &mut Vec<super::pack_post::ModDrawChunk>) {
         self.pipelines
-            .pack_bound_chunks_into(&self.indices, bound_slots, out);
+            .pack_bound_chunks_into(&self.indices, &self.bound_mod_slots, out);
     }
 
     /// Draws deferred custom geometry (`STAGE_CUSTOM_GEOMETRY`, including unbound `ModPipelines`
@@ -1470,6 +1471,22 @@ mod tests {
             ..Default::default()
         };
         assert!(!oit_only.is_empty());
+    }
+
+    #[test]
+    fn prepared_pass_skip_slots_is_empty_for_world_and_oit() {
+        for pass in [
+            PreparedPass::World,
+            PreparedPass::Oit(super::super::oit::Stage::DepthBounds),
+            PreparedPass::Oit(super::super::oit::Stage::Transmittance),
+            PreparedPass::Oit(super::super::oit::Stage::Accumulate),
+        ] {
+            let skip = pass.skip_slots();
+            assert!(skip.is_empty());
+            for slot in [0, 1, 7, 63, 64, 1024] {
+                assert!(!skip.contains(slot));
+            }
+        }
     }
 
     #[test]
