@@ -11,6 +11,7 @@ use crate::{
         anchor::WorldGenerationContext,
         biome::BiomeId,
         feature::FeatureWorld,
+        feature_sort::FeatureIdentity,
         live::LiveFeatures,
         placement::{LayerBlock, PlacementContext, PlacementQueryError},
     },
@@ -23,6 +24,21 @@ pub(crate) struct LevelFeatureWorld<'s, 'a, L: LevelAccess + ?Sized> {
     /// The entities a structure template placed (`add_entity`), for the caller
     /// to spawn.
     pub entities: Vec<sunrise_core::nbt::Compound>,
+    /// The placed feature a biome filter checks membership of
+    /// (`PlacementContext::top_feature`), when the caller names one.
+    pub top_feature: Option<FeatureIdentity>,
+}
+
+impl<'s, 'a, L: LevelAccess + ?Sized> LevelFeatureWorld<'s, 'a, L> {
+    /// The live level as a placement world, with no biome-filter top feature.
+    pub(crate) fn new(sim: &'s mut Sim<'a, L>, features: &'s LiveFeatures) -> Self {
+        Self {
+            sim,
+            features,
+            entities: Vec::new(),
+            top_feature: None,
+        }
+    }
 }
 
 fn pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -350,6 +366,19 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
             .biome_name(pos(position))
             .and_then(|name| self.features.biome_id(name))
             .ok_or(PlacementQueryError::Unavailable)
+    }
+    /// `BiomeFilter`: the biome at `position` allows `feature` when its generation settings name
+    /// it.
+    fn top_feature(&self) -> Option<FeatureIdentity> {
+        self.top_feature
+    }
+    fn biome_allows_feature(
+        &mut self,
+        position: [i32; 3],
+        feature: FeatureIdentity,
+    ) -> Result<bool, PlacementQueryError> {
+        let biome = self.biome_identity(position)?;
+        Ok(self.features.biome_allows_placed(biome, feature))
     }
     fn biome_key(&mut self, position: [i32; 3]) -> Result<mod_api::BiomeKey, PlacementQueryError> {
         self.sim

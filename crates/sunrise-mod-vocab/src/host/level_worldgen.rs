@@ -145,22 +145,27 @@ pub trait LevelWorldgenBackendMut {
     /// Side: server.
     /// Place the placed feature `placed_feature` (a `minecraft:worldgen/placed_feature` id,
     /// `minecraft:oak_checked` or `mymod:ender_tree_checked`) at `pos`, as
-    /// `PlacedFeature.place` does with the level's random and chunk generator:
+    /// `PlacedFeature.placeWithBiomeCheck` does, with the placement context this call builds:
     /// its placement modifiers run in order from `pos`, depth first, and its feature is placed at
-    /// every position they give. Direct placement has no top feature: a position reaching a
-    /// `minecraft:biome` modifier refuses with `PlaceFeatureRefusal::BiomeFilter`, rather than
-    /// checking biome membership. If earlier modifiers yield no positions, it returns `Ok(false)`.
+    /// every position they give. `placement` lends the stream they draw from and names the
+    /// feature a `minecraft:biome` modifier checks: with `placement.random` the draws are the
+    /// caller's and the level's own random is not moved; with `placement.top_feature` a reached
+    /// biome modifier allows a position when the biome there lists that placed feature in its
+    /// generation settings, and with neither the call keeps direct placement's refusal
+    /// (`PlaceFeatureRefusal::BiomeFilter`), having no top feature to check. If earlier modifiers
+    /// yield no positions, it returns `Ok(false)`.
     /// Earlier modifiers consume random draws even when the filter refuses. This call's feature
     /// has not run when its filter refuses; nested placement may have written before an inner
     /// refusal. `Ok(true)` means any invocation reported success; `Ok(false)` means no positions
     /// remained or all invocations failed. Blocks set before failure are kept. Other refusals
     /// are checked before placement, as for `level_place_feature`, with `UnknownFeature` for an
-    /// id the placed-feature registry lacks.
+    /// id the placed-feature registries lack, `placement.top_feature`'s too.
     fn level_place_placed_feature(
         &mut self,
         level: LevelRef,
         placed_feature: &str,
         pos: [i32; 3],
+        placement: PlacedFeaturePlacement<'_>,
     ) -> Result<bool, PlaceFeatureRefusal>;
     /// Side: both.
     /// Set the biome of the 4x4x4 cell holding `pos` to `biome` (`minecraft:plains`), as

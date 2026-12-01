@@ -8,6 +8,7 @@ use super::{
     },
     density::identifier,
     feature::{BasicFeature, FeatureBlocks, FeatureError, FeatureWorld},
+    feature_sort::FeatureIdentity,
     number_text,
     ore_feature::ScatteredOreFeature,
     placement::{
@@ -239,14 +240,24 @@ impl PlacedFeatureDefinition {
             .collect::<Result<_, _>>()?;
         Ok(Self { feature, placement })
     }
+    /// `PlacedFeature.place`: the modifiers from `origin`, then the feature at every position
+    /// they give. `top` is the biome filter's top feature (`PlacementContext::top_feature`).
     pub fn place<W: FeatureWorld + PlacementContext>(
         &self,
         world: &mut W,
         random: &mut impl RandomSource,
         origin: [i32; 3],
         blocks: FeatureBlocks,
+        top: Option<FeatureIdentity>,
     ) -> Result<bool, FeatureExecutionError<W::Error>> {
-        self.place_in(&mut FeaturePlacer::new(), world, random, origin, blocks)
+        self.place_in(
+            &mut FeaturePlacer::new(),
+            world,
+            random,
+            origin,
+            blocks,
+            top,
+        )
     }
     fn place_in<W: FeatureWorld + PlacementContext>(
         &self,
@@ -255,12 +266,14 @@ impl PlacedFeatureDefinition {
         random: &mut impl RandomSource,
         origin: [i32; 3],
         blocks: FeatureBlocks,
+        top: Option<FeatureIdentity>,
     ) -> Result<bool, FeatureExecutionError<W::Error>> {
-        Ok(placer.place_with_context(
+        Ok(placer.place_with_top(
             &self.placement,
             world,
             random,
             origin,
+            top,
             |world, random, p| self.feature.evaluate(world, random, p, blocks),
         )?)
     }
@@ -977,7 +990,7 @@ impl FeatureDefinition {
                 }
                 position = std::array::from_fn(|i| position[i].wrapping_sub(step[i]));
                 if let Some(cap) = cap {
-                    cap.place_in(&mut placer, world, random, position, blocks)?;
+                    cap.place_in(&mut placer, world, random, position, blocks, None)?;
                 }
                 Ok(true)
             }
@@ -993,11 +1006,11 @@ impl FeatureDefinition {
             Self::Ore(feature) => feature.place(world, random, origin),
             Self::VegetationPatch(feature) => {
                 feature.place(world, random, origin, &mut |f, w, r, p| {
-                    f.place_in(&mut placer, w, r, p, blocks)
+                    f.place_in(&mut placer, w, r, p, blocks, None)
                 })
             }
             Self::Coral(feature) => feature.place(world, random, origin, &mut |f, w, r, p| {
-                f.place_in(&mut placer, w, r, p, blocks)
+                f.place_in(&mut placer, w, r, p, blocks, None)
             }),
             Self::HugeMushroom(feature) => feature.place(world, random, origin),
             Self::MultifaceGrowth(feature) => feature.place(world, random, origin),
@@ -1013,7 +1026,7 @@ impl FeatureDefinition {
             Self::ProjectedPatchySquare(feature) => feature.place(world, random, origin),
             Self::SteppedColumnCluster(feature) => feature.place(world, random, origin),
             Self::RootSystem(feature) => feature.place(world, random, origin, &mut |f, w, r, p| {
-                f.place_in(&mut placer, w, r, p, blocks)
+                f.place_in(&mut placer, w, r, p, blocks, None)
             }),
             Self::Tree(feature) => feature.place(world, random, origin, &mut |f, w, r, p| {
                 f.evaluate(w, r, p, blocks)
@@ -1034,12 +1047,12 @@ impl FeatureDefinition {
                 })
             }
             Self::WeightedChoice(features) => match features.sample(random)? {
-                Some(feature) => feature.place_in(&mut placer, world, random, origin, blocks),
+                Some(feature) => feature.place_in(&mut placer, world, random, origin, blocks, None),
                 None => Ok(false),
             },
             Self::Sequence(features) => {
                 for feature in features {
-                    if !feature.place_in(&mut placer, world, random, origin, blocks)? {
+                    if !feature.place_in(&mut placer, world, random, origin, blocks, None)? {
                         return Ok(false);
                     }
                 }
@@ -1048,25 +1061,25 @@ impl FeatureDefinition {
             Self::Overlay(features) => {
                 let mut any = false;
                 for feature in features {
-                    any |= feature.place_in(&mut placer, world, random, origin, blocks)?;
+                    any |= feature.place_in(&mut placer, world, random, origin, blocks, None)?;
                 }
                 Ok(any)
             }
             Self::BooleanChoice(features) => {
                 let index = if random.next_boolean() { 0 } else { 1 };
-                features[index].place_in(&mut placer, world, random, origin, blocks)
+                features[index].place_in(&mut placer, world, random, origin, blocks, None)
             }
             Self::RandomChoice(features) => {
                 let index = random.next_int_bound(features.len() as i32)? as usize;
-                features[index].place_in(&mut placer, world, random, origin, blocks)
+                features[index].place_in(&mut placer, world, random, origin, blocks, None)
             }
             Self::ChanceChoice { features, fallback } => {
                 for (chance, feature) in features {
                     if random.next_float() < *chance {
-                        return feature.place_in(&mut placer, world, random, origin, blocks);
+                        return feature.place_in(&mut placer, world, random, origin, blocks, None);
                     }
                 }
-                fallback.place_in(&mut placer, world, random, origin, blocks)
+                fallback.place_in(&mut placer, world, random, origin, blocks, None)
             }
         }
     }

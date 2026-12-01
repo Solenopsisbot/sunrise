@@ -96,17 +96,26 @@ Side: server, on the level being ticked. Each refusal changes nothing: `PlaceFea
 loaded, or `pos` is out of height) and `UnknownFeature` (the id has no namespace or names no
 feature). Each is checked before the feature runs.
 
-`level.place_placed_feature(host, "minecraft:oak_checked", pos)` places a
-`minecraft:worldgen/placed_feature` the way direct `PlacedFeature.place` does: its placement
+`level.place_placed_feature(host, "minecraft:oak_checked", pos, placement)` places a
+`minecraft:worldgen/placed_feature` the way `PlacedFeature.placeWithBiomeCheck` does: its placement
 modifiers run in order from `pos`, depth first, and its feature runs at every position they give.
-There is no top feature, so a position reaching `minecraft:biome` refuses with
-`PlaceFeatureRefusal::BiomeFilter`, not a biome membership check. If an earlier modifier leaves
-no positions, the result is `Ok(false)` instead. Earlier modifiers draw the level random even
-when the biome filter refuses. This call's feature has not run when its filter refuses, since
-all its positions must first pass the filter. A nested placed feature may still have written
-before an inner refusal; there is no rollback.
+`placement` is a `mod_api::PlacedFeaturePlacement`: `placement.random` (`Some(&mut random)`) is the
+stream
+the modifiers and the feature draw from, and the level's own random is then not moved, which is what
+a mod that places a feature where generation would needs to keep vanilla's draw order;
+`placement.random: None` draws from the level's live random. `placement.top_feature` names the
+placed feature a `minecraft:biome` modifier checks: the modifier then allows a position when the
+biome there lists that feature in its generation settings, and a feature no biome lists leaves no
+position, so the call answers `Ok(false)`. With `top_feature: None` there is no top feature and a
+reached `minecraft:biome` modifier refuses with `PlaceFeatureRefusal::BiomeFilter`, not a biome
+membership check. `PlacedFeaturePlacement::new(None, None)` is that direct placement.
+
+If an earlier modifier leaves no positions, the result is `Ok(false)` instead. Earlier modifiers
+draw the random even when the biome filter refuses. This call's feature has not run when its filter
+refuses, since all its positions must first pass the filter. A nested placed feature may still have
+written before an inner refusal; there is no rollback.
 
 `Ok(true)` means at least one feature invocation reported success; `Ok(false)` means no positions
 remained or every invocation reported failure. Blocks set before failure are kept. Other refusals
 are checked before placement, as for `place_feature`, with `UnknownFeature` for an id the
-placed-feature registry lacks.
+placed-feature registry lacks — the top feature's too.
