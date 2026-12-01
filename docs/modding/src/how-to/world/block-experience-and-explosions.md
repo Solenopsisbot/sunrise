@@ -7,7 +7,12 @@ Attach a `BlockPart` to the blocks that own the behavior.
 `exp_drop(level, event)` answers `Some(points)` to replace the vanilla experience
 sample, before enchantments. `None` leaves the answer to another attached part
 and then vanilla. The query receives the dimension, state, position, optional
-block entity, breaker entity handle and tool. The level host reads without writing;
+block entity, breaker entity handle, tool and the level's live random in
+`event.random`, lent where vanilla samples, so a port keeps Java's odds:
+`event.random.next_int_between_inclusive(3, 7)` for
+`Mth.nextInt(level.getRandom(), 3, 7)`. The draws advance the level's stream in
+vanilla's order, after the break's item positions and before the enchantments'.
+The level host reads without writing;
 `level.block_entity_data(entity)` reads the supplied entity's saved data without
 identity metadata and refuses stale handles. Negative answers are clamped to 0;
 positive values are awarded as given. Player breaks supply the part's answer to

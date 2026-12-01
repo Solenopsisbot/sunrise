@@ -1041,7 +1041,8 @@ impl GameLevel<'_> {
             self.award_orbs(centre, dropped.experience);
         }
     }
-    /// Sample before applying the tool's enchantments, which spawners ignore.
+    /// Sample before applying the tool's enchantments, which spawners ignore. A part on the block
+    /// draws from the level's random, at the point vanilla's `getExpDrop` draw would land.
     pub fn block_break_experience(
         &mut self,
         pos: BlockPos,
@@ -1051,9 +1052,28 @@ impl GameLevel<'_> {
         block_entity: BlockDropEntity<'_>,
     ) -> u32 {
         let name = self.facts.get(state).name.clone();
-        let Some(amount) = self
-            .part_break_experience(pos, state, breaker, tool, block_entity)
-            .or_else(|| removal::break_experience(&mut self.world.random, &name))
+        // The hook lends the level's stream while the level itself is borrowed, so the stream is
+        // copied out for the call and written back. Nothing else draws in between: the part holds a
+        // read-only level host, so `event.random` is its only route to the stream, and the engine's
+        // own draws for the break (the item positions) ran before this and the enchantments' run
+        // after, on `self.world.random`. The copy is made only where a part answers.
+        let answer = if self.part_break_experience_listens(state) {
+            let mut random = self.world.random.clone();
+            let answer = self.part_break_experience(
+                pos,
+                state,
+                breaker,
+                tool,
+                block_entity,
+                &mut crate::game::api_values::LiveLevelRandom(&mut random),
+            );
+            self.world.random = random;
+            answer
+        } else {
+            None
+        };
+        let Some(amount) =
+            answer.or_else(|| removal::break_experience(&mut self.world.random, &name))
         else {
             return 0;
         };

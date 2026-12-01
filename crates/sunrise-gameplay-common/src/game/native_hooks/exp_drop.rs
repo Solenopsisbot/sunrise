@@ -7,6 +7,15 @@ impl GameLevel<'_> {
 }
 
 impl GameLevel<'_> {
+    /// Whether `state`'s block has a part answering `exp_drop` that this authoritative level asks:
+    /// the per-block table's answer, no dispatch.
+    pub fn part_break_experience_listens(&self, state: BlockStateId) -> bool {
+        self.native_authoritative
+            && crate::game::api_values::block_state::block_listens(mod_api::HookId::ExpDrop, state)
+    }
+
+    /// The block's parts answer `getExpDrop`, drawing from `random`: the level's own stream, lent
+    /// where vanilla samples the block's experience. `None` when no part answers this block.
     pub fn part_break_experience(
         &self,
         pos: BlockPos,
@@ -14,10 +23,9 @@ impl GameLevel<'_> {
         breaker: Option<u128>,
         tool: Option<&ItemStack>,
         block_entity: BlockDropEntity<'_>,
+        random: &mut dyn mod_api::RandomSource,
     ) -> Option<u32> {
-        if !self.native_authoritative
-            || !crate::game::api_values::block_state::block_listens(mod_api::HookId::ExpDrop, state)
-        {
+        if !self.part_break_experience_listens(state) {
             return None;
         }
         let (block_entity, breaker) = self.drop_event_refs(pos, breaker, block_entity);
@@ -29,6 +37,7 @@ impl GameLevel<'_> {
             block_entity,
             breaker,
             tool,
+            random,
             experience: &mut experience,
         });
         experience.map(|value| value.max(0) as u32)
