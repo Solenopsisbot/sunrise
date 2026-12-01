@@ -279,6 +279,13 @@ impl crate::game::ClientGame<'_> {
             Kind::Tab(_) => !inventory,
             _ => true,
         });
+        if self.client.screen == Screen::CommandBlock && self.observed_overlay_now().is_none() {
+            // `AbstractCommandBlockEditScreen`'s children are added in this
+            // order (`addWidget`): the command box, the previous output box,
+            // then the buttons. The screen draws the buttons first, so Tab
+            // has to be told the order (`Screen.nextFocusPath`).
+            entries.sort_by_key(|(t, _)| self.command_block_tab_rank(*t));
+        }
         entries
     }
 
@@ -1314,8 +1321,10 @@ impl crate::game::ClientGame<'_> {
 
     /// The screen keeps the navigation keys for itself: typing in chat (Tab
     /// completes a command), a sign, a book, the creative, recipe-book and
-    /// mods searches, the anvil's name, a command block, a key or
-    /// button being bound, the credits, the on-screen keyboard.
+    /// mods searches, the anvil's name, a key or button being bound, the
+    /// credits, the on-screen keyboard. A command block edits with its
+    /// `CommandEditBox`, whose suggestions take Tab first (see
+    /// `screen_key_response`), so its focus navigation is the screen's.
     fn key_focus_blocked(&self) -> bool {
         if self.observed_overlay_now() == Some("dialog") {
             return false;
@@ -1331,7 +1340,6 @@ impl crate::game::ClientGame<'_> {
             || self.recipe_search_focused()
             || self.mod_browser_typing()
             || self.station_typing()
-            || self.client.screen == Screen::CommandBlock
             || self.client.screen == Screen::Win
             || (self.client.screen == Screen::Options && self.options_waiting_for_key())
     }
@@ -1658,6 +1666,11 @@ impl crate::game::ClientGame<'_> {
             if let Some(options) = self.client.world_options.0.as_mut() {
                 options.blur_field();
             }
+        }
+        if self.client.screen == Screen::CommandBlock && self.observed_overlay_now().is_none() {
+            // `Screen.setFocused`: the child the focus landed on is the
+            // screen's focused child, so a button blurs the command box.
+            self.command_block_focus_target(target);
         }
         match target.kind {
             Kind::Field => {

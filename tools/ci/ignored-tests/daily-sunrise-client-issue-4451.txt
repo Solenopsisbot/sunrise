@@ -219,6 +219,10 @@ sunrise-client cut_layout::game::server_side::combat::pet_credit_tests::a_tame_m
 sunrise-client cut_layout::game::server_side::combat::zombie_ignite_tests::a_burning_zombies_burn_rides_a_blow_that_landed lib daily resources
 sunrise-gameplay game::server_side::command_blocks_server::mode_switch_tests::mode_switch_preserves_command_entity_output_and_state lib daily resources
 sunrise-client-gameplay game::client_side::command_blocks::tests::the_edit_screen_is_laid_out_by_the_build lib daily resources
+sunrise-client-gameplay game::client_side::command_blocks::tests::command_block_tab_walks_the_command_box_previous_output_and_buttons lib daily resources
+sunrise-client-gameplay game::client_side::command_blocks::tests::command_block_open_suggestions_take_tab_and_arrows_before_focus_navigation lib daily resources
+sunrise-client-gameplay game::client_side::command_blocks::tests::command_block_focused_cancel_blurs_the_box_and_closes_without_the_edit lib daily resources
+sunrise-client-gameplay game::client_side::command_blocks::tests::dialog_over_the_command_editor_keeps_tab_and_arrows_from_its_suggestions lib daily resources
 sunrise-client cut_layout::game::client_side::command_minecarts::tests::scoped_cart_commands_keep_tick_and_self_removal_rules lib daily resources
 sunrise-client cut_layout::game::server_side::commands::air_filter_tests::cave_air_and_void_air_are_air_to_the_command_filters lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_into_the_nether_counts_by_the_nether_build_height lib daily resources

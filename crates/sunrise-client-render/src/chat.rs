@@ -2188,8 +2188,15 @@ impl ChatScreen {
             None => false,
         }
     }
+    /// `CommandSuggestions.allowHiding`: Escape hides the list, and Tab on a
+    /// closed list leaves the screen's focus navigation to move on. The chat
+    /// turns it off (`ChatScreen.init`), so Tab there always opens the list.
+    pub fn allow_hiding(&self) -> bool {
+        self.layout != SuggestLayout::CHAT
+    }
     /// `CommandSuggestions.keyPressed`: the list's arrows, Tab and Escape,
-    /// and Tab to show it. True when the suggestions took the key.
+    /// and Tab to show it where it cannot be hidden. True when the
+    /// suggestions took the key.
     pub fn suggestions_key(
         &mut self,
         m: &Measure,
@@ -2220,7 +2227,7 @@ impl ChatScreen {
             };
             self.suggestions = Some(l);
             handled
-        } else if key == K::Tab {
+        } else if key == K::Tab && self.input.focused && !self.allow_hiding() {
             self.show_suggestions(m, true);
             true
         } else {
@@ -2497,7 +2504,7 @@ impl ChatScreen {
     /// off).
     pub fn suggestions_usage(&self) -> Option<&'static str> {
         let list = self.suggestions.as_ref()?;
-        let hidable = self.layout != SuggestLayout::CHAT;
+        let hidable = self.allow_hiding();
         Some(match (list.tab_cycles, hidable) {
             (true, true) => "narration.suggestion.usage.cycle.hidable",
             (true, false) => "narration.suggestion.usage.cycle.fixed",

@@ -408,7 +408,9 @@ impl crate::game::ClientGame<'_> {
         let screen = self.client.screen;
         match screen {
             Screen::Chat => self.chat_type(text),
-            Screen::CommandBlock => self.command_block_type(text),
+            Screen::CommandBlock if self.command_block_field_focused() => {
+                self.command_block_type(text)
+            }
             Screen::Social => self.social_type(text),
             Screen::BlockEditor if self.vanilla_text_field_focused() => {
                 self.block_editor_type(text)

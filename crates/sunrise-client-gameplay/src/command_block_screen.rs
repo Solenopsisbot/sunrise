@@ -37,6 +37,17 @@ pub enum Button {
     Cancel,
 }
 
+/// Which of `AbstractCommandBlockEditScreen`'s children holds the screen's
+/// focus (`Screen.setFocused`): the command box, the read-only previous
+/// output box, or a button. Only the command box consumes typed text
+/// (`EditBox.canConsumeInput`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandBlockFocus {
+    Command,
+    Previous,
+    Button,
+}
+
 /// `AbstractCommandBlockEditScreen.getPreviousY`.
 pub fn previous_y(cart: bool) -> f32 {
     if cart { 150.0 } else { 135.0 }
@@ -140,10 +151,36 @@ impl CommandBlockScreen {
     pub fn cart(&self) -> bool {
         self.cart.is_some()
     }
+    /// The command box's rectangle in GUI pixels.
+    pub fn command_rect(&self) -> [f32; 4] {
+        let i = &self.command.input;
+        [i.x as f32, i.y as f32, i.width as f32, i.height as f32]
+    }
     /// The previous output box's rectangle.
     pub fn previous(&self) -> [f32; 4] {
         let p = &self.previous;
         [p.x, p.y, p.width, p.height]
+    }
+    /// `Screen.setFocused`: the child the keyboard is on. Only the command
+    /// box has a caret and takes typing; the previous output box is read-only.
+    pub fn set_focus(&mut self, focus: CommandBlockFocus) {
+        self.command.input.focused = focus == CommandBlockFocus::Command;
+        self.previous.focused = focus == CommandBlockFocus::Previous;
+        if focus != CommandBlockFocus::Command {
+            self.command.input.suggestion = None;
+        }
+    }
+    /// Which child a drawn focus target is, by its rectangle
+    /// (`AbstractContainerEventHandler.getChildAt`).
+    pub fn focus_of(&self, rect: [f32; 4]) -> CommandBlockFocus {
+        let same = |a: [f32; 4]| a.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.5);
+        if same(self.command_rect()) {
+            CommandBlockFocus::Command
+        } else if same(self.previous()) {
+            CommandBlockFocus::Previous
+        } else {
+            CommandBlockFocus::Button
+        }
     }
     /// `AbstractCommandBlockEditScreen.resize`: the command box is made
     /// again at the new size with its text (`ChatScreen::resize`), and the

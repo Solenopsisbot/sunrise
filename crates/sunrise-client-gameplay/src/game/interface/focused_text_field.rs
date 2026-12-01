@@ -61,6 +61,13 @@ impl crate::game::ClientGame<'_> {
         }
         match self.client.screen {
             Screen::Chat | Screen::CommandBlock => {
+                // The command box is the screen's focused child only while it
+                // holds the focus; a button or the previous output box does
+                // not offer mods a field to edit.
+                if self.client.screen == Screen::CommandBlock && !self.command_block_field_focused()
+                {
+                    return None;
+                }
                 let measure = Measure(&self.client.gui.atlas.font);
                 let commands = Commands {
                     dispatcher: super::chat::chat_tree(&self.client.remote),

@@ -5450,6 +5450,17 @@ impl crate::game::ClientGame<'_> {
         if self.preset_editor_key(key) {
             return Ok(true);
         }
+        // `AbstractCommandBlockEditScreen.keyPressed` runs
+        // `CommandSuggestions.keyPressed` before `Screen.keyPressed`: an open
+        // list takes Tab, Shift+Tab, Up, Down and Escape, a closed one leaves
+        // Tab to the screen's focus navigation. A dialog over the editor is
+        // the frontmost screen and keeps its own navigation.
+        if self.client.screen == Screen::CommandBlock
+            && overlay.is_none()
+            && self.command_block_suggestions_key(key)
+        {
+            return Ok(true);
+        }
         let focus_handled = self.key_focus_key(event_loop, key);
         if let Some(handled) = focus_handled
             && (handled || !container)

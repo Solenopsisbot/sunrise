@@ -84,7 +84,8 @@ impl crate::game::ClientGame<'_> {
             return title.has_text_field_focused();
         }
         match self.client.screen {
-            Screen::Chat | Screen::CommandBlock | Screen::Social => true,
+            Screen::Chat | Screen::Social => true,
+            Screen::CommandBlock => self.command_block_field_focused(),
             Screen::DebugOptions => self
                 .client
                 .debug_options

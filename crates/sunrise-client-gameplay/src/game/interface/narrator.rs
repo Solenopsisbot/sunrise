@@ -260,7 +260,10 @@ impl crate::game::ClientGame<'_> {
             Screen::Chat if self.client.title.0.is_none() => true,
             Screen::Options => self.client.chat_ui.options.typing(),
             Screen::WorldOptions => self.world_options_typing(),
-            Screen::CommandBlock | Screen::Social => true,
+            // The command box, while it is the screen's focused child: a
+            // button or the read-only previous output box has no caret.
+            Screen::CommandBlock => self.command_block_field_focused(),
+            Screen::Social => true,
             Screen::Inventory => self.station_typing() || self.mod_browser_typing(),
             _ => {
                 self.title_input_active()
