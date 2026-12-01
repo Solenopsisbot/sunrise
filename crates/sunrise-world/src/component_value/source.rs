@@ -523,19 +523,18 @@ fn map(t: &Tag, f: impl Fn(&Tag) -> Result<Value>) -> Result<Value> {
     ))
 }
 fn holder_set(t: &Tag) -> Result<Value> {
-    match t {
-        Tag::String(_) => {
-            let s = string(t)?;
-            Ok(Value::string(&if let Some(s) = s.strip_prefix('#') {
-                format!("#{}", identifier(s)?)
-            } else {
-                identifier(&s)?
-            }))
-        }
-        Tag::List(v) if v.len() == 1 => ident(&v[0]),
-        Tag::List(_) => list(t, ident),
-        _ => Err("expected registry holder set".into()),
-    }
+    let json = sunrise_core::json_nbt::tag_to_json(t).map_err(|error| error.to_string())?;
+    let set = crate::holder_set::normalize(&json, &crate::holder_set::HolderSetKinds::installed())?;
+    // `HolderSetCodec`'s compact singleton spelling: a one-entry direct list is
+    // the entry itself.
+    let set = match set {
+        serde_json::Value::Array(mut list) if list.len() == 1 => list.remove(0),
+        set => set,
+    };
+    let tag = sunrise_core::json_nbt::json_to_tag(&set).map_err(|error| error.to_string())?;
+    let value = Value::from_nbt(&tag, &[]);
+    sunrise_core::nbt::discard_tag(tag);
+    Ok(value)
 }
 fn sound(t: &Tag) -> Result<Value> {
     if matches!(t, Tag::String(_)) {

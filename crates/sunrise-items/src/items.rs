@@ -57,7 +57,10 @@ pub fn fire_starter_pitch(fire_charge: bool, random: &mut impl RandomSource) -> 
 
 #[derive(Clone, Debug)]
 pub struct ToolRule {
-    pub blocks: Vec<String>,
+    /// The rule's `blocks` as the holder-set decoder canonicalised it: an id, a
+    /// `#tag`, a list, or a `neoforge:any`/`and`/`or`/`not` object. Keeping the
+    /// written set rather than a flattened list lets `any` stay a constant.
+    pub blocks: Value,
     pub speed: Option<f32>,
     pub correct: Option<bool>,
 }
@@ -906,6 +909,45 @@ pub struct Items {
     /// station menus share this copy.
     pub enchantments: Arc<crate::enchant::Enchantments>,
 }
+/// The block registry as the shared holder-set predicate asks it: one written id
+/// and whether a tag names the block asked about. `any` never calls this, and a
+/// `#tag` costs the table's lookup instead of materializing the tag.
+struct BlockLookup<'a>(&'a Items);
+impl sunrise_world::holder_set::HolderLookup for BlockLookup<'_> {
+    type Id = String;
+    fn what(&self) -> &str {
+        "block"
+    }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:block")
+    }
+    fn entry(&self, id: &str) -> std::result::Result<Vec<String>, String> {
+        if self
+            .0
+            .component_registry
+            .ids("minecraft:block")
+            .iter()
+            .any(|entry| entry == id)
+        {
+            Ok(vec![id.to_owned()])
+        } else {
+            Err(format!("unknown block {id}"))
+        }
+    }
+    fn tag(&self, tag: &str) -> std::result::Result<Vec<String>, String> {
+        self.0
+            .block_tags
+            .get(tag)
+            .map(|members| members.iter().cloned().collect())
+            .ok_or_else(|| format!("Missing tag: '{tag}' in 'minecraft:block'"))
+    }
+    fn tag_has(&self, tag: &str, id: &str) -> Option<std::result::Result<bool, String>> {
+        Some(Ok(self.0.block_in_tag(tag, id)))
+    }
+    fn all(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(self.0.component_registry.ids("minecraft:block").to_vec())
+    }
+}
 impl Items {
     /// This table with a server's block and item tags in place of its own
     /// (`ClientboundUpdateTagsPacket`): each tag's members in the order sent,
@@ -1533,23 +1575,28 @@ impl Items {
         let mut items = HashMap::new();
         let mut order = Vec::new();
         let mut mob_visibility = HashMap::new();
+        let kinds = sunrise_world::holder_set::HolderSetKinds::installed();
         for (name, c) in defaults.entries() {
             let id: Arc<str> = Arc::from(name.as_str());
             let tool = c["minecraft:tool"]["rules"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|r| ToolRule {
-                    blocks: match &r["blocks"] {
-                        Value::String(s) => vec![s.clone()],
-                        Value::Array(a) => a
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect(),
-                        _ => vec![],
-                    },
-                    speed: r["speed"].as_f64().map(|v| v as f32),
-                    correct: r["correct_for_drops"].as_bool(),
+                .filter_map(|r| {
+                    let blocks = match sunrise_world::holder_set::normalize(&r["blocks"], &kinds) {
+                        Ok(blocks) => blocks,
+                        Err(error) => {
+                            log::warn!(
+                                "Sunrise: item {name}: minecraft:tool rule blocks {error}; rule ignored"
+                            );
+                            return None;
+                        }
+                    };
+                    Some(ToolRule {
+                        blocks,
+                        speed: r["speed"].as_f64().map(|v| v as f32),
+                        correct: r["correct_for_drops"].as_bool(),
+                    })
                 })
                 .collect();
             let modifier = |kind: &str| -> f32 {
@@ -2163,7 +2210,7 @@ impl Items {
         };
         for rule in &info.tool {
             if let Some(speed) = rule.speed
-                && rule.blocks.iter().any(|b| self.block_matches(b, block))
+                && self.tool_rule_matches(&rule.blocks, block)
             {
                 return speed;
             }
@@ -2196,12 +2243,19 @@ impl Items {
         };
         for rule in &info.tool {
             if let Some(correct) = rule.correct
-                && rule.blocks.iter().any(|b| self.block_matches(b, block))
+                && self.tool_rule_matches(&rule.blocks, block)
             {
                 return correct;
             }
         }
         false
+    }
+    /// `HolderSet.contains`: the shared decoder's predicate, asked with this
+    /// table's block registry and tags. An unreadable set names nothing.
+    fn tool_rule_matches(&self, blocks: &Value, block: &str) -> bool {
+        let matches: std::result::Result<bool, String> =
+            sunrise_world::holder_set::contains(blocks, &BlockLookup(self), block);
+        matches.unwrap_or(false)
     }
     fn stack_tool_rule<'a>(
         &self,
@@ -2213,28 +2267,12 @@ impl Items {
         let Tag::List(rules) = tool.get("rules")? else {
             return None;
         };
+        let kinds = sunrise_world::holder_set::HolderSetKinds::installed();
         rules.iter().find_map(|rule| {
             let value = rule.get(field)?;
-            let matches = |value: &Tag| match value {
-                Tag::String(spec) => spec.to_string().is_ok_and(|s| {
-                    let tag = s.starts_with('#');
-                    let id = s.strip_prefix('#').unwrap_or(&s);
-                    sunrise_world::datafix::identifier(id).is_some_and(|(namespace, path)| {
-                        let id = format!("{namespace}:{path}");
-                        if tag {
-                            self.block_in_tag(&id, block)
-                        } else {
-                            id == block
-                        }
-                    })
-                }),
-                _ => false,
-            };
-            match rule.get("blocks")? {
-                Tag::List(blocks) if blocks.iter().any(matches) => Some(value),
-                spec if matches(spec) => Some(value),
-                _ => None,
-            }
+            let json = sunrise_core::json_nbt::tag_to_json(rule.get("blocks")?).ok()?;
+            let set = sunrise_world::holder_set::normalize(&json, &kinds).ok()?;
+            self.tool_rule_matches(&set, block).then_some(value)
         })
     }
     /// The stack's TOOL component, including its default mining wear.
@@ -4943,6 +4981,60 @@ mod tests {
         assert_eq!(items.mining_speed(Some(&stick), "minecraft:stone"), 1.0);
         assert!(!items.correct_for_drops(Some(&stick), "minecraft:stone"));
         assert_eq!(items.mining_damage(&stick), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_any_tool_rule_covers_a_block_the_item_never_named() {
+        let root = std::env::temp_dir().join(format!("sunrise-any-tool-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+        fs::write(
+            root.join("items.json"),
+            r##"{"minecraft:stick":{},
+                "mekanism:mekatool":{"minecraft:tool":{"rules":[
+                    {"blocks":"#mekanism:incorrect_for_meka_tool","speed":1.0,"correct_for_drops":false},
+                    {"blocks":{"type":"neoforge:any"},"correct_for_drops":true}],
+                    "default_mining_speed":4.0,"damage_per_block":1}},
+                "mekanism:bad_tool":{"minecraft:tool":{"rules":[
+                    {"blocks":3,"correct_for_drops":true}]}}}"##,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let mut items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
+        items.set_tags(
+            TagRegistry::Block,
+            HashMap::from([(
+                "mekanism:incorrect_for_meka_tool".to_owned(),
+                vec!["minecraft:stone".to_owned()],
+            )]),
+        );
+        // The deny rule first wins for its own block; `any` covers every other,
+        // including a block this table never heard of.
+        let tool = ItemStack::new("mekanism:mekatool", 1);
+        assert_eq!(items.mining_speed(Some(&tool), "minecraft:stone"), 1.0);
+        assert!(!items.correct_for_drops(Some(&tool), "minecraft:stone"));
+        assert_eq!(items.mining_speed(Some(&tool), "minecraft:dirt"), 4.0);
+        assert!(items.correct_for_drops(Some(&tool), "minecraft:dirt"));
+        assert!(items.correct_for_drops(Some(&tool), "test:registered_later"));
+        // A shape the decoder refuses drops the rule at load rather than keeping
+        // one that silently names nothing.
+        assert!(items.get("mekanism:bad_tool").unwrap().tool.is_empty());
+        // A stack's own component reads the same set and survives saving.
+        let mut stack = ItemStack::new("minecraft:stick", 1);
+        let tool_component = crate::item_data::command_components(
+            r#"[tool={rules:[{blocks:{type:"neoforge:any"},correct_for_drops:true}]}]"#,
+        )
+        .unwrap();
+        (stack.damage, stack.extra) = crate::item_data::decode_components(Some(&tool_component));
+        assert!(items.correct_for_drops(Some(&stack), "test:registered_later"));
+        let saved = crate::item_nbt::item_to_nbt(&stack, &Default::default());
+        let restored = crate::item_nbt::item_from_persistent_nbt(&saved).unwrap();
+        assert!(items.correct_for_drops(Some(&restored), "test:registered_later"));
+        assert_eq!(
+            items.mining_speed(Some(&restored), "test:registered_later"),
+            1.0
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
