@@ -3,6 +3,7 @@
 //! `gameplay/fishing` loot) and `FishingHookRenderer` (bobber and line).
 use super::lan_mobs::guest_bounds;
 use crate::game::server_side::lan_entities::advance_entity_id_counter;
+use mod_api::{EntityRef, FishingHookRef};
 use std::sync::Arc;
 use sunrise_core::{
     geometry::{Aabb, Vec3, trig},
@@ -451,12 +452,7 @@ impl crate::game::ServerGame<'_> {
                 return true;
             }
         }
-        let Some((pos, eye_height)) = self
-            .common
-            .player
-            .as_ref()
-            .map(|p| (p.position, p.dimensions.eye_height))
-        else {
+        let Some(pos) = self.common.player.as_ref().map(|p| p.position) else {
             return false;
         };
         let at = [pos.x, pos.y, pos.z];
@@ -473,15 +469,6 @@ impl crate::game::ServerGame<'_> {
         } else {
             let pitch = 0.4 / (self.common.world.random.next_float() * 0.4 + 0.8);
             self.server_play_sound("minecraft:entity.fishing_bobber.throw", at, 0.5, pitch);
-            let (yaw, pitch) = (self.common.yaw, self.common.pitch);
-            let (y_sin, y_cos, dir_y) = cast_direction(yaw, pitch);
-            let eye_y = pos.y + f64::from(eye_height);
-            // snapTo(x, getEyeY(), z): the hook's feet start at the owner's eye.
-            let start = Vec3::new(
-                pos.x - f64::from(y_sin) * 0.3,
-                eye_y,
-                pos.z - f64::from(y_cos) * 0.3,
-            );
             // FishingRodItem samples lure time, then luck, from the fisher's stream.
             let shooter = self.own_entity_id() as u32;
             let lure = self.entity_enchantment_value(
@@ -500,51 +487,7 @@ impl crate::game::ServerGame<'_> {
                 0.0,
             ) as i32)
                 .max(0);
-            // The hook's own random (`Entity.random`).
-            let mut random = random_source::entity();
-            let uuid = sunrise_sim::save::insecure_uuid(&mut random);
-            // FishingHook's second random is reseeded from UUID/game time on
-            // use, but its construction still takes its own unique seed.
-            let _synchronized = random_source::create();
-            let v = cast_velocity(y_sin, y_cos, dir_y, &mut random);
-            let [hook_yaw, hook_pitch] = hook_rotation(v);
-            advance_entity_id_counter(&mut self.server.next_entity);
-            self.install_fishing_hook(Hook {
-                uuid,
-                attachment_lifetime: Default::default(),
-                join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
-                caster: None,
-                caster_generation: sunrise_sim::join_seq::JoinSeq::UNJOINED,
-                id: self.server.next_entity,
-                position: start,
-                previous: start,
-                velocity: v,
-                state: State::Flying,
-                hooked_in: None,
-                left_owner: false,
-                yaw: hook_yaw,
-                pitch: hook_pitch,
-                // Projectile.shoot ends with yRotO = getYRot(), xRotO = getXRot().
-                previous_yaw: hook_yaw,
-                previous_pitch: hook_pitch,
-                last_deflected_by: None,
-                needs_sync: false,
-                tick_count: 0,
-                life: 0,
-                ground: Default::default(),
-                nibble: 0,
-                time_until_lured: 0,
-                time_until_hooked: 0,
-                fish_angle: 0.0,
-                out_of_water: 0,
-                open_water: true,
-                luck,
-                lure,
-                medium: None,
-                lerp: HookLerp::default(),
-                random,
-                base: Default::default(),
-            });
+            self.cast_fishing_hook(luck, lure);
             // FishingRodItem.use counts a cast, not a reel-in.
             self.award_stat("used", &stack.item, 1);
             self.use_vibration(stack, "minecraft:item_interact_start");
@@ -552,11 +495,118 @@ impl crate::game::ServerGame<'_> {
         self.swing_arm();
         true
     }
-    /// `FishingHook.retrieve`: the rod damage it costs.
-    pub fn retrieve_hook(&mut self, rod: &ItemStack) -> u32 {
-        let Some(mut hook) = self.common.hook.extract() else {
-            return 0;
+    /// `FishingHook(Player, Level, luck, lure)` and `Level.addFreshEntity`, for
+    /// a rod a mod drives (`spawn_fishing_hook`): casts the acting player's hook
+    /// with the given `luck` and `lure`, not read from a stack. None when they
+    /// already hold a hook, have no body, or a mod cancels the join
+    /// (`entity_join_level`); nothing is cast then.
+    pub(in crate::game) fn cast_fishing_hook(
+        &mut self,
+        luck: i32,
+        lure: i32,
+    ) -> Option<FishingHookRef> {
+        if self.common.hook.is_some() {
+            return None;
+        }
+        let (pos, eye_height) = self
+            .common
+            .player
+            .as_ref()
+            .map(|p| (p.position, p.dimensions.eye_height))?;
+        let (yaw, pitch) = (self.common.yaw, self.common.pitch);
+        let (y_sin, y_cos, dir_y) = cast_direction(yaw, pitch);
+        // snapTo(x, getEyeY(), z): the hook's feet start at the owner's eye.
+        let eye_y = pos.y + f64::from(eye_height);
+        let start = Vec3::new(
+            pos.x - f64::from(y_sin) * 0.3,
+            eye_y,
+            pos.z - f64::from(y_cos) * 0.3,
+        );
+        // The hook's own random (`Entity.random`).
+        let mut random = random_source::entity();
+        let uuid = sunrise_sim::save::insecure_uuid(&mut random);
+        // FishingHook's second random is reseeded from UUID/game time on
+        // use, but its construction still takes its own unique seed.
+        let _synchronized = random_source::create();
+        let v = cast_velocity(y_sin, y_cos, dir_y, &mut random);
+        let [hook_yaw, hook_pitch] = hook_rotation(v);
+        advance_entity_id_counter(&mut self.server.next_entity);
+        let id = self.server.next_entity;
+        self.install_fishing_hook(Hook {
+            uuid,
+            attachment_lifetime: Default::default(),
+            join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
+            caster: None,
+            caster_generation: sunrise_sim::join_seq::JoinSeq::UNJOINED,
+            id,
+            position: start,
+            previous: start,
+            velocity: v,
+            state: State::Flying,
+            hooked_in: None,
+            left_owner: false,
+            yaw: hook_yaw,
+            pitch: hook_pitch,
+            // Projectile.shoot ends with yRotO = getYRot(), xRotO = getXRot().
+            previous_yaw: hook_yaw,
+            previous_pitch: hook_pitch,
+            last_deflected_by: None,
+            needs_sync: false,
+            tick_count: 0,
+            life: 0,
+            ground: Default::default(),
+            nibble: 0,
+            time_until_lured: 0,
+            time_until_hooked: 0,
+            fish_angle: 0.0,
+            out_of_water: 0,
+            open_water: true,
+            luck,
+            lure,
+            medium: None,
+            lerp: HookLerp::default(),
+            random,
+            base: Default::default(),
+        });
+        // `FishingRodItem.use` adds it with `Projectile.spawnProjectile`, so
+        // `entity_join_level` hears it as it joins.
+        if !self.admit_fishing_hook_join(id) {
+            if self.common.hook.as_ref().is_some_and(|h| h.id == id) {
+                self.common.hook.discard();
+            }
+            return None;
+        }
+        if !self.common.hook.as_ref().is_some_and(|h| h.id == id) {
+            return None;
+        }
+        let epoch = self.common.native_lifecycle.epoch()?;
+        Some(FishingHookRef::new(EntityRef::new(epoch, id)))
+    }
+    /// Tells `entity_join_level` for the freshly cast hook `id`, as
+    /// `Level.addFreshEntity` does. False, and the hook must go back out, when a
+    /// mod cancels the join. Nothing is told with no mod loaded.
+    fn admit_fishing_hook_join(&mut self, id: u32) -> bool {
+        let Some(epoch) = self.common.native_lifecycle.epoch() else {
+            return true;
         };
+        let Some(position) = self.common.hook.as_ref().map(|hook| hook.position) else {
+            return false;
+        };
+        let mut canceled = false;
+        self.native_entity_join_level(
+            self.common.dim.id(),
+            "minecraft:fishing_bobber",
+            [position.x, position.y, position.z],
+            false,
+            EntityRef::new(epoch, id),
+            &mut canceled,
+        );
+        !canceled
+    }
+    /// `FishingHook.retrieve`: the rod damage it costs, and takes the acting
+    /// player's cast hook out of the level. None when none is cast.
+    pub fn retrieve_hook_damage(&mut self, rod: &ItemStack) -> Option<i32> {
+        let mut hook = self.common.hook.extract()?;
         let (id, join) = (hook.id, hook.join);
         let damage = self.retrieve_hook_extracted(rod, &mut hook);
         self.common.hook.retire_extracted(id, join);
@@ -566,9 +616,14 @@ impl crate::game::ServerGame<'_> {
             "minecraft:fishing_bobber",
             Some("discarded")
         );
-        damage
+        Some(damage)
     }
-    pub fn retrieve_hook_extracted(&mut self, rod: &ItemStack, hook: &mut Hook) -> u32 {
+    /// `FishingHook.retrieve` as the rod item wears from it: `0` when no hook
+    /// is out, and a negative override wears nothing (`ItemStack.hurtAndBreak`).
+    pub fn retrieve_hook(&mut self, rod: &ItemStack) -> u32 {
+        self.retrieve_hook_damage(rod).unwrap_or(0).max(0) as u32
+    }
+    pub fn retrieve_hook_extracted(&mut self, rod: &ItemStack, hook: &mut Hook) -> i32 {
         let Some(p) = self.common.player.as_ref() else {
             return 0;
         };
@@ -792,7 +847,7 @@ impl crate::game::ServerGame<'_> {
                     &mut cancel,
                 );
                 if cancel {
-                    return rod_damage.max(0) as u32;
+                    return rod_damage;
                 }
             }
             // CriteriaTriggers.FISHING_ROD_HOOKED: the hook itself is the entity.
@@ -836,7 +891,7 @@ impl crate::game::ServerGame<'_> {
                     self.award_custom_stat("fish_caught", 1);
                 }
             }
-            return rod_damage.max(0) as u32;
+            return rod_damage;
         }
         if hook.ground.on_ground {
             damage = 2;
