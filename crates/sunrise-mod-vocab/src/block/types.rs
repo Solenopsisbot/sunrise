@@ -1,5 +1,6 @@
 // Types that lived in the API root before the domain split.
 use crate::*;
+use crate::world::inside_write::inside_effect_queue;
 
 /// A block requested once through [`Registrar::block_key`](BlocksRegistrar::block_key). Its load-owned slot survives reload.
 // no wire: decoding validates the u32 slot with BlockKey::from_slot on the host.
@@ -437,34 +438,7 @@ pub enum BlockEntityDataSource {
     UpdatePacket,
 }
 
-impl EntityInsideEvent<'_> {
-    /// Queue one of the five inside-block effect types (`InsideBlockEffectApplier.apply`).
-    /// It applies to the swept entity inside its own tick, once per step, in the
-    /// collector's step and type order.
-    pub fn apply(&mut self, effect: InsideEffect) {
-        self.effects.apply(effect);
-    }
-    /// Queue a callback that runs just before `effect` in the flush order
-    /// (`InsideBlockEffectApplier.runBefore`), lent an [`InsideEntityView`] over the
-    /// swept entity and its live level.
-    pub fn run_before(
-        &mut self,
-        effect: InsideEffect,
-        callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
-    ) {
-        self.effects.run_before(effect, callback);
-    }
-    /// Queue a callback that runs just after `effect` in the flush order
-    /// (`InsideBlockEffectApplier.runAfter`), lent an [`InsideEntityView`] over the
-    /// swept entity and its live level.
-    pub fn run_after(
-        &mut self,
-        effect: InsideEffect,
-        callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
-    ) {
-        self.effects.run_after(effect, callback);
-    }
-}
+inside_effect_queue!(EntityInsideEvent);
 
 /// Context for a player tuning a note block.
 #[derive(Clone, Copy, Debug)]

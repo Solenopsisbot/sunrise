@@ -740,10 +740,29 @@ pub struct Hooks {
         bool,
         &mut mod_api::InsideEffects,
     ),
+    /// Whether a fluid Part subscribes to `fluid_entity_inside`: the walk asks
+    /// before it lends a level.
+    pub fluid_inside_listens: fn() -> bool,
+    /// `FluidState.entityInside` for a mod fluid's parts, told mid-walk with the
+    /// same staged collector as `inside_fire`.
+    pub fluid_inside_fire:
+        fn(&mut DamageLevel<'_>, &'static str, FluidInside<'_>, &mut mod_api::InsideEffects),
     /// Convert an engine block state id to the mod API's `BlockState`.
     pub state_to_api: fn(BlockStateId) -> Option<mod_api::BlockState>,
     /// Convert a mod API `BlockState` to an engine block state id.
     pub state_to_engine: fn(mod_api::BlockState) -> Option<BlockStateId>,
+}
+
+/// The entity and the mod fluid a swept cell holds, as `FluidState.entityInside` and the
+/// fluid's Parts see them.
+#[derive(Clone, Copy, Debug)]
+pub struct FluidInside<'a> {
+    pub entity: i32,
+    pub kind: &'a str,
+    /// The fluid the cell holds, by the id its mod declared it with: its source and flowing
+    /// forms answer the same id.
+    pub fluid: &'static str,
+    pub position: BlockPos,
 }
 
 pub static HOOKS: OnceLock<Hooks> = OnceLock::new();

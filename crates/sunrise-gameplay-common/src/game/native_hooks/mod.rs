@@ -387,6 +387,7 @@ pub mod fire_behaviour;
 pub mod fire_odds;
 pub mod fishing_medium;
 pub mod flip_frame;
+pub mod fluid_entity_inside;
 pub mod fluid_passage;
 pub mod fluid_place_block;
 pub mod fluid_rules;
