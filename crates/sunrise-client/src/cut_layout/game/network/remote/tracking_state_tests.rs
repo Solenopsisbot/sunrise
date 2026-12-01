@@ -1,6 +1,7 @@
 use sunrise_client_gameplay::game::client_side::remote_client::sync::entity_sound_state;
 use {
     sunrise_client_gameplay::game::client_side::remote_client::session_state::Tracked,
+    sunrise_client_gameplay::game::client_side::remote_client::session_state::VehiclePassengers,
     sunrise_client_gameplay::game::client_side::remote_client::session_state::seat_passengers,
 };
 
@@ -19,21 +20,35 @@ fn any_tracked_passenger_makes_its_vehicle_a_vehicle() {
         (9, tracked("minecraft:item_display")),
         (10, tracked("minecraft:block_display")),
     ]);
-    let vehicles = |e: &HashMap<i32, Tracked>| -> HashSet<u32> {
-        e.values().filter_map(|t| t.vehicle).collect()
+    let mut vehicle_passengers = VehiclePassengers::default();
+    let vehicles = |e: &HashMap<i32, Tracked>, vp: &VehiclePassengers| -> HashSet<u32> {
+        let scanned: HashSet<u32> = e.values().filter_map(|t| t.vehicle).collect();
+        let indexed: HashSet<u32> = vp.vehicle_ids().collect();
+        assert_eq!(indexed, scanned);
+        scanned
     };
-    seat_passengers(&mut entities, 42, &[9, 10]);
-    assert_eq!(vehicles(&entities), HashSet::from([42]));
+    seat_passengers(&mut entities, &mut vehicle_passengers, 42, &[9, 10]);
+    assert_eq!(
+        vehicles(&entities, &vehicle_passengers),
+        HashSet::from([42])
+    );
     // The list replaces the old one: 10 got off, 9 still rides.
-    seat_passengers(&mut entities, 42, &[9]);
+    seat_passengers(&mut entities, &mut vehicle_passengers, 42, &[9]);
     assert_eq!(entities[&10].vehicle, None);
     assert_eq!(entities[&9].vehicle, Some(42));
+    assert_eq!(
+        vehicles(&entities, &vehicle_passengers),
+        HashSet::from([42])
+    );
     // startRiding leaves the old vehicle first.
-    seat_passengers(&mut entities, 43, &[9]);
-    assert_eq!(vehicles(&entities), HashSet::from([43]));
+    seat_passengers(&mut entities, &mut vehicle_passengers, 43, &[9]);
+    assert_eq!(
+        vehicles(&entities, &vehicle_passengers),
+        HashSet::from([43])
+    );
     // An empty list: nobody rides 43 any more.
-    seat_passengers(&mut entities, 43, &[]);
-    assert!(vehicles(&entities).is_empty());
+    seat_passengers(&mut entities, &mut vehicle_passengers, 43, &[]);
+    assert!(vehicles(&entities, &vehicle_passengers).is_empty());
 }
 
 #[test]

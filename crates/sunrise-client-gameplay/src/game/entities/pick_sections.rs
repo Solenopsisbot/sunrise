@@ -666,6 +666,18 @@ impl crate::game::ClientGame<'_> {
         storage.remove(id);
     }
 
+    /// Removes a batch of entity IDs from section storage with one fingerprint update.
+    pub(in crate::game) fn pick_section_remove_batch(&mut self, ids: &[i32]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut storage = self.client.client_pick.sections.borrow_mut();
+        storage.note_fingerprint(self);
+        for &id in ids {
+            storage.remove(id as u32);
+        }
+    }
+
     /// Clears section storage when changing or resetting a level.
     pub(in crate::game::client_side) fn pick_section_clear(&mut self) {
         self.client.client_pick.sections.borrow_mut().clear();
@@ -708,6 +720,7 @@ impl crate::game::ClientGame<'_> {
             let kind = match remote.tracked(id as i32).map(|(kind, _)| kind) {
                 _ if remote.entity_id as u32 == id => Some(PickKind::LocalPlayer),
                 Some("minecraft:ender_dragon") => Some(PickKind::Dragon),
+                Some("minecraft:falling_block") => Some(PickKind::Falling),
                 Some("minecraft:item") => Some(PickKind::Item),
                 Some("minecraft:experience_orb") => Some(PickKind::Orb),
                 Some(kind) if crate::game::text_displays::Shows::from_kind(kind).is_some() => {
@@ -749,8 +762,8 @@ impl crate::game::ClientGame<'_> {
             let p = t.position();
             return Some((PickKind::Tnt, [p.x, p.y, p.z]));
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|e| e.id() == id) {
-            let p = f.position();
+        if let Some(i) = self.find_falling(id) {
+            let p = self.common.entities.falling[i].position();
             return Some((PickKind::Falling, [p.x, p.y, p.z]));
         }
         if let Some(p) = self
@@ -880,12 +893,8 @@ impl crate::game::ClientGame<'_> {
                 .find(|e| e.id() == id)
                 .map(|e| e.join_seq()),
             PickKind::Falling => self
-                .common
-                .entities
-                .falling
-                .iter()
-                .find(|e| e.id() == id)
-                .map(|e| e.join_seq()),
+                .find_falling(id)
+                .map(|i| self.common.entities.falling[i].join_seq()),
             PickKind::Projectile => self
                 .common
                 .entities
@@ -1043,16 +1052,10 @@ impl crate::game::ClientGame<'_> {
                     let p = e.position();
                     [p.x, p.y, p.z]
                 }),
-            PickKind::Falling => self
-                .common
-                .entities
-                .falling
-                .iter()
-                .find(|e| e.id() == id)
-                .map(|e| {
-                    let p = e.position();
-                    [p.x, p.y, p.z]
-                }),
+            PickKind::Falling => self.find_falling(id).map(|i| {
+                let p = self.common.entities.falling[i].position();
+                [p.x, p.y, p.z]
+            }),
             PickKind::Projectile => self
                 .common
                 .entities
@@ -1214,19 +1217,14 @@ impl crate::game::ClientGame<'_> {
                         0.0,
                     )
                 }),
-            PickKind::Falling => self
-                .common
-                .entities
-                .falling
-                .iter()
-                .find(|e| e.core.id == id)
-                .map(|e| {
-                    (
-                        e.core.id,
-                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
-                        0.0,
-                    )
-                }),
+            PickKind::Falling => self.find_falling(id).map(|i| {
+                let e = &self.common.entities.falling[i];
+                (
+                    e.core.id,
+                    self.client_copy_box(e.core.id, e.core.position, e.bounds()),
+                    0.0,
+                )
+            }),
             PickKind::Projectile => self
                 .common
                 .entities
@@ -1363,14 +1361,8 @@ impl crate::game::ClientGame<'_> {
         if let Some(t) = self.common.entities.tnts.iter().find(|e| e.core.id == id) {
             return Some(t.bounds());
         }
-        if let Some(f) = self
-            .common
-            .entities
-            .falling
-            .iter()
-            .find(|e| e.core.id == id)
-        {
-            return Some(f.bounds());
+        if let Some(i) = self.find_falling(id) {
+            return Some(self.common.entities.falling[i].bounds());
         }
         if let Some(p) = self.common.entities.paintings.iter().find(|e| e.id == id) {
             return Some(aabb_extents(p.bounds()));

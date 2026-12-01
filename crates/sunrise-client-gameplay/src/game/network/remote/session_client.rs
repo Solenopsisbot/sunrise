@@ -385,10 +385,12 @@ impl crate::game::ClientGame<'_> {
                 self.notify_all_remote_entities_leave(&old_dim);
             } else if let Some(r) = self.client.remote.as_mut() {
                 r.entities.clear();
+                r.vehicle_passengers.clear();
             }
             if let Some(r) = self.client.remote.as_mut() {
                 r.synced_attributes.clear();
                 r.passenger_vehicles.clear();
+                r.vehicle_passengers.clear();
                 r.lerps.clear();
                 r.general.clear();
                 r.cart_lerps.clear();
@@ -1051,6 +1053,7 @@ impl crate::game::ClientGame<'_> {
             tick_standings: Vec::new(),
             tick_water_fx: Vec::new(),
             passenger_vehicles: HashMap::new(),
+            vehicle_passengers: Default::default(),
             lerps: HashMap::new(),
             general: Default::default(),
             cart_lerps: HashMap::new(),

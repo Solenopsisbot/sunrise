@@ -259,13 +259,7 @@ impl crate::game::ClientGame<'_> {
                     }
                     _ => {}
                 }
-            } else if let Some(i) = self
-                .common
-                .entities
-                .falling
-                .iter()
-                .position(|f| f.core.id == id)
-            {
+            } else if let Some(i) = self.find_falling(id) {
                 // FallingBlockEntity.DATA_START_POS (the model's seed).
                 match (index, value) {
                     (5, Value::Bool(no_gravity)) => self.common.entities.falling.update(i, |f| {
@@ -646,21 +640,50 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub(in crate::game) fn remove_remote_projectile(&mut self, id: u32) {
-        self.common.entities.tnts.retain(|t| t.core.id != id);
-        self.common.entities.falling.retain(|f| f.core.id != id);
-        self.common.entities.crystals.retain(|c| c.id != id);
+        if !self.common.entities.tnts.is_empty() {
+            self.common.entities.tnts.retain(|t| t.core.id != id);
+        }
+        self.client.falling_index.borrow_mut().remove_one(
+            &mut self.common.entities.falling,
+            |f| f.core.id,
+            id,
+        );
+        if !self.common.entities.crystals.is_empty() {
+            self.common.entities.crystals.retain(|c| c.id != id);
+        }
         self.remove_remote_small_projectiles(id);
     }
 
-    pub(in crate::game::client_side) fn remove_remote_small_projectiles(&mut self, id: u32) {
-        self.common.entities.fangs.list.retain(|f| f.id != id);
-        self.common.entities.projectiles.retain(|p| p.core.id != id);
-        self.common.entities.tridents.retain(|t| t.core.id != id);
-        self.common.entities.rockets.retain(|r| r.core.id != id);
+    pub(in crate::game::client_side) fn remove_remote_small_projectiles_per_id(&mut self, id: u32) {
         crate::game::client_side::potions::remove_remote_thrown(&mut self.common.potions, id);
-        self.client.remote_clouds.retain(|c| c.id != id);
         self.common.end.remove_remote_eye(id);
         self.remove_remote_hook(id);
+    }
+
+    pub(in crate::game::client_side) fn retain_remote_small_projectiles(
+        &mut self,
+        mut keep: impl FnMut(u32) -> bool,
+    ) {
+        if !self.common.entities.fangs.list.is_empty() {
+            self.common.entities.fangs.list.retain(|f| keep(f.id));
+        }
+        if !self.common.entities.projectiles.is_empty() {
+            self.common.entities.projectiles.retain(|p| keep(p.core.id));
+        }
+        if !self.common.entities.tridents.is_empty() {
+            self.common.entities.tridents.retain(|t| keep(t.core.id));
+        }
+        if !self.common.entities.rockets.is_empty() {
+            self.common.entities.rockets.retain(|r| keep(r.core.id));
+        }
+        if !self.client.remote_clouds.is_empty() {
+            self.client.remote_clouds.retain(|c| keep(c.id));
+        }
+    }
+
+    pub(in crate::game::client_side) fn remove_remote_small_projectiles(&mut self, id: u32) {
+        self.retain_remote_small_projectiles(|other| other != id);
+        self.remove_remote_small_projectiles_per_id(id);
     }
 
     /// Every one a server sent (a new connection, level or dimension).
@@ -668,6 +691,7 @@ impl crate::game::ClientGame<'_> {
         self.common.entities.fangs.list.clear();
         self.common.entities.tnts.clear();
         self.common.entities.falling.clear();
+        self.client.falling_index.get_mut().clear();
         self.common.entities.projectiles.clear();
         self.common.entities.tridents.clear();
         self.common.entities.rockets.clear();

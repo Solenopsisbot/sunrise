@@ -299,7 +299,7 @@ impl crate::game::ClientGame<'_> {
             ) {
                 continue;
             }
-            let Some((_, tint)) = self.falling_block_face_sprite(f.state) else {
+            let Some(tint_abgr) = self.falling_block_face_tint(f.state) else {
                 continue;
             };
             self.run_stock_render_state_modifiers("minecraft:falling_block", f.core.id, || {
@@ -328,11 +328,7 @@ impl crate::game::ClientGame<'_> {
                 start,
                 sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(f.core.id),
             );
-            self.falling_model_vertices(f.state, f.start_pos, o, packed, out);
-            let tint = sunrise_client::mobs::render::abgr(tint);
-            for vertex in &mut out[start..] {
-                vertex.color = sunrise_client::hud_layout::multiply(vertex.color, tint);
-            }
+            self.falling_model_vertices_tinted(f.state, f.start_pos, o, packed, tint_abgr, out);
         }
     }
     pub fn pointer_projection(

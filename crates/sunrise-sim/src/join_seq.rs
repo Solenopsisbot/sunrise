@@ -40,6 +40,16 @@ pub struct ListStamp {
     writes: u64,
 }
 
+/// Identifies a list and its non-append structural generation. Equal stamps mean
+/// the same list with no intervening removal, reorder, insertion, replacement, or
+/// delayed ID assignment (tail `push`es keep earlier indices valid and do not
+/// advance `epoch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StructureStamp {
+    list: u64,
+    epoch: u64,
+}
+
 impl ListStamp {
     pub fn writes_since(self, earlier: Self) -> Option<u64> {
         if self.list != earlier.list {
@@ -279,6 +289,7 @@ pub struct JoinList<T, const DIRECT: bool = true>(
     Option<visibility::PassLease>,
     Vec<(u32, JoinSeq)>,
     SlotWriteLog,
+    AtomicU64,
 );
 impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
     fn clone(&self) -> Self {
@@ -290,6 +301,7 @@ impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
             None,
             self.5.clone(),
             SlotWriteLog::default(),
+            AtomicU64::new(0),
         )
     }
 }
@@ -629,6 +641,7 @@ impl<T, const DIRECT: bool> Default for JoinList<T, DIRECT> {
             None,
             Vec::new(),
             SlotWriteLog::default(),
+            AtomicU64::new(0),
         )
     }
 }
@@ -660,6 +673,20 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     /// structural operation invalidates earlier stamps, even if it is a no-op.
     pub fn stamp(&self) -> ListStamp {
         self.2
+    }
+    /// This list's identity and non-append structural generation. Tail `push`es
+    /// preserve existing indices and keep this stamp unchanged; any removal,
+    /// insertion, reorder, replacement, lift/restore, or delayed ID assignment
+    /// advances it.
+    pub fn structure_stamp(&self) -> StructureStamp {
+        StructureStamp {
+            list: self.2.list,
+            epoch: self.7.load(Ordering::Relaxed),
+        }
+    }
+    #[inline(always)]
+    fn bump_structure(&self) {
+        self.7.fetch_add(1, Ordering::Relaxed);
     }
     /// If every write since `earlier` was a single-slot indexed write still
     /// within the inline write log, visits each written slot in chronological
@@ -762,6 +789,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     /// Report the existing allocator's delayed zero-to-live id assignment.
     pub fn id_assigned(&self, index: usize) {
+        self.bump_structure();
         if let Some(binding) = &self.1 {
             binding.entity(&self.0[index], residency::Change::Spawned);
         }
@@ -775,6 +803,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     /// Lift a whole pass, leaving an empty spawn buffer behind.
     pub fn lift(&mut self) -> Self {
         self.written();
+        self.bump_structure();
         let mut taken = std::mem::take(self);
         assert!(taken.4.is_none(), "lifting an already owned pass");
         if taken.3.is_none() {
@@ -799,12 +828,14 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     /// `restore` to close its existing lift. Resident storage must use `lift`.
     pub fn take_owned_pass(&mut self) -> Self {
         self.written();
+        self.bump_structure();
         std::mem::take(self)
     }
     /// Restore a lifted pass using its established spawn-buffer ordering.
     /// An unbound staged batch is admitted without closing another pass.
     pub fn restore(&mut self, mut taken: Self, order: RestoreOrder) {
         self.written();
+        self.bump_structure();
         let visibility_lease = taken.3.as_mut().and_then(|b| b.lease.take());
         let pass_lease = taken.4.take();
         if let (Some(a), Some(b)) = (&self.3, &taken.3) {
@@ -843,6 +874,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             }
             RestoreOrder::SpawnsFirst => self.append(&mut taken),
         }
+        self.bump_structure();
         if closes_lift && let Some(binding) = &self.1 {
             binding.marker(residency::Change::Restored);
         }
@@ -858,6 +890,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             None,
             Vec::new(),
             SlotWriteLog::default(),
+            AtomicU64::new(0),
         )
     }
     /// Whether any inserted entity carried staged mod part registrations not yet drained.
@@ -891,11 +924,16 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             }
         }
         other.written();
+        if !other.0.is_empty() {
+            self.bump_structure();
+            other.bump_structure();
+        }
         self.0.append(&mut other.0);
         self.5.append(&mut other.5);
     }
     pub fn remove(&mut self, index: usize) -> T {
         self.written();
+        self.bump_structure();
         let entity = self.0.remove(index);
         if let Some(binding) = &self.1 {
             binding.transition_entity(&entity, PendingIdChange::Remove);
@@ -911,6 +949,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     fn extract_where(&mut self, mut take: impl FnMut(&mut T) -> bool) -> impl Iterator<Item = T> {
         self.written();
+        self.bump_structure();
         let binding = &self.1;
         self.0.extract_if(.., move |entity| {
             let before = binding.as_ref().map(|binding| binding.read(entity));
@@ -923,6 +962,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     pub fn swap_remove(&mut self, index: usize) -> T {
         self.written();
+        self.bump_structure();
         let entity = self.0.swap_remove(index);
         if let Some(binding) = &self.1 {
             binding.transition_entity(&entity, PendingIdChange::Remove);
@@ -932,6 +972,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     pub fn pop(&mut self) -> Option<T> {
         self.written();
         let entity = self.0.pop()?;
+        self.bump_structure();
         if let Some(binding) = &self.1 {
             binding.transition_entity(&entity, PendingIdChange::Remove);
         }
@@ -939,11 +980,15 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     pub fn clear(&mut self) {
         self.written();
+        self.bump_structure();
         self.5.clear();
         self.truncate(0);
     }
     pub fn truncate(&mut self, len: usize) {
         self.written();
+        if len < self.0.len() {
+            self.bump_structure();
+        }
         if len == 0 {
             self.5.clear();
         }
@@ -954,11 +999,26 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         self.0.truncate(len);
     }
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        // Keep the same two-write stamp advance as `retain_where` (`ListWrite::AllKeptRetain`).
         self.written();
-        self.retain_where(|entity| keep(entity));
+        self.written();
+        let before = self.0.len();
+        let binding = &self.1;
+        self.0.retain(|entity| {
+            let retained = keep(entity);
+            if !retained && let Some(binding) = binding {
+                let (id, join) = binding.read(entity);
+                binding.retire_identity(id, join);
+            }
+            retained
+        });
+        if self.0.len() != before {
+            self.bump_structure();
+        }
     }
     fn retain_where(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
         self.written();
+        let before = self.0.len();
         let binding = &self.1;
         self.0.retain_mut(|entity| {
             let before = binding.as_ref().map(|b| b.read(entity));
@@ -968,11 +1028,17 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             }
             retained
         });
+        if self.0.len() != before {
+            self.bump_structure();
+        }
     }
     /// Remove the range before returning, even if the owned iterator is forgotten.
     pub fn drain(&mut self, range: impl RangeBounds<usize>) -> std::vec::IntoIter<T> {
         self.written();
         let drained: Vec<_> = self.0.drain(range).collect();
+        if !drained.is_empty() {
+            self.bump_structure();
+        }
         if let Some(binding) = &self.1 {
             binding.transition_entities(drained.as_slice(), || PendingIdChange::Remove);
         }
@@ -980,6 +1046,9 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     pub fn swap(&mut self, a: usize, b: usize) {
         self.written();
+        if a != b {
+            self.bump_structure();
+        }
         self.0.swap(a, b);
     }
 }
@@ -1110,6 +1179,7 @@ impl<T: sunrise_mod_runtime::attachments::HasAttachmentLifetime, const DIRECT: b
         T: Joined,
     {
         self.written();
+        self.bump_structure();
         let join = entity.join_seq();
         let Some(index) = Some(index)
             .filter(|&i| self.0.get(i).is_some_and(|old| old.join_seq() == join))
@@ -1219,6 +1289,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     pub fn extract(&mut self, join: JoinSeq) -> Option<T> {
         self.written();
         let index = self.locate(join)?;
+        self.bump_structure();
         let entity = self.0.remove(index);
         if let Some(binding) = &self.1 {
             binding.transition_entity(&entity, PendingIdChange::Extract);
@@ -1230,6 +1301,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     /// If other mutations shortened the list, restore it at the end instead.
     pub fn put_back(&mut self, index: usize, entity: T) {
         self.written();
+        self.bump_structure();
         let index = index.min(self.0.len());
         if let Some(id) = entity.pending_mod_part_id() {
             self.5.push((id, entity.join_seq()));
@@ -1267,6 +1339,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
     }
     pub fn insert(&mut self, index: usize, mut entity: T) {
         self.written();
+        self.bump_structure();
         Self::number(&mut entity);
         if let Some(id) = entity.pending_mod_part_id() {
             self.5.push((id, entity.join_seq()));
@@ -3752,5 +3825,73 @@ mod resident_tests {
         }
         assert!(!list.visit_indexed_writes_since(s2, |i| seen.push(i)));
         assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn structure_stamp_preserves_tail_push_and_bumps_on_structural_mutations() {
+        let mut list: super::JoinList<Numbered> =
+            [1, 2, 3].into_iter().map(Numbered::new).collect();
+        let other: super::JoinList<Numbered> = [1, 2, 3].into_iter().map(Numbered::new).collect();
+        assert_ne!(list.structure_stamp(), other.structure_stamp());
+
+        // Tail push and extend keep the structure stamp stable so indices stay valid.
+        let s0 = list.structure_stamp();
+        list.push(Numbered::new(4));
+        list.extend([5, 6].into_iter().map(Numbered::new));
+        assert_eq!(list.structure_stamp(), s0);
+
+        // No-op retain keeps structure_stamp stable while advancing ListStamp by 2.
+        let w0 = list.stamp();
+        list.retain(|_| true);
+        assert_eq!(list.structure_stamp(), s0);
+        assert_eq!(list.stamp().writes - w0.writes, 2);
+
+        // Removing retain, remove, swap_remove, pop, insert, swap, truncate, drain, clear, lift/restore bump it.
+        list.retain(|e| e.value != 3);
+        let s1 = list.structure_stamp();
+        assert_ne!(s1, s0);
+
+        list.remove(0);
+        let s2 = list.structure_stamp();
+        assert_ne!(s2, s1);
+
+        list.swap_remove(0);
+        let s3 = list.structure_stamp();
+        assert_ne!(s3, s2);
+
+        assert!(list.pop().is_some());
+        let s4 = list.structure_stamp();
+        assert_ne!(s4, s3);
+
+        list.insert(0, Numbered::new(9));
+        let s5 = list.structure_stamp();
+        assert_ne!(s5, s4);
+
+        list.push(Numbered::new(10));
+        assert_eq!(list.structure_stamp(), s5);
+
+        list.swap(0, 1);
+        let s6 = list.structure_stamp();
+        assert_ne!(s6, s5);
+
+        list.truncate(1);
+        let s7 = list.structure_stamp();
+        assert_ne!(s7, s6);
+
+        let _: Vec<_> = list.drain(..).collect();
+        let s8 = list.structure_stamp();
+        assert_ne!(s8, s7);
+
+        list.push(Numbered::new(11));
+        let taken = list.lift();
+        let s9 = list.structure_stamp();
+        assert_ne!(s9, s8);
+
+        list.restore(taken, super::RestoreOrder::SurvivorsFirst);
+        let s10 = list.structure_stamp();
+        assert_ne!(s10, s9);
+
+        list.clear();
+        assert_ne!(list.structure_stamp(), s10);
     }
 }

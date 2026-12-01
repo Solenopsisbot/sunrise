@@ -115,19 +115,87 @@ pub(in crate::game) struct PendingItem {
     pub(in crate::game) velocity: Vec3,
 }
 
+/// Incremental reverse index of `Tracked.vehicle` (`vehicle_id -> tracked passenger IDs`),
+/// keeping [`seat_passengers`] O(old_passengers + new_passengers) and `remote_vehicle_ids`
+/// O(active_vehicles) regardless of how many total entities are tracked.
+#[derive(Default)]
+pub struct VehiclePassengers {
+    by_vehicle: sunrise_level::fast_hash::FxHashMap<u32, Vec<i32>>,
+}
+
+impl VehiclePassengers {
+    pub fn seat(&mut self, entities: &mut HashMap<i32, Tracked>, vehicle: u32, passengers: &[i32]) {
+        if let Some(old) = self.by_vehicle.remove(&vehicle) {
+            for id in old {
+                if let Some(t) = entities.get_mut(&id)
+                    && t.vehicle == Some(vehicle)
+                {
+                    t.vehicle = None;
+                }
+            }
+        }
+        if passengers.is_empty() {
+            return;
+        }
+        let mut seated = Vec::with_capacity(passengers.len());
+        for &id in passengers {
+            let Some(t) = entities.get_mut(&id) else {
+                continue;
+            };
+            if let Some(prev) = t.vehicle {
+                if prev == vehicle {
+                    continue;
+                }
+                self.detach_from_vehicle(id, prev);
+            }
+            t.vehicle = Some(vehicle);
+            seated.push(id);
+        }
+        if !seated.is_empty() {
+            self.by_vehicle.insert(vehicle, seated);
+        }
+    }
+
+    fn detach_from_vehicle(&mut self, id: i32, vehicle: u32) {
+        let empty = if let Some(list) = self.by_vehicle.get_mut(&vehicle) {
+            list.retain(|&p| p != id);
+            list.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.by_vehicle.remove(&vehicle);
+        }
+    }
+
+    /// Removes a deleted or replaced tracked entity from its previous vehicle bucket.
+    pub fn forget_entity(&mut self, id: i32, vehicle: Option<u32>) {
+        if let Some(v) = vehicle {
+            self.detach_from_vehicle(id, v);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.by_vehicle.clear();
+    }
+
+    pub fn vehicle_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.by_vehicle.keys().copied()
+    }
+}
+
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
 /// listed entities ride `vehicle`, the ones that rode it and are no longer
 /// listed got off. Every tracked entity counts, whatever its type, so a
 /// server's item display or marker on a player hides that player's name tag
 /// as vanilla's `isVehicle` does (#5666).
-pub fn seat_passengers(entities: &mut HashMap<i32, Tracked>, vehicle: u32, passengers: &[i32]) {
-    for (id, t) in entities.iter_mut() {
-        if passengers.contains(id) {
-            t.vehicle = Some(vehicle);
-        } else if t.vehicle == Some(vehicle) {
-            t.vehicle = None;
-        }
-    }
+pub fn seat_passengers(
+    entities: &mut HashMap<i32, Tracked>,
+    vehicle_passengers: &mut VehiclePassengers,
+    vehicle: u32,
+    passengers: &[i32],
+) {
+    vehicle_passengers.seat(entities, vehicle, passengers);
 }
 /// `Minecraft.services()` trust keys, fetched once per connection off the game thread.
 pub enum ServicesKeys {
@@ -411,6 +479,8 @@ pub struct Remote {
     pub(in crate::game) tick_water_fx: Vec<sunrise_sim::mobs::MobEvent>,
     /// Complete network riding graph, including invisible plugin seat entities.
     pub passenger_vehicles: HashMap<u32, PassengerSeat>,
+    /// Reverse index of `Tracked.vehicle` for O(passengers) `SetPassengers` updates.
+    pub vehicle_passengers: VehiclePassengers,
     pub(in crate::game) lerps: HashMap<i32, Lerp>,
     /// A native mod's general rows the server shows the window (`general.rs`).
     pub general: general::RemoteGenerals,
@@ -840,3 +910,143 @@ impl crate::game::ClientGame<'_> {
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
+
+#[cfg(test)]
+mod vehicle_passengers_tests {
+    use super::{Tracked, VehiclePassengers, seat_passengers};
+    use std::collections::{BTreeSet, HashMap};
+
+    fn tracked(kind: &str) -> Tracked {
+        Tracked::new(kind.to_owned(), [0.0, 64.0, 0.0], 0.0, 0.0)
+    }
+
+    fn reference_seat_passengers(
+        entities: &mut HashMap<i32, Tracked>,
+        vehicle: u32,
+        passengers: &[i32],
+    ) {
+        for (&id, t) in entities.iter_mut() {
+            if t.vehicle == Some(vehicle) && !passengers.contains(&id) {
+                t.vehicle = None;
+            }
+        }
+        for &id in passengers {
+            if let Some(t) = entities.get_mut(&id) {
+                t.vehicle = Some(vehicle);
+            }
+        }
+    }
+
+    fn assert_parity(
+        actual: &HashMap<i32, Tracked>,
+        vp: &VehiclePassengers,
+        expected: &HashMap<i32, Tracked>,
+        context: &str,
+    ) {
+        assert_eq!(actual.len(), expected.len(), "{context}: entity count");
+        for (&id, exp) in expected {
+            let act = actual
+                .get(&id)
+                .unwrap_or_else(|| panic!("{context}: missing entity {id}"));
+            assert_eq!(act.vehicle, exp.vehicle, "{context}: entity {id} vehicle");
+        }
+        let actual_vehicles: BTreeSet<u32> = vp.vehicle_ids().collect();
+        let expected_vehicles: BTreeSet<u32> =
+            expected.values().filter_map(|t| t.vehicle).collect();
+        assert_eq!(
+            actual_vehicles, expected_vehicles,
+            "{context}: vehicle_ids mismatch"
+        );
+    }
+
+    #[test]
+    fn seat_passengers_and_vehicle_ids_match_full_scan_bit_for_bit() {
+        let mut actual: HashMap<i32, Tracked> = HashMap::new();
+        let mut expected: HashMap<i32, Tracked> = HashMap::new();
+        let mut vp = VehiclePassengers::default();
+
+        for id in 1..=20 {
+            actual.insert(id, tracked("minecraft:zombie"));
+            expected.insert(id, tracked("minecraft:zombie"));
+        }
+
+        let mut apply_seat = |vehicle: u32, passengers: &[i32], label: &str| {
+            seat_passengers(&mut actual, &mut vp, vehicle, passengers);
+            reference_seat_passengers(&mut expected, vehicle, passengers);
+            assert_parity(&actual, &vp, &expected, label);
+        };
+
+        // Mount multiple passengers, including duplicates and untracked IDs.
+        apply_seat(100, &[1, 2, 2, 999], "mount with duplicate and untracked");
+        // Keep one passenger, dismount one, add another.
+        apply_seat(100, &[2, 3], "update vehicle 100");
+        // Swap passenger 2 from vehicle 100 to vehicle 200; vehicle 100 retains passenger 3.
+        apply_seat(200, &[2, 4], "swap passenger 2 to vehicle 200");
+        // Swap last remaining passenger (3) off vehicle 100 onto vehicle 200.
+        apply_seat(200, &[2, 3, 4], "swap last passenger off vehicle 100");
+        // Re-seating the exact same passenger set is a no-op.
+        apply_seat(200, &[2, 3, 4], "re-seat same passengers");
+        // Clearing passengers empties the vehicle.
+        apply_seat(200, &[], "clear vehicle 200");
+        // Clearing an already-empty vehicle is a no-op.
+        apply_seat(200, &[], "clear already empty vehicle 200");
+
+        // Removing and replacing tracked entities updates the reverse index.
+        apply_seat(300, &[5, 6], "seat 5 and 6 on 300");
+        if let Some(old) = actual.remove(&5) {
+            vp.forget_entity(5, old.vehicle);
+        }
+        expected.remove(&5);
+        assert_parity(&actual, &vp, &expected, "remove one of two passengers");
+
+        // Replace passenger 6 in-place (like AddEntity reusing an ID).
+        if let Some(old) = actual.insert(6, tracked("minecraft:skeleton")) {
+            vp.forget_entity(6, old.vehicle);
+        }
+        expected.insert(6, tracked("minecraft:skeleton"));
+        assert_parity(&actual, &vp, &expected, "replace last passenger of 300");
+
+        // Deterministic randomized parity stress across 500 mixed operations.
+        let mut rng = 0x5EED_0451_u64;
+        let mut next = || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            rng >> 32
+        };
+        for step in 0..500u32 {
+            match next() % 10 {
+                0..=5 => {
+                    let vehicle = 1 + (next() % 8) as u32;
+                    let count = (next() % 6) as usize;
+                    let mut list = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        list.push((next() % 30) as i32);
+                    }
+                    seat_passengers(&mut actual, &mut vp, vehicle, &list);
+                    reference_seat_passengers(&mut expected, vehicle, &list);
+                }
+                6..=7 => {
+                    let id = (next() % 25) as i32;
+                    if let Some(old) = actual.insert(id, tracked("minecraft:falling_block")) {
+                        vp.forget_entity(id, old.vehicle);
+                    }
+                    expected.insert(id, tracked("minecraft:falling_block"));
+                }
+                8 => {
+                    let id = (next() % 25) as i32;
+                    if let Some(old) = actual.remove(&id) {
+                        vp.forget_entity(id, old.vehicle);
+                    }
+                    expected.remove(&id);
+                }
+                _ => {
+                    actual.clear();
+                    vp.clear();
+                    expected.clear();
+                }
+            }
+            assert_parity(&actual, &vp, &expected, &format!("fuzz step {step}"));
+        }
+    }
+}

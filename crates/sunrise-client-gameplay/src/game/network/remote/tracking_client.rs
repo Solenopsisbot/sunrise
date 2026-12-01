@@ -261,13 +261,8 @@ impl crate::game::ClientGame<'_> {
         if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == eid) {
             return Some([t.core.position.x, t.core.position.y, t.core.position.z]);
         }
-        if let Some(f) = self
-            .common
-            .entities
-            .falling
-            .iter()
-            .find(|f| f.core.id == eid)
-        {
+        if let Some(i) = self.find_falling(eid) {
+            let f = &self.common.entities.falling[i];
             return Some([f.core.position.x, f.core.position.y, f.core.position.z]);
         }
         if let Some(c) = self
@@ -391,10 +386,12 @@ impl crate::game::ClientGame<'_> {
             } else {
                 0.0
             };
-            r.entities.insert(
+            if let Some(old) = r.entities.insert(
                 id,
                 Tracked::new(kind.to_owned(), position, tracked_yaw, tracked_pitch),
-            );
+            ) {
+                r.vehicle_passengers.forget_entity(id, old.vehicle);
+            }
         }
     }
 }

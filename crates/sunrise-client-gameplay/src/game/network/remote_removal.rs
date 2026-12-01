@@ -8,15 +8,31 @@ impl ClientGame<'_> {
         self.remove_entities(&[id]);
     }
 
-    /// `ClientboundRemoveEntitiesPacket`: a packet's ids go together, the big
-    /// entity lists filtered once (#13007), each id's own cleanup in order.
+    /// `ClientboundRemoveEntitiesPacket`: a packet's ids go together, the entity
+    /// lists filtered once (#13007, #451), each id's own cleanup in order.
     pub(in crate::game::client_side) fn remove_entities(&mut self, ids: &[i32]) {
-        let removed: sunrise_level::fast_hash::FxHashSet<u32> =
-            ids.iter().map(|&id| id as u32).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let single_id = (ids.len() == 1).then(|| ids[0] as u32);
+        let removed: sunrise_level::fast_hash::FxHashSet<u32> = if single_id.is_some() {
+            sunrise_level::fast_hash::FxHashSet::default()
+        } else {
+            ids.iter().map(|&id| id as u32).collect()
+        };
+        let is_removed = |id: u32| match single_id {
+            Some(only) => id == only,
+            None => removed.contains(&id),
+        };
         let mut vehicles = sunrise_level::fast_hash::FxHashSet::default();
-        let mut include = |id| {
-            if removed.contains(&id) {
-                vehicles.insert(id);
+        let mut single_is_vehicle = false;
+        let mut include = |id: u32| {
+            if is_removed(id) {
+                if single_id.is_some() {
+                    single_is_vehicle = true;
+                } else {
+                    vehicles.insert(id);
+                }
             }
         };
         if let Some(r) = &self.client.remote {
@@ -61,26 +77,36 @@ impl ClientGame<'_> {
             include(id);
         }
         // Retain removed camera entity snapshot until SetCamera replaces it (vanilla 26.3).
-        self.detach_camera_if_matching(|cam_id| removed.contains(&(cam_id as u32)));
+        self.detach_camera_if_matching(|cam_id| is_removed(cam_id as u32));
         let notify_leave = mod_api::__private::listened(mod_api::HookId::EntityLeaveLevel);
         let mut left: Vec<(u32, String)> = Vec::new();
         // Snapshot before removing passenger keys: a removed passenger can
         // precede its vehicle, whose other seat state still needs clearing.
         for &id in ids {
+            let uid = id as u32;
             self.detach_remote_tracking_entity(id);
-            self.client.audio.0.remove_sound_entity(id as u32);
+            self.client.audio.0.remove_sound_entity(uid);
             // Entity.setRemoved detaches every passenger, even when no empty
             // SetPassengers packet preceded the vehicle's removal. Otherwise
             // mobs and other players keep their passenger pose after it is gone.
-            if vehicles.contains(&(id as u32)) {
+            let was_vehicle = if single_id.is_some() {
+                single_is_vehicle
+            } else {
+                vehicles.contains(&uid)
+            };
+            if was_vehicle {
                 self.remote_clear_passengers(id);
             }
             // Before the crystals go: the dragon's beam index follows them.
-            self.remove_remote_dragon(id);
-            self.common.entities.crystals.retain(|c| c.id != id as u32);
-            self.remove_remote_object(id as u32);
-            self.remove_remote_small_projectiles(id as u32);
-            self.common.persist.uuids.remove(&(id as u32));
+            if self.common.entities.dragon.is_some() || !self.common.entities.crystals.is_empty() {
+                self.remove_remote_dragon(id);
+            }
+            if !self.common.entities.crystals.is_empty() {
+                self.common.entities.crystals.retain(|c| c.id != uid);
+            }
+            self.remove_remote_object_per_id(uid);
+            self.remove_remote_small_projectiles_per_id(uid);
+            self.common.persist.uuids.remove(&uid);
             if let Some(r) = self.client.remote.as_mut() {
                 Self::forget_remote_general(r, id);
                 if let Some(old_uuid) = r.level_entity_uuids.remove(&id)
@@ -89,13 +115,14 @@ impl ClientGame<'_> {
                     r.level_uuids.remove(&old_uuid);
                 }
                 r.glowing.remove(&id);
-                if let Some(tracked) = r.entities.remove(&id)
-                    && notify_leave
-                {
-                    left.push((id as u32, tracked.kind));
+                if let Some(tracked) = r.entities.remove(&id) {
+                    r.vehicle_passengers.forget_entity(id, tracked.vehicle);
+                    if notify_leave {
+                        left.push((uid, tracked.kind));
+                    }
                 }
                 r.synced_attributes.remove(&id);
-                r.passenger_vehicles.remove(&(id as u32));
+                r.passenger_vehicles.remove(&uid);
                 r.lerps.remove(&id);
                 r.cart_lerps.remove(&id);
                 r.stepped.remove(&id);
@@ -103,21 +130,35 @@ impl ClientGame<'_> {
                 r.pending_items.remove(&id);
             }
         }
-        let keep = |id: u32| {
-            if ids.len() > 1 {
-                !removed.contains(&id)
-            } else {
-                ids.first().is_none_or(|&removed| id != removed as u32)
-            }
-        };
-        self.common.entities.mobs.retain(|m| keep(m.core.id));
-        self.common.entities.orbs.retain(|o| keep(o.core.id));
-        self.common.entities.dropped.retain(|d| keep(d.core.id));
-        self.common.entities.falling.retain(|f| keep(f.core.id));
-        self.common.entities.tnts.retain(|t| keep(t.core.id));
-        if let Some(r) = self.client.remote.as_mut() {
+        let keep = |id: u32| !is_removed(id);
+        self.retain_remote_objects(keep);
+        self.retain_remote_small_projectiles(keep);
+        if !self.common.entities.mobs.is_empty() {
+            self.common.entities.mobs.retain(|m| keep(m.core.id));
+        }
+        if !self.common.entities.orbs.is_empty() {
+            self.common.entities.orbs.retain(|o| keep(o.core.id));
+        }
+        if !self.common.entities.dropped.is_empty() {
+            self.common.entities.dropped.retain(|d| keep(d.core.id));
+        }
+        self.client.falling_index.borrow_mut().remove_batch(
+            &mut self.common.entities.falling,
+            |f| f.core.id,
+            ids,
+            &removed,
+        );
+        if !self.common.entities.tnts.is_empty() {
+            self.common.entities.tnts.retain(|t| keep(t.core.id));
+        }
+        if let Some(r) = self.client.remote.as_mut()
+            && !r.passenger_vehicles.is_empty()
+        {
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
         }
+        // Update pick sections after the entity lists shrink so the fingerprint matches
+        // post-removal counts and avoids a full section-storage rebuild on the next pick.
+        self.pick_section_remove_batch(ids);
         if !left.is_empty()
             && let Some(dimension) = self
                 .client
@@ -140,6 +181,7 @@ impl ClientGame<'_> {
         if !mod_api::__private::listened(mod_api::HookId::EntityLeaveLevel) {
             if let Some(r) = self.client.remote.as_mut() {
                 r.entities.clear();
+                r.vehicle_passengers.clear();
             }
             return;
         }
@@ -148,6 +190,7 @@ impl ClientGame<'_> {
             .remote
             .as_mut()
             .map(|r| {
+                r.vehicle_passengers.clear();
                 r.entities
                     .drain()
                     .map(|(id, tracked)| (id as u32, tracked.kind))

@@ -200,7 +200,6 @@ impl crate::game::ClientGame<'_> {
                 r.level_player_infos.remove(&id);
                 r.attachments.remove(&Holder::Entity(id as u32));
             }
-            self.pick_section_remove(id as u32);
         }
         self.remove_entities(&p.ids);
     }

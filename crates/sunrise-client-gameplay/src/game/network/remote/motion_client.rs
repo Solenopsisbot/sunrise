@@ -124,13 +124,7 @@ impl crate::game::ClientGame<'_> {
             .find(|d| d.core.id == id as u32)
         {
             d.core.velocity = v;
-        } else if let Some(i) = self
-            .common
-            .entities
-            .falling
-            .iter()
-            .rposition(|f| f.core.id == id as u32)
-        {
+        } else if let Some(i) = self.rfind_falling(id as u32) {
             self.common
                 .entities
                 .falling
@@ -530,13 +524,7 @@ impl crate::game::ClientGame<'_> {
                 d.ground.on_ground = on_ground;
                 return;
             }
-            if let Some(i) = self
-                .common
-                .entities
-                .falling
-                .iter()
-                .rposition(|f| f.core.id == id as u32)
-            {
+            if let Some(i) = self.rfind_falling(id as u32) {
                 self.common
                     .entities
                     .falling
@@ -658,12 +646,7 @@ impl crate::game::ClientGame<'_> {
                 .tnts
                 .iter()
                 .any(|t| t.core.id == entity_id)
-            || self
-                .common
-                .entities
-                .falling
-                .iter()
-                .any(|f| f.core.id == entity_id)
+            || self.find_falling(entity_id).is_some()
             || self
                 .common
                 .entities

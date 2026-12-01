@@ -496,7 +496,7 @@ impl ClientGame<'_> {
                 .any(|t| t.core.id == id)
             || self.common.entities.rockets.iter().any(|r| r.core.id == id)
             || self.common.entities.dropped.iter().any(|d| d.core.id == id)
-            || self.common.entities.falling.iter().any(|f| f.core.id == id)
+            || self.find_falling(id).is_some()
             || self.common.entities.crystals.iter().any(|c| c.id == id)
             || self.client.text_displays.0.contains_key(&(id as i32))
             || self.common.hook.as_ref().is_some_and(|h| h.id() == id)
@@ -1450,13 +1450,8 @@ impl ClientGame<'_> {
                 "minecraft:item",
             ));
         }
-        if let Some(f) = self
-            .common
-            .entities
-            .falling
-            .iter()
-            .find(|f| f.core.id == uid)
-        {
+        if let Some(i) = self.find_falling(uid) {
+            let f = &self.common.entities.falling[i];
             let (y_rot, x_rot, y_rot_o, x_rot_o) = Self::tracked_rotation(remote, id, f.rotation);
             let camera = CameraEntity {
                 position: [f.core.position.x, f.core.position.y, f.core.position.z],

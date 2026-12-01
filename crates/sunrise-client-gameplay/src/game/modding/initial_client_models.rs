@@ -78,6 +78,7 @@ impl crate::game::ClientGame<'_> {
         let upload = self.publish_client_atlases(&client_pack.render, gui, renderer);
         self.apply_client_reload(client_applies, |game| {
             game.pack = pack;
+            game.client.falling_vertices.get_mut().clear();
             game.client.client_pack = client_pack;
             game.client.standalone_geometry = geometry;
             let context = game.worker_context();

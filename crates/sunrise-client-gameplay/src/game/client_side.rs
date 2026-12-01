@@ -1587,9 +1587,12 @@ pub struct ClientState {
     /// The open WinScreen (game/interface/win.rs).
     pub(in crate::game::client_side) win: Option<win::Win>,
     pub demo_intro: Option<demo_intro::DemoIntro>,
-    /// Falling models by state and selected-model address list; cleared on pack/atlas replacement.
+    /// Cached local-space falling-block model vertices and face tints; cleared on pack/atlas reload.
     pub(in crate::game::client_side) falling_vertices:
-        RefCell<HashMap<BlockStateId, Vec<(Vec<usize>, Vec<Vertex>)>>>,
+        RefCell<falling_blocks_client::FallingModelCache>,
+    /// Structure-stamped ID-to-index cache for `common.entities.falling` on hot client packet paths.
+    pub(in crate::game::client_side) falling_index:
+        RefCell<sunrise_gameplay_common::mob_index::JoinIdIndex>,
     /// Blocks the server shows for a moment (`ClientboundAddTransientBlockPacket`).
     pub(in crate::game::client_side) transient_blocks: transient_blocks::TransientBlocks,
     pub(in crate::game::client_side) frame_model: frames_client::FrameModel,
@@ -2205,6 +2208,7 @@ impl ClientState {
             win: None,
             demo_intro: None,
             falling_vertices: Default::default(),
+            falling_index: Default::default(),
             transient_blocks: Default::default(),
             frame_model: prepared.frame_model,
             glow_frame_model: prepared.glow_frame_model,

@@ -787,7 +787,17 @@ impl StateModels {
         self.each_seeded(state, position_seed(position), f)
     }
 
+    /// Single unconditional baked model slot for `state`, when the state selects
+    /// one fixed model regardless of position seed.
+    pub fn single_model(&self, state: BlockStateId) -> Option<u32> {
+        self.single_models.get(state.0 as usize).copied().flatten()
+    }
+
     fn each_seeded(&self, state: BlockStateId, seed: i64, mut f: impl FnMut(u32)) -> Result<()> {
+        if let Some(Some(model)) = self.single_models.get(state.0 as usize) {
+            f(*model);
+            return Ok(());
+        }
         let (choice, selected) = self.state(state).ok_or("unbound gallery block state")?;
         let mut random = LegacyRandom::new(seed);
         self.choices[*choice].for_each(selected, &mut random, |&model| {

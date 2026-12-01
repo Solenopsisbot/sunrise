@@ -1272,7 +1272,12 @@ impl crate::game::ClientGame<'_> {
         passengers: &[i32],
     ) {
         if let Some(r) = self.client.remote.as_mut() {
-            seat_passengers(&mut r.entities, vehicle, passengers);
+            seat_passengers(
+                &mut r.entities,
+                &mut r.vehicle_passengers,
+                vehicle,
+                passengers,
+            );
         }
     }
     /// Whether secondary use skips a block's default interaction on this client.
@@ -1340,7 +1345,7 @@ impl crate::game::ClientGame<'_> {
         self.client
             .remote
             .iter()
-            .flat_map(|r| r.entities.values().filter_map(|t| t.vehicle))
+            .flat_map(|r| r.vehicle_passengers.vehicle_ids())
     }
     pub(in crate::game) fn send_action(&self, action: i32) {
         self.send(S::PlayerAction(play::PlayerAction {

@@ -689,17 +689,16 @@ impl ClientGame<'_> {
         self.pick_section_clear();
     }
 
-    pub fn remove_remote_object(&mut self, id: u32) {
-        self.client.text_displays.0.shift_remove(&(id as i32));
-        self.client.interactions.remove(&(id as i32));
-        self.common.entities.ominous_spawners.retain(|s| s.id != id);
-        self.client.remote_knots.remove(&id);
-        self.common.entities.carts.retain(|c| c.core.id != id);
-        self.common.entities.boats.retain(|b| b.core.id != id);
-        self.common
-            .entities
-            .armor_stands
-            .retain(|a| a.core.id != id);
+    pub(in crate::game::client_side) fn remove_remote_object_per_id(&mut self, id: u32) {
+        if !self.client.text_displays.0.is_empty() {
+            self.client.text_displays.0.shift_remove(&(id as i32));
+        }
+        if !self.client.interactions.is_empty() {
+            self.client.interactions.remove(&(id as i32));
+        }
+        if !self.client.remote_knots.is_empty() {
+            self.client.remote_knots.remove(&id);
+        }
         // `Entity.setRemoved`: the cushion's rider gets off where it sat
         // (`LivingEntity.dismountVehicle`), not inside the block below.
         if self.common.riding == Some(id)
@@ -713,10 +712,44 @@ impl ClientGame<'_> {
         {
             self.common.dismount_removed_vehicle(y);
         }
-        self.common.entities.cushions.retain(|c| c.id != id);
-        self.common.entities.item_frames.retain(|f| f.id != id);
-        self.common.entities.paintings.retain(|p| p.id != id);
-        self.common.entities.bolts.retain(|b| b.id != id);
+    }
+
+    pub(in crate::game::client_side) fn retain_remote_objects(
+        &mut self,
+        mut keep: impl FnMut(u32) -> bool,
+    ) {
+        if !self.common.entities.ominous_spawners.is_empty() {
+            self.common.entities.ominous_spawners.retain(|s| keep(s.id));
+        }
+        if !self.common.entities.carts.is_empty() {
+            self.common.entities.carts.retain(|c| keep(c.core.id));
+        }
+        if !self.common.entities.boats.is_empty() {
+            self.common.entities.boats.retain(|b| keep(b.core.id));
+        }
+        if !self.common.entities.armor_stands.is_empty() {
+            self.common
+                .entities
+                .armor_stands
+                .retain(|a| keep(a.core.id));
+        }
+        if !self.common.entities.cushions.is_empty() {
+            self.common.entities.cushions.retain(|c| keep(c.id));
+        }
+        if !self.common.entities.item_frames.is_empty() {
+            self.common.entities.item_frames.retain(|f| keep(f.id));
+        }
+        if !self.common.entities.paintings.is_empty() {
+            self.common.entities.paintings.retain(|p| keep(p.id));
+        }
+        if !self.common.entities.bolts.is_empty() {
+            self.common.entities.bolts.retain(|b| keep(b.id));
+        }
+    }
+
+    pub fn remove_remote_object(&mut self, id: u32) {
+        self.remove_remote_object_per_id(id);
+        self.retain_remote_objects(|other| other != id);
         self.pick_section_remove(id);
     }
 }
