@@ -1,14 +1,29 @@
 use mod_api::__private::reload::ReloadStageError;
 use mod_api::{
-    ConditionError, Hooks, Identifier, LoadCondition, ModEntry, Registrar, RegistrationContext,
+    ConditionError, Hooks, Identifier, LoadCondition, LoadConditionContext, ModEntry, Registrar,
+    RegistrationContext,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases;
+
+/// The evaluator for tests that call a registered handler directly: the fixtures never
+/// nest another condition, so reaching this means one did.
+struct NoNesting;
+impl LoadConditionContext for NoNesting {
+    fn test(&self, condition: &Value) -> std::result::Result<bool, ConditionError> {
+        panic!("fixture handler nested {condition}")
+    }
+}
+
 struct Flag(Arc<AtomicUsize>, Arc<AtomicUsize>);
 impl LoadCondition for Flag {
-    fn test(&self, args: &Value) -> std::result::Result<bool, ConditionError> {
+    fn test(
+        &self,
+        args: &Value,
+        _: &dyn mod_api::LoadConditionContext,
+    ) -> std::result::Result<bool, ConditionError> {
         assert!(args.get("type").is_none());
         self.0.fetch_add(1, Ordering::SeqCst);
         if args["value"] == "content" {
@@ -357,7 +372,10 @@ fn load_conditions_registration_allows_shared_namespaces() {
                     .find(|entry| entry.id == Identifier::parse(name).unwrap())
                     .unwrap();
                 assert_eq!(entry.owner_mod, owner);
-                assert_eq!(entry.condition.test(&json!({"value": value})), Ok(value));
+                assert_eq!(
+                    entry.condition.test(&json!({"value": value}), &NoNesting),
+                    Ok(value)
+                );
             }
         },
     );
@@ -409,7 +427,9 @@ fn a_panicking_load_condition_registrar_leaves_neither_handlers_nor_errors() {
             assert_eq!(entries[0].id, Identifier::parse("a:shared").unwrap());
             assert_eq!(entries[0].owner_mod, "b");
             assert_eq!(
-                entries[0].condition.test(&json!({"value": false})),
+                entries[0]
+                    .condition
+                    .test(&json!({"value": false}), &NoNesting),
                 Ok(false)
             );
         },
@@ -699,10 +719,13 @@ fn registered_reads_the_candidate_packs_not_the_last_load() {
     let counter = calls.clone();
     let base = LoadConditions::new([])
         .with_features(["minecraft:vanilla"])
-        .with_lookup([("test:counter", move |_: &Value| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok(true)
-        })]);
+        .with_lookup([(
+            "test:counter",
+            move |_: &Value, _: &dyn mod_api::LoadConditionContext| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            },
+        )]);
     let tags: Vec<_> = DataStore::load(&DataPacks::new(&[&packs[0], &packs[1]]))
         .files
         .into_iter()
@@ -1622,3 +1645,59 @@ fn worldgen_load_conditions_wires_custom_registries_custom_tags_and_c_tags() {
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
+
+/// A mod condition that tests a nested condition object answers through the load's own
+/// evaluator, so it holds exactly when the loader's own entry with that type holds.
+struct Exists;
+impl LoadCondition for Exists {
+    fn test(
+        &self,
+        args: &Value,
+        conditions: &dyn LoadConditionContext,
+    ) -> std::result::Result<bool, ConditionError> {
+        conditions.test(&args["condition"])
+    }
+}
+
+struct RegistersExists;
+#[mod_api::__subscriptions]
+impl Hooks for RegistersExists {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        r.register_load_condition("testmod:exists", Exists);
+    }
+}
+
+#[test]
+fn a_mod_conditions_nested_condition_answers_as_the_loaders_own_entry() {
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new("testmod", Box::new(RegistersExists))].into(),
+        || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
+            let sources = sunrise_gameplay_common::game::mods::ModsState::default();
+            let inventory = sunrise_mod_package::enabled::EnabledMods::new([
+                ("testmod".to_owned(), mod_api::Side::Server),
+                ("present".to_owned(), mod_api::Side::Server),
+            ]);
+            let conditions = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
+                &sources, &inventory,
+            );
+            for (modid, expected) in [("present", true), ("absent", false)] {
+                let nested = json!({"type":"neoforge:mod_loaded","modid":modid});
+                let own = json!({"neoforge:conditions":[nested.clone()]});
+                let through_handler =
+                    json!({"neoforge:conditions":[{"type":"testmod:exists","condition":nested}]});
+                assert_eq!(
+                    conditions.allows_file_isolated(&own, "own.json"),
+                    Ok(expected),
+                    "{modid}"
+                );
+                assert_eq!(
+                    conditions.allows_file_isolated(&through_handler, "nested.json"),
+                    Ok(expected),
+                    "{modid}"
+                );
+            }
+        },
+    );
+}

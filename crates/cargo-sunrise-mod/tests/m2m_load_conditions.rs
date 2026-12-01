@@ -34,7 +34,11 @@ struct ChemLib;
 
 struct Active;
 impl mod_api::LoadCondition for Active {
-    fn test(&self, _: &mod_api::serde_json::Value) -> Result<bool, mod_api::ConditionError> {
+    fn test(
+        &self,
+        _: &mod_api::serde_json::Value,
+        _: &dyn mod_api::LoadConditionContext,
+    ) -> Result<bool, mod_api::ConditionError> {
         Ok(true)
     }
 }

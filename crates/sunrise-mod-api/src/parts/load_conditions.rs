@@ -47,7 +47,11 @@ mod tests {
 
     struct Always;
     impl LoadCondition for Always {
-        fn test(&self, _: &serde_json::Value) -> Result<bool, ConditionError> {
+        fn test(
+            &self,
+            _: &serde_json::Value,
+            _: &dyn mod_vocab::LoadConditionContext,
+        ) -> Result<bool, ConditionError> {
             Ok(true)
         }
     }

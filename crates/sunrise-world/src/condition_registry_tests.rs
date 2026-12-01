@@ -1,4 +1,5 @@
 use super::*;
+use mod_api::LoadConditionContext;
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -8,7 +9,7 @@ use std::sync::{
 fn registered(count: Arc<AtomicUsize>) -> LoadConditions {
     LoadConditions::new(["testmod", "othermod"]).with_lookup([(
         "testmod:flag",
-        move |args: &Value| {
+        move |args: &Value, _: &dyn mod_api::LoadConditionContext| {
             count.fetch_add(1, Ordering::SeqCst);
             args["value"]
                 .as_bool()
@@ -97,12 +98,14 @@ fn unavailable_context_does_not_hide_a_reached_handler_error() {
     );
 }
 
+/// A handler may test a nested condition through the lent evaluator, so its answer is
+/// cached per context view, like a file's own registry and tag reads.
 #[test]
-fn only_typed_context_reads_partition_cached_conditions() {
+fn handler_answers_are_cached_per_context_view() {
     let count = Arc::new(AtomicUsize::new(0));
     let load = LoadConditions::new([]).with_lookup([("test:flag", {
         let count = count.clone();
-        move |args: &Value| {
+        move |args: &Value, _: &dyn mod_api::LoadConditionContext| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(args["value"] == "neoforge:registered")
         }
@@ -128,7 +131,13 @@ fn only_typed_context_reads_partition_cached_conditions() {
         filled.allows_file_isolated(&literal, "literal.json"),
         Ok(true)
     );
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    // Two views, two answers cached; the same view again reuses its answer.
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        filled.allows_file_isolated(&literal, "literal.json"),
+        Ok(true)
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 2);
     assert_eq!(empty.allows_file_isolated(&file, "nested.json"), Ok(false));
     assert_eq!(
         missing_spell.allows_file_isolated(&file, "nested.json"),
@@ -136,7 +145,10 @@ fn only_typed_context_reads_partition_cached_conditions() {
     );
     assert_eq!(filled.allows_file_isolated(&file, "nested.json"), Ok(true));
     assert!(filled.allows_file(&file, "nested.json"));
-    assert_eq!(count.load(Ordering::SeqCst), 2);
+    // The literal's answer is cached per view, so it ran once for each of the two views
+    // above. Of the file's three views only `filled` reaches the handler: the other two
+    // decide the `and` at an earlier operand.
+    assert_eq!(count.load(Ordering::SeqCst), 3);
 
     let literal_program = load.decode_file_conditions(&literal, "literal").unwrap();
     assert!(matches!(
@@ -161,7 +173,7 @@ fn only_typed_context_reads_partition_cached_conditions() {
         evaluation.advance(&filled, |_| false),
         Ok(ConditionProgress::Complete(true))
     ));
-    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(count.load(Ordering::SeqCst), 5);
     assert_eq!(load.check_errors(), Ok(()));
 }
 #[test]
@@ -230,4 +242,87 @@ fn inventory_partitions_are_shared_by_readers_of_the_same_candidate() {
     assert!(one.allows_file(&file, "shared.json"));
     assert!(two.allows_file(&file, "shared.json"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// A handler's nested condition is tested by the load's own evaluator, so it answers as the
+/// same condition in the file's own list does.
+#[test]
+fn a_handler_tests_a_nested_condition_as_the_files_own_list_does() {
+    let conditions = LoadConditions::new(["present"]).with_lookup([(
+        "test:exists",
+        |args: &Value, nested: &dyn LoadConditionContext| {
+            nested
+                .test(&args["condition"])
+                .map_err(|error| error.message)
+        },
+    )]);
+    for (modid, expected) in [("present", true), ("absent", false)] {
+        let nested = json!({"type":"neoforge:mod_loaded","modid":modid});
+        let own = json!({"neoforge:conditions":[nested.clone()]});
+        let through_handler =
+            json!({"neoforge:conditions":[{"type":"test:exists","condition":nested}]});
+        assert_eq!(
+            conditions.allows_file_isolated(&own, "own.json"),
+            Ok(expected),
+            "{modid}"
+        );
+        assert_eq!(
+            conditions.allows_file_isolated(&through_handler, "nested.json"),
+            Ok(expected),
+            "{modid}"
+        );
+    }
+}
+
+/// A nested unknown type is the file's error, and a nested condition this load cannot
+/// answer omits the file instead of letting a handler negate the unavailable answer.
+#[test]
+fn nested_unknown_types_error_and_unavailable_context_still_omits_the_file() {
+    let conditions = LoadConditions::new([]).with_lookup([(
+        "test:exists",
+        |args: &Value, nested: &dyn LoadConditionContext| {
+            let answer = nested
+                .test(&args["condition"])
+                .map_err(|error| error.message)?;
+            Ok(if args["negate"] == true {
+                !answer
+            } else {
+                answer
+            })
+        },
+    )]);
+    let unknown = json!({"neoforge:conditions":[
+        {"type":"test:exists","condition":{"type":"test:missing"}}
+    ]});
+    assert_eq!(
+        conditions.allows_file_isolated(&unknown, "unknown.json"),
+        Err("unknown load conditions [test:missing]".into())
+    );
+    let unbound = json!({"neoforge:conditions":[
+        {"type":"test:exists","negate":true,
+         "condition":{"type":"neoforge:tag_empty","tag":"test:x"}}
+    ]});
+    assert!(!conditions.allows_file(&unbound, "unbound.json"));
+    assert_eq!(conditions.check_errors(), Ok(()));
+}
+
+/// A handler that keeps testing its own type is refused at the nesting bound instead of
+/// recursing without end.
+#[test]
+fn a_handler_that_nests_without_end_is_refused_at_the_bound() {
+    let conditions = LoadConditions::new([]).with_lookup([(
+        "test:again",
+        |_: &Value, nested: &dyn LoadConditionContext| {
+            nested
+                .test(&json!({"type":"test:again"}))
+                .map_err(|error| error.message)
+        },
+    )]);
+    let file = json!({"neoforge:conditions":[{"type":"test:again"}]});
+    assert_eq!(
+        conditions.allows_file_isolated(&file, "again.json"),
+        Err(format!(
+            "load conditions nest more than {MAX_NESTED_HANDLER_TESTS} handler tests deep"
+        ))
+    );
 }
