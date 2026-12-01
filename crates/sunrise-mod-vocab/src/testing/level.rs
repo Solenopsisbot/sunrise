@@ -1,6 +1,6 @@
 //! The level fake: blocks, block entities with the game's storages, and entities.
 use super::FAKE_EPOCH;
-use crate::{BlockEntityTypeKey, FluidKey, FluidStack, ItemStack, LevelRef, WorldEpoch};
+use crate::{BlockEntityRef, BlockEntityTypeKey, FluidKey, FluidStack, ItemStack, LevelRef, WorldEpoch};
 use std::collections::{BTreeMap, HashMap};
 
 // no wire: in-process testing harness state, not a mod boundary payload.
@@ -170,6 +170,17 @@ impl FakeLevel {
     pub(super) fn standing(&self, level: LevelRef, pos: [i32; 3]) -> Option<&FakeBlockEntity> {
         self.standing_entry(level, pos).map(|(_, entity)| entity)
     }
+    /// The resident a handle names, while its generation still matches the one issued for it.
+    pub(super) fn standing_mut_handle(
+        &mut self,
+        entity: BlockEntityRef,
+    ) -> Option<&mut FakeBlockEntity> {
+        (entity.level == self.level)
+            .then(|| self.block_entities.get_mut(&entity.position))
+            .flatten()
+            .filter(|entry| entry.generation == entity.generation)
+            .map(|entry| &mut entry.entity)
+    }
     pub(super) fn standing_mut(
         &mut self,
         level: LevelRef,
@@ -192,6 +203,8 @@ impl FakeLevel {
 #[non_exhaustive]
 pub struct FakeBlockEntity {
     kind: Option<BlockEntityTypeKey>,
+    /// Its transient menu data slots, as its menu reads them. Empty at creation, as the game's is.
+    data: Vec<i32>,
     /// Its item slots (a chest's), if it has any.
     pub items: Option<FakeContainer>,
     /// Its fluid tanks.
@@ -216,9 +229,37 @@ impl FakeBlockEntity {
         self.items = Some(FakeContainer::new(slots));
         self
     }
+    /// Sizes its transient menu data to `values`, as a machine does at load.
+    pub fn with_data(&mut self, values: &[i32]) -> &mut Self {
+        self.data.clear();
+        self.data.extend_from_slice(values);
+        self
+    }
     /// Its mod type, none for a vanilla block entity.
     pub fn kind(&self) -> Option<&BlockEntityTypeKey> {
         self.kind.as_ref()
+    }
+    /// Its transient menu data slots.
+    pub fn data(&self) -> &[i32] {
+        &self.data
+    }
+    /// Sets one existing menu data slot: `false` for an absent index or the value it holds.
+    pub(super) fn set_data_slot(&mut self, slot: usize, value: i32) -> bool {
+        match self.data.get_mut(slot) {
+            Some(current) if *current != value => {
+                *current = value;
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Replaces its menu data, resizing it: `false` when it already holds `values`.
+    pub(super) fn set_data_slots(&mut self, values: Vec<i32>) -> bool {
+        if self.data == values {
+            return false;
+        }
+        self.data = values;
+        true
     }
 }
 

@@ -29,9 +29,10 @@ Do not reset the vector to its initial values on every tick.
 Block-backed menus use the signed 16-bit property index of `ClientboundContainerSetDataPacket`.
 The method accepts every index from zero through `i16::MAX`.
 It returns `Ok(true)` when it changes the vector, `Ok(false)` for identical values,
-or `BlockEntityDataError::TooManySlots` with the submitted count and limit. It
+and replaces the vector with exactly the values given, however many. It
 never silently clamps a vector. `BlockEntityDataError::Unavailable` means the
-handle cannot reach a writable mod holder in the server level in place.
+handle cannot reach a writable mod holder in the server level in place, and
+`BlockEntityDataError::Stale` that its generation moved.
 
 ## Update individual values
 

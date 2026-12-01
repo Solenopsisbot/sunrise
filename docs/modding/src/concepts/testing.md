@@ -8,7 +8,8 @@ a static slice. Call `dispatch_<hook>(&mut host, args…)` inside the closure to
 `testing::FakeHost` is a server and client host built from one small fake per service, so you can test without
 the game: `registries` (item reports, items with slots of their own, the loaded mods), `players` (who is online,
 their inventories by slot, what you give to them and show on their action bar), `level` (blocks, block entities
-with item slots, fluid tanks and energy storage as the game answers them, and entities), `commands` and
+with item slots, fluid tanks, energy storage and transient menu data slots as the game answers them, and
+entities), `commands` and
 `messages` (what ran and what was said), and `journal`, which keeps the players and the level on each transaction
 and puts them back when it aborts. The fake has no client backend, so client handle writes refuse.
 
