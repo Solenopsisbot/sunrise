@@ -34,6 +34,7 @@ impl crate::game::ServerGame<'_> {
         let key = (pos[0], pos[1], pos[2]);
         if let Some(entity) = payload.entity {
             self.common.world.replace_block_entity(key, entity);
+            self.flush_retired_block_entities();
             match payload.name {
                 Some(name) => self.common.world.block_names.insert(key, name),
                 None => self.common.world.block_names.remove(&key),

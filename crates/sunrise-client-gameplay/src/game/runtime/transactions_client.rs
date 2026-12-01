@@ -69,6 +69,11 @@ impl ClientGame<'_> {
             (true, None) => guard.game.client_tx_root_commit(*level),
             (false, _) => guard.game.client_tx_roll_back(*level),
         }
+        guard
+            .game
+            .world
+            .block_entities
+            .close_retirement_frame(commit);
         if retire {
             guard.game.world.block_entities.publish_retirement();
         }

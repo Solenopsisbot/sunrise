@@ -1404,8 +1404,8 @@ impl GameLevel<'_> {
         self.positions.hoppers.remove(&key);
         self.world.block_names.remove(&key);
         self.world.forget_block_entity_source(key);
-        // BlockEntity.setRemoved: a jukebox always reports its song stopping,
-        // a beacon plays its deactivation.
+        // BlockEntity.setRemoved: notify mod parts before jukebox/beacon template effects.
+        self.drain_retired_mod_block_entities();
         match kind {
             PreRemove::Jukebox => self.jukebox_stopped(pos, old),
             PreRemove::Beacon => self.events.push(LevelEvent::Sound {

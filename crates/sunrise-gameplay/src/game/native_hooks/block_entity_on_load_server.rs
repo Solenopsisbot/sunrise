@@ -4,6 +4,7 @@ use mod_api::{BlockEntityScope, BlockEntitySideScope};
 
 impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn server_fire_pending_block_entity_loads(&mut self) {
+        self.flush_retired_block_entities();
         self.fire_pending_block_entity_data_loads();
         if !self.common.world.block_entities.has_pending_on_load() {
             return;

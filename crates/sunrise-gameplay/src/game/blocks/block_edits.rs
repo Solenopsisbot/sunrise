@@ -144,6 +144,7 @@ impl ServerGame<'_> {
                 ),
             );
         } else {
+            self.flush_retired_block_entities();
             for pos in removed {
                 self.jukebox_removed(pos);
             }

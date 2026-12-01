@@ -13,6 +13,11 @@ pub fn authoritative_world_for_mods(
     seed: i64,
 ) -> sunrise_level::world::World {
     let mut world = crate::game::world_for_mods(resources.facts().air, seed);
+    if mod_api::__private::has_part_hook(mod_api::HookId::SetRemoved) {
+        world.block_entities.set_removed_filter(Some(|kind| {
+            mod_api::__private::block_entity_key_listens(mod_api::HookId::SetRemoved, kind)
+        }));
+    }
     world.authoritative_group_lifetime(resources.rest().behaviours.clone());
     world
 }

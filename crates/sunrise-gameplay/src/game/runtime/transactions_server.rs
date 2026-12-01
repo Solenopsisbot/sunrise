@@ -8,7 +8,7 @@ use sunrise_gameplay_common::game::transactions::{
     KeptAttachments, KeptClick, KeptEquipment, KeptMenus, KeptMobEffects, KeptMobHealth,
     KeptPlayer, KeptPlayerHealth, KeptSlot, Level, MenuDataJournal, PlayerBodyKey,
     PlayerStorageHome, Pos, QuickMoveNotice, SaveChunkScope, StorageSettlement, entities,
-    take_replay_row,
+    take_replay_row_without_retirement,
 };
 use sunrise_gameplay_common::game::transactions::{BlockEntityCreation, ReplayEntity};
 use sunrise_items::items::ItemStack;
@@ -115,8 +115,16 @@ impl crate::game::ServerGame<'_> {
             .game
             .trace_storage_attempt(if commit { "commit" } else { "abort" }.into());
         guard.game.close_level(level, commit);
+        guard
+            .game
+            .world
+            .block_entities
+            .close_retirement_frame(commit);
         if retire {
             guard.game.world.block_entities.publish_retirement();
+            if commit {
+                guard.game.flush_retired_block_entities();
+            }
         }
         if commit && guard.game.common.transactions.is_empty() {
             fn coordinator<'a>(
@@ -1145,7 +1153,7 @@ impl crate::game::ServerGame<'_> {
                                 || step.removed.is_some() =>
                         {
                             entry.insert((
-                                ReplayEntity::take(&mut self.common.world, step.pos),
+                                ReplayEntity::take_for_rewind(&mut self.common.world, step.pos),
                                 false,
                             ))
                         }
@@ -1174,7 +1182,10 @@ impl crate::game::ServerGame<'_> {
                             && let Some(removed) = &mut step.row
                         {
                             let (row, later_factory) = rows.entry(pos).or_insert_with(|| {
-                                (ReplayEntity::take(&mut self.common.world, pos), false)
+                                (
+                                    ReplayEntity::take_for_rewind(&mut self.common.world, pos),
+                                    false,
+                                )
                             });
                             std::mem::swap(removed, row);
                             *later_factory = false;
@@ -1282,7 +1293,7 @@ impl crate::game::ServerGame<'_> {
                     let b = self.common.res.behaviours();
                     let net_keeps_group = b.keeps_block_entity(was, now);
                     let surviving = if now != was && !net_keeps_group {
-                        take_replay_row(&mut self.common.world, pos)
+                        take_replay_row_without_retirement(&mut self.common.world, pos)
                     } else {
                         None
                     };
@@ -1308,10 +1319,16 @@ impl crate::game::ServerGame<'_> {
                         if self.common.world.block(pos[0], pos[1], pos[2]) == now {
                             let key = (pos[0], pos[1], pos[2]);
                             if let Some((entity, generation)) = surviving {
-                                self.common.world.block_entities.remove(&key);
+                                self.common
+                                    .world
+                                    .block_entities
+                                    .remove_without_retirement(&key);
                                 self.restore_removed_block_entity(key, *entity, generation);
                             } else if absent_after_writes {
-                                self.common.world.block_entities.remove(&key);
+                                self.common
+                                    .world
+                                    .block_entities
+                                    .remove_without_retirement(&key);
                             }
                         }
                     } else if clear_connection_group {
@@ -1483,7 +1500,10 @@ impl crate::game::ServerGame<'_> {
             let current = self.common.world.block_entities.generation(&pos);
             let replaced = current != kept.generation;
             if replaced && current.is_some() {
-                self.common.world.block_entities.remove(&pos);
+                self.common
+                    .world
+                    .block_entities
+                    .remove_without_retirement(&pos);
             }
             if let (Some(BlockEntity::Mod(entity)), Some(fields)) =
                 (&kept.entity, kept.client_update_fields)

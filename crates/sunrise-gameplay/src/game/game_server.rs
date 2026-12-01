@@ -1016,9 +1016,9 @@ impl crate::game::ServerGame<'_> {
                 LevelEvent::LevelEvent { .. } => {}
                 LevelEvent::ContainerLootTable { pos, tag } => {
                     let key = (pos.x, pos.y, pos.z);
-                    if let Some(mut entity) = self.common.world.block_entities.remove(&key) {
+                    if let Some((lease, mut entity)) = self.common.world.block_entities.take(&key) {
                         self.take_loot_table(key, &tag, &mut entity);
-                        self.common.world.block_entities.insert(key, entity);
+                        self.common.world.block_entities.put(lease, entity);
                         self.common.world.modified.insert((pos.x >> 4, pos.z >> 4));
                     }
                 }

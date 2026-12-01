@@ -41,6 +41,8 @@ pub(crate) mod play_hit_sound_tests;
 pub(crate) mod registered_potions_tests;
 #[cfg(test)]
 pub(crate) mod remove_block_tests;
+#[cfg(test)]
+pub(crate) mod set_removed_tests;
 pub(crate) mod tick_target_millis;
 #[cfg(test)]
 pub(crate) mod trident_family_tests;

@@ -114,6 +114,14 @@ pub fn block_entity_type_listens(hook: HookId, id: &str) -> bool {
             })
 }
 
+/// Whether this block entity type key has a Part subscribing to `hook`.
+pub fn block_entity_key_listens(hook: HookId, key: crate::BlockEntityTypeKey) -> bool {
+    has_part_hook(hook)
+        && parts(hook, "block entity routing")
+            .for_hook(hook)
+            .is_some_and(|table| !table.block_entity_kind_key(Some(key)).is_empty())
+}
+
 /// Whether this block has a block entity Part subscribing to `hook`.
 pub fn block_entity_block_listens(hook: HookId, block: &str) -> bool {
     has_part_hook(hook)

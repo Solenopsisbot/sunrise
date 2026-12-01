@@ -374,6 +374,16 @@ pub fn take_replay_row(world: &mut World, pos: Pos) -> Option<RemovedRow> {
         .map(|(row, generation)| (Box::new(row), generation))
 }
 
+/// Lifts a resident row during commit rewind without recording a `set_removed` retirement.
+pub fn take_replay_row_without_retirement(world: &mut World, pos: Pos) -> Option<RemovedRow> {
+    let generation = world.block_entities.generation(&pos);
+    world
+        .block_entities
+        .remove_without_retirement(&pos)
+        .zip(generation)
+        .map(|(row, generation)| (Box::new(row), generation))
+}
+
 struct PlacementData {
     name: Option<sunrise_core::nbt::Tag>,
     extras: sunrise_level::world::BlockEntityExtras,
@@ -387,12 +397,25 @@ pub struct ReplayEntity {
 
 impl ReplayEntity {
     pub fn take(world: &mut World, pos: Pos) -> Self {
+        Self::take_with(world, pos, take_replay_row)
+    }
+
+    /// Takes a staged row during commit rewind without recording a `set_removed` retirement.
+    pub fn take_for_rewind(world: &mut World, pos: Pos) -> Self {
+        Self::take_with(world, pos, take_replay_row_without_retirement)
+    }
+
+    fn take_with(
+        world: &mut World,
+        pos: Pos,
+        take_row: fn(&mut World, Pos) -> Option<RemovedRow>,
+    ) -> Self {
         let name = world.block_names.get(&pos).cloned();
         let extras = world.block_entity_extras(pos);
         let data = (name.is_some() || extras.source.is_some() || extras.pending_loot.is_some())
             .then(|| Box::new(PlacementData { name, extras }));
         Self {
-            row: take_replay_row(world, pos),
+            row: take_row(world, pos),
             data,
         }
     }
@@ -735,7 +758,7 @@ impl Kept {
         let current = world.block_entities.generation(&pos);
         let replaced = current != self.generation;
         if replaced && current.is_some() {
-            world.block_entities.remove(&pos);
+            world.block_entities.remove_without_retirement(&pos);
         }
         if let (Some(BlockEntity::Mod(entity)), Some(fields)) =
             (&self.entity, self.client_update_fields)
@@ -1381,6 +1404,7 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             if !self.world.block_entities.defers_retirement() {
                 self.world.block_entities.defer_retirement();
             }
+            self.world.block_entities.push_retirement_frame();
             let mark = sunrise_sim::join_seq::JoinSeq::upcoming();
             let potions = self.potions.thrown.len();
             let common = self.common_mut();

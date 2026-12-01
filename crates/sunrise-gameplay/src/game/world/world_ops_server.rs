@@ -38,6 +38,9 @@ impl crate::game::ServerGame<'_> {
             self.flush_lan_particles();
             self.flush_native_sounds();
         }
+        if self.common.world.block_entities.has_retired_mods() {
+            self.flush_retired_block_entities();
+        }
     }
 
     pub(in crate::game) fn server_set_block_live(
