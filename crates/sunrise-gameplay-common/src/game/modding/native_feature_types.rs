@@ -1,15 +1,22 @@
 //! Native worker adapter for API-owned feature behaviours: the engine's `ModFeatureType` around a
 //! mod's `FeatureType`, over the caller's own world and random.
+#[path = "native_feature_types/config.rs"]
+mod config;
+
+use super::native_datapack_values::ModRandom;
 use super::native_worldgen::WorkerResources;
+use config::FeatureConfig;
 use mod_api::__private::game::CallbackOwner;
 use mod_api::{
     BiomeKey, BlockKey, BlockMetadata, BlockState, BlockUpdateFlags, DatapackEntry, DatapackField,
-    FeatureContext, FeatureType, HeightmapType, RandomSource, TagKey,
+    FeatureContext, FeatureType, HeightmapType, IntProviderValue, RandomSource, RuleTestValue,
+    TagKey,
 };
 use std::any::Any;
 use std::sync::Arc;
 use sunrise_core::nbt::{Compound, Tag};
 use sunrise_world::registry::BlockRegistry;
+use sunrise_world::worldgen::block_feature::FeatureBlockBindings;
 use sunrise_world::worldgen::mod_features::{
     ModFeatureConfig, ModFeatureEntry, ModFeatureRandom, ModFeatureTarget, ModFeatureType,
     ModFeatureTypes,
@@ -61,7 +68,7 @@ struct Placing<'a> {
     worker: &'static WorkerResources,
     registry: &'static BlockRegistry,
     random: Draws<'a>,
-    config: &'a DatapackEntry,
+    config: &'a FeatureConfig,
 }
 
 impl FeatureContext for Placing<'_> {
@@ -69,7 +76,17 @@ impl FeatureContext for Placing<'_> {
         self.worker.metadata
     }
     fn config(&self) -> &DatapackEntry {
-        self.config
+        self.config.entry()
+    }
+    fn int_provider(&mut self, provider: IntProviderValue) -> Option<i32> {
+        let provider = self.config.values().int_provider(provider).ok()?;
+        provider.sample(&mut ModRandom::new(&mut self.random)).ok()
+    }
+    fn rule_test(&mut self, rule: RuleTestValue, pos: [i32; 3]) -> Option<bool> {
+        let rule = self.config.values().rule_test(rule).ok()?;
+        let state = self.target.block(pos)?;
+        rule.test(state, pos, &mut ModRandom::new(&mut self.random))
+            .ok()
     }
     fn random(&mut self) -> &mut dyn RandomSource {
         &mut self.random
@@ -169,9 +186,13 @@ struct Adapter {
 }
 
 impl ModFeatureType for Adapter {
-    fn prepare_config(&self, config: &serde_json::Value) -> Result<ModFeatureConfig, String> {
-        let entry = mod_api::__private::decode_feature_config(&self.schema, config)?;
-        Ok(Arc::new(entry))
+    fn prepare_config<'a>(
+        &self,
+        config: &serde_json::Value,
+        blocks: Option<&'a FeatureBlockBindings<'a>>,
+    ) -> Result<ModFeatureConfig, String> {
+        let config = FeatureConfig::decode(&self.schema, config, blocks)?;
+        Ok(Arc::new(config))
     }
     fn place(
         &self,
@@ -184,7 +205,7 @@ impl ModFeatureType for Adapter {
             return Err("this world has no block registry for mod features".to_owned());
         };
         let config = config
-            .downcast_ref::<DatapackEntry>()
+            .downcast_ref::<FeatureConfig>()
             .ok_or_else(|| "config was not decoded by this adapter".to_owned())?;
         let worker = WorkerResources::get(registry).map_err(|error| error.to_string())?;
         let mut context = Placing {

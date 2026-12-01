@@ -209,7 +209,8 @@ impl DatapackCandidate {
     /// names the pack. Local loading does not impose network byte or collection count limits.
     ///
     /// `decoder` decodes the vanilla value kinds (`IntProvider`, `BlockStateProvider`,
-    /// `BlockPredicate`, `HolderSet`); pass `NoVanillaValueDecoder` when no schema uses one.
+    /// `BlockPredicate`, `HolderSet`, `BlockState`, `RuleTest`); pass `NoVanillaValueDecoder`
+    /// when no schema uses one.
     pub fn build(
         declarations: &[DatapackRegistryDeclaration],
         files: &[(String, Vec<(String, Vec<u8>)>)],
@@ -483,10 +484,12 @@ fn datapack_value_heap_bytes(value: &DatapackValue) -> usize {
             let inner = match vanilla.as_ref() {
                 DatapackVanillaValue::IntProvider { json, .. }
                 | DatapackVanillaValue::BlockStateProvider { json, .. }
-                | DatapackVanillaValue::BlockPredicate { json, .. } => json.capacity(),
+                | DatapackVanillaValue::BlockPredicate { json, .. }
+                | DatapackVanillaValue::RuleTest { json, .. } => json.capacity(),
                 DatapackVanillaValue::HolderSet { registry, json, .. } => {
                     registry.capacity().saturating_add(json.capacity())
                 }
+                DatapackVanillaValue::BlockState { json, .. } => json.capacity(),
             };
             size_of::<DatapackVanillaValue>().saturating_add(inner)
         }

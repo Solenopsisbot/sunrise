@@ -14,7 +14,7 @@ use super::{Dim, SideGame};
 use mod_api::{
     __private::VanillaValueDecoder, BlockKey, BlockPredicateValue, BlockState,
     BlockStateProviderValue, DatapackValueError, HolderSetValue, IntProviderValue, LevelRef,
-    RandomSource as ModRandomSource,
+    RandomSource as ModRandomSource, RuleTestValue,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +41,7 @@ use sunrise_world::worldgen::block_feature::integer_properties;
 use sunrise_world::worldgen::block_predicate::BlockPredicate;
 use sunrise_world::worldgen::feature::FeatureWorld;
 use sunrise_world::worldgen::placement::{PlacementContext, PlacementQueryError};
+use sunrise_world::worldgen::rule_test::RuleTest;
 use sunrise_world::worldgen::state_provider::{
     BlockStateProvider, StateProviderBindings, StateProviderCatalog,
 };
@@ -58,15 +59,64 @@ pub struct DatapackVanillaValues {
     block_state_providers: Vec<BlockStateProvider>,
     block_predicates: Vec<BlockPredicate>,
     block_holder_sets: Vec<BTreeSet<BlockStateId>>,
+    rule_tests: Vec<RuleTest>,
     biome_ids: BTreeMap<String, BiomeId>,
 }
 
 impl DatapackVanillaValues {
-    fn int_provider(&self, value: IntProviderValue) -> Result<&IntProvider, DatapackValueError> {
+    /// An empty table for one configured mod feature's config: its own generation, and only the
+    /// kinds a feature config decodes.
+    pub(super) fn for_feature_config() -> Self {
+        Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            int_providers: Vec::new(),
+            block_state_providers: Vec::new(),
+            block_predicates: Vec::new(),
+            block_holder_sets: Vec::new(),
+            rule_tests: Vec::new(),
+            biome_ids: BTreeMap::new(),
+        }
+    }
+
+    /// Decode one `IntProvider` for this table (`IntProviders.codec(min, max)`).
+    pub(super) fn push_int_provider(
+        &mut self,
+        json: &str,
+        min: i32,
+        max: i32,
+    ) -> Result<IntProviderValue, String> {
+        let provider = int_provider(json, min, max)?;
+        let index = u32::try_from(self.int_providers.len())
+            .map_err(|_| "int provider table overflow".to_owned())?;
+        self.int_providers.push(provider);
+        Ok(IntProviderValue::from_raw(self.generation, index))
+    }
+
+    /// Decode one `RuleTest` for this table (`RuleTest.CODEC`).
+    pub(super) fn push_rule_test(&mut self, rule: RuleTest) -> Result<RuleTestValue, String> {
+        let index = u32::try_from(self.rule_tests.len())
+            .map_err(|_| "rule test table overflow".to_owned())?;
+        self.rule_tests.push(rule);
+        Ok(RuleTestValue::from_raw(self.generation, index))
+    }
+
+    pub(super) fn int_provider(
+        &self,
+        value: IntProviderValue,
+    ) -> Result<&IntProvider, DatapackValueError> {
         if self.generation != value.generation() {
             return Err(DatapackValueError::Stale);
         }
         self.int_providers
+            .get(value.index() as usize)
+            .ok_or(DatapackValueError::Stale)
+    }
+
+    pub(super) fn rule_test(&self, value: RuleTestValue) -> Result<&RuleTest, DatapackValueError> {
+        if self.generation != value.generation() {
+            return Err(DatapackValueError::Stale);
+        }
+        self.rule_tests
             .get(value.index() as usize)
             .ok_or(DatapackValueError::Stale)
     }
@@ -107,7 +157,6 @@ impl DatapackVanillaValues {
             .ok_or(DatapackValueError::Stale)
     }
 }
-
 /// Decodes vanilla codec JSON during `DatapackCandidate::build` or client snapshot
 /// re-binding, accumulating live objects into one [`DatapackVanillaValues`] table.
 pub struct VanillaValueTableBuilder<'a> {
@@ -175,6 +224,7 @@ impl<'a> VanillaValueTableBuilder<'a> {
             block_state_providers: self.block_state_providers,
             block_predicates: self.block_predicates,
             block_holder_sets: self.block_holder_sets,
+            rule_tests: Vec::new(),
             biome_ids: self.biome_ids,
         }
     }
@@ -316,6 +366,19 @@ impl HolderLookup for BlockHolderLookup<'_> {
     }
 }
 
+/// Decode one `IntProvider` (`IntProviders.codec(min, max)`), refusing bounds outside
+/// `[min, max]` as vanilla's `IntProviders.validate(minValue, maxValue, value)` does.
+pub(super) fn int_provider(json: &str, min: i32, max: i32) -> Result<IntProvider, String> {
+    let provider = IntProvider::from_json(json).map_err(|e| e.to_string())?;
+    let [lo, hi] = provider.bounds();
+    if lo < min || hi > max {
+        return Err(format!(
+            "int provider bounds [{lo}, {hi}] outside [{min}, {max}]"
+        ));
+    }
+    Ok(provider)
+}
+
 impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
     fn decode_int_provider(
         &mut self,
@@ -323,18 +386,22 @@ impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
         min: i32,
         max: i32,
     ) -> Result<IntProviderValue, String> {
-        let provider = IntProvider::from_json(json).map_err(|e| e.to_string())?;
-        // Matches vanilla `IntProviders.validate(minValue, maxValue, value)`.
-        let [lo, hi] = provider.bounds();
-        if lo < min || hi > max {
-            return Err(format!(
-                "int provider bounds [{lo}, {hi}] outside [{min}, {max}]"
-            ));
-        }
+        let provider = int_provider(json, min, max)?;
         let index = u32::try_from(self.int_providers.len())
             .map_err(|_| "int provider table overflow".to_owned())?;
         self.int_providers.push(provider);
         Ok(IntProviderValue::from_raw(self.generation, index))
+    }
+
+    fn decode_block_state(&mut self, _: &str) -> Result<BlockState, String> {
+        // A block state decodes against a configured feature's block bindings (the codec the
+        // game's own features read `targets[].state` with); a datapack registry entry has none.
+        Err("a block state is a configured feature config's value".into())
+    }
+
+    fn decode_rule_test(&mut self, _: &str) -> Result<RuleTestValue, String> {
+        // A rule test decodes against a configured feature's block bindings, like a block state.
+        Err("a rule test is a configured feature config's value".into())
     }
 
     fn decode_block_state_provider(
@@ -383,11 +450,17 @@ impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
 /// Adapts a mod's `&mut dyn mod_api::RandomSource` to `sunrise_core::random::RandomSource`,
 /// validating bounds so a custom mod RNG returning out-of-range values never panics engine
 /// indexing.
-struct ModRandom<'a>(&'a mut dyn ModRandomSource);
+pub(super) struct ModRandom<'a>(&'a mut dyn ModRandomSource);
+
+impl<'a> ModRandom<'a> {
+    pub(super) fn new(random: &'a mut dyn ModRandomSource) -> Self {
+        Self(random)
+    }
+}
 
 /// Unreachable positional factory satisfying `EngineRandomSource::Positional`; neither
 /// `IntProvider::sample` nor `BlockStateProvider::get_state` forks a positional random.
-struct ModPositional<'a>(std::marker::PhantomData<&'a ()>);
+pub(super) struct ModPositional<'a>(std::marker::PhantomData<&'a ()>);
 
 impl<'a> PositionalRandom for ModPositional<'a> {
     type Source = ModRandom<'a>;
@@ -809,7 +882,7 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             .ok_or(DatapackValueError::Stale)?;
         let provider = table.int_provider(value)?;
         provider
-            .sample(&mut ModRandom(random))
+            .sample(&mut ModRandom::new(random))
             .map_err(|_| DatapackValueError::EvaluationFailed)
     }
 
@@ -829,7 +902,7 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
         let provider = table.block_state_provider(value)?;
         let mut view = self.datapack_read_world(level, table)?;
         let state = provider
-            .get_state(&mut view, &mut ModRandom(random), pos)
+            .get_state(&mut view, &mut ModRandom::new(random), pos)
             .map_err(|err| match err {
                 sunrise_world::worldgen::state_provider::StateProviderError::Query(_)
                 | sunrise_world::worldgen::state_provider::StateProviderError::World(_) => {
@@ -927,6 +1000,7 @@ mod tests {
                 BlockPredicate::from_json(r#"{"type":"minecraft:true"}"#).unwrap(),
             ],
             block_holder_sets: vec![BTreeSet::from([BlockStateId(7)])],
+            rule_tests: Vec::new(),
             biome_ids: BTreeMap::new(),
         };
         // Earlier generation and out-of-bounds index both return Stale.
@@ -959,9 +1033,9 @@ mod tests {
             .int_provider(IntProviderValue::from_raw(2, 0))
             .unwrap();
         let mut hostile = HostileRng;
-        assert!(provider.sample(&mut ModRandom(&mut hostile)).is_err());
+        assert!(provider.sample(&mut ModRandom::new(&mut hostile)).is_err());
         let mut ok_rng = LegacyRandomSource::new(42);
-        let value = provider.sample(&mut ModRandom(&mut ok_rng)).unwrap();
+        let value = provider.sample(&mut ModRandom::new(&mut ok_rng)).unwrap();
         assert!((1..=4).contains(&value));
     }
 }

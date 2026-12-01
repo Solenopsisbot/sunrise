@@ -35,7 +35,14 @@ pub type ModFeatureConfig = Arc<dyn Any + Send + Sync>;
 pub trait ModFeatureType: Send + Sync {
     /// Decode a configured feature's JSON once at load (the settings sit inline next to
     /// `type`) against the type's declared schema; an error refuses the definition, naming it.
-    fn prepare_config(&self, config: &serde_json::Value) -> Result<ModFeatureConfig, String>;
+    /// The features' own block bindings let a config hold a vanilla block state, rule test or
+    /// int provider, exactly as the game's own features decode theirs; `None` when the catalog
+    /// resolves a definition without them.
+    fn prepare_config<'a>(
+        &self,
+        config: &serde_json::Value,
+        blocks: Option<&'a super::block_feature::FeatureBlockBindings<'a>>,
+    ) -> Result<ModFeatureConfig, String>;
     /// `Feature.place`: true when the feature says it placed. An `Err` is the mod's failure,
     /// already rendered by the adapter inside its callback boundary (the mod's error value
     /// never crosses it).
