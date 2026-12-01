@@ -1151,9 +1151,6 @@ mod widget_test_support {
     }
 
     impl Recorder {
-        fn at(&self, [x, y]: [f32; 2]) -> [f32; 2] {
-            [x + self.origin[0], y + self.origin[1]]
-        }
         fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
             [x + self.origin[0], y + self.origin[1], w, h]
         }
