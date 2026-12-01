@@ -65,6 +65,10 @@ pub struct GeneralEntityTypeDeclaration {
     pub width: f64,
     /// The type's finite height in blocks, as supplied to the vanilla builder.
     pub height: f64,
+    /// Optional finite eye height above its feet in blocks
+    /// (`EntityType.Builder.eyeHeight`). `None` uses
+    /// `EntityDimensions.defaultEyeHeight`, `height * 0.85F`.
+    pub eye_height: Option<f64>,
     /// Optional finite vehicle-local passenger point in blocks (`[x, y, z]`).
     /// `None` uses the top center of the box.
     pub passenger_attachment: Option<[f64; 3]>,
@@ -74,6 +78,11 @@ pub struct GeneralEntityTypeDeclaration {
     pub summonable: bool,
     /// Whether the client can target the row for use and attack (`Entity.isPickable`).
     pub pickable: bool,
+    /// The item `Entity.getPickResult` names for the type, if it names one: a
+    /// namespaced item id (`mymod:balloon`) whose stack, with the item's own
+    /// default components, a middle-click on the row puts in the player's
+    /// hands. `None` keeps vanilla's `Entity.getPickResult` answer, no item.
+    pub pick_item: Option<String>,
     /// Whether instances are immune to fire (`EntityType.Builder.fireImmune`), which
     /// `Entity.fireImmune` answers and `Entity.isOnFire` honours.
     pub fire_immune: bool,
@@ -93,8 +102,21 @@ pub struct GeneralEntityTypeDeclaration {
     pub required_features: Vec<crate::FeatureFlag>,
 }
 
+/// The eye height the engine reads for a declaration: the one it declared, or
+/// vanilla's `EntityDimensions.defaultEyeHeight` (`height * 0.85F`).
+impl GeneralEntityTypeDeclaration {
+    /// `EntityDimensions.eyeHeight()` of the type, in blocks above its feet: the
+    /// declared eye height, else `height * 0.85F`. Vanilla keeps the eye height
+    /// as a `float`, so both routes end in `f32` and a declaration that names
+    /// none reads exactly what it read before the field existed.
+    pub fn resolved_eye_height(&self) -> f32 {
+        self.eye_height
+            .map_or(self.height as f32 * 0.85_f32, |eye| eye as f32)
+    }
+}
+
 /// A placeholder to build a declaration from: empty ids, a miscellaneous type that saves, vanilla's
-/// default player-sized box and no requirements. Registration validates what a mod sets.
+/// default player-sized box, no pick item and no requirements. Registration validates what a mod sets.
 impl Default for GeneralEntityTypeDeclaration {
     fn default() -> Self {
         Self {
@@ -103,10 +125,12 @@ impl Default for GeneralEntityTypeDeclaration {
             category: GeneralEntityCategory::Misc,
             width: 0.6,
             height: 1.8,
+            eye_height: None,
             passenger_attachment: None,
             save_policy: GeneralSavePolicy::Save,
             summonable: true,
             pickable: false,
+            pick_item: None,
             fire_immune: false,
             piston_push_reaction: crate::PushReaction::PushPull,
             tracking_chunks: 5,
@@ -135,8 +159,11 @@ pub enum GeneralEntityRegistrationError {
     InvalidId,
     /// Another declaration or built-in entity type already covers the key.
     Duplicate,
-    /// A dimension or passenger attachment component is NaN or infinite.
+    /// A dimension, eye height or passenger attachment component is NaN or infinite.
     NotFinite,
+    /// The pick item is not a `namespace:path` identifier. Whether the item is
+    /// registered is the item registry's business: another mod may declare it.
+    InvalidPickItem,
 }
 
 /// The general entity types mods declared.
@@ -151,8 +178,9 @@ pub trait GeneralTypesRegistrar {
     /// `EntityType` builder, NeoForge's `RegisterEvent`): a bare `path` uses
     /// this mod's namespace (`robot` of `mymod` is `mymod:robot`), while an
     /// explicit valid `namespace:path` keeps its namespace. Supply its category, its
-    /// finite `width` and `height` in blocks, its passenger attachment, its save and
-    /// summon policy, whether it is pickable, whether it is fire immune
+    /// finite `width` and `height` in blocks, its eye height, its passenger
+    /// attachment, its save and summon policy, whether it is pickable, the item
+    /// a middle-click picks, whether it is fire immune
     /// (`EntityType.Builder.fireImmune`), its signed integer tracking distance and
     /// update interval, its payload schema version and the Minecraft feature flags
     /// (`FeatureFlag`) it requires (`EntityType.Builder.requiredFeatures`).
@@ -164,10 +192,22 @@ pub trait GeneralTypesRegistrar {
     ///
     /// Pass `false` for vanilla's plain `Entity.isPickable` default. Pass `true`
     /// to let the player's crosshair target the declared box for use and attack.
-    /// This does not make the box solid or give it a middle-click item.
+    /// This does not make the box solid.
     /// Pass `false` for `fire_immune` unless the type should never burn (vanilla's builder
     /// default). Instances of an immune type read `fire_immune` as `true` and are never on fire.
     /// `piston_push_reaction` defaults to vanilla's `PushPull` when omitted (`None`).
+    ///
+    /// `eye_height` is the type's finite eye height above its feet in blocks
+    /// (`EntityType.Builder.eyeHeight`): what `Entity.getEyeY` reads, what a rider's
+    /// gaze and the fluids at the eye use. `None` keeps vanilla's
+    /// `EntityDimensions.defaultEyeHeight`, `height * 0.85F`, exactly.
+    ///
+    /// `pick_item` is `Entity.getPickResult` for the type: the namespaced item a
+    /// middle-click on the row puts in a creative player's hand, built as a
+    /// one-item stack with the item's own default components. `None` picks
+    /// nothing, as a plain `Entity` does. A type whose pick depends on its own
+    /// state cannot name a fixed item: the row's payload holds the state, and the
+    /// type's tick answers with the item its state calls for.
     ///
     /// `passenger_attachment` is the finite `[x, y, z]` passenger point in vehicle-local
     /// blocks, rotated with the vehicle's yaw. `None` uses `[0.0, height, 0.0]`.
@@ -180,7 +220,8 @@ pub trait GeneralTypesRegistrar {
     /// serving the namespace through that mod must be `side = "both"`.
     ///
     /// A malformed ID, a duplicate of any registered entity type (including vanilla),
-    /// a non-finite dimension or attachment, or a declaration after the registry froze
+    /// a non-finite dimension, eye height or attachment, a pick item that is not a
+    /// `namespace:path` identifier, or a declaration after the registry froze
     /// refuses, naming the mod, without panicking. Invalid input is refused, never clamped.
     fn declare_general_entity(
         &mut self,
@@ -188,10 +229,12 @@ pub trait GeneralTypesRegistrar {
         category: GeneralEntityCategory,
         width: f64,
         height: f64,
+        eye_height: Option<f64>,
         passenger_attachment: Option<[f64; 3]>,
         save_policy: GeneralSavePolicy,
         summonable: bool,
         pickable: bool,
+        pick_item: Option<&str>,
         fire_immune: bool,
         piston_push_reaction: Option<crate::PushReaction>,
         tracking_chunks: i32,
@@ -199,4 +242,34 @@ pub trait GeneralTypesRegistrar {
         payload_version: u16,
         required_features: &[crate::FeatureFlag],
     ) -> Result<crate::EntityTypeKey, GeneralEntityRegistrationError>;
+}
+
+#[cfg(test)]
+mod eye_height_tests {
+    use super::*;
+
+    /// A declaration that names no eye height reads vanilla's
+    /// `EntityDimensions.defaultEyeHeight`, `height * 0.85F` in `float`;
+    /// one that names one reads it, narrowed to the `float` vanilla keeps.
+    #[test]
+    fn the_eye_height_is_the_declared_one_or_vanillas_fraction() {
+        let player = GeneralEntityTypeDeclaration {
+            width: 0.6,
+            height: 1.8,
+            ..GeneralEntityTypeDeclaration::default()
+        };
+        assert_eq!(player.resolved_eye_height(), 1.8_f32 * 0.85_f32);
+        let balloon = GeneralEntityTypeDeclaration {
+            height: 2.4,
+            eye_height: Some(0.6),
+            ..GeneralEntityTypeDeclaration::default()
+        };
+        assert_eq!(balloon.resolved_eye_height(), 0.6_f32);
+        // The fraction follows the declared height, not the default box.
+        let tall = GeneralEntityTypeDeclaration {
+            height: 2.4,
+            ..GeneralEntityTypeDeclaration::default()
+        };
+        assert_eq!(tall.resolved_eye_height(), 2.4_f32 * 0.85_f32);
+    }
 }

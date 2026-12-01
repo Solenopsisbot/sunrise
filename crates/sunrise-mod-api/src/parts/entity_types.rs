@@ -8,10 +8,12 @@ impl GeneralTypesRegistrar for PartRegistrar {
         category: GeneralEntityCategory,
         width: f64,
         height: f64,
+        eye_height: Option<f64>,
         passenger_attachment: Option<[f64; 3]>,
         save_policy: GeneralSavePolicy,
         summonable: bool,
         pickable: bool,
+        pick_item: Option<&str>,
         fire_immune: bool,
         piston_push_reaction: Option<PushReaction>,
         tracking_chunks: i32,
@@ -51,10 +53,14 @@ impl GeneralTypesRegistrar for PartRegistrar {
             }
             if ![width, height]
                 .into_iter()
+                .chain(eye_height)
                 .chain(passenger_attachment.into_iter().flatten())
                 .all(f64::is_finite)
             {
                 return Err(Error::NotFinite);
+            }
+            if pick_item.is_some_and(|item| !namespaced(item)) {
+                return Err(Error::InvalidPickItem);
             }
             let mut features = Vec::with_capacity(required_features.len());
             for &flag in required_features {
@@ -70,10 +76,12 @@ impl GeneralTypesRegistrar for PartRegistrar {
                     category,
                     width,
                     height,
+                    eye_height,
                     passenger_attachment,
                     save_policy,
                     summonable,
                     pickable,
+                    pick_item: pick_item.map(str::to_owned),
                     fire_immune,
                     piston_push_reaction: piston_push_reaction.unwrap_or_default(),
                     tracking_chunks,
@@ -120,9 +128,11 @@ mod tests {
             width,
             height,
             None,
+            None,
             GeneralSavePolicy::Save,
             true,
             false,
+            None,
             false,
             None,
             tracking_chunks,
@@ -237,10 +247,12 @@ mod tests {
                 GeneralEntityCategory::Misc,
                 0.8,
                 1.9,
+                None,
                 Some([1.0, f64::NAN, 0.0]),
                 GeneralSavePolicy::Save,
                 true,
                 false,
+                None,
                 false,
                 None,
                 8,
@@ -251,6 +263,83 @@ mod tests {
             Err(Error::NotFinite)
         );
         assert!(registrar.general_entity_types.is_empty());
+    }
+
+    #[test]
+    fn eye_height_and_pick_item_are_kept_and_validated() {
+        crate::__private::initialize().unwrap();
+        let (_phase, mut registrar) = registrar();
+        let balloon = registrar
+            .declare_general_entity(
+                "balloon",
+                GeneralEntityCategory::Misc,
+                0.9,
+                1.2,
+                Some(0.6),
+                None,
+                GeneralSavePolicy::Save,
+                true,
+                true,
+                Some("mymod:balloon"),
+                false,
+                None,
+                8,
+                3,
+                1,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(balloon, registrar.entity_type_key("mymod:balloon"));
+        let declared = &registrar.general_entity_types[0];
+        assert_eq!(declared.eye_height, Some(0.6));
+        assert_eq!(declared.pick_item.as_deref(), Some("mymod:balloon"));
+        // A non-finite eye height refuses, as a non-finite dimension does.
+        assert_eq!(
+            registrar.declare_general_entity(
+                "floaty",
+                GeneralEntityCategory::Misc,
+                0.9,
+                1.2,
+                Some(f64::NAN),
+                None,
+                GeneralSavePolicy::Save,
+                true,
+                false,
+                None,
+                false,
+                None,
+                8,
+                3,
+                1,
+                &[],
+            ),
+            Err(Error::NotFinite)
+        );
+        // A pick item that is not a `namespace:path` identifier refuses.
+        for item in ["balloon", "mymod:", ":balloon"] {
+            assert_eq!(
+                registrar.declare_general_entity(
+                    "unpicked",
+                    GeneralEntityCategory::Misc,
+                    0.9,
+                    1.2,
+                    None,
+                    None,
+                    GeneralSavePolicy::Save,
+                    true,
+                    false,
+                    Some(item),
+                    false,
+                    None,
+                    8,
+                    3,
+                    1,
+                    &[],
+                ),
+                Err(Error::InvalidPickItem)
+            );
+        }
+        assert_eq!(registrar.general_entity_types.len(), 1);
     }
 
     #[test]
@@ -435,9 +524,11 @@ mod tests {
                 0.8,
                 1.9,
                 None,
+                None,
                 GeneralSavePolicy::Save,
                 true,
                 false,
+                None,
                 false,
                 Some(PushReaction::IgnoreEntity),
                 8,

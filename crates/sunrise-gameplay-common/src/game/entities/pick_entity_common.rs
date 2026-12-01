@@ -70,23 +70,37 @@ pub fn knot_bounds(block: [i32; 3]) -> Aabb {
     )
 }
 
-/// Whether Pick Block can name an item for the entity (`Entity.getPickResult`).
-pub fn has_pick_result(target: Option<crate::game::commands_common::Target>) -> bool {
+/// Whether the target kind never names a pick item, whatever its state
+/// (`Entity.getPickResult` is null for it). A general row is not in this table:
+/// whether it picks is its declared type's answer, read by
+/// [`PickEntityCommonGameExt1::has_pick_result`].
+pub fn target_has_no_pick_result(target: Option<&crate::game::commands_common::Target>) -> bool {
     use crate::game::commands_common::Target;
-    !matches!(
+    matches!(
         target,
         Some(
             Target::Projectile(_)
                 | Target::DragonPart(_)
                 | Target::Other(_)
-                | Target::General(_)
                 | Target::Tnt(_)
                 | Target::Falling(_)
         )
     )
 }
 
+/// Whether Pick Block can name an item for the entity (`Entity.getPickResult`).
+///
+/// A general row is no `Mob`, so it has no spawn egg: it picks exactly when its
+/// declared type names a pick item.
 pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
+    fn has_pick_result(&self, target: Option<crate::game::commands_common::Target>) -> bool {
+        use crate::game::commands_common::Target;
+        match &target {
+            Some(Target::General(id)) => self.general_pick_item(*id).is_some(),
+            other => !target_has_no_pick_result(other.as_ref()),
+        }
+    }
+
     /// `Entity.getPickResult` of the entity `id`.
     fn pick_result_of(&self, id: i32) -> Option<ItemStack> {
         let id = id as u32;
@@ -111,6 +125,10 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             // Mob.getPickResult: SpawnEggItem.byId.
             let egg = format!("{kind}_spawn_egg");
             return self.items().get(&egg).map(|_| ItemStack::new(&egg, 1));
+        } else if let Some(item) = self.general_pick_item(id) {
+            // Entity.getPickResult, overridden by the mod's declared type: the
+            // item the type names, with the item's own default components.
+            item.to_owned()
         } else if let Some(b) = self.entities.boats.iter().find(|b| b.core.id == id) {
             b.entity_type()
         } else if let Some(c) = self.entities.carts.iter().find(|c| c.core.id == id) {
@@ -173,6 +191,8 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 impl<'__sg, G: crate::game::SideGame<'__sg>> PickEntityCommonGameExt1<'__sg> for G {}
 
 use crate::game::side_ops::lan::LanSideGameExt as _;
+
+use crate::game::remote::general::GeneralGameExt1 as _;
 
 use crate::game::side_ops::mobs_rest::MobsRestSideGameExt as _;
 

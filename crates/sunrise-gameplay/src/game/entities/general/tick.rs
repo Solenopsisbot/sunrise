@@ -256,10 +256,10 @@ impl ServerGame<'_> {
         let row = &mut self.common.entities.general.rows[index];
         let id = row.core.id;
         let bounds = sunrise_gameplay_common::game::entity::Entity::bounds(row);
-        let (_, height) = general_type_catalog().dimensions(row.type_slot);
+        let eye_height = general_type_catalog().eye_height(row.type_slot);
         let alive = row.base_tick(
             bounds,
-            height,
+            eye_height,
             mount.is_some(),
             min_y,
             |bounds, at, eye, velocity| {
