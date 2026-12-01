@@ -2817,6 +2817,111 @@ pub(crate) mod environment_read_tests {
     #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
+    /// `Biome.getTemperature` and `Biome.getPrecipitationAt` at a position: the biome's own
+    /// climate at sea level, the altitude drop above `sea_level + 17`, and each side's refusals.
+    fn biome_climate_reads_apply_the_height_adjustment_at_a_position() {
+        use mod_api::{Host, Precipitation};
+        use sunrise_protocol::connection::Pipe;
+
+        with_game(|game| {
+            let overworld = game.level("minecraft:overworld").unwrap();
+            paint_biome(game, "minecraft:plains");
+            // Sea level is 63, so 17 blocks above it (y = 80) the altitude drop starts: below
+            // that the biome's own temperature applies unchanged.
+            assert_eq!(overworld.biome_temperature_at(game, [8, 64, 8]), Some(0.8));
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::Rain)
+            );
+            // The same reads through a `&dyn Host`, the handle route a mod calls.
+            {
+                let host: &dyn Host = game;
+                assert_eq!(overworld.biome_temperature_at(host, [8, 64, 8]), Some(0.8));
+                assert_eq!(
+                    overworld.biome_precipitation_at(host, [8, 64, 8]),
+                    Some(Precipitation::Rain)
+                );
+            }
+            // The same biome and sea level, near the top of the world: colder, and still
+            // raining, because 0.8 leaves room above vanilla's 0.15 snow line.
+            let high = overworld.biome_temperature_at(game, [8, 319, 8]).unwrap();
+            assert!(high < 0.8 && high > 0.15, "{high}");
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 319, 8]),
+                Some(Precipitation::Rain)
+            );
+            // A biome at 0.0 is below the snow line however the noise moves it.
+            paint_biome(game, "minecraft:snowy_plains");
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::Snow)
+            );
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 319, 8]),
+                Some(Precipitation::Snow)
+            );
+            paint_biome(game, "minecraft:desert");
+            assert_eq!(overworld.biome_temperature_at(game, [8, 64, 8]), Some(2.0));
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::None)
+            );
+            // An unloaded column and a handle of an earlier open answer nothing, and neither
+            // read loads a chunk.
+            let loaded = game.world.chunks.len();
+            assert_eq!(overworld.biome_temperature_at(game, [31, 64, 31]), None);
+            assert_eq!(overworld.biome_precipitation_at(game, [31, 64, 31]), None);
+            assert_eq!(game.world.chunks.len(), loaded);
+            let stale = LevelRef::new(
+                WorldEpoch::new(overworld.epoch().get() + 1),
+                overworld.dimension(),
+            );
+            assert_eq!(stale.biome_temperature_at(game, [8, 64, 8]), None);
+            assert_eq!(stale.biome_precipitation_at(game, [8, 64, 8]), None);
+        });
+        with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "BiomeClimateTest").unwrap();
+            let overworld = LevelRef::new(
+                game.native_lifecycle.epoch().unwrap(),
+                mod_api::DimensionKey::OVERWORLD,
+            );
+            assert_eq!(
+                overworld.biome_temperature_at(game, [8, 64, 8]),
+                None,
+                "not logged in"
+            );
+            game.client.remote.as_mut().unwrap().logged_in = true;
+            paint_biome(game, "minecraft:desert");
+            let client_level = game.level("minecraft:overworld").unwrap();
+            assert_eq!(
+                client_level.biome_temperature_at(game, [8, 64, 8]),
+                Some(2.0),
+                "the client reads its own copy of the biome"
+            );
+            assert_eq!(
+                client_level.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::None)
+            );
+            {
+                let host: &dyn Host = game;
+                assert_eq!(
+                    client_level.biome_temperature_at(host, [8, 64, 8]),
+                    Some(2.0),
+                    "the client host answers the same route"
+                );
+                assert_eq!(
+                    client_level.biome_precipitation_at(host, [8, 64, 8]),
+                    Some(Precipitation::None)
+                );
+            }
+            assert_eq!(client_level.biome_temperature_at(game, [31, 64, 31]), None);
+        });
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
     fn floor_reads_real_collision_shapes_and_refuses_unloaded_positions() {
         run_floor_reads_real_collision_shapes_and_refuses_unloaded_positions();
     }
