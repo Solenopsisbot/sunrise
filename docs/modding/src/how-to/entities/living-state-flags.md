@@ -103,7 +103,10 @@ exact built-in key, not every identifier in the `minecraft` namespace. See [adva
 
 ## Active effects and attributes
 
-`living.visit_effects(host, &mut visit)` passes each `ActiveEffect` by value.
+`living.visit_effects(host, &mut visit)` passes each `ActiveEffect` by value, and
+`living.tick_down_effect(host, key, ticks)` takes time off one that is already
+running — a purification unit shortening what a machine left, say — promoting the
+instance the effect hides at zero instead of re-adding it.
 `living.visit_attributes(host, &mut visit)` lends attribute IDs in registry order, and
 `living.visit_attribute_modifiers(host, id, &mut visit)` lends an `AttributeModifierView`
 for each modifier in addition order. Return `ControlFlow::Break(())` to stop and copy a

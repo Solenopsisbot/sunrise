@@ -430,11 +430,18 @@ pub struct ActiveEffect {
     /// `MobEffectInstance.showIcon`: whether the HUD and the inventory list
     /// it. Vanilla keeps it apart from `visible`.
     pub show_icon: bool,
+    /// `MobEffectInstance.hiddenEffect`: the instance this one falls back to
+    /// when its own time runs out, with what is left of that one, and the one
+    /// behind it, until the chain ends. A re-add that is stronger but shorter
+    /// pushes the instance it replaces here (`MobEffectInstance.update`), so
+    /// the effect comes back at the weaker amplifier when the strong one ends.
+    pub hidden: Option<Box<ActiveEffect>>,
 }
 
 impl ActiveEffect {
     /// Construct an effect with its duration, amplifier and visual flags, as
-    /// vanilla's six-argument `MobEffectInstance` constructor takes them.
+    /// vanilla's six-argument `MobEffectInstance` constructor takes them, and
+    /// no instance hiding behind it.
     pub fn new(
         id: EffectKey,
         duration: i32,
@@ -450,6 +457,7 @@ impl ActiveEffect {
             ambient,
             visible,
             show_icon,
+            hidden: None,
         }
     }
 }
