@@ -1038,6 +1038,9 @@ pub struct ParticleEngine {
     /// The item particles' sprites (`BreakingItemParticle`'s slime ball, snowball
     /// and cobweb models, resolved for the ground), one per model layer.
     pub item_sprites: HashMap<ParticleType, Vec<String>>,
+    /// The types bound to vanilla's item-fragment provider (`ParticleProviders::register_special_item`):
+    /// the client resolves each spawn's stack and draws it as vanilla's item crumb.
+    item_fragments: HashSet<ParticleKey>,
 }
 /// `ElderGuardianParticle.lifetime`.
 pub const ELDER_GUARDIAN_LIFETIME: i32 = 30;
@@ -1102,7 +1105,7 @@ fn below_half_pixel(radius: f64, distance_squared: f64, pixel_focal_length: f32)
 impl ParticleEngine {
     /// Build the particle tables without loading any presentation resources.
     pub fn without_sprites() -> Self {
-        Self::with_factories(&[], HashMap::new())
+        Self::with_factories(&[], &mod_api::ParticleProviderTable::default())
     }
 
     pub fn new(
@@ -1110,7 +1113,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         translucent: &HashSet<String>,
     ) -> Self {
-        let mut engine = Self::with_factories(groups::registered(), native::registered().clone());
+        let mut engine = Self::with_factories(groups::registered(), native::registered());
         engine.reload(root, atlas, translucent);
         engine
     }
@@ -1121,7 +1124,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         translucent: &HashSet<String>,
     ) -> Self {
-        let mut engine = Self::with_factories(&[], HashMap::new());
+        let mut engine = Self::with_factories(&[], &mod_api::ParticleProviderTable::default());
         engine.reload(root, atlas, translucent);
         engine
     }
@@ -1133,7 +1136,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         providers: mod_api::ParticleProviderRegistry,
     ) -> Self {
-        let mut engine = Self::with_factories(&[], providers.into_providers());
+        let mut engine = Self::with_factories(&[], &providers.into_providers());
         engine.reload(root, atlas, &HashSet::new());
         engine
     }
@@ -1145,14 +1148,15 @@ impl ParticleEngine {
         translucent: &HashSet<String>,
         factories: &[groups::Factory],
     ) -> Self {
-        let mut engine = Self::with_factories(factories, HashMap::new());
+        let mut engine =
+            Self::with_factories(factories, &mod_api::ParticleProviderTable::default());
         engine.reload(root, atlas, translucent);
         engine
     }
 
     fn with_factories(
         factories: &[groups::Factory],
-        providers: HashMap<ParticleKey, Arc<ParticleProviderFactory>>,
+        providers: &mod_api::ParticleProviderTable,
     ) -> Self {
         Self {
             particles: Vec::new(),
@@ -1172,7 +1176,8 @@ impl ParticleEngine {
             sets: HashMap::new(),
             mod_sets: HashMap::new(),
             typed_sets: HashMap::new(),
-            providers,
+            providers: providers.providers().clone(),
+            item_fragments: providers.item_fragments().clone(),
             block_state_source: || None,
             mod_hooks: crate::mod_hooks::ModHooks::default(),
             provided_live: Arc::default(),
@@ -1205,6 +1210,12 @@ impl ParticleEngine {
     /// The mods' hooks this engine calls; see [`crate::mod_hooks`].
     pub fn set_mod_hooks(&mut self, hooks: crate::mod_hooks::ModHooks) {
         self.mod_hooks = hooks;
+    }
+    /// Whether `key` is bound to vanilla's item-fragment provider
+    /// (`ParticleProviders::register_special_item`). The game resolves such a spawn's stack with
+    /// its own item models and hands this engine the stack's layer sprites as vanilla's item crumb.
+    pub fn is_item_fragment(&self, key: ParticleKey) -> bool {
+        self.item_fragments.contains(&key)
     }
     /// `onResourceManagerReload`: sprite rects and sets come from the
     /// reloaded atlas and pack; a live particle keeps drawing its sprite by

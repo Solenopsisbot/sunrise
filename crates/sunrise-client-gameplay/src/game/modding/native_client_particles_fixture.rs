@@ -243,6 +243,7 @@ mod tests {
 
     const TYPE: &str = "fixture:encoded";
     const BLOCK: [i32; 3] = [5, 100, 4];
+    const CRUMB: &str = "fixture:crumb";
 
     #[derive(Debug, PartialEq)]
     struct ObservedSpawn {
@@ -320,6 +321,57 @@ mod tests {
             )]
             .into(),
         )
+    }
+
+    /// A mod's own item-shedding effect: a registered `ParticleType<ItemStack>` bound to vanilla's
+    /// item-fragment provider, so the type keeps its own key, codecs and limiter flag while the
+    /// client draws the stack's own crumb.
+    #[derive(Clone, Default)]
+    struct ItemFragment {
+        ty: Arc<OnceLock<mod_api::ParticleType<mod_api::ItemStack>>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for ItemFragment {
+        fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
+            // Vanilla's `ItemParticleOption` shape: `{item: "minecraft:apple"}`.
+            let ty = registrar.register_particle_type::<mod_api::ItemStack>(
+                "crumb",
+                true,
+                mod_api::ParticleMapCodec::new(
+                    |fields, registries| {
+                        let Some(mod_api::Tag::String(item)) = fields.get(&"item".into()) else {
+                            return Err("item is required".into());
+                        };
+                        let id = mod_api::Identifier::parse_namespaced(&item.to_string_lossy())
+                            .ok_or("item must be a namespaced id")?;
+                        registries
+                            .item(&id)
+                            .map(mod_api::ItemStack::of)
+                            .ok_or_else(|| format!("unknown item {id}"))
+                    },
+                    |value, registries| {
+                        let id = registries.item_id(value.item()).ok_or("unknown item")?;
+                        Ok(mod_api::Compound::from([(
+                            "item".into(),
+                            mod_api::Tag::String(id.into()),
+                        )]))
+                    },
+                ),
+                mod_api::ParticleStreamCodec::wire(),
+            );
+            assert_eq!(self.ty.get_or_init(|| ty).key(), ty.key());
+        }
+
+        fn register_particle_providers(
+            &self,
+            _: &RegistrationContext,
+            event: &mut RegisterParticleProvidersEvent<'_>,
+        ) {
+            event
+                .providers
+                .register_special_item(*self.ty.get().unwrap());
+        }
     }
 
     fn fixture_engine(source: &ResourceSource) -> ParticleEngine {
@@ -563,6 +615,157 @@ mod tests {
                     game.particle_fixture_tick();
                     assert!(provider.observed.lock().unwrap().is_empty());
                     assert!(game.client.particles.0.is_empty());
+                });
+            });
+        });
+    }
+
+    /// A registered item-fragment type keeps its own key, name and limiter flag, and every spawn —
+    /// `add_particle`, vanilla's item-stack option over that key, and a server's envelope — draws
+    /// vanilla's small tumbling crumb of the stack's own model, with no sprite description.
+    #[test]
+    #[ignore = "daily"]
+    fn a_registered_item_fragment_type_draws_the_stacks_own_crumb() {
+        run_with_game_stack(|| {
+            let fragment = ItemFragment::default();
+            let mods = vec![ModEntry::new("fixture", Box::new(fragment.clone()))];
+            mod_platform::testing::with_mods(mods.into(), || {
+                with_client_game(|game| {
+                    let ty = *fragment.ty.get().unwrap();
+                    let mut registrations = mod_api::ParticleProviderRegistry::default();
+                    native_register_particle_providers(
+                        &RegistrationContext::new(),
+                        &mut registrations,
+                    );
+                    let engine = ParticleEngine::with_test_providers(
+                        &game.pack.source,
+                        &game.client.gui.atlas.sprites,
+                        registrations,
+                    );
+                    game.client.particles.0 = engine;
+                    game.client
+                        .particles
+                        .0
+                        .set_block_state_source(crate::game::particle_block_states);
+                    // The type keeps its own identity without a `particles/<path>.json` sprite set:
+                    // the stack's model, not a declared set, decides the sprite.
+                    assert!(
+                        game.pack
+                            .source
+                            .read("assets/fixture/particles/crumb.json")
+                            .is_err()
+                    );
+                    assert_eq!(mod_api::__private::particle_name(ty.key()), Some(CRUMB));
+                    assert_eq!(
+                        mod_api::__private::particle_override_limiter(ty.key()),
+                        Some(true)
+                    );
+                    assert!(game.client.particles.0.is_item_fragment(ty.key()));
+
+                    let at = [0.5, 100.0, 0.5];
+                    let stack = mod_api::ItemStack::of(
+                        mod_api::__private::item_key("minecraft:apple").unwrap(),
+                    );
+                    let crumb = |game: &crate::game::ClientGame<'_>| {
+                        game.client
+                            .particles
+                            .0
+                            .live()
+                            .map(|p| {
+                                (
+                                    p.ty,
+                                    game.client.particles.0.snapshot(p).quad.unwrap().sprite,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+
+                    // A joined client level: a server's particles reach this engine.
+                    let (pipe, _server) = Pipe::pair();
+                    game.connect_local(pipe, "ItemFragmentFixture").unwrap();
+                    game.client.particles.0.camera = at;
+                    game.player = Some(PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(at[0], at[1], at[2]),
+                    ));
+
+                    // A client half spawning its own type.
+                    let host: &mut dyn ClientHost = game;
+                    assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
+                    game.particle_fixture_tick();
+                    assert_eq!(crumb(game), [(ParticleType::Item, "item/apple".into())]);
+
+                    // Vanilla's item-stack option over the same registered key.
+                    let host: &mut dyn ClientHost = game;
+                    assert!(host.add_particle(
+                        &mod_api::ParticleOptions::item_stack(ty.key(), stack.clone()),
+                        at,
+                        [0.0; 3]
+                    ));
+                    game.particle_fixture_tick();
+                    assert_eq!(crumb(game).len(), 2);
+
+                    // A server's packet for the type: the envelope carries the stack, so each
+                    // client resolves the model with its own packs.
+                    let value = ty.options(stack.clone()).typed().unwrap().clone();
+                    let bytes = mod_api::__private::encode_particle_stream(
+                        &value,
+                        sunrise_protocol::frame::MAX_UNCOMPRESSED,
+                    )
+                    .unwrap();
+                    game.remote_level_particles(&LevelParticles {
+                        particle: Particle {
+                            id: MOD_PARTICLE_ID,
+                            data: Some(ParticleData::Mod {
+                                name: CRUMB.into(),
+                                options: bytes,
+                            }),
+                        },
+                        override_limiter: false,
+                        always_show: false,
+                        pos: at,
+                        dist: [0.0; 3],
+                        max_speed: [0.0; 3],
+                        count: 1,
+                        randomization: 0,
+                    });
+                    game.particle_fixture_tick();
+                    assert_eq!(
+                        crumb(game),
+                        std::array::from_fn::<_, 3, _>(|_| (
+                            ParticleType::Item,
+                            "item/apple".to_owned()
+                        ))
+                    );
+
+                    // A stack this client cannot draw is refused, not drawn as something else.
+                    let mut too_many = stack.clone();
+                    too_many.set_count(99).unwrap();
+                    let host: &mut dyn ClientHost = game;
+                    assert!(!host.add_particle(&ty.options(too_many), at, [0.0; 3]));
+                    game.particle_fixture_tick();
+                    assert_eq!(crumb(game).len(), 3);
+
+                    // The stack's own components choose the model the client resolves.
+                    let mut overridden = stack;
+                    overridden
+                        .set_components(mod_api::Compound::from([(
+                            "minecraft:item_model".into(),
+                            mod_api::Tag::String("minecraft:stick".into()),
+                        )]))
+                        .unwrap();
+                    let host: &mut dyn ClientHost = game;
+                    assert!(host.add_particle(&ty.options(overridden), at, [0.0; 3]));
+                    game.particle_fixture_tick();
+                    assert_eq!(
+                        crumb(game)
+                            .into_iter()
+                            .filter(|crumb| crumb.1 == "item/stick")
+                            .count(),
+                        1,
+                        "{:?}",
+                        crumb(game)
+                    );
                 });
             });
         });

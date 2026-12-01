@@ -1,6 +1,6 @@
 pub use client::particle_providers::{
     CustomParticle, ParticleExtractView, ParticleFacing, ParticleLevelView, ParticleProvider,
-    ParticleProviderRegistry, ParticleProviders,
+    ParticleProviderRegistry, ParticleProviderTable, ParticleProviders,
 };
 pub use client::particle_providers::{
     ParticleQuad, ParticleSpawn, ParticleSpriteSet, ParticleTickView, ParticleView,
