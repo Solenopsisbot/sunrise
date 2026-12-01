@@ -72,7 +72,7 @@ impl ServerGame<'_> {
         };
         let Some((item_damage, hand)) = self.with_blocking_item(living, |component, hand| {
             let item_damage = if shield_damage < 0 {
-                component.item_damage.apply(blocked)
+                self.item_damage_function(component).apply(blocked)
             } else {
                 shield_damage
             };

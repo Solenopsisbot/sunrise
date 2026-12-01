@@ -671,7 +671,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         from: Option<[f64; 3]>,
         pierce: bool,
     ) -> sunrise_sim::health::Blocking {
-        use sunrise_world::blocking_rules::{BlockingRules, DamageReduction, ItemDamageFunction};
+        use sunrise_world::blocking_rules::{BlockingRules, DamageReduction};
         let tags = &self.stations().enchantments.damage_tags;
         let matches = |spec: &str| match spec.strip_prefix('#') {
             Some(tag) => tags.get(tag).is_some_and(|t| t.contains(damage_type)),
@@ -687,7 +687,6 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             ),
             None => sunrise_world::view_direction::BLOCKING_FALLBACK_ANGLE,
         };
-        let (threshold, base, factor) = component.item_damage;
         sunrise_sim::health::Blocking {
             rules: BlockingRules {
                 delay_seconds: component.delay_seconds,
@@ -702,15 +701,25 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                         factor: r.factor,
                     })
                     .collect(),
-                item_damage: ItemDamageFunction {
-                    threshold,
-                    base,
-                    factor,
-                },
+                item_damage: self.item_damage_function(component),
             },
             bypassed: component.bypassed_by.as_deref().is_some_and(matches),
             pierce,
             angle,
+        }
+    }
+
+    /// `BlocksAttacks.ItemDamageFunction`: the durability `hurtBlockingItem` wears for the
+    /// damage the item stopped, as the raw component numbers give it.
+    fn item_damage_function(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+    ) -> sunrise_world::blocking_rules::ItemDamageFunction {
+        let (threshold, base, factor) = component.item_damage;
+        sunrise_world::blocking_rules::ItemDamageFunction {
+            threshold,
+            base,
+            factor,
         }
     }
 
