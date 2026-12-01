@@ -138,7 +138,8 @@ impl Behaviours {
         self.live_features()?.configured(name)?;
         Some(self.sim(level, ticks).place_configured_feature(name, pos))
     }
-    /// `PlacedFeature.place(level, generator, level.random, pos)` for `name`.
+    /// `PlacedFeature.placeWithBiomeCheck(level, generator, random, pos)` for `name`, with the
+    /// random and top feature `placement` lends.
     /// `None` when the feature is unknown or features are unavailable. A biome
     /// filter reached without a top feature returns `MissingTopFeature`.
     pub fn place_placed_feature<L: LevelAccess + ?Sized>(
@@ -147,9 +148,13 @@ impl Behaviours {
         ticks: &mut Ticks,
         name: &str,
         pos: BlockPos,
+        placement: mod_api::PlacedFeaturePlacement<'_>,
     ) -> Option<Result<bool, crate::worldgen::placement::PlacementQueryError>> {
         self.live_features()?.placed(name)?;
-        Some(self.sim(level, ticks).place_placed_feature(name, pos))
+        Some(
+            self.sim(level, ticks)
+                .place_placed_feature(name, pos, placement),
+        )
     }
     /// `/place feature` with an inline feature value (`json`): decoded by the
     /// feature codec, then placed as `place_feature` places a named one.
@@ -200,11 +205,7 @@ impl Behaviours {
             place.processors.push(&rot);
             place.random = Some(&mut random);
         }
-        let mut world = LevelFeatureWorld {
-            sim: &mut sim,
-            features: &features,
-            entities: Vec::new(),
-        };
+        let mut world = LevelFeatureWorld::new(&mut sim, &features);
         let at = [pos.x, pos.y, pos.z];
         let placed = place_in_world(
             &mut world,
@@ -1320,7 +1321,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let feature = list[self.next_int(list.len() as i32) as usize].clone();
                 self.place_configured_feature(&feature, test);
             } else {
-                let _ = self.place_placed_feature("minecraft:grass_bonemeal", test);
+                // `PlacedFeature.place(level, generator, level.random, pos)`: the level's own
+                // stream, and no top feature for a biome filter to check.
+                let _ = self.place_placed_feature(
+                    "minecraft:grass_bonemeal",
+                    test,
+                    mod_api::PlacedFeaturePlacement::new(None, None),
+                );
             }
         }
     }

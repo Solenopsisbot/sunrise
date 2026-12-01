@@ -9,6 +9,7 @@ use super::{
     feature::{FeatureBlocks, FeatureWorld},
     feature_catalog::{BiomePlacedFeature, FeatureCatalog},
     feature_graph::{FeatureDefinition, PlacedFeatureDefinition},
+    feature_sort::{FeatureIdentity, has_feature_bit, set_feature_bit},
     generator::{GeneratorData, GeneratorError},
     placement::PlacementContext,
     state_provider::StateProviderCatalog,
@@ -37,6 +38,15 @@ pub struct LiveFeatures {
     placed_tags: OnceLock<BTreeMap<String, Vec<String>>>,
     /// `BiomeGenerationSettings.getBoneMealFeatures` per biome, in vanilla order.
     bone_meal: Vec<Vec<String>>,
+    /// The `FeatureIdentity` of every placed feature a biome's generation settings name, in
+    /// first-encounter order: one identity per id, as the decoration plan has.
+    placed_identities: HashMap<String, FeatureIdentity>,
+    /// Each biome's placed feature identities of its generation settings, one bit per identity
+    /// (`BiomeFilter`).
+    biome_placed: Vec<Vec<u64>>,
+    /// What a placed feature no biome's settings name answers: a filter asking about it allows
+    /// nothing, as vanilla's `BiomeFilter` does for a feature the biome does not add.
+    absent_feature: FeatureIdentity,
     /// Temperature settings per biome (`Biome.getTemperature`).
     temperatures: Vec<super::biome_temperature::BiomeTemperatureSettings>,
 }
@@ -112,8 +122,11 @@ impl LiveFeatures {
         }
         let mut bone_meal = Vec::with_capacity(data.biome_names().len());
         let mut placed_cache = HashMap::new();
+        let mut placed_identities = HashMap::new();
+        let mut biome_placed = Vec::with_capacity(data.biome_names().len());
         for i in 0..data.biome_names().len() {
             let mut list = Vec::new();
+            let mut identities = Vec::new();
             for (holder, decoded) in data
                 .biome_feature_steps(BiomeId(i as u32), &catalog)?
                 .into_iter()
@@ -124,6 +137,15 @@ impl LiveFeatures {
                         if let Some(decoded) = decoded {
                             placed_cache.insert(name.clone(), Some(decoded));
                         }
+                        let identity = match placed_identities.get(&name) {
+                            Some(identity) => *identity,
+                            None => {
+                                let identity = FeatureIdentity(placed_identities.len() as u32);
+                                placed_identities.insert(name.clone(), identity);
+                                identity
+                            }
+                        };
+                        set_feature_bit(&mut identities, identity);
                         serde_json::from_str(catalog.placed_source(&name)?)?
                     }
                     BiomePlacedFeature::Direct(json) => serde_json::from_str(&json)?,
@@ -147,7 +169,9 @@ impl LiveFeatures {
                 list.extend(found.into_iter().filter(|f| bone_meal_tag.contains(f)));
             }
             bone_meal.push(list);
+            biome_placed.push(identities);
         }
+        let absent_feature = FeatureIdentity(placed_identities.len() as u32);
         let temperatures = (0..data.biome_names().len())
             .map(|i| {
                 super::biome_temperature::BiomeTemperatureSettings::from_json(
@@ -169,6 +193,9 @@ impl LiveFeatures {
             configured_tags: OnceLock::new(),
             placed_tags: OnceLock::new(),
             bone_meal,
+            placed_identities,
+            biome_placed,
+            absent_feature,
         }))
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
@@ -368,7 +395,8 @@ impl LiveFeatures {
             }
         }
     }
-    /// `PlacedFeature.place` (placement modifiers, then the feature).
+    /// `PlacedFeature.place` (placement modifiers, then the feature), with `top` as the biome
+    /// filter's top feature.
     /// A reached biome filter without a top feature is returned distinctly; other
     /// execution errors retain the live placement failure result.
     pub(crate) fn place_placed<W: FeatureWorld + PlacementContext>(
@@ -377,6 +405,7 @@ impl LiveFeatures {
         world: &mut W,
         random: &mut impl RandomSource,
         origin: [i32; 3],
+        top: Option<FeatureIdentity>,
     ) -> Result<bool, super::placement::PlacementQueryError>
     where
         W::Error: std::fmt::Display,
@@ -385,7 +414,7 @@ impl LiveFeatures {
         let Some(feature) = self.placed(name) else {
             return Ok(false);
         };
-        match feature.place(world, random, origin, self.blocks) {
+        match feature.place(world, random, origin, self.blocks, top) {
             Ok(placed) => Ok(placed),
             Err(FeatureExecutionError::Query(PlacementQueryError::MissingTopFeature)) => {
                 Err(PlacementQueryError::MissingTopFeature)
@@ -413,7 +442,7 @@ impl LiveFeatures {
         match feature {
             FeatureKey::Configured(name) => self.place_configured(name, world, random, origin),
             FeatureKey::Placed(name) => self
-                .place_placed(name, world, random, origin)
+                .place_placed(name, world, random, origin, None)
                 .unwrap_or(false),
         }
     }
@@ -440,5 +469,21 @@ impl LiveFeatures {
         self.bone_meal
             .get(biome.0 as usize)
             .map_or(&[], Vec::as_slice)
+    }
+    /// The identity placed feature `name` has in this world's generation settings
+    /// (`PlacementContext::top_feature`); the absent identity when no biome names it, which a
+    /// biome filter never allows.
+    pub(crate) fn placed_identity(&self, name: &str) -> FeatureIdentity {
+        self.placed_identities
+            .get(name)
+            .copied()
+            .unwrap_or(self.absent_feature)
+    }
+    /// `BiomeFilter`: whether biome `biome`'s generation settings name the placed feature
+    /// `feature` (`LiveFeatures::placed_identity`).
+    pub(crate) fn biome_allows_placed(&self, biome: BiomeId, feature: FeatureIdentity) -> bool {
+        self.biome_placed
+            .get(biome.0 as usize)
+            .is_some_and(|bits| has_feature_bit(bits, feature))
     }
 }

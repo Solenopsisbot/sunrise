@@ -542,6 +542,82 @@ fn random_ticks_advance_sapling_stage_then_grow() {
     }
     assert_eq!(w.name(pos), "minecraft:oak_log");
 }
+/// A live placed-feature placement takes the top feature the caller names and the stream it
+/// lends: `freeze_top_layer` (a pure `minecraft:biome` chain in `minecraft:plains`' settings)
+/// refuses without one, runs when the biome lists it and finds no position when it does not;
+/// `monster_room` draws from the caller's stream and leaves the level's where it was.
+#[test]
+#[ignore = "daily"]
+fn placed_feature_placement_takes_the_callers_random_and_top_feature() {
+    use crate::worldgen::placement::PlacementQueryError;
+    use mod_api::{LegacyRandomSource, PlacedFeaturePlacement};
+    let f = fixture();
+    let mut w = World::new(f, 11);
+    w.floor("grass_block", 12);
+    let origin = BlockPos::new(0, 64, 0);
+    let state = |w: &World| <(u64, Option<f64>)>::from(&w.level.random);
+    let place = |w: &mut World, placement| {
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:freeze_top_layer",
+            origin,
+            placement,
+        )
+    };
+    // No top feature: direct placement's refusal, before the feature can run.
+    let before = state(&w);
+    assert_eq!(
+        place(&mut w, PlacedFeaturePlacement::new(None, None)),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_eq!(state(&w), before);
+    // The biome lists `freeze_top_layer`: the filter passes and the feature runs.
+    assert_eq!(
+        place(
+            &mut w,
+            PlacedFeaturePlacement::new(None, Some("minecraft:freeze_top_layer"))
+        ),
+        Some(Ok(true))
+    );
+    // A placed feature `minecraft:plains` does not add: the filter leaves no position.
+    assert_eq!(
+        place(
+            &mut w,
+            PlacedFeaturePlacement::new(None, Some("minecraft:iceberg_blue"))
+        ),
+        Some(Ok(false))
+    );
+    // `monster_room` draws `count` and `in_square` before its biome filter: with the call's own
+    // stream the level's random does not move, and with no stream lent it does.
+    let level_before = state(&w);
+    let mut caller = LegacyRandomSource::new(11);
+    let caller_before = <(u64, Option<f64>)>::from(&caller);
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:monster_room",
+            origin,
+            PlacedFeaturePlacement::new(Some(&mut caller), None),
+        ),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_eq!(state(&w), level_before);
+    assert_ne!(<(u64, Option<f64>)>::from(&caller), caller_before);
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:monster_room",
+            origin,
+            PlacedFeaturePlacement::new(None, None),
+        ),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_ne!(state(&w), level_before);
+}
+
 #[test]
 #[ignore = "daily"]
 fn grass_bone_meal_places_grass_and_flowers() {
