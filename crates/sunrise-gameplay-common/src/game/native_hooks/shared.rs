@@ -921,6 +921,21 @@ pub fn mod_menu(name: &str) -> Option<(&'static str, usize)> {
         })
 }
 
+/// Whether menu `name` can open for a block whose container has `container_slots` slots: a
+/// menu that names its block slots needs each named slot below the container's count; one that
+/// names none needs the same count. False for an unsupported menu.
+pub fn menu_fits_container(name: &str, container_slots: usize) -> bool {
+    let block_slots = sunrise_level::containers::mod_menu_block_slots(name);
+    match mod_menu(name) {
+        Some(_) if !block_slots.is_empty() => block_slots
+            .iter()
+            .flatten()
+            .all(|&slot| slot < container_slots),
+        Some((_, size)) => size == container_slots,
+        None => false,
+    }
+}
+
 /// `state` with its property `key` set to `value`; none when the block has
 /// no such property or value.
 pub fn with_property(

@@ -705,7 +705,7 @@ impl crate::game::ServerGame<'_> {
     /// nobody has a listening menu open on costs one lookup in the open-menu index: no container
     /// snapshot, no `fallback_before`, no menu context. `fallback_before` gives what the block
     /// held before a committed transaction, for viewers with nothing reported yet.
-    pub(in crate::game::server_side) fn notify_block_menu_slot_changed(
+    pub(in crate::game) fn notify_block_menu_slot_changed(
         &mut self,
         pos: Pos,
         fallback_before: impl FnOnce(&Self) -> Option<Vec<Option<ItemStack>>>,
@@ -733,11 +733,41 @@ impl crate::game::ServerGame<'_> {
         };
         #[cfg(any(test, feature = "test-support"))]
         probe::snapshot();
-        let after = resized_items(&entity.items, rep.layout.slots);
+        let block_slots = sunrise_level::containers::mod_menu_block_slots(rep.layout.id);
+        // A menu that names where each slot lives reports in menu order: its named slots are
+        // the container's at those positions, and the slots it keeps itself are the guest's.
+        let guided = |items: &[Option<ItemStack>]| -> Vec<Option<ItemStack>> {
+            let mut out = vec![None; rep.layout.slots];
+            for (slot, block) in block_slots.iter().enumerate().take(out.len()) {
+                if let Some(block) = block {
+                    out[slot] = items.get(*block).cloned().flatten();
+                }
+            }
+            out
+        };
+        let after = if block_slots.is_empty() {
+            resized_items(&entity.items, rep.layout.slots)
+        } else {
+            self.server
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(rep.conn))
+                .and_then(|guest| {
+                    let open = guest
+                        .menu
+                        .as_ref()
+                        .filter(|menu| menu.window == rep.window)?;
+                    open.slots.read(&self.common.world, guest)
+                })
+                .unwrap_or_else(|| guided(&entity.items))
+        };
         let before = match &rep.seen {
             Some(seen) => seen.clone(),
             None => match fallback_before(self) {
-                Some(fallback) => resized_items(&fallback, rep.layout.slots),
+                Some(fallback) if block_slots.is_empty() => {
+                    resized_items(&fallback, rep.layout.slots)
+                }
+                Some(fallback) => guided(&fallback),
                 None if !rep.sent.is_empty() => resized_items(&rep.sent, rep.layout.slots),
                 None => {
                     self.record_block_slot_changed_seen(pos, &after);

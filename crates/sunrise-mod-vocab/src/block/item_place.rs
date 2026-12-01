@@ -621,6 +621,22 @@ impl ItemPlace {
             one |= matches!(place, Self::OneByOne(_));
             place = inner;
         }
+        // A menu slot backed by a mod's own place has no handler: unwrap it to the place it
+        // names, in this loop, so the read stays one `read_stack_view` call.
+        let resolved;
+        let place = if let Self::MenuSlot { menu, slot } = place
+            && let Some(MenuSlotBacking::Place(menu_place)) = menu.slot_backing(host, *slot)
+            && menu_place.handler(host, menu.player).is_none()
+        {
+            resolved = menu_place.item_place(menu.player);
+            if matches!(resolved, Self::MenuSlot { .. }) {
+                // A place that names itself can never resolve.
+                return None;
+            }
+            &resolved
+        } else {
+            place
+        };
         read_stack_view(
             |stack| {
                 read(if one {
@@ -1004,15 +1020,19 @@ impl ItemPlace {
                         let player = menu.player.entity();
                         (player.capability(host, &ENTITY_ITEMS, ()), index)
                     }
-                    MenuSlotBacking::BlockEntity { level, pos, slot } => {
-                        (level.capability(host, &ITEMS, pos, None), slot)
-                    }
+                    // A block menu's slot falls to the game's own write below: the block
+                    // entity's container slot its read uses, never a mod's shadow `ITEMS`
+                    // handler.
                     MenuSlotBacking::Entity { entity, slot } => {
                         (entity.capability(host, &ENTITY_ITEMS, ()), slot)
                     }
                     MenuSlotBacking::Place(place) => {
-                        let (handler, index) = place.handler(host, menu.player).ok_or(None)?;
-                        (Some(handler), index)
+                        // The place itself owns the transfer: a handler's slot, or a mod's
+                        // provider entry, which has no handler.
+                        return place
+                            .item_place(menu.player)
+                            .moved_at(host, tx, resource, amount, insert, false)
+                            .map_err(Some);
                     }
                     MenuSlotBacking::CraftResult => return Ok(0),
                     _ => {

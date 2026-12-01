@@ -1480,6 +1480,23 @@ allocate a block's saved item slots.
 { "slots": 9, "data_slots": 2, "results": [7, 8], "inputs": [0, 1] }
 ```
 
+A block's menu can also name, for each menu slot, which slot of the block's container it shows:
+an optional `block_slots` array with one entry per menu slot, each a container slot index or
+`null` for a slot the mod backs itself. It lets the menu's `slots` differ from the container's,
+as a machine menu that shows a component's two slots before its own three does:
+
+```json
+{ "slots": 5, "block_slots": [null, null, 0, 1, 2] }
+```
+
+Every named container slot must exist in the container the block declares, and none may repeat.
+The menu keeps its `slots` count; the engine saves the container's own slots as `Items`, so the
+file's named slots stay the Java list's. A menu slot left `null` is the mod's: `MenuRef::back_slots`
+fills those slots in menu order with `MenuSlotPlace` values (`HeldItem`, `EntityItems` or a
+`PlaceProvider`'s `Mod` place) after the menu opens, and those slots are written through that
+storage, not the block entity. Without `block_slots`, a block's menu must have the container's
+own slot count, and every menu slot is that container slot.
+
 A status or control screen that has no item slots at all can omit the player inventory group too:
 
 ```json
@@ -1520,7 +1537,8 @@ use `[]`) to leave ordinary slots as `Storage`. The role does not change which i
 a slot accepts or how clicks and item transfers work.
 
 It is the menu type `<id>:<name>`, with its network id after vanilla's. A mod block's container opens it when its
-`menu` names it with as many slots ([native mods](native-mods.md), `r.block_container(&block, container)`). The menu holds
+`menu` names it with as many slots, or with `block_slots` naming where each container slot sits ([native mods](native-mods.md),
+`r.block_container(&block, container)`). The menu holds
 its slots, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 block entity container's faces and insertion rules, not the menu's `inputs` list. A block-backed menu syncs the block entity's
