@@ -289,8 +289,12 @@ pub(crate) mod tests {
             assert_eq!(name, "test:measured");
             assert_eq!(options, &[1, 1, 0, 0]);
 
-            let saved =
-                area_effect_cloud_to_nbt(&game.entities.breath_clouds[0], [1, 2, 3, 4], Some(&tag));
+            let saved = area_effect_cloud_to_nbt(
+                &game.entities.breath_clouds[0],
+                [1, 2, 3, 4],
+                None,
+                Some(&tag),
+            );
             let particle_tag = saved.get("custom_particle").unwrap();
             assert_eq!(particle_tag.get("measure"), Some(&Tag::Int(257)));
             assert!(

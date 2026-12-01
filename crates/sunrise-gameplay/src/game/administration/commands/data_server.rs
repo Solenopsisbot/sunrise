@@ -20,7 +20,6 @@ use sunrise_sim::{
 /// read, including common fields Sunrise does not model for clouds. A command
 /// may change these; any other top-level key is not saved entity data.
 const CLOUD_SAVED_KEYS: &[&str] = &[
-    "id",
     "UUID",
     "Pos",
     "Motion",
@@ -30,14 +29,17 @@ const CLOUD_SAVED_KEYS: &[&str] = &[
     "Air",
     "OnGround",
     "Invulnerable",
+    "invulnerable_time",
     "PortalCooldown",
     "NoGravity",
     "CustomName",
     "CustomNameVisible",
     "Silent",
     "Glowing",
+    "TicksFrozen",
     "HasVisualFire",
     "Tags",
+    "data",
     "Age",
     "Duration",
     "Radius",
@@ -46,6 +48,7 @@ const CLOUD_SAVED_KEYS: &[&str] = &[
     "DurationOnUse",
     "RadiusOnUse",
     "RadiusPerTick",
+    "Owner",
     "potion_duration_scale",
     "potion_contents",
     "custom_particle",
@@ -648,53 +651,36 @@ impl crate::game::ServerGame<'_> {
                     .position(|c| c.id == id)
                     .ok_or_else(stale)?;
                 let uuid = self.uuid_for(id);
-                // `Entity.load` keeps the current position when `Pos` is absent,
-                // and clamps a saved one to the world's limits before `setPos`.
-                let at = match tag.get("Pos") {
-                    Some(_) => {
-                        let p = entity_nbt::position(&tag).ok_or_else(stale)?;
-                        let p = sunrise_core::geometry::Vec3::new(
-                            p.x.clamp(-30_000_512.0, 30_000_512.0),
-                            p.y.clamp(-20_000_000.0, 20_000_000.0),
-                            p.z.clamp(-30_000_512.0, 30_000_512.0),
-                        );
-                        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
-                            return Err(stale());
-                        }
-                        p
-                    }
-                    None => {
-                        let c = &self.common.entities.breath_clouds[index];
-                        sunrise_core::geometry::Vec3::new(c.at[0], c.at[1], c.at[2])
-                    }
-                };
+                // `Entity.load` reads `Pos` with `Vec3.CODEC.orElse(Vec3.ZERO)`:
+                // a missing or undecodable position loads as zero, then the
+                // world limits clamp it before `setPosRaw`.
+                let at = entity_nbt::position(&tag).unwrap_or(sunrise_core::geometry::Vec3::ZERO);
+                let at = sunrise_core::geometry::Vec3::new(
+                    at.x.clamp(-30_000_512.0, 30_000_512.0),
+                    at.y.clamp(-20_000_000.0, 20_000_000.0),
+                    at.z.clamp(-30_000_512.0, 30_000_512.0),
+                );
+                if !at.x.is_finite() || !at.y.is_finite() || !at.z.is_finite() {
+                    return Err(stale());
+                }
                 // `potion_cloud_from_nbt` is the spawn decoder and insists on a
                 // position; feed it the live-load position it must not invent.
                 let mut load_tag = tag.clone();
-                set_key(
-                    &mut load_tag,
-                    "Pos",
-                    Tag::List(
-                        [at.x, at.y, at.z]
-                            .map(|v| Tag::Double(if v == 0.0 { 0 } else { v.to_bits() }))
-                            .to_vec(),
-                    ),
-                );
+                set_key(&mut load_tag, "Pos", save::doubles(&[at.x, at.y, at.z]));
                 let (_, loaded) =
                     crate::game::server_side::potions_server::potion_cloud_from_nbt(&load_tag)
                         .ok_or_else(stale)?;
-                // The command snapshot has no live potion contents for a cloud
-                // that was never saved (a thrown lingering potion): an edit that
-                // does not name them leaves the resident effects and particle.
-                let has_contents = tag.get("potion_contents").is_some();
-                let has_particle = tag.get("custom_particle").is_some();
-                let keep_dragon =
-                    self.common.entities.breath_clouds[index].potion.is_none() && !has_contents;
+                // The simulation family is the resident cloud's, not the edited
+                // compound's: a breath cloud (`potion: None`) stays one, so a
+                // `potion_contents` edit cannot switch its tick or chunk save.
+                let potion_cloud = self.common.entities.breath_clouds[index].potion.is_some();
+                // `AreaEffectCloud.readAdditionalSaveData` reloads `Owner` with
+                // `EntityReference.read`: removing or clearing it clears live
+                // attribution, while an unloaded UUID stays stored.
+                let (owner, guest, owner_uuid, owner_source) = self.resolve_cloud_owner(&tag);
                 self.common.entities.breath_clouds.update(index, |c| {
                     let old_victims = std::mem::take(&mut c.victims);
-                    let old_from_dragon = c.from_dragon;
                     let old_first_tick = c.first_tick;
-                    let old_potion = c.potion.take();
                     c.at = [at.x, at.y, at.z];
                     c.motion = loaded.motion;
                     c.fall_distance = loaded.fall_distance;
@@ -703,38 +689,32 @@ impl crate::game::ServerGame<'_> {
                     c.age = loaded.age;
                     c.duration = loaded.duration;
                     // A merge is `Entity.load` on the resident cloud, not a
-                    // respawn: its first tick and dragon/potion tick family stay.
+                    // respawn: its first tick and its tick family stay.
                     c.first_tick = old_first_tick;
-                    if keep_dragon {
-                        c.from_dragon = old_from_dragon;
-                        c.victims = old_victims;
-                        c.potion = None;
-                    } else {
+                    if potion_cloud {
+                        // `AreaEffectCloud.readAdditionalSaveData` reloads the
+                        // potion's contents, custom particle and owner: an edit
+                        // that removes any of them clears it. Victim history is
+                        // runtime-only state it never writes.
                         let mut potion = loaded
                             .potion
                             .expect("potion_cloud_from_nbt always reads potion contents");
-                        if let Some(old) = old_potion {
-                            if !has_contents {
-                                potion.contents = old.contents;
-                                potion.color = old.color;
-                            }
-                            if !has_particle {
-                                potion.custom_particle = old.custom_particle;
-                            }
-                            // Owner, source and victim history are live state
-                            // `AreaEffectCloud.readAdditionalSaveData` does not write.
-                            potion.owner = old.owner;
-                            potion.guest = old.guest;
-                            potion.source = old.source;
-                            potion.victims = old.victims;
+                        if let Some(old) = c.potion.as_mut() {
+                            potion.victims = std::mem::take(&mut old.victims);
                         }
+                        potion.owner = owner;
+                        potion.guest = guest;
+                        potion.owner_uuid = owner_uuid;
+                        potion.source = owner_source;
                         c.potion = Some(potion);
-                        c.victims = old_victims;
                     }
+                    c.victims = old_victims;
                 });
+                self.join_saved_team(id, &tag);
                 // Keep the raw compound the entity already had, apply only the
-                // fields `Entity.load` reads, and drop arbitrary new keys a
-                // command supplied. `Passengers` is never read by `Entity.load`.
+                // recognized fields `Entity.load` reads (for both updates and
+                // removals), and drop arbitrary new keys a command supplied.
+                // `Passengers` is never read by `Entity.load`.
                 let old_raw = self
                     .common
                     .persist
@@ -749,7 +729,9 @@ impl crate::game::ServerGame<'_> {
                 let mut raw = old_raw;
                 if let Tag::Compound(fields) = &tag {
                     for key in old_keys {
-                        if key.to_string_lossy().as_str() != "Passengers"
+                        let name = key.to_string_lossy();
+                        if name.as_str() != "Passengers"
+                            && CLOUD_SAVED_KEYS.contains(&name.as_str())
                             && !fields.contains_key(&key)
                         {
                             raw.remove(&key);
@@ -758,23 +740,26 @@ impl crate::game::ServerGame<'_> {
                     for (key, value) in fields {
                         let name = key.to_string_lossy();
                         if name.as_str() != "Passengers"
-                            && (CLOUD_SAVED_KEYS.contains(&name.as_str()) || raw.contains_key(key))
+                            && CLOUD_SAVED_KEYS.contains(&name.as_str())
                         {
                             raw.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                if potion_cloud {
+                    match owner_uuid {
+                        Some(owner_uuid) => {
+                            raw.insert("Owner".into(), Tag::IntArray(owner_uuid.to_vec()));
+                        }
+                        None => {
+                            raw.remove(&"Owner".into());
                         }
                     }
                 }
                 raw.insert("UUID".into(), Tag::IntArray(uuid.to_vec()));
                 // SaveWithoutId writes the live, clamped position, never the
                 // out-of-bounds value a command supplied.
-                raw.insert(
-                    "Pos".into(),
-                    Tag::List(
-                        [at.x, at.y, at.z]
-                            .map(|v| Tag::Double(if v == 0.0 { 0 } else { v.to_bits() }))
-                            .to_vec(),
-                    ),
-                );
+                raw.insert("Pos".into(), save::doubles(&[at.x, at.y, at.z]));
                 tag = Tag::Compound(raw);
             }
             Target::Bolt(id) => {
@@ -1167,13 +1152,28 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Cloud(id) => {
                 let uuid = self.uuid_for(id);
+                let owner_mob = self
+                    .common
+                    .entities
+                    .breath_clouds
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.potion.as_ref())
+                    .and_then(|p| match p.owner {
+                        Some(sunrise_sim::mobs::Who::Mob(mob_id)) => Some(mob_id),
+                        _ => None,
+                    });
+                if let Some(mob_id) = owner_mob {
+                    self.uuid_for(mob_id);
+                }
                 let cloud = self
                     .common
                     .entities
                     .breath_clouds
                     .iter()
                     .find(|c| c.id == id)?;
-                area_effect_cloud_to_nbt(cloud, uuid, self.common.persist.raw.get(&id))
+                let owner = self.cloud_owner_uuid(cloud);
+                area_effect_cloud_to_nbt(cloud, uuid, owner, self.common.persist.raw.get(&id))
             }
             Target::Trident(id) => {
                 let uuid = self.uuid_for(id);

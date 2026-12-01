@@ -1038,7 +1038,9 @@ pub fn evoker_fangs_to_nbt(
 
 /// `UUIDUtil.CODEC` via `NbtOps.getIntStream`: boxed Number conversions,
 /// with the first-four partial value retained by `TagValueInput.read`.
-fn item_uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
+/// Used by `EntityReference.read` (`AreaEffectCloud`'s `Owner`) and
+/// `ItemEntity.readAdditionalSaveData` (`Owner` and `Thrower`).
+pub fn entity_reference_uuid(tag: Option<&Tag>) -> Option<[i32; 4]> {
     let values = sunrise_world::datafix::dynamic::as_int_stream(tag)?;
     values.get(..4)?.try_into().ok()
 }
@@ -1084,8 +1086,8 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         fire_ticks: i32::from(short("Fire", 0)),
         core: crate::entity_core::EntityCore::new(id, position, motion(tag)),
         stack,
-        thrower: item_uuid_from_tag(tag.get("Thrower")),
-        target: item_uuid_from_tag(tag.get("Owner")),
+        thrower: entity_reference_uuid(tag.get("Thrower")),
+        target: entity_reference_uuid(tag.get("Owner")),
         previous: position,
         ground: sunrise_world::ground_support::GroundState::from_ground_flag(flag(tag, "OnGround")),
         vertical_collision: false,

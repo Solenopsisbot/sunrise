@@ -285,6 +285,7 @@ impl ClientGame<'_> {
                 c.entities.breath_clouds.iter().find(|c| c.id == id)?,
                 uuid,
                 None,
+                None,
             ),
             Some(Target::General(_)) => {
                 let row = remote.general.rows.get(&wire_id)?;
@@ -360,6 +361,7 @@ impl ClientGame<'_> {
                                 potion: None,
                             },
                             uuid,
+                            None,
                             None,
                         )
                     }

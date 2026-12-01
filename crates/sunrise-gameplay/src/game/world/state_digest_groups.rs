@@ -1028,6 +1028,7 @@ fn end_entities(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items,
                 potion.color,
                 potion.owner,
                 potion.guest,
+                potion.owner_uuid,
             )
                 .hash(h);
             optional_tag(h, potion.contents.to_nbt().as_ref());

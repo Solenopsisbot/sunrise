@@ -2156,7 +2156,9 @@ impl crate::game::ServerGame<'_> {
                 .get(&c.id)
                 .copied()
                 .unwrap_or_else(random_uuid);
-            let mut tag = area_effect_cloud_to_nbt(c, uuid, self.common.persist.raw.get(&c.id));
+            let owner = self.cloud_owner_uuid(c);
+            let mut tag =
+                area_effect_cloud_to_nbt(c, uuid, owner, self.common.persist.raw.get(&c.id));
             let key = chunk_of(at);
             write_attachments(
                 &mut tag,

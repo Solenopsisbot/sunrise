@@ -105,7 +105,8 @@ pub(crate) fn run_a_cloud_and_a_falling_block_save_the_rotation_they_were_loaded
                         "{label}: cloud /data get"
                     );
                     let cloud = game.entities.breath_clouds.last().unwrap();
-                    let saved = area_effect_cloud_to_nbt(cloud, [1, 2, 3, 4], game.persist_raw(id));
+                    let saved =
+                        area_effect_cloud_to_nbt(cloud, [1, 2, 3, 4], None, game.persist_raw(id));
                     assert_eq!(
                         rotation(&saved),
                         Some(&expected_saved),
@@ -131,7 +132,7 @@ pub(crate) fn run_a_cloud_and_a_falling_block_save_the_rotation_they_were_loaded
         }
         // A cloud with no loaded raw compound matches the default 26.3 witness.
         let cloud = game.entities.breath_clouds.last().unwrap();
-        let saved = area_effect_cloud_to_nbt(cloud, [1, 2, 3, 4], None);
+        let saved = area_effect_cloud_to_nbt(cloud, [1, 2, 3, 4], None, None);
         let default_bits = default_cloud_bits.expect("cloud_default witness case");
         assert_eq!(
             rotation(&saved),

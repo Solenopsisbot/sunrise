@@ -113,7 +113,7 @@ pub(crate) fn run_a_cloud_in_water_resets_its_fall_distance_and_a_dry_one_keeps_
                         .iter()
                         .find(|c| c.id == *id)
                         .unwrap();
-                    area_effect_cloud_to_nbt(cloud, *uuid, game.persist_raw(*id))
+                    area_effect_cloud_to_nbt(cloud, *uuid, None, game.persist_raw(*id))
                 };
                 assert_eq!(
                     saved.get("fall_distance").cloned(),

@@ -232,7 +232,7 @@ pub(crate) mod tests {
             potion: None,
         };
         let uuid = [1, 2, 3, 4];
-        let saved = area_effect_cloud_to_nbt(&cloud, uuid, None);
+        let saved = area_effect_cloud_to_nbt(&cloud, uuid, None, None);
         for (key, value) in [
             ("WaitTime", Tag::Int(20)),
             ("ReapplicationDelay", Tag::Int(20)),
@@ -248,7 +248,7 @@ pub(crate) mod tests {
 
         let particle = Tag::compound([("type", Tag::String("minecraft:dragon_breath".into()))]);
         let raw = Tag::compound([("custom_particle", particle.clone())]);
-        let saved = area_effect_cloud_to_nbt(&cloud, uuid, Some(&raw));
+        let saved = area_effect_cloud_to_nbt(&cloud, uuid, None, Some(&raw));
         assert_eq!(saved.get("custom_particle"), Some(&particle));
     }
     /// A mod effect's damage type keeps its registry id and tags whether it is
@@ -325,7 +325,30 @@ pub(crate) mod tests {
                 -0.008_750,
             )),
         };
-        let tag = area_effect_cloud_to_nbt(&cloud, [1, 2, 3, 4], None);
+        let tag = area_effect_cloud_to_nbt(&cloud, [1, 2, 3, 4], Some([7, 8, 9, 10]), None);
+        assert_eq!(tag.get("Owner"), Some(&Tag::IntArray(vec![7, 8, 9, 10])));
+        let cleared = area_effect_cloud_to_nbt(
+            &cloud,
+            [1, 2, 3, 4],
+            None,
+            Some(&Tag::compound([("Owner", Tag::IntArray(vec![9, 9, 9, 9]))])),
+        );
+        assert_eq!(
+            cleared.get("Owner"),
+            None,
+            "an absent live owner clears a stale raw Owner"
+        );
+        assert_eq!(
+            sunrise_sim::entity_nbt::entity_reference_uuid(Some(&Tag::IntArray(vec![7, 8, 9, 10]))),
+            Some([7, 8, 9, 10])
+        );
+        assert_eq!(
+            sunrise_sim::entity_nbt::entity_reference_uuid(Some(&Tag::String(
+                "00000007-0000-0008-0000-00090000000a".into()
+            ))),
+            None,
+            "EntityReference.read uses UUIDUtil.CODEC (int stream), not quoted strings"
+        );
         assert_eq!(tag.get("potion_duration_scale"), Some(&flt(0.5)));
         let (expected_contents, _) = sunrise_core::nbt::parse_snbt(
             r#"{custom_color:3407684,custom_effects:[{id:"minecraft:poison",duration:200,amplifier:1b,ambient:1b,show_icon:1b},{id:"minecraft:slowness",duration:100,show_particles:0b,show_icon:0b}]}"#,

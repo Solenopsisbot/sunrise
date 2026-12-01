@@ -72,11 +72,19 @@ pub struct PotionCloud {
     pub owner: Option<Who>,
     /// On a server, the guest (by connection) who threw it.
     pub guest: Option<u32>,
+    /// `AreaEffectCloud.owner`: the retained `EntityReference` UUID, including an
+    /// owner not currently loaded or an offline player.
+    pub owner_uuid: Option<[i32; 4]>,
 }
 
 /// `AreaEffectCloud.addAdditionalSaveData` on the live cloud, shared by
 /// chunk persistence and command reads. Raw NBT supplies unmodeled fields.
-pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
+pub fn area_effect_cloud_to_nbt(
+    c: &Breath,
+    uuid: [i32; 4],
+    owner: Option<[i32; 4]>,
+    raw: Option<&Tag>,
+) -> Tag {
     let [x, y, z] = c.at;
     let [vx, vy, vz] = c.motion;
     let mut tag = entity_nbt::entity_base_tag(
@@ -146,6 +154,11 @@ pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -
             if let Some(saved) = saved {
                 map.insert("custom_particle".into(), saved);
             }
+        }
+
+        map.remove(&"Owner".into());
+        if let Some(owner) = owner.or(potion.owner_uuid) {
+            map.insert("Owner".into(), Tag::IntArray(owner.to_vec()));
         }
 
         map.remove(&"potion_contents".into());
@@ -231,6 +244,7 @@ impl PotionCloud {
             source: Text::translate("entity.minecraft.area_effect_cloud", &[]),
             owner: None,
             guest: None,
+            owner_uuid: None,
         }
     }
 

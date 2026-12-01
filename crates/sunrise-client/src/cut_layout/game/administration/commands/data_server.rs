@@ -353,6 +353,12 @@ pub(crate) mod tests {
             fixture_resident_column(&mut game.world, (0, 0));
             game.build_registries();
             game.set_allow_commands(true);
+            let player_uuid = [11, 12, 13, 14];
+            bind_local_player(
+                game,
+                1,
+                sunrise_sim::lan::playerdata::ints_uuid(player_uuid),
+            );
             let created = Tag::compound([
                 (
                     "Pos",
@@ -377,15 +383,30 @@ pub(crate) mod tests {
             ]);
             let id = game.load_potion_cloud(&created).expect("the cloud loads");
             let uuid = game.uuid_for(id);
-            // A thrown lingering potion's cloud is live state the command
-            // snapshot never wrote back: effects, owner and recent victims.
+            // A thrown lingering potion's cloud carries live effects, custom
+            // particle, owner (all part of the saved snapshot) and recent
+            // victims (runtime-only).
             game.entities.breath_clouds.update(0, |c| {
                 let potion = c.potion.as_mut().unwrap();
                 potion.owner = Some(Who::Player);
-                potion.guest = Some(7);
+                potion.owner_uuid = Some(player_uuid);
                 potion.victims.push((Victim::Mob(99), 40));
                 c.victims.push((Victim::Mob(99), 40));
             });
+            let initial = game.command_target_nbt(Target::Cloud(id)).unwrap();
+            assert!(
+                initial.get("potion_contents").is_some(),
+                "command snapshot includes live potion_contents"
+            );
+            assert!(
+                initial.get("custom_particle").is_some(),
+                "command snapshot includes live custom_particle"
+            );
+            assert_eq!(
+                initial.get("Owner"),
+                Some(&Tag::IntArray(player_uuid.to_vec())),
+                "command snapshot includes live Owner"
+            );
             let cloud = format!("data merge entity {} ", uuid_text(uuid));
             assert!(
                 game.run_command(&format!("{cloud}{{Age:42,Radius:5.0f}}")),
@@ -408,7 +429,10 @@ pub(crate) mod tests {
             );
             assert_eq!(potion.settings.wait_time, 20);
             assert!(potion.custom_particle.is_some(), "the custom particle");
-            assert_eq!((potion.owner, potion.guest), (Some(Who::Player), Some(7)));
+            assert_eq!(
+                (potion.owner, potion.guest, potion.owner_uuid),
+                (Some(Who::Player), None, Some(player_uuid))
+            );
             assert_eq!(potion.victims.len(), 1);
             assert!(matches!(potion.victims[0].0, Victim::Mob(99)));
             assert_eq!(c.victims.len(), 1);
@@ -416,20 +440,170 @@ pub(crate) mod tests {
             let saved = game.command_target_nbt(Target::Cloud(id)).unwrap();
             assert_eq!(saved.get("Age"), Some(&Tag::Int(42)));
             assert_eq!(saved.get("Radius"), Some(&Tag::Float(5.0_f32.to_bits())));
+            assert_eq!(
+                saved.get("Owner"),
+                Some(&Tag::IntArray(player_uuid.to_vec()))
+            );
 
             // An unrecognized key is command input, not saved entity data.
             assert!(game.run_command(&format!("{cloud}{{Bogus:1}}")));
             let saved = game.command_target_nbt(Target::Cloud(id)).unwrap();
             assert!(saved.get("Bogus").is_none(), "an unknown key is not saved");
 
-            // `Entity.load` keeps the current position when Pos is absent.
-            let before = game
+            // An unknown key already present in the raw data is not an
+            // editable saved field: neither overwrite nor removal takes.
+            game.persist
+                .raw
+                .insert(id, Tag::compound([("Bogus", Tag::Int(1))]));
+            assert!(game.run_command(&format!("{cloud}{{Bogus:2}}")));
+            assert_eq!(
+                game.persist.raw.get(&id).unwrap().get("Bogus"),
+                Some(&Tag::Int(1)),
+                "an unknown raw key is not overwritten by a command"
+            );
+            assert!(game.run_command(&format!("data remove entity {} Bogus", uuid_text(uuid))));
+            assert_eq!(
+                game.persist.raw.get(&id).unwrap().get("Bogus"),
+                Some(&Tag::Int(1)),
+                "an unknown raw key is not removed by a command"
+            );
+
+            // `AreaEffectCloud.readAdditionalSaveData` reloads the potion's
+            // fields: removing the saved particle or contents clears them
+            // instead of copying the live value back.
+            assert!(game.run_command(&format!(
+                "data remove entity {} custom_particle",
+                uuid_text(uuid)
+            )));
+            let c = game
                 .entities
                 .breath_clouds
                 .iter()
                 .find(|c| c.id == id)
-                .unwrap()
-                .at;
+                .unwrap();
+            assert!(
+                c.potion.as_ref().unwrap().custom_particle.is_none(),
+                "removing custom_particle clears it"
+            );
+            assert!(
+                game.command_target_nbt(Target::Cloud(id))
+                    .unwrap()
+                    .get("custom_particle")
+                    .is_none()
+            );
+            assert!(game.run_command(&format!(
+                "data remove entity {} potion_contents",
+                uuid_text(uuid)
+            )));
+            let c = game
+                .entities
+                .breath_clouds
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            assert!(
+                c.potion
+                    .as_ref()
+                    .unwrap()
+                    .contents
+                    .effects()
+                    .next()
+                    .is_none(),
+                "removing potion_contents clears the effects"
+            );
+            assert_eq!(c.victims.len(), 1, "victim history stays");
+            assert_eq!(c.potion.as_ref().unwrap().victims.len(), 1);
+
+            // `Owner` is reloaded with `EntityReference.read`: naming a live
+            // mob updates attribution and the snapshot, naming an unloaded UUID
+            // clears live attribution while keeping the stored UUID, and
+            // removing `Owner` clears both.
+            let pig_uuid = [7, 8, 9, 10];
+            game.load_mob(
+                Tag::compound([
+                    ("id", Tag::String("minecraft:pig".into())),
+                    ("UUID", Tag::IntArray(pig_uuid.to_vec())),
+                    (
+                        "Pos",
+                        Tag::List(
+                            [0.5f64, 64.0, 0.5]
+                                .map(|v| Tag::Double(v.to_bits()))
+                                .to_vec(),
+                        ),
+                    ),
+                    ("Health", Tag::Float(10.0_f32.to_bits())),
+                    ("NoAI", Tag::Byte(1)),
+                ]),
+                None,
+            )
+            .unwrap();
+            let pig = game.entities.mobs.last().expect("the pig loaded").core.id;
+            assert_eq!(game.persist.uuid_of(pig), Some(pig_uuid));
+            assert!(game.run_command(&format!("{cloud}{{Owner:[I;7,8,9,10]}}")));
+            let c = game
+                .entities
+                .breath_clouds
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            let potion = c.potion.as_ref().unwrap();
+            assert_eq!(
+                (potion.owner, potion.owner_uuid),
+                (Some(Who::Mob(pig)), Some(pig_uuid)),
+                "an Owner merge updates attribution"
+            );
+            assert_eq!(
+                game.command_target_nbt(Target::Cloud(id))
+                    .unwrap()
+                    .get("Owner"),
+                Some(&Tag::IntArray(pig_uuid.to_vec())),
+                "command snapshot echoes the updated Owner"
+            );
+
+            let unloaded_uuid = [1, 2, 3, 4];
+            assert!(game.run_command(&format!("{cloud}{{Owner:[I;1,2,3,4]}}")));
+            let c = game
+                .entities
+                .breath_clouds
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            let potion = c.potion.as_ref().unwrap();
+            assert_eq!(
+                (potion.owner, potion.owner_uuid),
+                (None, Some(unloaded_uuid)),
+                "an unloaded Owner UUID clears live attribution and keeps the stored reference"
+            );
+            assert_eq!(
+                game.command_target_nbt(Target::Cloud(id))
+                    .unwrap()
+                    .get("Owner"),
+                Some(&Tag::IntArray(unloaded_uuid.to_vec()))
+            );
+
+            assert!(game.run_command(&format!("data remove entity {} Owner", uuid_text(uuid))));
+            let c = game
+                .entities
+                .breath_clouds
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            let potion = c.potion.as_ref().unwrap();
+            assert_eq!(
+                (potion.owner, potion.guest, potion.owner_uuid),
+                (None, None, None),
+                "removing Owner clears attribution and the stored reference"
+            );
+            assert!(
+                game.command_target_nbt(Target::Cloud(id))
+                    .unwrap()
+                    .get("Owner")
+                    .is_none(),
+                "removing Owner omits it from the command snapshot"
+            );
+
+            // `Entity.load` reads `Pos` with `Vec3.CODEC.orElse(Vec3.ZERO)`:
+            // removing it loads the cloud at zero.
             assert!(game.run_command(&format!("data remove entity {} Pos", uuid_text(uuid))));
             let c = game
                 .entities
@@ -437,12 +611,16 @@ pub(crate) mod tests {
                 .iter()
                 .find(|c| c.id == id)
                 .unwrap();
-            assert_eq!(c.at, before, "removing Pos keeps the live position");
-            assert!(
+            assert_eq!(c.at, [0.0, 0.0, 0.0], "a missing Pos loads as zero");
+            assert_eq!(
                 game.command_target_nbt(Target::Cloud(id))
                     .unwrap()
-                    .get("Pos")
-                    .is_some()
+                    .get("Pos"),
+                Some(&Tag::List(
+                    [0.0f64, 0.0, 0.0]
+                        .map(|v| Tag::Double(v.to_bits()))
+                        .to_vec()
+                ))
             );
 
             // An out-of-bounds saved position is clamped, not copied.
@@ -454,6 +632,16 @@ pub(crate) mod tests {
                 .find(|c| c.id == id)
                 .unwrap();
             assert_eq!(c.at, [30_000_512.0, 64.0, -30_000_512.0]);
+
+            // A malformed position is undecodable: it loads as zero too.
+            assert!(game.run_command(&format!("{cloud}{{Pos:\"garbage\"}}")));
+            let c = game
+                .entities
+                .breath_clouds
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap();
+            assert_eq!(c.at, [0.0, 0.0, 0.0], "an undecodable Pos loads as zero");
         });
     }
 
@@ -546,6 +734,50 @@ pub(crate) mod tests {
             assert!(fireball.radius > 6.0, "the fireball cloud still grows");
             assert_eq!((flame.from_dragon, fireball.from_dragon), (true, false));
             assert!(flame.potion.is_none() && fireball.potion.is_none());
+
+            // Adding `potion_contents` does not switch a dragon cloud into the
+            // potion tick or the chunk save: the simulation family comes from
+            // the resident cloud, so only its saved fields reload.
+            let (flame_id, fireball_id) = (flame.id, fireball.id);
+            for uuid in [[24730, 0, 0, 1], [24730, 0, 0, 2]] {
+                assert!(game.run_command(&format!(
+                    "data merge entity {} {{potion_contents:{{potion:\"minecraft:swiftness\"}}}}",
+                    uuid_text(uuid)
+                )));
+            }
+            for (id, from_dragon) in [(flame_id, true), (fireball_id, false)] {
+                let c = game
+                    .entities
+                    .breath_clouds
+                    .iter()
+                    .find(|c| c.id == id)
+                    .unwrap();
+                assert!(
+                    c.potion.is_none(),
+                    "a potion_contents edit must not switch the simulation family"
+                );
+                assert_eq!(c.from_dragon, from_dragon);
+                assert_eq!(c.victims.len(), 1, "victim history stays");
+            }
+            let before: Vec<i32> = game.entities.breath_clouds.iter().map(|c| c.age).collect();
+            game.tick_potion_clouds();
+            assert_eq!(
+                game.entities
+                    .breath_clouds
+                    .iter()
+                    .map(|c| c.age)
+                    .collect::<Vec<_>>(),
+                before,
+                "the potion pass still leaves them"
+            );
+            game.tick_breath();
+            assert!(
+                game.entities
+                    .breath_clouds
+                    .iter()
+                    .all(|c| c.age == before[0] + 1),
+                "the dragon pass still ticks them"
+            );
         });
     }
 }

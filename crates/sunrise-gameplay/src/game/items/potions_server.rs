@@ -787,6 +787,13 @@ impl crate::game::ServerGame<'_> {
         transferred: Option<super::entity_initialization::TransferredEntityState>,
     ) -> Option<u32> {
         let (_, mut cloud) = potion_cloud_from_nbt(tag)?;
+        if let Some(potion) = cloud.potion.as_mut() {
+            let (owner, guest, owner_uuid, source) = self.resolve_cloud_owner(tag);
+            potion.owner = owner;
+            potion.guest = guest;
+            potion.owner_uuid = owner_uuid;
+            potion.source = source;
+        }
         let id = self.take_entity_id();
         cloud.id = id;
         if let Some(state) = transferred {
@@ -1495,6 +1502,79 @@ impl crate::game::ServerGame<'_> {
             None => PotionOwner::default(),
         }
     }
+    /// `AreaEffectCloud.addAdditionalSaveData`'s `EntityReference.store(owner)`:
+    /// the live owner's UUID (host player, LAN guest, or mob), falling back to a
+    /// retained unloaded/offline `owner_uuid`.
+    pub(in crate::game) fn cloud_owner_uuid(&self, cloud: &Breath) -> Option<[i32; 4]> {
+        let potion = cloud.potion.as_ref()?;
+        match potion.owner {
+            Some(Who::Player) => match potion.guest {
+                Some(conn) => self
+                    .server
+                    .lan
+                    .as_ref()
+                    .and_then(|lan| lan.hub.guest(conn))
+                    .map(|g| sunrise_sim::lan::playerdata::uuid_ints(g.uuid))
+                    .or(potion.owner_uuid),
+                None => self
+                    .common
+                    .level
+                    .player_uuid
+                    .or(potion.owner_uuid)
+                    .or_else(|| self.save_who_uuid(Who::Player)),
+            },
+            Some(Who::Mob(id)) => self.common.persist.uuid_of(id).or(potion.owner_uuid),
+            None => potion.owner_uuid,
+        }
+    }
+    /// `AreaEffectCloud.readAdditionalSaveData`'s `EntityReference.read(input, "Owner")`:
+    /// resolves an online player (host or guest) or live mob for attribution, and
+    /// retains an unloaded/offline UUID without attributing kills to a previous owner.
+    pub(in crate::game) fn resolve_cloud_owner(
+        &self,
+        tag: &Tag,
+    ) -> (Option<Who>, Option<u32>, Option<[i32; 4]>, Text) {
+        let default_source = || Text::translate("entity.minecraft.area_effect_cloud", &[]);
+        let Some(uuid) = sunrise_sim::entity_nbt::entity_reference_uuid(tag.get("Owner")) else {
+            return (None, None, None, default_source());
+        };
+        let format_player = |name: &str| {
+            let text = Text::literal(name);
+            match self.common.score.board.players_team(name) {
+                Some(team) => team.formatted_name(text),
+                None => text,
+            }
+        };
+        if let Some((conn, name)) = self.server.lan.as_ref().and_then(|lan| {
+            lan.hub
+                .guests
+                .iter()
+                .find(|g| sunrise_sim::lan::playerdata::uuid_ints(g.uuid) == uuid)
+                .map(|g| (g.conn, g.name.as_str()))
+        }) {
+            return (
+                Some(Who::Player),
+                Some(conn),
+                Some(uuid),
+                format_player(name),
+            );
+        }
+        match self.who_by_uuid(uuid) {
+            Some(Who::Player) => (
+                Some(Who::Player),
+                None,
+                Some(uuid),
+                format_player(sunrise_gameplay_common::game::chat_common::PLAYER_NAME),
+            ),
+            Some(Who::Mob(mob_id)) => (
+                Some(Who::Mob(mob_id)),
+                None,
+                Some(uuid),
+                self.mob_display_name(mob_id).unwrap_or_else(default_source),
+            ),
+            None => (None, None, Some(uuid), default_source()),
+        }
+    }
     /// Effects saved in level.dat (`Player.active_effects`).
     pub(in crate::game) fn restore_effects(&mut self) {
         self.common.potions = PotionState::default();
@@ -1660,6 +1740,21 @@ impl crate::game::ServerGame<'_> {
             }
             cloud.owner = owner.who();
             cloud.guest = owner.guest;
+            cloud.owner_uuid = match (cloud.owner, cloud.guest) {
+                (Some(Who::Player), Some(conn)) => self
+                    .server
+                    .lan
+                    .as_ref()
+                    .and_then(|lan| lan.hub.guest(conn))
+                    .map(|g| sunrise_sim::lan::playerdata::uuid_ints(g.uuid)),
+                (Some(Who::Player), None) => self
+                    .common
+                    .level
+                    .player_uuid
+                    .or_else(|| self.save_who_uuid(Who::Player)),
+                (Some(Who::Mob(mob_id)), _) => Some(self.uuid_for(mob_id)),
+                (None, _) => None,
+            };
             self.common.entities.breath_clouds.push(Breath {
                 attachment_lifetime: Default::default(),
                 join: Default::default(),
