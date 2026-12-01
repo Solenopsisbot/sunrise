@@ -72,7 +72,9 @@ pub enum CommandArgumentValue {
     /// A signed `long` argument, within the bounds of `long(min,max)`: Brigadier's
     /// `LongArgumentType.getLong`.
     Long(i64),
-    /// A finite double-precision `number` argument.
+    /// A finite `number` argument, within the bounds of `number(min,max)` (Brigadier's
+    /// `DoubleArgumentType`), or a `float` / `float(min,max)` one (`FloatArgumentType`) widened
+    /// from its single precision.
     Number(f64),
     /// A `boolean` argument.
     Boolean(bool),

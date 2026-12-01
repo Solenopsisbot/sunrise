@@ -1851,6 +1851,7 @@ impl crate::game::ServerGame<'_> {
             Arg::Int(value) => Value::Integer(value),
             Arg::Long(value) => Value::Long(value),
             Arg::Double(value) => Value::Number(value),
+            Arg::Float(value) => Value::Number(f64::from(value)),
             Arg::Bool(value) => Value::Boolean(value),
             Arg::Coords(coordinates) => {
                 positional_value(ty, &coordinates, coords_position(&coordinates), rotation)

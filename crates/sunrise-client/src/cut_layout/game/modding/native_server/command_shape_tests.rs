@@ -2,6 +2,7 @@
 //! refused out of range, and a usage merged into a vanilla command.
 
 use std::sync::{Arc, Mutex};
+use sunrise_core::java_number;
 use sunrise_game_data::text;
 use sunrise_protocol::{
     buf::Reader,
@@ -30,6 +31,8 @@ impl mod_api::Hooks for ShapedCommands {
         for (usage, argument, result) in [
             ("pay <amount:integer(0,1000)>", "amount", 1),
             ("bank <total:long(-5,9000000000)>", "total", 1),
+            ("ratio <value:number(4.9e-324,10000)>", "value", 1),
+            ("pitch <angle:float(0,2)>", "angle", 1),
             ("time season <name:word>", "name", 1),
             ("seed", "", 7),
         ] {
@@ -162,6 +165,30 @@ fn bounded_numbers_reach_the_client_and_refuse_out_of_range() {
                     )
                 );
 
+                // `brigadier:double` (protocol id 2) and `brigadier:float` (id 1): the bounds
+                // flags byte, then `min` and `max` as big-endian IEEE 754 doubles/floats.
+                assert_eq!(
+                    parser("value"),
+                    (
+                        2,
+                        vec![
+                            3, 0, 0, 0, 0, 0, 0, 0, 1, // 4.9e-324, Double.MIN_VALUE
+                            0x40, 0xC3, 0x88, 0, 0, 0, 0, 0, // 10000
+                        ]
+                    )
+                );
+                assert_eq!(
+                    parser("angle"),
+                    (
+                        1,
+                        vec![3, 0, 0, 0, 0, 0x40, 0, 0, 0] // 0 and 2
+                    )
+                );
+
+                let double_min = java_number::double_to_string(4.9e-324);
+                let double_max = java_number::double_to_string(10000.0);
+                let float_min = java_number::float_to_string(0.0);
+                let float_max = java_number::float_to_string(2.0);
                 for (line, refusal) in [
                     (
                         "pay 1001",
@@ -176,6 +203,41 @@ fn bounded_numbers_reach_the_client_and_refuse_out_of_range() {
                         ),
                     ),
                     ("bank -6", text::Text::tr("argument.long.low", &[&-5, &-6])),
+                    (
+                        "ratio 0",
+                        text::Text::tr(
+                            "argument.double.low",
+                            &[&double_min, &java_number::double_to_string(0.0)],
+                        ),
+                    ),
+                    (
+                        "ratio -1",
+                        text::Text::tr(
+                            "argument.double.low",
+                            &[&double_min, &java_number::double_to_string(-1.0)],
+                        ),
+                    ),
+                    (
+                        "ratio 10001",
+                        text::Text::tr(
+                            "argument.double.big",
+                            &[&double_max, &java_number::double_to_string(10001.0)],
+                        ),
+                    ),
+                    (
+                        "pitch -1",
+                        text::Text::tr(
+                            "argument.float.low",
+                            &[&float_min, &java_number::float_to_string(-1.0)],
+                        ),
+                    ),
+                    (
+                        "pitch 3",
+                        text::Text::tr(
+                            "argument.float.big",
+                            &[&float_max, &java_number::float_to_string(3.0)],
+                        ),
+                    ),
                 ] {
                     let (ok, chat) = game.run_guest_command_told(command(line, 2)).unwrap();
                     assert!(!ok, "{line}");
@@ -184,7 +246,7 @@ fn bounded_numbers_reach_the_client_and_refuse_out_of_range() {
                 }
                 assert!(calls.lock().unwrap().is_empty(), "no executor ran");
 
-                for line in ["pay 1000", "bank 9000000000"] {
+                for line in ["pay 1000", "bank 9000000000", "ratio 10000", "pitch 2"] {
                     assert!(game.run_guest_command_told(command(line, 2)).unwrap().0);
                 }
                 assert_eq!(
@@ -197,6 +259,14 @@ fn bounded_numbers_reach_the_client_and_refuse_out_of_range() {
                         (
                             "bank".to_owned(),
                             Some(mod_api::CommandArgumentValue::Long(9_000_000_000))
+                        ),
+                        (
+                            "ratio".to_owned(),
+                            Some(mod_api::CommandArgumentValue::Number(10000.0))
+                        ),
+                        (
+                            "pitch".to_owned(),
+                            Some(mod_api::CommandArgumentValue::Number(2.0))
                         ),
                     ]
                 );

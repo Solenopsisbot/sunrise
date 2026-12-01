@@ -2274,8 +2274,9 @@ pub mod tests {
     }
 
     #[cfg(test)]
-    /// `integer(min,max)` and `long(min,max)` go out as vanilla's `IntegerArgumentInfo` and
-    /// `LongArgumentInfo` write them (a bound at the type's extreme is left out), and the server
+    /// `integer(min,max)`, `long(min,max)`, `number(min,max)` and `float(min,max)` go out as
+    /// vanilla's `IntegerArgumentInfo`, `LongArgumentInfo`, `DoubleArgumentInfo` and
+    /// `FloatArgumentInfo` write them (a bound at the type's extreme is left out), and the server
     /// refuses a value out of range with Brigadier's message before any executor runs.
     #[test]
     fn bounded_numbers_keep_their_bounds_in_the_tree_and_the_dispatcher() {
@@ -2285,12 +2286,20 @@ pub mod tests {
             mod_api::Command::new("floor <level:integer(0,)>"),
             mod_api::Command::new("whole <n:integer(-2147483648,2147483647)>"),
             mod_api::Command::new("plain <n:long>"),
+            mod_api::Command::new("ratio <value:number(4.9e-324,10000)>"),
+            mod_api::Command::new("ceiling <value:number(0,)>"),
+            mod_api::Command::new("real <n:number>"),
+            mod_api::Command::new("pitch <angle:float(0,2)>"),
+            mod_api::Command::new("gain <amount:float>"),
             mod_api::Command::new("bad <n:integer(5,1)>"),
             mod_api::Command::new("bad <n:integer(0,2147483648)>"),
             mod_api::Command::new("bad <n:long(1)>"),
             mod_api::Command::new("bad <n:integer(a,)>"),
+            mod_api::Command::new("bad <n:number(10,1)>"),
+            mod_api::Command::new("bad <n:number(NaN,1)>"),
+            mod_api::Command::new("bad <n:float(0,1e300)>"),
         ]);
-        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert_eq!(problems.len(), 7, "{problems:?}");
         assert!(
             problems.iter().all(|p| p.starts_with("`bad ")),
             "{problems:?}"
@@ -2311,6 +2320,21 @@ pub mod tests {
         assert!(node("whole", "n").get("properties").is_none());
         assert_eq!(node("plain", "n")["parser"], "brigadier:long");
         assert!(node("plain", "n").get("properties").is_none());
+        assert_eq!(node("ratio", "value")["parser"], "brigadier:double");
+        assert_eq!(
+            node("ratio", "value")["properties"],
+            json!({"min": 4.9e-324, "max": 10000.0})
+        );
+        assert_eq!(node("ceiling", "value")["properties"], json!({"min": 0.0}));
+        assert_eq!(node("real", "n")["parser"], "brigadier:double");
+        assert!(node("real", "n").get("properties").is_none());
+        assert_eq!(node("pitch", "angle")["parser"], "brigadier:float");
+        assert_eq!(
+            node("pitch", "angle")["properties"],
+            json!({"min": 0.0, "max": 2.0})
+        );
+        assert_eq!(node("gain", "amount")["parser"], "brigadier:float");
+        assert!(node("gain", "amount").get("properties").is_none());
 
         let mut dispatcher = Dispatcher::new();
         register_dispatcher(&mut dispatcher, &t, "native_mod_command", &HashMap::new());
@@ -2333,6 +2357,19 @@ pub mod tests {
             value("plain -9223372036854775808", "n"),
             Some(Arg::Long(i64::MIN))
         );
+        assert_eq!(value("ratio 10000", "value"), Some(Arg::Double(10000.0)));
+        assert_eq!(
+            value("ratio 4.9e-324", "value"),
+            Some(Arg::Double(4.9e-324))
+        );
+        assert_eq!(value("ceiling 0", "value"), Some(Arg::Double(0.0)));
+        assert_eq!(value("pitch 2", "angle"), Some(Arg::Float(2.0)));
+        assert_eq!(value("gain 0.1", "amount"), Some(Arg::Float(0.1)));
+        use sunrise_core::java_number::{double_to_string, float_to_string};
+        let double_min = double_to_string(4.9e-324);
+        let double_max = double_to_string(10000.0);
+        let float_min = float_to_string(0.0);
+        let float_max = float_to_string(2.0);
         for (line, expected) in [
             (
                 "pay 1001",
@@ -2349,6 +2386,35 @@ pub mod tests {
             ),
             ("bank -6", Text::tr("argument.long.low", &[&-5, &-6])),
             ("bank 1.5", Text::tr("parsing.long.invalid", &[&"1.5"])),
+            (
+                "ratio 0",
+                Text::tr(
+                    "argument.double.low",
+                    &[&double_min, &double_to_string(0.0)],
+                ),
+            ),
+            (
+                "ratio -1",
+                Text::tr(
+                    "argument.double.low",
+                    &[&double_min, &double_to_string(-1.0)],
+                ),
+            ),
+            (
+                "ratio 10001",
+                Text::tr(
+                    "argument.double.big",
+                    &[&double_max, &double_to_string(10001.0)],
+                ),
+            ),
+            (
+                "pitch -1",
+                Text::tr("argument.float.low", &[&float_min, &float_to_string(-1.0)]),
+            ),
+            (
+                "pitch 3",
+                Text::tr("argument.float.big", &[&float_max, &float_to_string(3.0)]),
+            ),
         ] {
             let error = dispatcher
                 .parse(line, &registries)
