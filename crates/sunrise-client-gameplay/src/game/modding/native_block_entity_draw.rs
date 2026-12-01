@@ -2740,10 +2740,7 @@ impl crate::game::ClientGame<'_> {
         tint: u32,
     ) -> bool {
         use sunrise_client::gfx::DYNAMIC_TEXTURE_CUTOUT_OVERLAY;
-        let Ok(id) = Identifier::parse(texture) else {
-            return false;
-        };
-        let Some(handle) = self.texture_file_handle(texture, &id) else {
+        let Some(handle) = self.texture_file_handle(texture) else {
             return false;
         };
         draw.textured_quad(corners, uv, DYNAMIC_TEXTURE_CUTOUT_OVERLAY, handle, tint)

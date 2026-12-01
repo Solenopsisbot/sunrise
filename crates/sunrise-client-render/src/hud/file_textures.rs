@@ -9,7 +9,7 @@
 //! layout are the mod's own.
 use super::dynamic_textures::{Command, full_chain, level_side, next_id};
 use crate::resource_source::ResourceSource;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sunrise_core::identifier::Identifier;
 
 /// A texture file's pixels as the stack decoded them: `size` RGBA pixels, row by row from the
@@ -70,6 +70,9 @@ pub struct FileTextures {
     max_side: u32,
     /// [`HudAtlas::revision`](super::HudAtlas) of the resource load the images were read in.
     revision: u64,
+    /// Each name a mod has drawn, as it spelled it, and the id it names: a quad's lookup is a
+    /// `str` hash and a shared id, with no name built a frame.
+    spellings: HashMap<Box<str>, Identifier>,
     files: BTreeMap<Identifier, u64>,
     /// The files uploaded since the caller last took the commands: their GPU textures are made
     /// before the frame after it.
@@ -77,6 +80,9 @@ pub struct FileTextures {
     /// The ids this load found no readable, uploadable file for: read once, then answered from
     /// here, so a quad of a missing texture costs one lookup a frame.
     missing: BTreeSet<Identifier>,
+    /// The names that are no texture id at all (a mod's bug): answered as missing without trying
+    /// again or logging every frame.
+    refused: BTreeSet<Box<str>>,
     commands: Vec<Command>,
 }
 
@@ -96,11 +102,12 @@ impl FileTextures {
         self.queued.clear();
     }
 
-    /// The texture file `id` for resource load `revision`, read and uploaded the first time that
-    /// load asks for it: `mymod:render/flame` is `assets/mymod/textures/render/flame.png`,
-    /// `entity/golem` vanilla's `assets/minecraft/textures/entity/golem.png`. The frame that reads
-    /// it answers [`FileTexture::Uploading`]; from the next it answers the handle to draw.
-    pub fn handle(&mut self, revision: u64, id: &Identifier, root: &ResourceSource) -> FileTexture {
+    /// The texture file `texture` for resource load `revision`, read and uploaded the first time
+    /// that load asks for it: `mymod:render/flame` is `assets/mymod/textures/render/flame.png`,
+    /// `entity/golem` vanilla's `assets/minecraft/textures/entity/golem.png`, and either spelling
+    /// of one file is that file. The frame that reads it answers [`FileTexture::Uploading`]; from
+    /// the next it answers the handle to draw.
+    pub fn handle(&mut self, revision: u64, texture: &str, root: &ResourceSource) -> FileTexture {
         if self.store.is_none() {
             return FileTexture::Missing { first: false };
         }
@@ -110,25 +117,42 @@ impl FileTextures {
             }
             self.queued.clear();
             self.missing.clear();
+            self.refused.clear();
             self.revision = revision;
         }
-        if let Some(&handle) = self.files.get(id) {
-            return if self.queued.contains(id) {
+        let Some(id) = self.id_of(texture) else {
+            return FileTexture::Missing {
+                first: self.refused.insert(texture.into()),
+            };
+        };
+        if let Some(&handle) = self.files.get(&id) {
+            return if self.queued.contains(&id) {
                 FileTexture::Uploading
             } else {
                 FileTexture::Drawn(handle)
             };
         }
-        if self.missing.contains(id) {
+        if self.missing.contains(&id) {
             return FileTexture::Missing { first: false };
         }
-        match read_file(root, id, self.max_side).and_then(|image| self.uploaded(id, image)) {
+        match read_file(root, &id, self.max_side).and_then(|image| self.uploaded(&id, image)) {
             Some(_) => FileTexture::Uploading,
             None => {
-                self.missing.insert(id.clone());
+                self.missing.insert(id);
                 FileTexture::Missing { first: true }
             }
         }
+    }
+
+    /// The id `texture` names, read once a spelling: a name with no namespace is `minecraft`'s,
+    /// as [`Identifier::parse`] reads it.
+    fn id_of(&mut self, texture: &str) -> Option<Identifier> {
+        if let Some(id) = self.spellings.get(texture) {
+            return Some(id.clone());
+        }
+        let id = Identifier::parse(texture).ok()?;
+        self.spellings.insert(texture.into(), id.clone());
+        Some(id)
     }
 
     /// The queued creates and writes, in the order the files were first drawn, for this frame's
@@ -235,8 +259,8 @@ mod tests {
         (dir, source)
     }
 
-    fn texture() -> Identifier {
-        Identifier::parse("demo:render/flame").unwrap()
+    fn texture() -> &'static str {
+        "demo:render/flame"
     }
 
     fn commands(files: &mut FileTextures) -> Vec<Command> {
@@ -254,7 +278,7 @@ mod tests {
         let mut files = FileTextures::default();
         files.bind(1, 128);
         assert_eq!(
-            files.handle(7, &texture(), &source),
+            files.handle(7, texture(), &source),
             FileTexture::Uploading,
             "the frame that reads the file draws nothing yet"
         );
@@ -286,12 +310,12 @@ mod tests {
         assert_eq!(*mip_levels, 3, "4, 2 and 1 texels a side");
         assert_eq!((*first, *last), ([2, 2], [1, 1]));
         assert_eq!(
-            files.handle(7, &texture(), &source),
+            files.handle(7, texture(), &source),
             FileTexture::Drawn(handle)
         );
         assert!(commands(&mut files).is_empty(), "one read a resource load");
         assert_eq!(
-            files.handle(8, &texture(), &source),
+            files.handle(8, texture(), &source),
             FileTexture::Uploading,
             "a reload reads the file again"
         );
@@ -302,25 +326,25 @@ mod tests {
     }
 
     /// A texture the stack does not hold is a miss once: the first answer says so (the log line
-    /// names the mod), the rest of the load answers from the miss without reading again.
+    /// names the mod), the rest of the load answers from the miss without reading again. A name
+    /// that is no id at all is answered the same way.
     #[test]
     fn a_missing_texture_file_is_a_miss_once_per_resource_load() {
         let (dir, source) = root("missing", [1, 2, 3, 255]);
         let mut files = FileTextures::default();
         files.bind(1, 128);
-        let gone = Identifier::parse("demo:render/gone").unwrap();
-        assert_eq!(
-            files.handle(7, &gone, &source),
-            FileTexture::Missing { first: true }
-        );
-        assert_eq!(
-            files.handle(7, &gone, &source),
-            FileTexture::Missing { first: false }
-        );
-        assert!(
-            files.missing.contains(&gone),
-            "the second lookup is answered from the miss"
-        );
+        for gone in ["demo:render/gone", "not a name"] {
+            assert_eq!(
+                files.handle(7, gone, &source),
+                FileTexture::Missing { first: true },
+                "{gone}"
+            );
+            assert_eq!(
+                files.handle(7, gone, &source),
+                FileTexture::Missing { first: false },
+                "the second lookup is answered from the miss: {gone}"
+            );
+        }
         assert!(commands(&mut files).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -333,7 +357,7 @@ mod tests {
         let mut files = FileTextures::default();
         files.bind(1, 2);
         assert_eq!(
-            files.handle(7, &texture(), &source),
+            files.handle(7, texture(), &source),
             FileTexture::Missing { first: true }
         );
         assert!(commands(&mut files).is_empty());

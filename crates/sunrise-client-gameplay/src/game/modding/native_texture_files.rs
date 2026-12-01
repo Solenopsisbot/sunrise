@@ -5,19 +5,14 @@
 //! (`hud::FileTextures`). The quad then draws through `textured_quad`'s path, so the file samples
 //! with its own mip chain and the game's entity pipeline.
 use crate::game::ClientGame;
-use mod_api::Identifier;
 use sunrise_client::hud::{FileTexture, dynamic_textures::Command};
 
 impl ClientGame<'_> {
-    /// The handle of texture file `id` for this resource load, loading it when no quad has drawn
-    /// it yet: `None` when the stack holds no such image, when the frame that read it has not
-    /// uploaded it yet, or when no renderer names the textures. A miss is logged once per
+    /// The handle of texture file `texture` for this resource load, loading it when no quad has
+    /// drawn it yet: `None` when the stack holds no such image, when the frame that read it has
+    /// not uploaded it yet, or when no renderer names the textures. A miss is logged once per
     /// resource load, naming the mod whose renderer asked.
-    pub(in crate::game) fn texture_file_handle(
-        &self,
-        texture: &str,
-        id: &Identifier,
-    ) -> Option<u64> {
+    pub(in crate::game) fn texture_file_handle(&self, texture: &str) -> Option<u64> {
         if let Some(renderer) = &self.client.renderer.0 {
             self.client
                 .file_textures
@@ -26,7 +21,7 @@ impl ClientGame<'_> {
         }
         let answer = self.client.file_textures.borrow_mut().handle(
             self.client.gui.atlas.revision,
-            id,
+            texture,
             &self.common.pack.source,
         );
         match answer {
