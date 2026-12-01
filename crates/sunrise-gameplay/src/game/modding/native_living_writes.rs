@@ -3,7 +3,8 @@
 //! the arrows and bee stingers stuck in a player or a mob (`setArrowCount`,
 //! `setStingerCount`, `removeArrowTime`, `removeStingerTime`),
 //! `Mob.setLeftHanded`, `Mob.setCanPickUpLoot`, `useItemRemaining`,
-//! `getUsedItemHand`, `startUsingItem` and `releaseUsingItem`, a player's
+//! `getUsedItemHand`, `startUsingItem`, `releaseUsingItem` and
+//! `stopUsingItem`, a player's
 //! Riptide spin (`startAutoSpinAttack`) and the style and colour of a
 //! waypoint (`Waypoint.Icon`). Reads return None and writes false for a stale
 //! handle, on a client, and for a kind Sunrise keeps no such state for (each
@@ -229,6 +230,29 @@ impl crate::game::ServerGame<'_> {
             Some(Target::Mob(id)) => self.release_mob_using_item(id),
             Some(Target::Player | Target::Guest(_)) => self
                 .native_living_as_player(living, Self::release_using_item)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+    /// `LivingEntity.stopUsingItem`: the use of the item a player, a guest or a
+    /// mob is using ends without its release, unlike
+    /// [`Self::living_release_using_item`]: no use-item Stop hook, no item's own
+    /// release and no use cooldown. The use is cleared before the stop's
+    /// listeners run, so `on_stop_using` hears it once and a listener that stops
+    /// or releases again finds no use. True when a use was stopped: false when
+    /// none runs, for armor stands and the dragon, and for a player other than
+    /// the acting one while another player acts.
+    pub fn living_stop_using_item(&mut self, living: LivingRef) -> bool {
+        match self.native_living_target(living) {
+            Some(Target::Mob(id)) => self.stop_mob_using_item(id),
+            Some(Target::Player | Target::Guest(_)) => self
+                .native_living_as_player(living, |game| {
+                    if game.common.using.is_none() {
+                        return false;
+                    }
+                    game.stop_active_item_use();
+                    true
+                })
                 .unwrap_or(false),
             _ => false,
         }
@@ -675,6 +699,124 @@ pub(in crate::game) mod tests {
                 assert_eq!(game.offhand, Some(stack));
             }
             assert_eq!(uses.lock().unwrap().stops.len(), 6);
+        });
+    }
+
+    /// `LivingEntity.stopUsingItem` ends a player's use without a release: no
+    /// use-item Stop hook, no `release_using`, no arrow shot, and
+    /// `on_stop_using` hears the stop with the ticks left.
+    #[test]
+    #[ignore = "daily"]
+    fn a_player_stops_using_an_item_without_releasing_it() {
+        with_uses(|game, uses, player| {
+            game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:bow", 1));
+            game.inventory[5] = Some(ItemStack::new("minecraft:arrow", 8));
+            assert!(game.living_start_using_item(player, Hand::Main));
+            game.tick_using_server();
+            let arrows = game.entities.projectiles.len();
+            assert!(game.living_stop_using_item(player));
+            assert_eq!(game.living_used_item_hand(player), None);
+            assert_eq!(game.living_item_use_remaining(player), Some(0));
+            // No arrow was shot, and a second stop finds no use.
+            assert_eq!(game.entities.projectiles.len(), arrows);
+            assert!(!game.living_stop_using_item(player));
+            let uses = uses.lock().unwrap();
+            assert_eq!(uses.stops.len(), 0);
+            assert_eq!(uses.releases.len(), 0);
+            // The bow's use is 72000 ticks, one of them run.
+            assert_eq!(uses.on_stops, [(Some(20), Hand::Main, 71_999)]);
+        });
+    }
+
+    /// A stop heard from `on_stop_using` finds no use: the use is cleared before
+    /// the listener runs.
+    #[test]
+    #[ignore = "daily"]
+    fn stopping_from_on_stop_using_finds_no_use() {
+        with_uses(|game, uses, player| {
+            game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:bow", 1));
+            game.inventory[5] = Some(ItemStack::new("minecraft:arrow", 8));
+            assert!(game.living_start_using_item(player, Hand::Main));
+            game.tick_using_server();
+            let arrows = game.entities.projectiles.len();
+            uses.lock().unwrap().stop_on_stop = Some(player);
+            assert!(game.living_stop_using_item(player));
+            assert_eq!(game.entities.projectiles.len(), arrows);
+            let uses = uses.lock().unwrap();
+            assert_eq!(uses.stopped_again, [false]);
+            assert_eq!(uses.on_stops.len(), 1);
+            assert_eq!(uses.stops.len(), 0);
+            assert_eq!(uses.releases.len(), 0);
+        });
+    }
+
+    /// `LivingEntity.stopUsingItem` ends a mob's use without a release: no
+    /// use-item Stop hook, no `release_using`, and `on_stop_using` hears it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mob_stops_using_an_item_without_releasing_it() {
+        use sunrise_items::equipment::MAINHAND;
+        with_uses(|game, uses, _| {
+            crate::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                sunrise_core::position::ChunkPos::new(0, 0),
+            );
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.entities.mobs.push(Mob::new(12, kind, Vec3::ZERO, 0.0));
+            let zombie = game.living(game.entity(12).unwrap()).unwrap();
+            game.entities.mobs[0]
+                .extra
+                .set_slot_stack(MAINHAND, Some(ItemStack::new("minecraft:bow", 1)));
+            assert!(game.living_start_using_item(zombie, Hand::Main));
+            // A bow's use is its goal's counter, here five ticks in.
+            game.entities.mobs[0].extra.using_item = 6;
+            assert!(game.living_stop_using_item(zombie));
+            assert_eq!(game.living_used_item_hand(zombie), None);
+            assert_eq!(game.entities.mobs[0].extra.using_item, 0);
+            assert!(!game.living_stop_using_item(zombie));
+            let uses = uses.lock().unwrap();
+            assert_eq!(uses.stops.len(), 0);
+            assert_eq!(uses.releases.len(), 0);
+            assert_eq!(uses.on_stops, [(Some(12), Hand::Main, 71_995)]);
+        });
+    }
+
+    /// A stop of an entity with no use does nothing: a player using nothing, a
+    /// stale handle, an armor stand or the dragon.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stop_with_no_use_does_nothing() {
+        use mod_api::{EntityRef, WorldEpoch};
+        use sunrise_gameplay_common::game::dragon_common::Dragon;
+        use sunrise_sim::entities::ArmorStand;
+        with_uses(|game, uses, player| {
+            assert!(!game.living_stop_using_item(player));
+            let stale = mod_api::LivingRef::new(EntityRef::new(
+                WorldEpoch::new(player.entity().epoch().get() + 1),
+                player.id(),
+            ));
+            assert!(!game.living_stop_using_item(stale));
+            crate::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                sunrise_core::position::ChunkPos::new(0, 0),
+            );
+            game.entities
+                .armor_stands
+                .push(ArmorStand::new(41, Vec3::ZERO, 0.0));
+            let stand = game.living(game.entity(41).unwrap()).unwrap();
+            assert!(!game.living_stop_using_item(stand));
+            let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
+            dragon.id = game.take_entity_id();
+            let dragon_id = dragon.id;
+            game.entities.dragon.replace(dragon);
+            let dragon = game.living(game.entity(dragon_id).unwrap()).unwrap();
+            assert!(!game.living_stop_using_item(dragon));
+            assert!(uses.lock().unwrap().on_stops.is_empty());
         });
     }
 

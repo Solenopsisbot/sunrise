@@ -285,6 +285,37 @@ impl crate::game::ServerGame<'_> {
         self.stopped_using(&stack, entity, hand, remaining);
         true
     }
+    /// `LivingEntity.stopUsingItem` of mob `id`: the use is over with its
+    /// vibration and `on_stop_using`, without a release. Unlike
+    /// [`Self::release_mob_using_item`], a mod's `Stop` and
+    /// `Item.releaseUsing` do not run (`native_release_using` is skipped too),
+    /// as where vanilla's own `stopUsingItem` runs. False when no use runs.
+    pub(in crate::game::server_side) fn stop_mob_using_item(&mut self, id: u32) -> bool {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
+            return false;
+        };
+        if !spear_use::is_using_item(mob) {
+            return false;
+        }
+        let off_hand = mob.extra.using_off_hand;
+        let ticks = mob.extra.using_item.unsigned_abs() - 1;
+        spear_use::stop_using_item(mob);
+        let Some(stack) = self.mob_hand_stack(id, off_hand) else {
+            return true;
+        };
+        let remaining = ticks_left(self.use_duration(&stack), ticks);
+        let hand = if off_hand { Hand::Off } else { Hand::Main };
+        let entity = Some(id as i32);
+        self.mob_use_vibration(id, &stack, "minecraft:item_interact_finish");
+        self.stopped_using(&stack, entity, hand, remaining);
+        true
+    }
 }
 
 /// What `releaseUsingItem` runs of a release: the item's own and a mod's

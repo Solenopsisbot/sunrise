@@ -4,4 +4,8 @@ sunrise-gameplay game::server_side::native_living_writes::tests::tick_completion
 sunrise-gameplay game::server_side::native_living_writes::tests::a_zero_start_begins_but_a_cancelled_stop_only_skips_release lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::a_tick_replaces_the_remaining_counter_rather_than_the_original_duration lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::an_item_part_can_extend_the_last_tick_or_shorten_a_use lib daily resources
+sunrise-gameplay game::server_side::native_living_writes::tests::a_player_stops_using_an_item_without_releasing_it lib daily resources
+sunrise-gameplay game::server_side::native_living_writes::tests::stopping_from_on_stop_using_finds_no_use lib daily resources
+sunrise-gameplay game::server_side::native_living_writes::tests::a_mob_stops_using_an_item_without_releasing_it lib daily resources
+sunrise-gameplay game::server_side::native_living_writes::tests::a_stop_with_no_use_does_nothing lib daily resources
 sunrise-client cut_layout::game::remote::item_use_tick_tests::client_tick_cancellation_skips_one_tick_and_countdown_continues lib daily resources

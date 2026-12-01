@@ -19,6 +19,8 @@ pub(crate) mod tests {
         pub(in crate::game) heard: Vec<(&'static str, Option<i32>)>,
         pub(in crate::game) stops: Vec<(Option<i32>, Hand, i32)>,
         pub(in crate::game) releases: Vec<(Option<i32>, i32)>,
+        /// Each `on_stop_using`, with the entity, hand and ticks left.
+        pub(in crate::game) on_stops: Vec<(Option<i32>, Hand, i32)>,
         /// Refuses every Start.
         pub(in crate::game) refuse: bool,
         pub(in crate::game) start_duration: Option<i32>,
@@ -36,6 +38,9 @@ pub(crate) mod tests {
         /// Who to release once more from the Stop hook, and what that answered.
         pub(in crate::game) release_on_stop: Option<LivingRef>,
         pub(in crate::game) released_again: Vec<bool>,
+        /// Who to stop once more from `on_stop_using`, and what that answered.
+        pub(in crate::game) stop_on_stop: Option<LivingRef>,
+        pub(in crate::game) stopped_again: Vec<bool>,
     }
     pub(in crate::game) type Shared = Arc<Mutex<Uses>>;
     #[derive(Clone)]
@@ -66,8 +71,18 @@ pub(crate) mod tests {
         fn can_continue_using(&self, _: &dyn Host, event: &mut CanContinueUsingEvent<'_>) {
             self.heard("can_continue_using", event.entity);
         }
-        fn on_stop_using(&self, _: HostSide, event: &mut OnStopUsingEvent<'_>) {
+        fn on_stop_using(&self, host: HostSide, event: &mut OnStopUsingEvent<'_>) {
             self.heard("on_stop_using", event.entity);
+            let who = {
+                let mut uses = self.0.lock().unwrap();
+                uses.on_stops
+                    .push((event.entity, event.hand, event.time_left));
+                uses.stop_on_stop
+            };
+            if let (Some(who), HostSide::Server(host)) = (who, host) {
+                let again = who.stop_using_item(host);
+                self.0.lock().unwrap().stopped_again.push(again);
+            }
         }
     }
     impl UsePart {
