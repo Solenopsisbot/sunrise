@@ -7,7 +7,7 @@ use sunrise_world::{
     living_fluid::{LivingFluidWorld, TravelFluidTag},
 };
 impl MotionWorld<'_, '_, '_> {
-    pub(super) fn environment_hurt(&mut self, source: &str, damage: f32) -> Result<()> {
+    pub(super) fn environment_hurt(&mut self, source: &str, damage: f32) -> Result<bool> {
         let id = self
             .health
             .damage
@@ -20,7 +20,7 @@ impl MotionWorld<'_, '_, '_> {
         &mut self,
         id: sunrise_world::damage_source::DamageTypeId,
         damage: f32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let rules = self.scene.health_rules;
         self.player.hurt(
             &mut crate::health::DamageLevel::of(
@@ -36,8 +36,7 @@ impl MotionWorld<'_, '_, '_> {
             rules,
             id,
             damage,
-        )?;
-        Ok(())
+        )
     }
     pub(super) fn hurt_from_remaining_fire(&mut self) -> Result<()> {
         if self.player.spectator {
@@ -160,7 +159,8 @@ impl MotionWorld<'_, '_, '_> {
             return Ok(());
         }
         self.player.ignite_for_ticks(300)?;
-        self.environment_hurt("minecraft:lava", 4.0)
+        self.environment_hurt("minecraft:lava", 4.0)?;
+        Ok(())
     }
     /// Entity.checkBelowWorld: the void damages even a creative player.
     pub fn check_below_world(&mut self) -> Result<()> {
@@ -191,7 +191,8 @@ impl MotionWorld<'_, '_, '_> {
     }
     /// LivingEntity.baseTick's eye-in-wall hurt, after the owning server's shape check.
     pub fn suffocation_hurt(&mut self) -> Result<()> {
-        self.environment_hurt("minecraft:in_wall", 1.0)
+        self.environment_hurt("minecraft:in_wall", 1.0)?;
+        Ok(())
     }
 
     /// Reset the player's fire-contact delay (`-getFireImmuneTicks()`) when

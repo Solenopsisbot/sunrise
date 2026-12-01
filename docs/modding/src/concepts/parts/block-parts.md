@@ -270,6 +270,13 @@ event.run_after(InsideEffect::FireIgnite, |entity| {
 });
 ```
 
+For a block or fluid at or above lava temperature, call `entity.lava_hurt()` inside a queued
+callback (typically `event.run_after(InsideEffect::LavaIgnite, ...)` alongside
+`event.apply(InsideEffect::LavaIgnite)`): it does not ignite on its own, and runs vanilla's
+`Entity.lavaHurt` — fire immunity, 4.0 `minecraft:lava` damage, and `minecraft:entity.generic.burn`
+on a landed non-silent hit with the entity's own sound source and random, the same action the
+built-in lava slot runs.
+
 When migrating a v2 `EntityWrite::Hurt`, use the same registered damage-type ID you used for
 `r.damage_type_key`. `hurt_with_source` can additionally take typed handles for the direct
 entity and the causing entity (for example, a projectile and its shooter). An absent damage

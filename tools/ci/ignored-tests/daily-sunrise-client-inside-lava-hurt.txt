@@ -1,0 +1,2 @@
+# InsideEntityView::lava_hurt real-engine sweep test (PR #7730).
+sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::inside_view_lava_hurt_engine_sweep_player_mob_item_and_projectile lib daily child-process

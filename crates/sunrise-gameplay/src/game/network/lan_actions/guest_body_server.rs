@@ -1030,6 +1030,40 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
         )
     }
 
+    /// `Entity.lavaHurt` on the server player: skips fire-immune players, deals 4.0 `minecraft:lava` damage, and plays the burn sound on landed non-silent hits.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        if !self
+            .game
+            .common
+            .player
+            .as_ref()
+            .is_some_and(|p| !p.mod_fire_immune)
+            || !self.hurt_with_source("minecraft:lava", 4.0, None, None)
+        {
+            return false;
+        }
+        let silent = self
+            .game
+            .common
+            .level
+            .player_extra
+            .as_ref()
+            .is_some_and(|tag| sunrise_sim::entity_nbt::flag(tag, "Silent"));
+        if !silent && let Some(p) = self.game.common.player.as_mut() {
+            let at = [p.position.x, p.position.y, p.position.z];
+            let pitch = 2.0 + p.random.next_float() * 0.4;
+            self.game.server_play_sound_on(
+                mod_api::SoundSource::Players.index(),
+                "minecraft:entity.generic.burn",
+                at,
+                0.4,
+                pitch,
+            );
+        }
+        true
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -1129,15 +1163,7 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
                 self.hurt_with_source("minecraft:in_fire", damage, None, None);
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if self
-                    .game
-                    .common
-                    .player
-                    .as_ref()
-                    .is_some_and(|p| !p.mod_fire_immune)
-                {
-                    self.hurt_with_source("minecraft:lava", 4.0, None, None);
-                }
+                self.lava_hurt();
             }
         }
     }

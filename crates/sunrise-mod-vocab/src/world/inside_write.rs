@@ -131,6 +131,11 @@ impl<'a> InsideEntityView<'a> {
             .hurt_with_source(damage_type, amount, direct, causing)
     }
 
+    /// `Entity.lavaHurt`: skips fire-immune entities, deals 4.0 `minecraft:lava` damage without igniting (pair with `event.apply(InsideEffect::LavaIgnite)`), and plays `minecraft:entity.generic.burn` with the entity's own random and sound source on a landed non-silent hit; returns whether the hurt landed.
+    pub fn lava_hurt(&mut self) -> bool {
+        self.access.lava_hurt()
+    }
+
     /// Replace the block at `pos` through `Level.setBlockAndUpdate`. Returns `false`
     /// for an unchanged state or a refused write.
     pub fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool {
@@ -171,6 +176,7 @@ pub trait InsideEntityAccess {
         direct: Option<EntityRef>,
         causing: Option<EntityRef>,
     ) -> bool;
+    fn lava_hurt(&mut self) -> bool;
     fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool;
     fn destroy_block(&mut self, pos: [i32; 3], drop: bool) -> bool;
     fn apply_effect(&mut self, effect: InsideEffect);
@@ -697,6 +703,10 @@ mod tests {
             }
             true
         }
+        fn lava_hurt(&mut self) -> bool {
+            self.log.push("lava_hurt".to_owned());
+            true
+        }
         fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool {
             if state.ordinal() == u16::MAX {
                 self.log.push("set_block:refused".to_owned());
@@ -712,7 +722,13 @@ mod tests {
             self.log.push(format!("builtin:{effect:?}"));
         }
         fn apply_builtin(&mut self, action: BuiltinInsideAction) {
-            self.log.push(format!("action:{action:?}"));
+            match action {
+                // The built-in lava slot runs the same method a mod's `view.lava_hurt()` does.
+                BuiltinInsideAction::LavaHurt => {
+                    self.lava_hurt();
+                }
+                other => self.log.push(format!("action:{other:?}")),
+            }
         }
     }
 
@@ -815,6 +831,25 @@ mod tests {
         effects.apply_and_clear(&mut access);
         assert_eq!(access.log, vec!["push:1", "hurt:minecraft:generic:100"]);
         assert!(effects.is_empty());
+    }
+
+    /// `InsideEntityView::lava_hurt` and the built-in `LavaHurt` slot both invoke `lava_hurt` once in queued order.
+    #[test]
+    fn mod_and_builtin_lava_hurt_run_the_same_action_once_each() {
+        let mut effects = InsideEffects::default();
+        effects.advance_step(0);
+        effects.apply(InsideEffect::LavaIgnite);
+        effects.run_after(InsideEffect::LavaIgnite, |view| {
+            assert!(view.lava_hurt());
+        });
+        effects.run_after_builtin(InsideEffect::LavaIgnite, BuiltinInsideAction::LavaHurt);
+
+        let mut access = RecordingAccess::new();
+        effects.apply_and_clear(&mut access);
+        assert_eq!(
+            access.log,
+            vec!["builtin:LavaIgnite", "lava_hurt", "lava_hurt"]
+        );
     }
 
     #[test]

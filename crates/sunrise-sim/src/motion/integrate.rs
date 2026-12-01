@@ -603,7 +603,10 @@ impl MotionWorld<'_, '_, '_> {
         }
         Ok(())
     }
-    fn flush_inside_hostless(&mut self, mut effects: mod_api::InsideEffects) -> Result<()> {
+    pub(super) fn flush_inside_hostless(
+        &mut self,
+        mut effects: mod_api::InsideEffects,
+    ) -> Result<()> {
         if effects.is_empty() {
             return Ok(());
         }
