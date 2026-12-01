@@ -1128,7 +1128,8 @@ impl crate::game::ServerGame<'_> {
                 }
                 // checkCollision: find the first block and entity on the movement segment.
                 let to = h.position.add_vector(h.velocity);
-                let block_hit = self.common.hook_block_hit(h.position, to);
+                let bobber = sunrise_world::entity_obstruction::EntityIdentity(u64::from(h.id));
+                let block_hit = self.common.hook_block_hit(bobber, h.position, to);
                 let entity_end = block_hit.map_or(to, |hit| hit.location);
                 let margin = sunrise_sim::projectiles::compute_margin(h.tick_count);
                 let search_area = h
@@ -1477,13 +1478,18 @@ impl crate::game::ServerGame<'_> {
             h.velocity,
         );
         let wanted = gate.delta();
-        if let Ok(moved) = sunrise_sim::move_gate::scene_resolve(
+        let context = sunrise_world::collision_context::CollisionContext::projectile(
+            sunrise_world::entity_obstruction::EntityIdentity(u64::from(h.id)),
+            h.position.y,
+        );
+        if let Ok(moved) = sunrise_sim::move_gate::scene_resolve_with_context(
             &mut gate,
             &mut scene,
             bounds(h.position),
             wanted,
             0.0,
             h.ground.on_ground,
+            context,
         ) {
             h.position = Vec3::new(
                 h.position.x + moved.x,

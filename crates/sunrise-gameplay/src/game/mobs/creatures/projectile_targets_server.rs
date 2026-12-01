@@ -15,6 +15,7 @@ use sunrise_sim::mobs::{MobWorld, Who};
 use sunrise_sim::projectiles::{
     Projectile, ProjectileKind, ProjectileWorld, TargetCandidate, TargetOrder,
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 
 /// Zero-allocation live world view for `ProjectileWorld` and `ArrowTargets`.
 pub(in crate::game) struct LiveProjWorld<'a, 'r> {
@@ -23,6 +24,8 @@ pub(in crate::game) struct LiveProjWorld<'a, 'r> {
     pub border: Option<[f64; 4]>,
     pub query: TargetQuery,
     pub extra_projectiles: &'a [TargetCandidate],
+    /// The projectile whose path this is (`ProjWorld::projectile`).
+    pub projectile: EntityIdentity,
 }
 
 impl<'a, 'r> LiveProjWorld<'a, 'r> {
@@ -31,6 +34,7 @@ impl<'a, 'r> LiveProjWorld<'a, 'r> {
             w: &self.w,
             targets: &[],
             border: self.border,
+            projectile: self.projectile,
         }
     }
 }
@@ -100,6 +104,7 @@ impl<'r> crate::game::ServerGame<'r> {
         &'a self,
         query: TargetQuery,
         extra_projectiles: &'a [TargetCandidate],
+        projectile: EntityIdentity,
     ) -> LiveProjWorld<'a, 'r> {
         LiveProjWorld {
             game: self,
@@ -107,6 +112,7 @@ impl<'r> crate::game::ServerGame<'r> {
             border: Some(self.common.border.bounds()),
             query,
             extra_projectiles,
+            projectile,
         }
     }
 

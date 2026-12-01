@@ -1,0 +1,1 @@
+sunrise-client-gameplay pearl_tests::a_pearl_feels_the_water_its_box_touches lib daily resources

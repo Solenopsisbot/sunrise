@@ -723,7 +723,11 @@ impl crate::game::ServerGame<'_> {
             include_guests: true,
             ..Default::default()
         };
-        let live = self.live_proj_world(query, &[]);
+        let live = self.live_proj_world(
+            query,
+            &[],
+            sunrise_world::entity_obstruction::EntityIdentity(u64::from(r.core.id)),
+        );
         let block = live.clip(from, to);
         let entity_end = block.map_or(to, |(at, ..)| at);
         let search_area = r

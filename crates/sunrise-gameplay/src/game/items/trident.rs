@@ -20,6 +20,7 @@ use sunrise_sim::{
 
 use sunrise_gameplay::trident::breeze_deflect;
 use sunrise_sim::thrown_trident::{HALF, ThrownTrident};
+use sunrise_world::entity_obstruction::EntityIdentity;
 /// A player a trident can return to (its owner) or that can pick it up: this
 /// game's own, or a server's guest in this level, which is all a server has.
 pub(in crate::game) struct Catcher {
@@ -651,6 +652,7 @@ impl crate::game::ServerGame<'_> {
                 let from = t.core.position;
                 let flight = t.core.velocity;
                 let clip = clip_block_hit(
+                    EntityIdentity(u64::from(t.core.id)),
                     &self.common.world,
                     self.common.res.facts(),
                     self.common.collision,

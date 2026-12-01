@@ -9,15 +9,15 @@ use sunrise_sim::{
 /// last `updateFluidInteraction`, water whose surface reaches its 0.25
 /// box (#3072), not the block at its feet.
 #[test]
+#[ignore = "daily"]
 fn a_pearl_feels_the_water_its_box_touches() {
     // The throwable air drag is the float 0.99 widened to a double.
     let air = f64::from(0.99f32);
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/sunrise-client")
-        .join(sunrise_core::VANILLA_VERSION);
-    if !root.join("entity-types.json").exists() || !root.join("movement-properties.nbt").exists() {
-        return;
-    }
+    let root = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::STREAMING_INPUTS,
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+        &["entity-types.json", "movement-properties.nbt"],
+    ]);
     let assets = sunrise_level::assets::Assets::load(&root).unwrap();
     let render = sunrise_client_render::assets::RenderAssets::load(
         &sunrise_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -129,6 +129,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
         w: &w,
         targets: &[],
         border: None,
+        projectile: sunrise_world::entity_obstruction::EntityIdentity(0),
     };
     let pearl = |x: f64, y: f64, velocity: Vec3| {
         let mut p = Projectile::new(ProjectileKind::EnderPearl, Vec3::new(x, y, 1.5), None);

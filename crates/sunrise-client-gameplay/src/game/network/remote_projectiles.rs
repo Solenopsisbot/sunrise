@@ -14,6 +14,7 @@ use sunrise_level::particle_options::{ParticleOptions, ParticleType};
 use sunrise_protocol::entity_data::Value;
 use sunrise_sim::join_seq::{JoinList, RestoreOrder};
 use sunrise_sim::projectiles::{Projectile, ProjectileKind};
+use sunrise_world::entity_obstruction::EntityIdentity;
 use sunrise_world::registry::BlockStateId;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -555,18 +556,26 @@ impl crate::game::ClientGame<'_> {
                         let arrow_scene = game.client_arrow_scene(&rain);
                         let side = game.client_mob_side();
                         let w = game.client_mob_world_base(&[], &side);
-                        let world = super::creatures::ProjWorld {
-                            w: &w,
-                            targets: &[],
-                            border: Some(game.common.border.bounds()),
-                        };
+                        let border = Some(game.common.border.bounds());
                         projectiles.for_each_mut(|p| {
                             visited.push(p.core.id);
+                            let world = super::creatures::ProjWorld {
+                                w: &w,
+                                targets: &[],
+                                border,
+                                projectile: EntityIdentity(u64::from(p.core.id)),
+                            };
                             remote_projectile_step(p, &arrow_scene, &world, &mut arrow_events);
                             game.pick_section_move(p.core.id, p.core.position.components());
                         });
                         for t in &mut tridents {
                             visited.push(t.core.id);
+                            let world = super::creatures::ProjWorld {
+                                w: &w,
+                                targets: &[],
+                                border,
+                                projectile: EntityIdentity(u64::from(t.core.id)),
+                            };
                             let crit = crate::game::client_side::trident_client::remote_tick(
                                 t,
                                 &world,
@@ -737,12 +746,14 @@ impl crate::game::ClientGame<'_> {
                 let scene = self.client_arrow_scene(&rain);
                 let side = self.client_mob_side();
                 let w = self.client_mob_world_base(&[], &side);
-                let world = super::creatures::ProjWorld {
-                    w: &w,
-                    targets: &[],
-                    border: Some(self.common.border.bounds()),
-                };
+                let border = Some(self.common.border.bounds());
                 projectiles.update(i, |p| {
+                    let world = super::creatures::ProjWorld {
+                        w: &w,
+                        targets: &[],
+                        border,
+                        projectile: EntityIdentity(u64::from(p.core.id)),
+                    };
                     remote_projectile_step(p, &scene, &world, arrow_events);
                     self.pick_section_move(p.core.id, p.core.position.components());
                 });
@@ -789,13 +800,14 @@ impl crate::game::ClientGame<'_> {
             {
                 let side = self.client_mob_side();
                 let w = self.client_mob_world_base(&[], &side);
+                let eye = self.remote_eye(tridents[i].owner);
+                let t = &mut tridents[i];
                 let world = super::creatures::ProjWorld {
                     w: &w,
                     targets: &[],
                     border: Some(self.common.border.bounds()),
+                    projectile: EntityIdentity(u64::from(t.core.id)),
                 };
-                let eye = self.remote_eye(tridents[i].owner);
-                let t = &mut tridents[i];
                 let crit = crate::game::client_side::trident_client::remote_tick(t, &world, eye);
                 push_trident_crit_events(crit, arrow_events);
                 self.pick_section_move(t.core.id, t.core.position.components());

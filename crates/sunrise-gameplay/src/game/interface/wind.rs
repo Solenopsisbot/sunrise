@@ -20,6 +20,7 @@ use sunrise_sim::{
     mobs::{Damage, DamageKind, Species, Who},
     projectiles::{Hit, Projectile, ProjectileKind},
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 use sunrise_world::level::{PlayerContext, classes::Class};
 
 /// `WindCharge.RADIUS` and the knockback multiplier of its damage calculator.
@@ -398,7 +399,7 @@ impl ServerGame<'_> {
             again.owner != Some(Who::Player) || super::lan_pvp::meets_players(&again.kind);
         let query = sunrise_gameplay_common::game::creatures::projectile_targets::TargetQuery::for_projectile(&again, include_guests);
         let (keep, hit) = {
-            let live = self.live_proj_world(query, &[]);
+            let live = self.live_proj_world(query, &[], EntityIdentity(u64::from(again.core.id)));
             again.tick(&live)
         };
         // The first run of this tick already gave these.

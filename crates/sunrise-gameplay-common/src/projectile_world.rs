@@ -10,6 +10,7 @@ use sunrise_sim::{
     mobs::MobWorld,
     projectiles::{ProjectileWorld, clip_including_border},
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 
 pub struct ProjWorld<'a, 'w> {
     pub w: &'a MobWorld<'w>,
@@ -17,6 +18,49 @@ pub struct ProjWorld<'a, 'w> {
     /// The world border's [minX, minZ, maxX, maxZ], which stops the ray as a
     /// block would (`clipIncludingBorder`); None: no border.
     pub border: Option<[f64; 4]>,
+    /// The projectile whose path this is (`ClipContext` holds the entity it clips for).
+    pub projectile: EntityIdentity,
+}
+
+/// Clips a projectile's flight segment against block collision shapes (and optional world border) using `CollisionContext::projectile`.
+pub fn clip_projectile_blocks(
+    world: &sunrise_level::world::World,
+    facts: &sunrise_items::blocks::BlockFacts,
+    collision: &sunrise_world::block_collision::BlockCollisionRegistry<'_>,
+    projectile: EntityIdentity,
+    from: Vec3,
+    to: Vec3,
+    border: Option<[f64; 4]>,
+) -> Option<(Vec3, [i32; 3], [i32; 3])> {
+    let mut scene = SceneCollisions {
+        world,
+        binding: collision,
+        subject: None,
+    };
+    let context =
+        sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
+    let r = traverse_blocks(from, to, 256, |p: BlockPos| {
+        let state = world.block(p.x, p.y, p.z);
+        if facts.is_air(state) {
+            return None;
+        }
+        // ClipContext hands CollisionContext.of(projectile): scaffolding is open for a projectile below it.
+        let shape = collision
+            .collision_shape_with_context(&mut scene, state, p, &context)
+            .ok()?;
+        shape.clip(from, to, p)
+    });
+    let hit = r.ok().flatten().map(|hit| {
+        (
+            hit.location,
+            [hit.block.x, hit.block.y, hit.block.z],
+            hit.direction.normal(),
+        )
+    });
+    match border {
+        Some(bounds) => clip_including_border(hit, from, to, bounds),
+        None => hit,
+    }
 }
 
 impl ProjectileWorld for ProjWorld<'_, '_> {
@@ -26,37 +70,15 @@ impl ProjectileWorld for ProjWorld<'_, '_> {
     }
     #[inline]
     fn clip(&self, from: Vec3, to: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
-        let mut scene = SceneCollisions {
-            world: self.w.world,
-            binding: self.w.collision,
-            subject: None,
-        };
-        let context = sunrise_world::collision_context::CollisionContext::position(from.y);
-        let r = traverse_blocks(from, to, 256, |p: BlockPos| {
-            let state = self.w.world.block(p.x, p.y, p.z);
-            if self.w.facts.is_air(state) {
-                return None;
-            }
-            // ClipContext hands CollisionContext.of(projectile): scaffolding
-            // is open for a projectile below it.
-            let shape = self
-                .w
-                .collision
-                .collision_shape_with_context(&mut scene, state, p, &context)
-                .ok()?;
-            shape.clip(from, to, p)
-        });
-        let hit = r.ok().flatten().map(|hit| {
-            (
-                hit.location,
-                [hit.block.x, hit.block.y, hit.block.z],
-                hit.direction.normal(),
-            )
-        });
-        match self.border {
-            Some(bounds) => clip_including_border(hit, from, to, bounds),
-            None => hit,
-        }
+        clip_projectile_blocks(
+            self.w.world,
+            self.w.facts,
+            self.w.collision,
+            self.projectile,
+            from,
+            to,
+            self.border,
+        )
     }
     /// Entity.updateFluidInteraction over the projectile's box, not the
     /// block at its feet (#3072).

@@ -117,6 +117,7 @@ impl ModParts {
     ) -> CollisionQuery {
         let kind = match context.entity_kind() {
             EntityContextKind::Item => CollisionEntityKind::Item,
+            EntityContextKind::Projectile => CollisionEntityKind::Projectile,
             EntityContextKind::Player => CollisionEntityKind::Player,
             EntityContextKind::Living => CollisionEntityKind::Living,
             EntityContextKind::Other | EntityContextKind::None => CollisionEntityKind::Other,
@@ -344,6 +345,32 @@ mod tests {
             );
         });
         assert_eq!(seen.borrow().as_ref().unwrap().entity(), Some(11));
+    }
+
+    /// #7748: a projectile context carries `CollisionEntityKind::Projectile`, its id and live y.
+    #[test]
+    fn a_projectiles_path_asks_as_a_projectile() {
+        let parts = parts();
+        let seen = Rc::new(std::cell::RefCell::new(None));
+        let record = Rc::clone(&seen);
+        COLLISION_ANSWER.with_borrow_mut(|answer| {
+            *answer = Some(Box::new(move |query| {
+                *record.borrow_mut() = Some(query.clone());
+                None
+            }));
+        });
+        parts.shape(
+            BlockStateId(1),
+            BlockPos::new(1, 64, 1),
+            &CollisionContext::projectile(EntityIdentity(12), 64.5),
+            &mut || &[],
+        );
+        let query = seen.borrow().clone().unwrap();
+        assert_eq!(query.kind(), CollisionEntityKind::Projectile);
+        assert_eq!(query.entity(), Some(12));
+        // The live y is preserved: above the slab at y = 64, not the block above it.
+        assert!(query.is_above(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]], [1, 64, 1], false));
+        assert!(!query.is_above(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]], [1, 65, 1], false));
     }
 }
 

@@ -584,8 +584,15 @@ mod tests {
         .unwrap();
         let binding = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
         let at = BlockPos::new(0, 64, 0);
-        let shape = |state: u32, y: f64, descending: bool| {
-            let context = CollisionContext::for_entity(
+        let shape = |state: u32, context: &CollisionContext<'_>| {
+            binding
+                .collision_shape_with_context(&mut NoWorld, BlockStateId(state), at, context)
+                .unwrap()
+                .boxes()
+                .to_vec()
+        };
+        let player = |y: f64, descending: bool| {
+            CollisionContext::for_entity(
                 CollisionEntity {
                     identity: EntityIdentity(1),
                     kind: EntityContextKind::Player,
@@ -594,12 +601,7 @@ mod tests {
                     main_hand: None,
                 },
                 false,
-            );
-            binding
-                .collision_shape_with_context(&mut NoWorld, BlockStateId(state), at, &context)
-                .unwrap()
-                .boxes()
-                .to_vec()
+            )
         };
         // (supported state, entity y, descending): standing on top, descending through it,
         // and in the bottom row of an unsupported bottom scaffold.
@@ -610,16 +612,108 @@ mod tests {
         ] {
             let (vanilla, declared) = if supported { (0, 2) } else { (1, 3) };
             assert_eq!(
-                shape(declared, y, descending),
-                shape(vanilla, y, descending)
+                shape(declared, &player(y, descending)),
+                shape(vanilla, &player(y, descending))
             );
         }
         assert!((0..4).all(|state| binding.is_scaffolding(BlockStateId(state))));
-        assert!(!shape(2, 65.0, false).is_empty());
-        assert!(shape(2, 65.0, true).is_empty());
+        assert!(!shape(2, &player(65.0, false)).is_empty());
+        assert!(shape(2, &player(65.0, true)).is_empty());
+        // A projectile context reads the same scaffolding shape as a standing entity (#7748).
         assert_eq!(
-            shape(3, 64.5, false),
+            shape(0, &CollisionContext::projectile(EntityIdentity(9), 65.0)),
+            shape(0, &player(65.0, false))
+        );
+        assert_eq!(
+            shape(0, &CollisionContext::projectile(EntityIdentity(9), 64.5)),
+            shape(0, &player(64.5, false))
+        );
+        assert_eq!(
+            shape(3, &player(64.5, false)),
             vec![Aabb::new(Vec3::ZERO, Vec3::new(1.0, 0.125, 1.0))]
         );
+    }
+
+    /// Projectile clips keep the prior declared-shape selection without activating `ShapeEntityKind::Other`.
+    #[test]
+    fn a_projectile_context_does_not_activate_declared_other_shapes() {
+        let states = [BlockState {
+            name: "test:other_only".into(),
+            properties: Default::default(),
+        }];
+        let nbt = || Tag::List(states.iter().map(BlockState::to_nbt).collect());
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", nbt()),
+            (
+                "defaults",
+                Tag::compound([("test:other_only", Tag::Int(0))]),
+            ),
+        ]))
+        .unwrap();
+        let empty = Tag::compound([
+            ("canonical", Tag::Byte(0)),
+            ("cube", Tag::Byte(0)),
+            ("cube_axes", Tag::Byte(0)),
+            ("x", Tag::LongArray(vec![0])),
+            ("y", Tag::LongArray(vec![0])),
+            ("z", Tag::LongArray(vec![0])),
+            ("occupied", Tag::ByteArray(vec![])),
+            ("discrete_min", Tag::IntArray(vec![0; 3])),
+            ("discrete_max", Tag::IntArray(vec![0; 3])),
+        ]);
+        let cube = Tag::compound([
+            ("canonical", Tag::Byte(0)),
+            ("cube", Tag::Byte(1)),
+            ("cube_axes", Tag::Byte(7)),
+            ("x", Tag::LongArray(vec![0, 1.0f64.to_bits() as i64])),
+            ("y", Tag::LongArray(vec![0, 1.0f64.to_bits() as i64])),
+            ("z", Tag::LongArray(vec![0, 1.0f64.to_bits() as i64])),
+            ("occupied", Tag::ByteArray(vec![1])),
+            ("discrete_min", Tag::IntArray(vec![0; 3])),
+            ("discrete_max", Tag::IntArray(vec![1; 3])),
+        ]);
+        let cached = CachedCollisionRegistry::from_nbt(
+            &Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("states", nbt()),
+                ("shapes", Tag::List(vec![empty, cube])),
+                ("cached_shapes", Tag::IntArray(vec![0])),
+                (
+                    "context_shapes",
+                    Tag::List(vec![Tag::compound([
+                        ("state", Tag::Int(0)),
+                        ("collision_other", Tag::Int(1)),
+                    ])]),
+                ),
+            ]),
+            &registry,
+        )
+        .unwrap();
+        let binding = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
+        let at = BlockPos::new(0, 64, 0);
+        let shape = |context: &CollisionContext<'_>| {
+            binding
+                .collision_shape_with_context(&mut NoWorld, BlockStateId(0), at, context)
+                .unwrap()
+                .boxes()
+                .to_vec()
+        };
+        let other = CollisionContext::for_entity(
+            CollisionEntity {
+                identity: EntityIdentity(2),
+                kind: EntityContextKind::Other,
+                y: 64.5,
+                descending: false,
+                main_hand: None,
+            },
+            false,
+        );
+        assert_eq!(
+            shape(&other),
+            vec![Aabb::new(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0))]
+        );
+        assert!(shape(&CollisionContext::position(64.5)).is_empty());
+        assert!(shape(&CollisionContext::projectile(EntityIdentity(9), 64.5)).is_empty());
     }
 }

@@ -50,6 +50,7 @@ use sunrise_gameplay_common::game::item_abilities::ability;
 use sunrise_gameplay_common::game::level_sounds_common::LevelSound;
 use sunrise_gameplay_common::projectile_world::ProjWorld;
 use sunrise_sim::health::source_damage_type;
+use sunrise_world::entity_obstruction::EntityIdentity;
 use {
     sunrise_game_data::Result, sunrise_items::items::ItemStack,
     sunrise_level::fast_hash::FxHashMap, sunrise_level::particle_options::ParticleType,
@@ -1576,7 +1577,8 @@ impl crate::game::ServerGame<'_> {
             let (next_hit, next_rest) = {
                 let rain = self.arrow_rain();
                 let scene = self.arrow_scene(&rain);
-                let live = self.live_proj_world(query, &[]);
+                let live =
+                    self.live_proj_world(query, &[], EntityIdentity(u64::from(arrow.core.id)));
                 sunrise_sim::entities::arrows::step_pierce_next_live(
                     &mut arrow,
                     &scene,
@@ -6808,7 +6810,8 @@ impl crate::game::ServerGame<'_> {
                     }
                     let use_guests = mob_shot || pvp;
                     let query = TargetQuery::for_projectile(p, use_guests);
-                    let live = self.live_proj_world(query, &winds);
+                    let live =
+                        self.live_proj_world(query, &winds, EntityIdentity(u64::from(p.core.id)));
                     let (keep, hit) = if p.arrow.is_some() {
                         let rain = self.arrow_rain();
                         let scene = self.arrow_scene(&rain);
@@ -8704,7 +8707,7 @@ impl crate::game::ServerGame<'_> {
             let query = TargetQuery::for_projectile(&p, use_guests);
             let mut scratch = std::mem::take(&mut self.common.creatures.arrow_hit_scratch);
             let (keep, hit, snow_contacts, bubble_tops) = {
-                let live = self.live_proj_world(query, &[]);
+                let live = self.live_proj_world(query, &[], EntityIdentity(u64::from(p.core.id)));
                 let (keep, hit) = if p.arrow.is_some() {
                     let rain = self.arrow_rain();
                     let scene = self.arrow_scene(&rain);

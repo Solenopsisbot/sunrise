@@ -383,6 +383,10 @@ impl Ticker<'_, '_, '_, '_> {
     fn position(&self) -> Vec3 {
         self.p.core.position
     }
+    /// The arrow this tick flies (`ClipContext` holds the entity it clips for).
+    fn projectile(&self) -> EntityIdentity {
+        EntityIdentity(u64::from(self.p.core.id))
+    }
     fn block_position(&self) -> BlockPos {
         BlockPos::containing(self.p.core.position)
     }
@@ -719,7 +723,9 @@ impl Ticker<'_, '_, '_, '_> {
             .st
             .canceled_impact_inside
             .then(|| self.block_position());
-        let block = self.scene.clip(from, to, ignored);
+        let block = self
+            .scene
+            .clip(self.projectile(), self.position().y, from, to, ignored);
         let end = block.map_or(to, |b| b.0);
         let (hit, rest) = self.step_once(from, end, block, targets, defer_block_hit, scratch);
         // Keep the hit batch even at pierce 0: a refused hit (e.g. FallingBlock) continues the batch.
@@ -748,7 +754,7 @@ impl Ticker<'_, '_, '_, '_> {
         let centre = b.center();
         let towards = self
             .scene
-            .clip(outside, centre, None)
+            .clip(self.projectile(), self.position().y, outside, centre, None)
             .map_or(centre, |h| h.0);
         b.clip(outside, towards).map(|_| outside)
     }
@@ -783,7 +789,8 @@ impl Ticker<'_, '_, '_, '_> {
         // ProjectileDeflection.REVERSE.
         let rotation = 170.0 + self.p.entity_random().next_float() * 20.0;
         let v = self.p.core.velocity;
-        self.p.core.velocity = Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
+        self.p.core.velocity =
+            Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
         self.p.yaw += rotation;
     }
     /// `onHitEntity` when the entity took no damage: `deflect(REVERSE, 0.2)`,
