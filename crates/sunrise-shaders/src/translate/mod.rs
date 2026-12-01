@@ -314,7 +314,7 @@ pub fn translate_composite(
     target: Target,
     limits: InterfaceLimits,
 ) -> Result<Program, Vec<Error>> {
-    translate(vertex, fragment, target, None, false, limits)
+    translate(vertex, fragment, target, None, false, false, limits)
 }
 
 /// Translates a gbuffers-style program (`gbuffers_terrain`...) drawing the game's geometry
@@ -326,7 +326,19 @@ pub fn translate_gbuffers(
     inputs: &GbuffersInputs,
     limits: InterfaceLimits,
 ) -> Result<Program, Vec<Error>> {
-    translate(vertex, fragment, target, Some(inputs), false, limits)
+    translate(vertex, fragment, target, Some(inputs), false, false, limits)
+}
+
+/// [`translate_gbuffers`] for a Distant Sunrises program (`dh_terrain`, `dh_water`,
+/// `dh_generic`): [`DH_MATERIAL_ID`] is a built-in the game gives, as in Iris.
+pub fn translate_dh_gbuffers(
+    vertex: &Preprocessed,
+    fragment: &Preprocessed,
+    target: Target,
+    inputs: &GbuffersInputs,
+    limits: InterfaceLimits,
+) -> Result<Program, Vec<Error>> {
+    translate(vertex, fragment, target, Some(inputs), false, true, limits)
 }
 
 /// Translates a shadow program (`shadow`, `shadow_water`...) drawing the game's geometry
@@ -344,8 +356,40 @@ pub fn translate_shadow(
         Target::Buffers,
         Some(inputs),
         true,
+        false,
         limits,
     )
+}
+
+/// [`translate_shadow`] for Distant Sunrises' `dh_shadow`: [`DH_MATERIAL_ID`] is a built-in the
+/// game gives, as in Iris.
+pub fn translate_dh_shadow(
+    vertex: &Preprocessed,
+    fragment: &Preprocessed,
+    inputs: &GbuffersInputs,
+    limits: InterfaceLimits,
+) -> Result<Program, Vec<Error>> {
+    translate(
+        vertex,
+        fragment,
+        Target::Buffers,
+        Some(inputs),
+        true,
+        true,
+        limits,
+    )
+}
+
+/// Distant Sunrises' block-material built-in, a `DH_BLOCK_*` id 0..=15: declared for the `dh_*`
+/// programs (`dh_terrain`, `dh_water`, `dh_generic`, `dh_shadow`) only, as Iris's DH transformers
+/// do. `DH_BLOCK_MATERIALS` (in `macros`) names the constants it is compared against.
+pub const DH_MATERIAL_ID: &str = "dhMaterialId";
+
+/// Whether `name` is one of Distant Sunrises' `dh_*` programs
+/// (`ProgramId.DhTerrain/DhWater/DhGeneric/DhShadow`): the programs [`DH_MATERIAL_ID`] is a
+/// built-in of.
+pub fn dh_program(name: &str) -> bool {
+    matches!(name, "dh_terrain" | "dh_water" | "dh_generic" | "dh_shadow")
 }
 
 /// The matrices of the compatibility profile in a gbuffers-style program, from the frame's.
@@ -369,6 +413,7 @@ fn implicit_input_type(name: &str) -> Option<&'static str> {
         "vaColor" => "vec4",
         "vaUV0" => "vec2",
         "vaUV1" | "vaUV2" => "ivec2",
+        DH_MATERIAL_ID => "int",
         _ => return None,
     })
 }
@@ -377,23 +422,32 @@ fn implicit_input_type(name: &str) -> Option<&'static str> {
 /// `given` (`GbuffersInputs::attributes`) with an `implicit_input_type` that the stage names and
 /// doesn't declare (`scanned`, the stage's scan): an attribute (`in`, `attribute`), a uniform,
 /// a constant, a variable, a struct, a block, its instance or, without one, its member of that
-/// name keeps its own.
+/// name keeps its own. A `dh` program (`translate_dh_gbuffers`) also reads [`DH_MATERIAL_ID`]
+/// undeclared, which the game gives or, failing that, zero (`DH_BLOCK_UNKNOWN`).
 fn implicit_inputs<'a>(
     given: &'a [(String, String)],
     vertex: &Preprocessed,
     scanned: &Stage,
+    dh: bool,
 ) -> Vec<(&'a str, &'a str, &'static str)> {
-    given
+    let mut inputs: Vec<(&'a str, &'a str, &'static str)> = given
         .iter()
         .filter_map(|(name, value)| {
-            Some((name.as_str(), value.as_str(), implicit_input_type(name)?))
+            let ty = implicit_input_type(name)?;
+            // `dhMaterialId` is a built-in of the `dh_*` programs only; another program that
+            // names it reads an unknown variable, as in Iris.
+            (dh || name != DH_MATERIAL_ID).then_some((name.as_str(), value.as_str(), ty))
         })
-        .filter(|(name, _, _)| {
-            uses_name(vertex.code(), name)
-                && !scanned.globals.contains(*name)
-                && !scanned.declared.contains(*name)
-        })
-        .collect()
+        .collect();
+    if dh && !given.iter().any(|(name, _)| name == DH_MATERIAL_ID) {
+        inputs.push((DH_MATERIAL_ID, "0", "int"));
+    }
+    inputs.retain(|(name, _, _)| {
+        uses_name(vertex.code(), name)
+            && !scanned.globals.contains(*name)
+            && !scanned.declared.contains(*name)
+    });
+    inputs
 }
 
 /// Whether `code` names `name` (a whole identifier).
@@ -410,9 +464,10 @@ fn translate(
     target: Target,
     gbuffers: Option<&GbuffersInputs>,
     shadow: bool,
+    dh: bool,
     limits: InterfaceLimits,
 ) -> Result<Program, Vec<Error>> {
-    translate_inner(vertex, fragment, target, gbuffers, shadow, limits)
+    translate_inner(vertex, fragment, target, gbuffers, shadow, dh, limits)
 }
 
 pub(super) fn translate_inner(
@@ -421,6 +476,7 @@ pub(super) fn translate_inner(
     target: Target,
     gbuffers: Option<&GbuffersInputs>,
     shadow: bool,
+    dh: bool,
     limits: InterfaceLimits,
 ) -> Result<Program, Vec<Error>> {
     let matrices = if shadow {
@@ -622,6 +678,34 @@ pub(super) fn translate_inner(
         .collect();
     let images = bind_images([&v, &f], samplers.len());
 
+    // Distant Sunrises' `dhMaterialId` read in the fragment stage: a `flat int` varying between
+    // the stages (the `dh_*` programs' built-in, [`DH_MATERIAL_ID`]). When the vertex stage leaves
+    // it undeclared too, the varying carries the game's value for both stages (so a pack reading
+    // `dhMaterialId` in both stages sees one declaration); when only the vertex stage reads it,
+    // `implicit_inputs` gives it a plain global instead so no varying is consumed.
+    let mut dh_varying = None;
+    if dh {
+        let declares = |stage: &Stage, name: &str| {
+            stage.globals.contains(name) || stage.declared.contains(name)
+        };
+        let f_reads = uses_name(fragment.code(), DH_MATERIAL_ID) && !declares(&f, DH_MATERIAL_ID);
+        if f_reads {
+            let v_declares = declares(&v, DH_MATERIAL_ID);
+            let v_outputs = v.outs.iter().any(|o| o.name == DH_MATERIAL_ID);
+            if !v_declares {
+                v.builtin_varying(DH_MATERIAL_ID.to_owned(), "flat int");
+                let given = gbuffers
+                    .and_then(|g| g.attributes.iter().find(|(name, _)| name == DH_MATERIAL_ID))
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or("0");
+                dh_varying = Some(format!("int({given})"));
+            }
+            if !v_declares || v_outputs {
+                f.builtin_varying(DH_MATERIAL_ID.to_owned(), "flat int");
+            }
+        }
+    }
+
     let varyings::Varyings {
         locations,
         split,
@@ -637,6 +721,7 @@ pub(super) fn translate_inner(
             .unwrap_or_default(),
         vertex,
         &v,
+        dh && dh_varying.is_none(),
     );
     let header = |stage: &Stage| {
         let mut h = resources(&uniforms, &samplers, &images);
@@ -713,6 +798,9 @@ pub(super) fn translate_inner(
     }
     for (name, given, ty) in &implicit {
         writeln!(vertex_main, "    {name} = {ty}({given});").unwrap();
+    }
+    if let Some(value) = &dh_varying {
+        writeln!(vertex_main, "    {DH_MATERIAL_ID} = {value};").unwrap();
     }
     if let Some((solid, _)) = parts {
         writeln!(vertex_main, "    hz_cutout = ({solid}) ? 0u : 1u;").unwrap();
@@ -5486,6 +5574,165 @@ in VertexData {{ {member} }} vIn;
             "{:?}",
             post.notes
         );
+    }
+
+    /// Translates `dh_terrain`'s stages, as [`translate_dh_gbuffers`] does for a `dh_*` program
+    /// (`dh`), or as [`translate_gbuffers`] does for any other.
+    fn dh_material_program(
+        vertex: &str,
+        fragment: &str,
+        inputs: &GbuffersInputs,
+        dh: bool,
+    ) -> Result<Program, Vec<Error>> {
+        let files = [
+            ("shaders/dh_terrain.vsh", vertex),
+            ("shaders/dh_terrain.fsh", fragment),
+        ];
+        let pack = Pack::from_zip_bytes("dh.zip", zip(&files)).unwrap();
+        let m = Macros::standard();
+        let (v, f) = (
+            preprocess(&pack, "dh_terrain.vsh", &m),
+            preprocess(&pack, "dh_terrain.fsh", &m),
+        );
+        if dh {
+            translate_dh_gbuffers(
+                &v,
+                &f,
+                Target::Buffers,
+                inputs,
+                InterfaceLimits::WGPU_DEFAULT,
+            )
+        } else {
+            translate_gbuffers(
+                &v,
+                &f,
+                Target::Buffers,
+                inputs,
+                InterfaceLimits::WGPU_DEFAULT,
+            )
+        }
+    }
+
+    /// `dhMaterialId` is a built-in of the `dh_*` programs (`DHTerrainTransformer`): Complementary
+    /// Reimagined r5.9.3 and BSL v10.1.8 read it in `dh_terrain`/`dh_water`'s **vertex** stage
+    /// without declaring it (`mat = dhMaterialId;`, their line 164 / 219) and compare it to the
+    /// `DH_BLOCK_*` constants. An ordinary gbuffers program reading it still fails, as in Iris.
+    #[test]
+    fn dh_material_id_is_a_builtin_of_the_dh_programs() {
+        let vsh = "#version 130\nflat out int mat;\nvoid main() {\n    gl_Position = vec4(1.0);\n    mat = dhMaterialId;\n}\n";
+        let fsh = "#version 130\nflat in int mat;\nvoid main() {\n    gl_FragData[0] = vec4(float(mat == DH_BLOCK_WATER));\n}\n";
+        let inputs = GbuffersInputs::default();
+        let p = dh_material_program(vsh, fsh, &inputs, true)
+            .unwrap_or_else(|e| panic!("a dh program reads dhMaterialId: {e:?}"));
+        assert!(
+            p.vertex
+                .global_variables
+                .iter()
+                .any(|(_, g)| g.name.as_deref() == Some(DH_MATERIAL_ID)),
+            "dhMaterialId must be declared in the vertex stage"
+        );
+        // An attribute the vertex reads, not a varying: the pack passes it on itself.
+        assert!(!p.varyings.contains_key(DH_MATERIAL_ID));
+        let Err(errors) = dh_material_program(vsh, fsh, &inputs, false) else {
+            panic!("a non-dh program must not get dhMaterialId");
+        };
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("Unknown variable")
+                    && e.message.contains(DH_MATERIAL_ID)),
+            "{errors:?}"
+        );
+    }
+
+    /// A gbuffers program is not given the built-in even when the game supplies an attribute of
+    /// that name: Iris declares it in the `dh_*` patch alone.
+    #[test]
+    fn dh_material_id_is_not_given_to_a_non_dh_program() {
+        let vsh = "#version 130\nvoid main() {\n    gl_Position = vec4(1.0);\n    gl_Position.x = float(dhMaterialId);\n}\n";
+        let fsh = "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(1.0);\n}\n";
+        let inputs = GbuffersInputs {
+            attributes: vec![(DH_MATERIAL_ID.to_owned(), "7".to_owned())],
+            ..Default::default()
+        };
+        let Err(errors) = dh_material_program(vsh, fsh, &inputs, false) else {
+            panic!("the built-in is scoped to the dh programs");
+        };
+        assert!(errors.iter().any(|e| e.message.contains(DH_MATERIAL_ID)));
+        // The same program, as a dh program: the game's value reaches it.
+        dh_material_program(vsh, fsh, &inputs, true)
+            .unwrap_or_else(|e| panic!("the dh program takes the game's value: {e:?}"));
+    }
+
+    /// A pack whose `dh_terrain` **fragment** stage reads `dhMaterialId` (the mod vertex stage
+    /// outputs it): the two stages carry one `flat int` varying, matched to the mod's output by
+    /// name.
+    #[test]
+    fn dh_material_id_read_in_the_fragment_is_a_flat_varying() {
+        let vsh = "#version 130\nvoid main() {\n    gl_Position = vec4(1.0);\n}\n";
+        let fsh = "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n";
+        let inputs = GbuffersInputs::default();
+        let p = dh_material_program(vsh, fsh, &inputs, true)
+            .unwrap_or_else(|e| panic!("the fragment reads dhMaterialId: {e:?}"));
+        assert!(
+            p.varyings.contains_key(DH_MATERIAL_ID),
+            "the varying must reach the mod vertex stage: {:?}",
+            p.varyings
+        );
+        let Err(errors) = dh_material_program(vsh, fsh, &inputs, false) else {
+            panic!("a non-dh fragment must not get the varying");
+        };
+        assert!(errors.iter().any(|e| e.message.contains(DH_MATERIAL_ID)));
+    }
+
+    /// A `dh_*` program that reads `dhMaterialId` undeclared in both stages shares one `flat int`
+    /// varying initialized from the game's value without duplicating the vertex declaration.
+    #[test]
+    fn dh_material_id_read_in_both_stages_is_a_flat_varying() {
+        let vsh = "#version 130\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_WATER));\n}\n";
+        let fsh = "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n";
+        for inputs in [
+            GbuffersInputs::default(),
+            GbuffersInputs {
+                attributes: vec![(DH_MATERIAL_ID.to_owned(), "7".to_owned())],
+                ..Default::default()
+            },
+        ] {
+            let p = dh_material_program(vsh, fsh, &inputs, true)
+                .unwrap_or_else(|e| panic!("both stages read dhMaterialId: {e:?}"));
+            assert!(
+                p.varyings.contains_key(DH_MATERIAL_ID),
+                "the varying must link both stages: {:?}",
+                p.varyings
+            );
+        }
+    }
+
+    /// A pack that declares `dhMaterialId` itself keeps its declaration: an `in int` vertex
+    /// attribute, or a `flat out int`/`flat in int` pair, translates without a redefinition.
+    #[test]
+    fn an_explicit_dh_material_id_declaration_is_not_duplicated() {
+        let inputs = GbuffersInputs::default();
+        let fsh = "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(1.0);\n}\n";
+        let attribute = "#version 130\nin int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_GRASS));\n}\n";
+        dh_material_program(attribute, fsh, &inputs, true)
+            .unwrap_or_else(|e| panic!("a declared vertex attribute: {e:?}"));
+        let varying_vsh = "#version 130\nflat out int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(1.0);\n    dhMaterialId = 3;\n}\n";
+        let varying_fsh = "#version 130\nflat in int dhMaterialId;\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId));\n}\n";
+        let p = dh_material_program(varying_vsh, varying_fsh, &inputs, true)
+            .unwrap_or_else(|e| panic!("a declared varying pair: {e:?}"));
+        assert!(p.varyings.contains_key(DH_MATERIAL_ID));
+    }
+
+    /// The built-in's programs are Iris's `ProgramGroup.Dh` four, and nothing else.
+    #[test]
+    fn dh_program_names_the_dh_programs() {
+        for name in ["dh_terrain", "dh_water", "dh_generic", "dh_shadow"] {
+            assert!(dh_program(name), "{name}");
+        }
+        for name in ["gbuffers_terrain", "dh_other", "dh_terrain_solid", "shadow"] {
+            assert!(!dh_program(name), "{name}");
+        }
     }
 }
 

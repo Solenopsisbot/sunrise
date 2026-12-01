@@ -70,9 +70,9 @@ pub use textures::{
     decode_png, load_textures, resolve_resources,
 };
 pub use translate::{
-    AlphaTest, ComputeProgram, DRAW_UNIFORMS, Error, GbuffersInputs, GeometryInputs, Image,
-    Interface, Parts, Program, Sampler, Target, Uniform, WATER_MASK, WATER_PATCHES,
-    translate_composite, translate_compute, translate_gbuffers, translate_geometry,
-    translate_shadow,
+    AlphaTest, ComputeProgram, DH_MATERIAL_ID, DRAW_UNIFORMS, Error, GbuffersInputs,
+    GeometryInputs, Image, Interface, Parts, Program, Sampler, Target, Uniform, WATER_MASK,
+    WATER_PATCHES, dh_program, translate_composite, translate_compute, translate_dh_gbuffers,
+    translate_dh_shadow, translate_gbuffers, translate_geometry, translate_shadow,
 };
 pub use translate::{COMPOSITE_QUAD, PACK_MAIN, VERTEX_RUN, composite_input};

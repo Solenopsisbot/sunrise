@@ -61,6 +61,7 @@ pub fn translate_geometry(
         Target::Buffers,
         Some(&gbuffers),
         true,
+        false,
         limits,
     )?;
     Ok((program, triangles))
@@ -348,6 +349,7 @@ fn combine(
         &inputs.inputs.attributes,
         vertex,
         &super::scan::Stage::scan(vertex, naga::ShaderStage::Vertex),
+        false,
     );
     defined.extend(implicit.iter().map(|(name, _, _)| name.to_string()));
     let renamed: BTreeSet<&str> = defined

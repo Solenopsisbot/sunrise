@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 use crate::config::{self, Config};
 use crate::custom::Custom;
 use crate::{
-    ComputeProgram, eval_condition, preprocess, translate_composite, translate_gbuffers,
-    translate_shadow,
+    ComputeProgram, dh_program, eval_condition, preprocess, translate_composite,
+    translate_dh_gbuffers, translate_dh_shadow, translate_gbuffers, translate_shadow,
 };
 use crate::{GbuffersInputs, Macros, Pack, Preprocessed, Program, Properties, Target};
 
@@ -1283,7 +1283,11 @@ pub fn load_post(
                 }
             }
             loader.load(name.to_string(), group, |v, f| {
-                translate_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                if dh_program(name) {
+                    translate_dh_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                } else {
+                    translate_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                }
             })
         })
     };
@@ -1771,7 +1775,11 @@ fn load_shadow(
             mod_inputs.alpha_test = test;
             loader
                 .load(name.clone(), Group::Shadow, |v, f| {
-                    translate_shadow(v, f, &mod_inputs, limits)
+                    if dh_program(name) {
+                        translate_dh_shadow(v, f, &mod_inputs, limits)
+                    } else {
+                        translate_shadow(v, f, &mod_inputs, limits)
+                    }
                 })
                 .map(|mut p| {
                     p.blend = blend(properties, &p.name).unwrap_or(req.default_blend);
@@ -4657,6 +4665,49 @@ blend.composite1.colortex3 = ONE ONE ONE ONE
         assert!(
             post.notes.iter().any(|n| n.contains("broken_custom")),
             "broken program should be noted without panicking: {:?}",
+            post.notes
+        );
+    }
+
+    /// A Distant Sunrises `dh_terrain` request resolves the pack's own program, whose vertex stage
+    /// reads the built-in `dhMaterialId` undeclared (Complementary Reimagined r5.9.3, BSL
+    /// v10.1.8); before #5885 the whole program was skipped with `Unknown variable`.
+    #[test]
+    fn a_dh_terrain_request_resolves_a_program_reading_dh_material_id() {
+        let vsh = "#version 130\nflat out int mat;\nvoid main() {\n    gl_Position = vec4(1.0);\n    mat = dhMaterialId;\n}\n";
+        let fsh = "#version 130\nflat in int mat;\nvoid main() {\n    gl_FragData[0] = vec4(float(mat == DH_BLOCK_WATER));\n}\n";
+        let pack = Pack::from_zip_bytes(
+            "dh-terrain-pack",
+            crate::pack::tests::zip(&[
+                ("shaders/dh_terrain.vsh", vsh),
+                ("shaders/dh_terrain.fsh", fsh),
+            ]),
+        )
+        .unwrap();
+        let inputs = GameInputs {
+            mod_programs: vec![ModPackProgramRequest {
+                slot: 0,
+                programs: vec!["dh_terrain".into()],
+                group: Group::Gbuffers,
+                default_blend: None,
+                inputs: GbuffersInputs::default(),
+            }],
+            ..GameInputs::default()
+        };
+        let post = load_post(
+            &pack,
+            "",
+            &Properties::default(),
+            &Macros::standard(),
+            &inputs,
+        );
+        assert_eq!(
+            post.mod_programs[0]
+                .program
+                .as_ref()
+                .map(|p| p.name.as_str()),
+            Some("dh_terrain"),
+            "notes: {:?}",
             post.notes
         );
     }
