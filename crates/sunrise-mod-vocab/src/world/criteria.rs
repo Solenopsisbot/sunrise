@@ -1,6 +1,6 @@
 //! A player's mod-owned advancement triggers and their scoped predicate context.
 
-use crate::{ItemStack, NoBackend};
+use crate::{EntityTypeKey, ItemStack, NoBackend};
 
 /// One open criterion being tested during [`PlayerRef::trigger_criterion`](crate::PlayerRef::trigger_criterion).
 ///
@@ -20,6 +20,9 @@ pub trait CriterionContext {
     /// an absent `Optional<ItemPredicate>` does. Tag lookups use the target player's world.
     /// An invalid stack is a test error, not a predicate mismatch.
     fn item(&self, key: &str, stack: &ItemStack) -> Result<bool, CriterionTestError>;
+
+    /// Whether `kind` passes `conditions[key]` as vanilla `EntityTypePredicate` (`id`, list, or `#tag`); an absent field passes, and a malformed value or unregistered key refuses.
+    fn entity_type(&self, key: &str, kind: EntityTypeKey) -> Result<bool, CriterionTestError>;
 }
 
 /// A predicate borrowed by [`PlayerRef::trigger_criterion`](crate::PlayerRef::trigger_criterion).
@@ -126,6 +129,9 @@ mod tests {
             }
             fn item(&self, _: &str, _: &ItemStack) -> Result<bool, CriterionTestError> {
                 unreachable!("this predicate tests error propagation, not items")
+            }
+            fn entity_type(&self, _: &str, _: EntityTypeKey) -> Result<bool, CriterionTestError> {
+                unreachable!("this predicate tests error propagation, not entity types")
             }
         }
         struct Test<'a>(&'a mut usize);

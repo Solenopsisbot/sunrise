@@ -16,6 +16,25 @@ struct NativeCriterion<'a> {
     world: &'a dyn adv::World,
 }
 
+impl NativeCriterion<'_> {
+    fn entity_type_id(&self, key: &str, id: &str) -> Result<bool, CriterionTestError> {
+        let value = match self.conditions {
+            Value::Null => return Ok(true),
+            Value::Object(map) => match map.get(key) {
+                Some(value) => value,
+                None => return Ok(true),
+            },
+            _ => {
+                return Err(CriterionTestError::Refused(
+                    "criterion conditions must be a JSON object".into(),
+                ));
+            }
+        };
+        adv::entity_type(value, id, self.world)
+            .map_err(|error| CriterionTestError::Refused(error.to_string()))
+    }
+}
+
 impl CriterionContext for NativeCriterion<'_> {
     fn conditions(&self) -> &Value {
         self.conditions
@@ -29,6 +48,19 @@ impl CriterionContext for NativeCriterion<'_> {
             &item_view(&stack),
             self.world,
         ))
+    }
+
+    fn entity_type(
+        &self,
+        key: &str,
+        kind: mod_api::EntityTypeKey,
+    ) -> Result<bool, CriterionTestError> {
+        let Some(id) = mod_api::__private::entity_type_key_id(kind) else {
+            return Err(CriterionTestError::Refused(
+                "the game has no registered entity type for this key".into(),
+            ));
+        };
+        self.entity_type_id(key, &id)
     }
 }
 
@@ -174,3 +206,149 @@ impl sunrise_world::loot::LootTags for NoTags {
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt5 as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    struct FakeWorld;
+    impl adv::World for FakeWorld {
+        fn dimension(&self) -> &str {
+            "minecraft:overworld"
+        }
+        fn is_loaded(&self, _: [i32; 3]) -> bool {
+            true
+        }
+        fn weather(&self) -> (bool, bool) {
+            (false, false)
+        }
+        fn biome(&self, _: [i32; 3]) -> String {
+            "minecraft:plains".into()
+        }
+        fn structures(&self, _: [i32; 3]) -> Vec<String> {
+            Vec::new()
+        }
+        fn block(&self, _: [i32; 3]) -> (String, BTreeMap<String, String>) {
+            ("minecraft:air".into(), BTreeMap::new())
+        }
+        fn fluid(&self, _: [i32; 3]) -> Option<String> {
+            None
+        }
+        fn can_see_sky(&self, _: [i32; 3]) -> bool {
+            true
+        }
+        fn light(&self, _: [i32; 3]) -> i32 {
+            15
+        }
+        fn smokey(&self, _: [i32; 3]) -> bool {
+            false
+        }
+        fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+            registry == "entity_type"
+                && ((tag == "c:creepers" && id == "minecraft:creeper")
+                    || (tag == "minecraft:skeletons" && id == "minecraft:skeleton"))
+        }
+    }
+
+    #[test]
+    fn entity_type_distinguishes_absent_valid_leading_colon_and_malformed_predicates() {
+        struct Unregistered;
+        impl CriterionTest for Unregistered {
+            fn test(
+                &mut self,
+                criterion: &dyn CriterionContext,
+            ) -> Result<bool, CriterionTestError> {
+                criterion.entity_type(
+                    "type",
+                    mod_api::__private::parts_installation::entity_type_key(u32::MAX),
+                )
+            }
+        }
+
+        struct Check<'a>(&'a NativeCriterion<'a>, &'static str, &'static str);
+        impl CriterionTest for Check<'_> {
+            fn test(&mut self, _: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+                self.0.entity_type_id(self.1, self.2)
+            }
+        }
+
+        let world = FakeWorld;
+
+        let null_conditions = Value::Null;
+        let ctx = NativeCriterion {
+            conditions: &null_conditions,
+            world: &world,
+        };
+        assert_eq!(ctx.entity_type_id("type", "minecraft:pig"), Ok(true));
+        assert!(matches!(
+            mod_api::__private::game::run_criterion_test(
+                "test:entity_type",
+                &mut Unregistered,
+                &ctx,
+            ),
+            Err(TriggerCriterionError::Test(CriterionTestError::Refused(_)))
+        ));
+
+        let valid = json!({
+            "tag": "#c:creepers",
+            "leading_tag": "#:skeletons",
+            "list": [":pig", "creeper"],
+            "empty": [],
+            "id": ":pig",
+        });
+        let ctx = NativeCriterion {
+            conditions: &valid,
+            world: &world,
+        };
+        assert_eq!(ctx.entity_type_id("absent", "minecraft:pig"), Ok(true));
+        assert_eq!(ctx.entity_type_id("tag", "minecraft:creeper"), Ok(true));
+        assert_eq!(ctx.entity_type_id("tag", "minecraft:pig"), Ok(false));
+        assert_eq!(
+            ctx.entity_type_id("leading_tag", "minecraft:skeleton"),
+            Ok(true)
+        );
+        assert_eq!(
+            ctx.entity_type_id("leading_tag", "minecraft:pig"),
+            Ok(false)
+        );
+        assert_eq!(ctx.entity_type_id("list", "minecraft:pig"), Ok(true));
+        assert_eq!(ctx.entity_type_id("list", "minecraft:creeper"), Ok(true));
+        assert_eq!(ctx.entity_type_id("list", "minecraft:skeleton"), Ok(false));
+        assert_eq!(ctx.entity_type_id("empty", "minecraft:pig"), Ok(false));
+        assert_eq!(ctx.entity_type_id("id", "minecraft:pig"), Ok(true));
+        assert_eq!(ctx.entity_type_id("id", "minecraft:skeleton"), Ok(false));
+
+        for bad in [
+            json!({"type": null}),
+            json!({"type": 3}),
+            json!({"type": [null]}),
+            json!({"type": ["minecraft:pig", 3]}),
+            json!({"type": [["minecraft:pig"]]}),
+            json!({"type": ["#c:creepers"]}),
+            json!({"type": ["minecraft:pig", "#c:creepers"]}),
+            json!({"type": "Pig"}),
+            json!({"type": ""}),
+            json!({"type": "#"}),
+            json!(3),
+        ] {
+            let ctx = NativeCriterion {
+                conditions: &bad,
+                world: &world,
+            };
+            let result = mod_api::__private::game::run_criterion_test(
+                "test:entity_type",
+                &mut Check(&ctx, "type", "minecraft:pig"),
+                &ctx,
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(TriggerCriterionError::Test(CriterionTestError::Refused(_)))
+                ),
+                "expected refusal for {bad}, got {result:?}"
+            );
+        }
+    }
+}

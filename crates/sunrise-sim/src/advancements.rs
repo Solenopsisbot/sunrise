@@ -1066,12 +1066,12 @@ fn range_f(v: &Value, x: f64) -> bool {
 pub fn range_i(v: &Value, x: i64) -> bool {
     range_f(v, x as f64)
 }
-/// `Identifier.parse`: an id written without a namespace is a `minecraft:` one.
+/// `Identifier.bySeparator`: an omitted or empty namespace defaults to `minecraft:`.
 pub fn full(id: &str) -> std::borrow::Cow<'_, str> {
-    if id.contains(':') {
-        id.into()
-    } else {
-        format!("minecraft:{id}").into()
+    match id.split_once(':') {
+        Some(("", path)) => format!("minecraft:{path}").into(),
+        Some(_) => id.into(),
+        None => format!("minecraft:{id}").into(),
     }
 }
 /// The entry of a map keyed by registry ids (`Identifier.parse` on the key),
@@ -1092,6 +1092,77 @@ pub fn id_matches(v: &Value, registry: &str, id: &str, w: &dyn World) -> bool {
         },
         Value::Array(a) => a.iter().any(|x| id_matches(x, registry, id, w)),
         _ => false,
+    }
+}
+/// Why an `EntityTypePredicate` value cannot be decoded as a `HolderSet<EntityType<?>>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntityTypePredicateError {
+    /// The predicate value is not an entity type id string, `#tag` string, or list of id strings.
+    ExpectedHolderSet,
+    /// A direct list element is not an entity type id string.
+    ExpectedIdInList,
+    /// A direct list contains a `#tag` entry, which vanilla `HolderSetCodec` rejects.
+    TagInList(String),
+    /// An entity type id or `#tag` name is not a valid `Identifier`.
+    InvalidIdentifier(String),
+}
+
+impl std::fmt::Display for EntityTypePredicateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExpectedHolderSet => {
+                f.write_str("entity type predicate must be an entity type id, list of ids, or #tag")
+            }
+            Self::ExpectedIdInList => {
+                f.write_str("entity type predicate list elements must be entity type id strings")
+            }
+            Self::TagInList(tag) => {
+                write!(f, "entity type predicate list cannot contain tag '{tag}'")
+            }
+            Self::InvalidIdentifier(raw) => {
+                write!(f, "invalid entity type predicate identifier '{raw}'")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EntityTypePredicateError {}
+
+fn canonical_predicate_id(
+    raw: &str,
+) -> Result<std::borrow::Cow<'_, str>, EntityTypePredicateError> {
+    if raw.is_empty() || raw.ends_with(':') || sunrise_core::identifier::validate(raw).is_err() {
+        return Err(EntityTypePredicateError::InvalidIdentifier(raw.to_owned()));
+    }
+    Ok(full(raw))
+}
+
+/// `EntityTypePredicate.test`: validate and match an entity type id, list of ids, or `#tag`.
+pub fn entity_type(v: &Value, id: &str, w: &dyn World) -> Result<bool, EntityTypePredicateError> {
+    match v {
+        Value::String(s) => match s.strip_prefix('#') {
+            Some(tag) => {
+                let tag = canonical_predicate_id(tag)?;
+                Ok(w.in_tag("entity_type", &tag, id))
+            }
+            None => Ok(canonical_predicate_id(s)? == id),
+        },
+        Value::Array(items) => {
+            let mut matched = false;
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(EntityTypePredicateError::ExpectedIdInList);
+                };
+                if s.starts_with('#') {
+                    return Err(EntityTypePredicateError::TagInList(s.to_owned()));
+                }
+                if canonical_predicate_id(s)? == id {
+                    matched = true;
+                }
+            }
+            Ok(matched)
+        }
+        _ => Err(EntityTypePredicateError::ExpectedHolderSet),
     }
 }
 /// `PotionsPredicate`: the potion in a `HolderSet`, plus a `CollectionPredicate`
@@ -1455,7 +1526,7 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
     for (key, p) in o {
         // `EntityPredicate.CODEC`: the keys are sub-predicate type ids.
         let ok = match &*full(key) {
-            "minecraft:entity_type" => id_matches(p, "entity_type", &e.kind, w),
+            "minecraft:entity_type" => entity_type(p, &e.kind, w).unwrap_or(false),
             "minecraft:location" => location(p, e.position, w),
             "minecraft:stepping_on" => {
                 location(p, [e.position[0], e.position[1] - 0.5, e.position[2]], w)
@@ -2533,12 +2604,141 @@ mod tests {
         fn smokey(&self, _: [i32; 3]) -> bool {
             false
         }
-        fn in_tag(&self, _: &str, tag: &str, id: &str) -> bool {
-            (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
+        fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+            (registry == "entity_type" && tag == "c:creepers" && id == "minecraft:creeper")
+                || (registry == "entity_type"
+                    && tag == "minecraft:skeletons"
+                    && id == "minecraft:skeleton")
+                || (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
                 || (tag == "minecraft:sulfur_cube_archetype/explosive" && id == "minecraft:tnt")
                 || (tag == "minecraft:is_projectile"
                     && matches!(id, "minecraft:fireball" | "minecraft:arrow"))
         }
+    }
+    /// `EntityTypePredicate.test`: validate and match ids, lists, `#tag`s, leading colons, and errors.
+    #[test]
+    fn an_entity_type_predicate_matches_an_id_a_list_and_a_tag() {
+        let w = Flat;
+        assert_eq!(
+            entity_type(&serde_json::json!("#c:creepers"), "minecraft:creeper", &w),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!("#c:creepers"), "minecraft:pig", &w),
+            Ok(false)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!("#:skeletons"), "minecraft:skeleton", &w),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!("#:skeletons"), "minecraft:pig", &w),
+            Ok(false)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!("#skeletons"), "minecraft:skeleton", &w),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(
+                &serde_json::json!(["minecraft:pig", ":creeper"]),
+                "minecraft:pig",
+                &w
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(
+                &serde_json::json!(["minecraft:pig", ":creeper"]),
+                "minecraft:creeper",
+                &w
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(
+                &serde_json::json!(["minecraft:pig"]),
+                "minecraft:creeper",
+                &w
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!([]), "minecraft:pig", &w),
+            Ok(false)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!("creeper"), "minecraft:creeper", &w),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!(":pig"), "minecraft:pig", &w),
+            Ok(true)
+        );
+        assert_eq!(
+            entity_type(&serde_json::json!(":pig"), "minecraft:creeper", &w),
+            Ok(false)
+        );
+        for bad in [
+            Value::Null,
+            serde_json::json!(3),
+            serde_json::json!(true),
+            serde_json::json!({}),
+        ] {
+            assert_eq!(
+                entity_type(&bad, "minecraft:pig", &w),
+                Err(EntityTypePredicateError::ExpectedHolderSet),
+                "{bad}"
+            );
+        }
+        for bad in [
+            serde_json::json!([null]),
+            serde_json::json!(["minecraft:pig", 3]),
+            serde_json::json!([["minecraft:pig"]]),
+        ] {
+            assert_eq!(
+                entity_type(&bad, "minecraft:pig", &w),
+                Err(EntityTypePredicateError::ExpectedIdInList),
+                "{bad}"
+            );
+        }
+        for bad in [
+            serde_json::json!(["#c:creepers"]),
+            serde_json::json!(["minecraft:pig", "#c:creepers"]),
+        ] {
+            assert_eq!(
+                entity_type(&bad, "minecraft:pig", &w),
+                Err(EntityTypePredicateError::TagInList("#c:creepers".into())),
+                "{bad}"
+            );
+        }
+        for raw in ["", ":", "minecraft:", "Pig", "a:b:c", "..:pig", "a/b:pig"] {
+            assert_eq!(
+                entity_type(&serde_json::json!(raw), "minecraft:pig", &w),
+                Err(EntityTypePredicateError::InvalidIdentifier(raw.into())),
+                "{raw}"
+            );
+            assert_eq!(
+                entity_type(
+                    &serde_json::json!(["minecraft:pig", raw]),
+                    "minecraft:pig",
+                    &w
+                ),
+                Err(EntityTypePredicateError::InvalidIdentifier(raw.into())),
+                "list {raw}"
+            );
+            assert_eq!(
+                entity_type(&serde_json::json!(format!("#{raw}")), "minecraft:pig", &w),
+                Err(EntityTypePredicateError::InvalidIdentifier(raw.into())),
+                "tag #{raw}"
+            );
+        }
+        assert_eq!(
+            entity_type(&serde_json::json!("##skeletons"), "minecraft:skeleton", &w),
+            Err(EntityTypePredicateError::InvalidIdentifier(
+                "#skeletons".into()
+            ))
+        );
     }
     /// `BlockPredicate.matchesBlockEntity`: an `nbt` test needs a block
     /// entity whose `saveWithFullMetadata` contains the pattern

@@ -93,6 +93,18 @@ fn install(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
             "consume_item",
             json!({"item":{"items":"minecraft:stone","count":2}}),
         ),
+        (
+            "entity_types",
+            "test_entity_types",
+            json!({
+                "tag":"#minecraft:skeletons",
+                "leading_tag":"#:skeletons",
+                "list":["minecraft:pig"],
+                "leading_list":[":pig"],
+                "id":"minecraft:pig",
+                "leading_id":":pig"
+            }),
+        ),
     ] {
         let trigger = format!("minecraft:{trigger}");
         let index = tree.list.len();
@@ -551,6 +563,131 @@ fn custom_trigger_borrows_conditions_and_uses_the_target_players_predicate() {
             assert_eq!(counts, [2; 15]);
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn custom_trigger_tests_entity_type_tags_lists_and_ids() {
+    use mod_api::EntityTypeKey;
+    use sunrise_gameplay::game::native_guest_turn_tests::with_guests_at;
+
+    struct EntityTypes<'a> {
+        skeleton: EntityTypeKey,
+        pig: EntityTypeKey,
+        seen: &'a mut Vec<bool>,
+    }
+    impl CriterionTest for EntityTypes<'_> {
+        fn test(&mut self, criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+            self.seen.push(criterion.entity_type("tag", self.skeleton)?);
+            self.seen.push(criterion.entity_type("tag", self.pig)?);
+            self.seen
+                .push(criterion.entity_type("leading_tag", self.skeleton)?);
+            self.seen
+                .push(criterion.entity_type("leading_tag", self.pig)?);
+            self.seen.push(criterion.entity_type("list", self.pig)?);
+            self.seen
+                .push(criterion.entity_type("list", self.skeleton)?);
+            self.seen
+                .push(criterion.entity_type("leading_list", self.pig)?);
+            self.seen
+                .push(criterion.entity_type("leading_list", self.skeleton)?);
+            self.seen.push(criterion.entity_type("id", self.pig)?);
+            self.seen.push(criterion.entity_type("id", self.skeleton)?);
+            self.seen
+                .push(criterion.entity_type("leading_id", self.pig)?);
+            self.seen
+                .push(criterion.entity_type("leading_id", self.skeleton)?);
+            self.seen.push(criterion.entity_type("absent", self.pig)?);
+            Ok(true)
+        }
+    }
+
+    struct SingleType(EntityTypeKey);
+    impl CriterionTest for SingleType {
+        fn test(&mut self, criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+            criterion.entity_type("type", self.0)
+        }
+    }
+
+    fn key(id: &str) -> EntityTypeKey {
+        mod_api::__private::entity_type_keys()
+            .into_iter()
+            .find(|key| mod_api::__private::entity_type_key_id(*key).as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no entity type key for {id}"))
+    }
+
+    with_guests_at(crate::prepared_test_root::prepared_root(&[]), |g| {
+        install(g);
+        let p = g.player(12).unwrap();
+        let skeleton = key("minecraft:skeleton");
+        let pig = key("minecraft:pig");
+        let trigger = Identifier::parse("minecraft:test_entity_types").unwrap();
+        let mut seen = Vec::new();
+        assert_eq!(
+            p.trigger_criterion(
+                g,
+                &trigger,
+                &mut EntityTypes {
+                    skeleton,
+                    pig,
+                    seen: &mut seen,
+                }
+            ),
+            Ok(())
+        );
+        // Tags, leading-colon spellings, lists, and ids match as vanilla `EntityTypePredicate` does, and an absent key passes.
+        assert_eq!(
+            seen,
+            [
+                true, false, true, false, true, false, true, false, true, false, true, false, true
+            ]
+        );
+        assert!(has(g, "entity_types"));
+
+        let bad_trigger = Identifier::parse("minecraft:test_entity_type_malformed").unwrap();
+        for conditions in [
+            json!({"type": null}),
+            json!({"type": 3}),
+            json!({"type": [null]}),
+            json!({"type": ["minecraft:pig", 3]}),
+            json!({"type": [["minecraft:pig"]]}),
+            json!({"type": ["#minecraft:skeletons"]}),
+            json!({"type": "Pig"}),
+        ] {
+            let mut tree = a::Tree::default();
+            tree.by_id.insert("test:entity_type_malformed".into(), 0);
+            tree.by_trigger
+                .entry(bad_trigger.as_str().into())
+                .or_default()
+                .push((0, 0));
+            tree.list.push(a::Advancement {
+                id: "test:entity_type_malformed".into(),
+                parent: None,
+                display: None,
+                criteria: vec![a::Criterion {
+                    name: "seen".into(),
+                    trigger: bad_trigger.as_str().into(),
+                    conditions: conditions.clone().into(),
+                    player: None,
+                }],
+                requirements: vec![vec!["seen".into()]],
+                rewards: Default::default(),
+            });
+            g.adv.tree = Arc::new(tree);
+            let result = p.trigger_criterion(g, &bad_trigger, &mut SingleType(pig));
+            assert!(
+                matches!(
+                    result,
+                    Err(TriggerCriterionError::Test(CriterionTestError::Refused(_)))
+                ),
+                "expected refusal for {conditions}, got {result:?}"
+            );
+            assert!(
+                !has(g, "entity_type_malformed"),
+                "malformed predicate {conditions} must not award the criterion"
+            );
+        }
+    });
 }
 
 #[test]
