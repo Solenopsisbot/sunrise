@@ -103,6 +103,6 @@ impl ServerGame<'_> {
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
-use sunrise_gameplay_common::game::modding::native_living_blocking::NativeLivingBlockingGameExt1 as _;
+use sunrise_gameplay_common::game::native_living_blocking::NativeLivingBlockingGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
