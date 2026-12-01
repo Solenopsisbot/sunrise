@@ -1924,6 +1924,23 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         }
     }
 
+    /// `Entity.lavaHurt`: a fire-immune player is skipped and an alive one takes
+    /// `minecraft:lava` environment damage of 4.0.
+    fn lava_hurt(&mut self) -> bool {
+        if self.m.player.mod_fire_immune {
+            return false;
+        }
+        match self.m.environment_hurt("minecraft:lava", 4.0) {
+            Ok(()) => true,
+            Err(err) => {
+                if self.error.is_none() {
+                    self.error = Some(err);
+                }
+                false
+            }
+        }
+    }
+
     fn set_block(&mut self, _pos: [i32; 3], _state: mod_api::BlockState) -> bool {
         false
     }
@@ -1985,12 +2002,7 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
                 }
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if !self.m.player.mod_fire_immune
-                    && let Err(err) = self.m.environment_hurt("minecraft:lava", 4.0)
-                    && self.error.is_none()
-                {
-                    self.error = Some(err);
-                }
+                self.lava_hurt();
             }
         }
     }
