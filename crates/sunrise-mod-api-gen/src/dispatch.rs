@@ -859,6 +859,7 @@ pub(super) fn emit<'a>(
                             | ("RegisterDebugRenderersEvent", "entries")
                             | ("RegisterRenderPipelinesEvent", "render_types")
                             | ("RegisterRenderPipelinesEvent", "compute_pipelines")
+                            | ("MobSpawnPlacementCheckEvent", "predicate")
                     ) =>
                 {
                     "pub(super)"

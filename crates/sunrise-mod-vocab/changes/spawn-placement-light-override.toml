@@ -1,0 +1,31 @@
+ids = [
+    "hook:mob_spawn_placement_check",
+    "hook:mob_spawn_placement_check.spawner",
+    "handle:MobSpawnPlacementCheckEvent::predicate_with_light",
+    "type:MobSpawnPlacementCheckEvent.spawner",
+]
+why = """
+A spawner that ignores light needs two things on `mob_spawn_placement_check`. The event gains `spawner` \
+(`Option<Spawner>`), the identity `mob_spawn_position_check` already carries (`MobSpawnEvent.PositionCheck.getSpawner()`): \
+`Spawner::Block { pos }` for a monster spawner block, `Spawner::Minecart { entity }` for a spawner minecart, and `None` \
+for natural spawning, chunk generation, trial spawners and a mod's `check_spawn_rules`. NeoForge's `SpawnPlacementCheck` \
+has no spawner, so this part goes beyond it, but a modifier belongs to one spawner and today can only guess it from \
+`reason == Spawner` and the nearest spawner box, which borrows another spawner's flags when two overlap. \
+The event also gains `predicate_with_light(light)`: it re-runs the check's effective placement predicate (a vanilla \
+predicate, or predicates registered through `Registrar::register_spawn_placement`) with `light` supplying the sky and \
+block light the predicate reads, drawing from `event.random` and not re-entering the hook. It shares `LevelRef::check_spawn_rules`' \
+`LightOverride` machinery, so a spawner can bypass only the part of its own rule that reads light and still refuse air, \
+glass, an unloaded chunk or Peaceful — which setting `SpawnCheck::Succeed` cannot. `LightOverride::Any` tries 0 through 15 \
+in order and stops at the first pass; the rest of the rule still runs. The hook moves to version 4 for the new `spawner` \
+argument.
+"""
+migrate = """
+Rebuild `mob_spawn_placement_check` listeners for version 4 (pin `hook:mob_spawn_placement_check` at 4): the `spawner` \
+argument was added. A mod that builds the event with a full literal or matches it with an exhaustive pattern must add it. \
+Read the asking spawner from `event.spawner` (`Spawner::Block { pos }`, `Spawner::Minecart { entity }`, or `None`) instead \
+of guessing it from `reason` and a nearby spawner. For a spawner that ignores light, call `event.predicate_with_light(light)` \
+and answer `SpawnCheck::Succeed` or `Fail` from its result, for example \
+`*event.result = if event.predicate_with_light(LightOverride::Any) { SpawnCheck::Succeed } else { SpawnCheck::Fail };`. \
+`Any` tries 0 to 15 and stops at the first pass; the rule's non-light parts still run and the draws advance `event.random`. \
+The level's own random and `check_spawn_rules`' re-entrancy rules are unchanged.
+"""

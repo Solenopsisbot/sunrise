@@ -23,12 +23,11 @@ use sunrise_core::dimension::Dimension as LevelDimension;
 use sunrise_core::geometry::{Aabb, Direction, Vec3, VoxelShape};
 use sunrise_core::identifier::Identifier;
 use sunrise_core::position::BlockPos;
-use sunrise_core::random::{
-    InvalidBound, LegacyRandom, PositionalRandom, RandomSource as EngineRandomSource,
-};
+use sunrise_core::random::LegacyRandom;
 use sunrise_items::blocks::BlockFacts;
 use sunrise_level::biome::Biomes;
 use sunrise_level::world::World;
+use sunrise_sim::mobs::spawn_rules::ModRandom;
 use sunrise_world::fluid::FluidKind;
 use sunrise_world::heightmap::HeightmapType;
 use sunrise_world::holder_set::{self, HolderLookup};
@@ -377,80 +376,6 @@ impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
             .map_err(|_| "holder set table overflow".to_owned())?;
         self.block_holder_sets.push(states);
         Ok(HolderSetValue::from_raw(self.generation, index))
-    }
-}
-
-/// Adapts a mod's `&mut dyn mod_api::RandomSource` to `sunrise_core::random::RandomSource`,
-/// validating bounds so a custom mod RNG returning out-of-range values never panics engine
-/// indexing.
-struct ModRandom<'a>(&'a mut dyn ModRandomSource);
-
-/// Unreachable positional factory satisfying `EngineRandomSource::Positional`; neither
-/// `IntProvider::sample` nor `BlockStateProvider::get_state` forks a positional random.
-struct ModPositional<'a>(std::marker::PhantomData<&'a ()>);
-
-impl<'a> PositionalRandom for ModPositional<'a> {
-    type Source = ModRandom<'a>;
-    fn at(&self, _: BlockPos) -> Self::Source {
-        unreachable!("IntProvider and BlockStateProvider never fork a positional RandomSource")
-    }
-    fn from_seed(&self, _: i64) -> Self::Source {
-        unreachable!("IntProvider and BlockStateProvider never fork a positional RandomSource")
-    }
-    fn from_hash_of(&self, _: &str) -> Self::Source {
-        unreachable!("IntProvider and BlockStateProvider never fork a positional RandomSource")
-    }
-    fn from_hash_of_utf16(&self, _: &[u16]) -> Self::Source {
-        unreachable!("IntProvider and BlockStateProvider never fork a positional RandomSource")
-    }
-}
-
-impl<'a> EngineRandomSource for ModRandom<'a> {
-    type Positional = ModPositional<'a>;
-
-    fn set_seed(&mut self, _seed: i64) {}
-
-    fn next_int(&mut self) -> i32 {
-        self.0.next_int()
-    }
-
-    fn next_int_bound(&mut self, bound: i32) -> Result<i32, InvalidBound> {
-        if bound <= 0 {
-            return Err(InvalidBound);
-        }
-        let value = self.0.next_int_bound(bound);
-        if !(0..bound).contains(&value) {
-            return Err(InvalidBound);
-        }
-        Ok(value)
-    }
-
-    fn next_long(&mut self) -> i64 {
-        self.0.next_long()
-    }
-
-    fn next_boolean(&mut self) -> bool {
-        self.0.next_boolean()
-    }
-
-    fn next_float(&mut self) -> f32 {
-        self.0.next_float()
-    }
-
-    fn next_double(&mut self) -> f64 {
-        self.0.next_double()
-    }
-
-    fn next_gaussian(&mut self) -> f64 {
-        self.0.next_gaussian()
-    }
-
-    fn fork_positional(&mut self) -> Self::Positional {
-        ModPositional(std::marker::PhantomData)
-    }
-
-    fn fork(&mut self) -> Self {
-        unreachable!("IntProvider and BlockStateProvider never fork a RandomSource")
     }
 }
 
@@ -808,8 +733,9 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             .active_datapack_vanilla_values()
             .ok_or(DatapackValueError::Stale)?;
         let provider = table.int_provider(value)?;
+        let random = std::cell::RefCell::new(random);
         provider
-            .sample(&mut ModRandom(random))
+            .sample(&mut ModRandom::new(&random))
             .map_err(|_| DatapackValueError::EvaluationFailed)
     }
 
@@ -828,8 +754,9 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             .ok_or(DatapackValueError::Stale)?;
         let provider = table.block_state_provider(value)?;
         let mut view = self.datapack_read_world(level, table)?;
+        let random = std::cell::RefCell::new(random);
         let state = provider
-            .get_state(&mut view, &mut ModRandom(random), pos)
+            .get_state(&mut view, &mut ModRandom::new(&random), pos)
             .map_err(|err| match err {
                 sunrise_world::worldgen::state_provider::StateProviderError::Query(_)
                 | sunrise_world::worldgen::state_provider::StateProviderError::World(_) => {
@@ -959,9 +886,13 @@ mod tests {
             .int_provider(IntProviderValue::from_raw(2, 0))
             .unwrap();
         let mut hostile = HostileRng;
-        assert!(provider.sample(&mut ModRandom(&mut hostile)).is_err());
+        let hostile: std::cell::RefCell<&mut dyn ModRandomSource> =
+            std::cell::RefCell::new(&mut hostile);
+        assert!(provider.sample(&mut ModRandom::new(&hostile)).is_err());
         let mut ok_rng = LegacyRandomSource::new(42);
-        let value = provider.sample(&mut ModRandom(&mut ok_rng)).unwrap();
+        let ok_rng: std::cell::RefCell<&mut dyn ModRandomSource> =
+            std::cell::RefCell::new(&mut ok_rng);
+        let value = provider.sample(&mut ModRandom::new(&ok_rng)).unwrap();
         assert!((1..=4).contains(&value));
     }
 }

@@ -9,7 +9,7 @@ use crate::{
     chunk::Chunk,
 };
 use mod_api::{BlockPos, SpawnPlacementContext, SpawnPlacementLevel};
-use sunrise_core::random::{RandomSource, slime_chunk_random};
+use sunrise_core::random::{InvalidBound, PositionalRandom, RandomSource, slime_chunk_random};
 use sunrise_world::{dimension_type::DimensionFacts, registry::BlockStateId};
 
 /// `EntitySpawnReason`: the mod API's own enum.
@@ -54,7 +54,7 @@ pub trait SpawnLevel {
     /// predicates, with the same random stream they used. Only the game's level tells mods.
     fn placement_check(
         &self,
-        _entity: &str,
+        _kind: SpawnEntityType<'_>,
         _reason: Reason,
         _at: [i32; 3],
         default_result: bool,
@@ -329,9 +329,14 @@ impl<'a> From<&'a MobType> for SpawnEntityType<'a> {
     }
 }
 
-/// `SpawnPlacements.checkSpawnRules` for the resolved entity type, then
-/// `MobSpawnEvent.SpawnPlacementCheck` through [`SpawnLevel::placement_check`].
-pub fn check_spawn_rules<L: SpawnLevel, R: RandomSource + Clone>(
+/// The effective placement predicate of `SpawnPlacements.checkSpawnRules` for the resolved
+/// entity type at `at`, read through `l`: the type's vanilla predicate, or the predicates a mod
+/// registered through `Registrar::register_spawn_placement` (a selected replacement, or the
+/// combined original and `Or`/`And` predicates). The draws are vanilla's order. The
+/// `mob_spawn_placement_check` hook does not run; [`check_spawn_rules`] is this and then the hook
+/// through [`SpawnLevel::placement_check`], which is how a listener re-runs the predicate under a
+/// light override without re-entering the hook.
+pub fn effective_placement_predicate<L: SpawnLevel, R: RandomSource + Clone>(
     kind: SpawnEntityType<'_>,
     l: &L,
     reason: Reason,
@@ -352,7 +357,7 @@ pub fn check_spawn_rules<L: SpawnLevel, R: RandomSource + Clone>(
         // SpawnPlacements.checkSpawnRules accepts types without an entry.
         None => true,
     };
-    let allowed = match l.mob_data().mod_spawns.get(kind.id) {
+    match l.mob_data().mod_spawns.get(kind.id) {
         Some(row) => {
             let pos = BlockPos::new(x, y, z);
             let test = |p: &data::OwnedSpawnPredicate, random: &mut R| {
@@ -390,8 +395,25 @@ pub fn check_spawn_rules<L: SpawnLevel, R: RandomSource + Clone>(
             }
         }
         None => vanilla(random),
-    };
-    l.placement_check(kind.id, reason, at, allowed, &mut SpawnRandom(random))
+    }
+}
+
+/// `SpawnPlacements.checkSpawnRules` for the resolved entity type, then
+/// `MobSpawnEvent.SpawnPlacementCheck` through [`SpawnLevel::placement_check`]. A type disallowed
+/// in Peaceful at that difficulty answers false before either, as vanilla does, so
+/// [`effective_placement_predicate`] and the hook are not reached.
+pub fn check_spawn_rules<L: SpawnLevel, R: RandomSource + Clone>(
+    kind: SpawnEntityType<'_>,
+    l: &L,
+    reason: Reason,
+    random: &mut R,
+    at: [i32; 3],
+) -> bool {
+    if !kind.allowed_in_peaceful && l.peaceful() {
+        return false;
+    }
+    let allowed = effective_placement_predicate(kind, l, reason, random, at);
+    l.placement_check(kind, reason, at, allowed, &mut SpawnRandom(random))
 }
 
 /// A level whose block and sky light both read `.1` (0 to 15) at every position, and whose
@@ -453,14 +475,14 @@ impl<L: SpawnLevel> SpawnLevel for FixedLight<'_, L> {
     }
     fn placement_check(
         &self,
-        entity: &str,
+        kind: SpawnEntityType<'_>,
         reason: Reason,
         at: [i32; 3],
         default_result: bool,
         random: &mut dyn mod_api::RandomSource,
     ) -> bool {
         self.0
-            .placement_check(entity, reason, at, default_result, random)
+            .placement_check(kind, reason, at, default_result, random)
     }
 }
 
@@ -540,6 +562,92 @@ impl<R: RandomSource> mod_api::RandomSource for SpawnRandom<'_, R> {
 
     fn next_gaussian(&mut self) -> f64 {
         self.0.next_gaussian()
+    }
+}
+
+/// Adapts a mod API `&mut dyn RandomSource` to the engine [`RandomSource`] an engine evaluator
+/// draws through, the reverse of [`SpawnRandom`]: a check that must run on the stream the game
+/// lends a mod — a spawn predicate under a light override
+/// (`MobSpawnPlacementCheckEvent::predicate_with_light`), a datapack `IntProvider` sample. A draw
+/// is vanilla's; the borrowed stream is never forked or re-seeded. `Clone` shares the same stream,
+/// so the registered-predicate rollback cannot un-draw it (an engine stream the game owns still
+/// rolls back).
+#[derive(Clone, Copy)]
+pub struct ModRandom<'c, 'r: 'c>(&'c std::cell::RefCell<&'r mut dyn mod_api::RandomSource>);
+
+impl<'c, 'r: 'c> ModRandom<'c, 'r> {
+    /// Borrow `random` for the adapter's lifetime; the caller keeps the [`std::cell::RefCell`] alive.
+    pub fn new(random: &'c std::cell::RefCell<&'r mut dyn mod_api::RandomSource>) -> Self {
+        Self(random)
+    }
+}
+
+/// Unreachable positional factory satisfying [`RandomSource::Positional`]: neither spawn
+/// predicates nor datapack providers fork or re-seed a positional random.
+pub struct ModPositional<'c, 'r: 'c>(std::marker::PhantomData<(&'c (), &'r mut ())>);
+
+impl<'c, 'r: 'c> PositionalRandom for ModPositional<'c, 'r> {
+    type Source = ModRandom<'c, 'r>;
+    fn at(&self, _: BlockPos) -> Self::Source {
+        unreachable!("the borrowed stream is never forked as a positional random")
+    }
+    fn from_seed(&self, _: i64) -> Self::Source {
+        unreachable!("the borrowed stream is never forked as a positional random")
+    }
+    fn from_hash_of(&self, _: &str) -> Self::Source {
+        unreachable!("the borrowed stream is never forked as a positional random")
+    }
+    fn from_hash_of_utf16(&self, _: &[u16]) -> Self::Source {
+        unreachable!("the borrowed stream is never forked as a positional random")
+    }
+}
+
+impl<'c, 'r: 'c> RandomSource for ModRandom<'c, 'r> {
+    type Positional = ModPositional<'c, 'r>;
+
+    fn set_seed(&mut self, _seed: i64) {}
+
+    fn next_int(&mut self) -> i32 {
+        self.0.borrow_mut().next_int()
+    }
+
+    fn next_int_bound(&mut self, bound: i32) -> Result<i32, InvalidBound> {
+        if bound <= 0 {
+            return Err(InvalidBound);
+        }
+        let value = self.0.borrow_mut().next_int_bound(bound);
+        if !(0..bound).contains(&value) {
+            return Err(InvalidBound);
+        }
+        Ok(value)
+    }
+
+    fn next_long(&mut self) -> i64 {
+        self.0.borrow_mut().next_long()
+    }
+
+    fn next_boolean(&mut self) -> bool {
+        self.0.borrow_mut().next_boolean()
+    }
+
+    fn next_float(&mut self) -> f32 {
+        self.0.borrow_mut().next_float()
+    }
+
+    fn next_double(&mut self) -> f64 {
+        self.0.borrow_mut().next_double()
+    }
+
+    fn next_gaussian(&mut self) -> f64 {
+        self.0.borrow_mut().next_gaussian()
+    }
+
+    fn fork_positional(&mut self) -> Self::Positional {
+        ModPositional(std::marker::PhantomData)
+    }
+
+    fn fork(&mut self) -> Self {
+        unreachable!("the borrowed stream is never forked")
     }
 }
 
@@ -1297,7 +1405,7 @@ mod mod_spawn_rule_tests {
         }
         fn placement_check(
             &self,
-            _: &str,
+            _: SpawnEntityType<'_>,
             _: Reason,
             _: [i32; 3],
             default_result: bool,

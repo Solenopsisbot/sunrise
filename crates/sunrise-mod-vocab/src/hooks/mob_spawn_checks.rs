@@ -26,16 +26,23 @@ pub trait Hooks {
     /// vanilla predicates directly, bypassing both registration and this hook. Ordinary spawners
     /// with custom spawn rules skip it; trial spawners check their custom rules afterward.
     /// `/summon` and spawn eggs do not check placements.
-    /// `level` (also named by `dimension`) is the level the entity would spawn in. Like NeoForge's
-    /// `SpawnPlacementCheck`, this hook carries no spawner identity — inspect `reason` instead.
-    /// The hook lends a read-only host. Listeners should be pure functions of their inputs
-    /// because the checks run again on replayed ticks.
+    /// `level` (also named by `dimension`) is the level the entity would spawn in. `spawner`
+    /// (`Option<Spawner>`) is `Spawner::Block { pos }` for a monster spawner block,
+    /// `Spawner::Minecart { entity }` for a spawner minecart, and `None` otherwise (natural
+    /// spawning, chunk-generation packs, trial spawners, reinforcements, patrols, a mod's
+    /// `check_spawn_rules`). It is `MobSpawnEvent.PositionCheck.getSpawner()`'s identity:
+    /// NeoForge's `SpawnPlacementCheck` has no spawner, so this part goes beyond it. A listener
+    /// can call `event.predicate_with_light(light)` to evaluate the effective predicate behind
+    /// `default_result` again under a light override, drawing from `event.random` (for a spawner
+    /// that ignores light); it does not re-enter this hook. The hook lends a read-only host.
+    /// Listeners should be pure functions of their inputs because the checks run again on replayed
+    /// ticks.
     ///
     /// Beyond NeoForge: one `SpawnCheck` answers this hook and `mob_spawn_position_check`;
     /// NeoForge gives them separate enums with the same three constants.
     #[notes = r#"## Spawn checks
 
-- **`mob_spawn_placement_check(dimension, kind, reason, pos, default_result, level, random, result)`** (NeoForge's `MobSpawnEvent.SpawnPlacementCheck`): at `SpawnPlacements.checkSpawnRules`, `default_result` is the effective predicate result, including predicates composed or replaced through `Registrar::register_spawn_placement`. Set `result` to `SpawnCheck::Succeed` or `Fail` to override it, or leave `Default` to keep it. Each listener borrows the same `random` stream the predicates already drew from. Reassigning the reference is local to that listener; writes through `result` carry to the next listener. Neither the predicate draws nor the listener draws are undone if the result is overridden or the spawn is refused later. The hook runs for natural spawning, chunk-generation packs, reinforcements, and the type check at spawners and trial spawners, including non-mobs. Patrols and village sieges call vanilla predicates directly, so neither registered predicates nor this hook run there. An ordinary spawner with custom rules skips it; trial spawners check their custom rules afterward. Like NeoForge's `SpawnPlacementCheck`, it has no spawner field. A mod's `LevelRef::check_spawn_rules` also runs it after each light attempt's predicate. A type disallowed in Peaceful returns `Ok(false)` at that difficulty without running either callback. The override supplies the sky and block light used by the predicate, including sky light used to determine sky visibility, so it affects `default_result`. The hook's `level` still reads the real level. The predicate and hook share one copy of the level random across attempts; it is never written back. A listener asking `check_spawn_rules` during that query or while the engine holds the level random out of the level gets `Unavailable`.
+- **`mob_spawn_placement_check(dimension, kind, reason, pos, default_result, level, spawner, random, result)`** (NeoForge's `MobSpawnEvent.SpawnPlacementCheck`): at `SpawnPlacements.checkSpawnRules`, `default_result` is the effective predicate result, including predicates composed or replaced through `Registrar::register_spawn_placement`. Set `result` to `SpawnCheck::Succeed` or `Fail` to override it, or leave `Default` to keep it. Each listener borrows the same `random` stream the predicates already drew from. Reassigning the reference is local to that listener; writes through `result` carry to the next listener. Neither the predicate draws nor the listener draws are undone if the result is overridden or the spawn is refused later. The hook runs for natural spawning, chunk-generation packs, reinforcements, and the type check at spawners and trial spawners, including non-mobs. Patrols and village sieges call vanilla predicates directly, so neither registered predicates nor this hook run there. An ordinary spawner with custom rules skips it; trial spawners check their custom rules afterward. `spawner` (`Option<Spawner>`) is `Spawner::Block { pos }` for a monster spawner block, `Spawner::Minecart { entity }` for a spawner minecart, and `None` otherwise (natural spawning, chunk-generation packs, trial spawners, patrols, a mod's `check_spawn_rules`): `MobSpawnEvent.PositionCheck.getSpawner()`, beyond NeoForge's `SpawnPlacementCheck`, which has no spawner. `event.predicate_with_light(light)` evaluates the effective predicate behind `default_result` again under a light override, drawing from `event.random` and not re-entering the hook; `LightOverride::Any` tries 0 to 15 and stops at the first pass, and the rest of the rule still runs, so a predicate that refuses air or glass still refuses it. A mod's `LevelRef::check_spawn_rules` also runs it after each light attempt's predicate. A type disallowed in Peaceful returns `Ok(false)` at that difficulty without running either callback. The override supplies the sky and block light used by the predicate, including sky light used to determine sky visibility, so it affects `default_result`. The hook's `level` still reads the real level. The predicate and hook share one copy of the level random across attempts; it is never written back. A listener asking `check_spawn_rules` during that query or while the engine holds the level random out of the level gets `Unavailable`.
 - **`mob_spawn_position_check(dimension, kind, reason, pos, level, spawner, mob, result)`** (NeoForge's `MobSpawnEvent.PositionCheck`, version 3): `Default` runs `Mob.checkSpawnRules` and `checkSpawnObstruction` as vanilla; `Succeed` and `Fail` skip them and their draws. This fires for natural mobs, chunk-generation packs and `BaseSpawner` ticks (monster spawner blocks and spawner minecarts), including spawners with configured entity data. Trial spawners run their obstruction check directly. `spawner` (`Option<Spawner>`) is `Spawner::Block { pos }` for a monster spawner block, `Spawner::Minecart { entity }` for a spawner minecart, and `None` otherwise (`MobSpawnEvent.PositionCheck.getSpawner`). `mob` (`UnspawnedMobView<'_>`) borrows the actual new or loaded candidate. Read it directly (`kind`, `position`, `equipment`, `attribute_base`, `attribute_value`, `tags`, `custom_name`); there is no editor or `Expired` handle. A refusal drops the candidate; on success, finalization and admission use the same mob. Creating it does not draw from the level's random.
 - Both get the read-only host and `level` (`LevelRef`, the level the entity would join). Both run on replayed ticks, so listeners should be pure functions of their inputs. One `SpawnCheck` serves both (NeoForge's two enums have the same constants)."#]
     #[hook(
@@ -47,7 +54,7 @@ pub trait Hooks {
         neoforge = "MobSpawnEvent.SpawnPlacementCheck",
         cancellable = false,
         event_per_listener = true,
-        version = 3
+        version = 4
     )]
     fn mob_spawn_placement_check(
         dimension: &str,
@@ -56,7 +63,9 @@ pub trait Hooks {
         pos: BlockPos,
         default_result: bool,
         level: LevelRef,
+        spawner: Option<Spawner>,
         random: &mut dyn RandomSource,
+        predicate: &mut dyn SpawnPlacementPredicateEvaluator,
         result: &mut SpawnCheck,
     );
     /// NeoForge's `MobSpawnEvent.PositionCheck`: may this mob stand at `pos` in `level`?

@@ -1373,6 +1373,32 @@ where
     }
 }
 
+/// The engine's side of [`MobSpawnPlacementCheckEvent::predicate_with_light`]: the effective
+/// placement predicate of the check being fired, re-run under a light override. The game
+/// implements it and fills the event with it; a mod never implements or names one, and reaches it
+/// only through the event method.
+#[doc(hidden)]
+pub trait SpawnPlacementPredicateEvaluator {
+    /// The effective placement predicate with `light` supplying the sky and block light every
+    /// read of the predicate sees, drawing from `random`. The `mob_spawn_placement_check` hook
+    /// does not run.
+    fn evaluate(&mut self, random: &mut dyn RandomSource, light: LightOverride) -> bool;
+}
+
+impl MobSpawnPlacementCheckEvent<'_> {
+    /// The effective placement predicate behind this check's `default_result` (a vanilla
+    /// predicate, or one registered through `Registrar::register_spawn_placement`), evaluated
+    /// again with `light` supplying the sky and block light it reads, as
+    /// [`LevelRef::check_spawn_rules`](crate::LevelRef::check_spawn_rules) does. Draws from
+    /// [`random`](Self::random), as vanilla's predicate draws from the caller's `RandomSource`;
+    /// [`LightOverride::Any`] tries 0 to 15 in order and stops at the first pass. The
+    /// `mob_spawn_placement_check` hook is not re-entered and the level's own random is not
+    /// touched. `level` still reads the real level.
+    pub fn predicate_with_light(&mut self, light: LightOverride) -> bool {
+        self.predicate.evaluate(self.random, light)
+    }
+}
+
 /// An immediate refusal from [`SpawnPlacementsRegistrar::register_spawn_placement`].
 /// Resource-load refusals are reported separately, after the game resolves the registrations.
 // no wire: only returned by the native spawn predicate registrar.

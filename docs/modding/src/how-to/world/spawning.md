@@ -252,13 +252,21 @@ override that check; `Default` keeps the check's own answer.
 
 In `mob_spawn_placement_check`, `event.default_result` is the effective predicate result. It can differ
 from vanilla even for a vanilla type, because registrations can add to or replace its predicate. The hook fires
-after the predicates at `SpawnPlacements.checkSpawnRules`. Like NeoForge's `SpawnPlacementCheck`, it has no spawner
-field; inspect `event.reason` instead. For a probabilistic decision, draw from `event.random`,
+after the predicates at `SpawnPlacements.checkSpawnRules`. `event.spawner` is `Some(Spawner::Block { pos })` for a
+monster spawner block, `Some(Spawner::Minecart { entity })` for a spawner minecart, and `None` for natural
+spawning, chunk generation, trial spawners and a mod's `check_spawn_rules` — `MobSpawnEvent.PositionCheck.getSpawner()`,
+beyond NeoForge's `SpawnPlacementCheck`, which has no spawner. For a probabilistic decision, draw from `event.random`,
 the caller's live `&mut dyn RandomSource` lent to each listener in turn. Reassigning `event.random` only changes that
 listener's local reference; draws from the caller's stream and writes through `event.result` carry to the next
 listener. Keeping `Default` or refusing a spawn does not undo any draws, and this hook does not decide later checks.
 Ordinary spawners with custom spawn rules bypass this placement check; trial spawners check their custom rules
 afterward. Patrols and village sieges bypass it too, and commands and spawn eggs still don't run it.
+
+A spawner that ignores light calls `event.predicate_with_light(light)`: the effective predicate is evaluated again
+with `light` supplying the sky and block light it reads, drawing from `event.random` and not re-entering the hook.
+The rest of the rule still runs, so a predicate that refuses air or glass still refuses it. `LightOverride::Any`
+tries 0 to 15 in order and stops at the first pass. A listener owns the answer, for example
+`*event.result = if event.predicate_with_light(mod_api::LightOverride::Any) { SpawnCheck::Succeed } else { SpawnCheck::Fail };`.
 
 ```rust,ignore
 fn mob_spawn_placement_check(&self, _: &dyn mod_api::Host, event: &mut mod_api::MobSpawnPlacementCheckEvent<'_>) {

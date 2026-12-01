@@ -865,11 +865,97 @@ impl sunrise_sim::mobs::finalize::FinalizeLevel for PassLevel<'_, '_, '_> {
         self.l.game.finalize_spawn_data()
     }
 }
+
+/// The light attempts a `mod_api::LightOverride` names without heap allocation.
+pub(in crate::game) enum LightAttempts {
+    One(Option<i32>),
+    Any,
+}
+
+impl LightAttempts {
+    const ALL: [Option<i32>; 16] = [
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(5),
+        Some(6),
+        Some(7),
+        Some(8),
+        Some(9),
+        Some(10),
+        Some(11),
+        Some(12),
+        Some(13),
+        Some(14),
+        Some(15),
+    ];
+
+    pub(in crate::game) fn of(light: mod_api::LightOverride) -> Option<Self> {
+        use mod_api::LightOverride;
+        match light {
+            LightOverride::Real => Some(Self::One(None)),
+            LightOverride::Level(n) => Some(Self::One(Some(i32::from(n.min(15))))),
+            LightOverride::Any => Some(Self::Any),
+            // A variant this build does not know is refused, not read as another.
+            _ => None,
+        }
+    }
+
+    pub(in crate::game) fn as_slice(&self) -> &[Option<i32>] {
+        match self {
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Any => &Self::ALL,
+        }
+    }
+}
+
+/// The effective placement predicate of one `mob_spawn_placement_check`, re-run under a light
+/// override on the same `GameLevel` and `SpawnEntityType` without rebuilding `SearchPlayers` or
+/// allocating. The game fills it into the event; a mod reaches it only through
+/// `MobSpawnPlacementCheckEvent::predicate_with_light`.
+struct PlacementLightEvaluator<'l, 'g, 'a, 'k> {
+    level: &'l GameLevel<'g, 'a>,
+    kind: sunrise_sim::mobs::spawn_rules::SpawnEntityType<'k>,
+    reason: Reason,
+    at: [i32; 3],
+}
+
+impl mod_api::SpawnPlacementPredicateEvaluator for PlacementLightEvaluator<'_, '_, '_, '_> {
+    fn evaluate(
+        &mut self,
+        random: &mut dyn mod_api::RandomSource,
+        light: mod_api::LightOverride,
+    ) -> bool {
+        use sunrise_sim::mobs::spawn_rules::{
+            FixedLight, ModRandom, effective_placement_predicate,
+        };
+        let Some(lights) = LightAttempts::of(light) else {
+            return false;
+        };
+        let random = std::cell::RefCell::new(&mut *random);
+        let mut rng = ModRandom::new(&random);
+        lights.as_slice().iter().any(|&try_light| match try_light {
+            None => {
+                effective_placement_predicate(self.kind, self.level, self.reason, &mut rng, self.at)
+            }
+            Some(value) => effective_placement_predicate(
+                self.kind,
+                &FixedLight(self.level, value),
+                self.reason,
+                &mut rng,
+                self.at,
+            ),
+        })
+    }
+}
+
 impl SpawnLevel for GameLevel<'_, '_> {
     #[inline]
     fn placement_check(
         &self,
-        entity: &str,
+        kind: sunrise_sim::mobs::spawn_rules::SpawnEntityType<'_>,
         reason: Reason,
         at: [i32; 3],
         default_result: bool,
@@ -879,15 +965,23 @@ impl SpawnLevel for GameLevel<'_, '_> {
             return default_result;
         }
         let mut result = SpawnCheck::Default;
+        let mut evaluator = PlacementLightEvaluator {
+            level: self,
+            kind,
+            reason,
+            at,
+        };
         self.game.native_mob_spawn_placement_check(
             mod_api::__private::MobSpawnPlacementCheckCall {
                 dimension: self.game.dim.id(),
-                kind: entity,
+                kind: kind.id,
                 reason,
                 pos: BlockPos::new(at[0], at[1], at[2]),
                 default_result,
                 level: self.level_ref(),
+                spawner: self.spawner,
                 random,
+                predicate: &mut evaluator,
                 result: &mut result,
             },
         );
@@ -1524,6 +1618,13 @@ impl<'a> crate::game::ServerGame<'a> {
                 at,
             ),
         }))
+    }
+
+    /// The light attempts a `mod_api::LightOverride` names without heap allocation: one `None`
+    /// (the level's own light), one `Some(n)` (every read forced to `n`, clamped to 15), or 0 to
+    /// 15 in order for `Any`. None for a light override this build does not know.
+    pub(in crate::game) fn light_attempts(light: mod_api::LightOverride) -> Option<LightAttempts> {
+        LightAttempts::of(light)
     }
 
     pub fn natural_level(&self) -> GameLevel<'_, 'a> {
@@ -3017,15 +3118,15 @@ mod tests {
     impl mod_api::Hooks for ContextMod {
         fn mob_spawn_placement_check(
             &self,
-            _: &dyn mod_api::Host,
+            host: &dyn mod_api::Host,
             event: &mut mod_api::MobSpawnPlacementCheckEvent<'_>,
         ) {
             self.log.lock().unwrap().push(Heard {
                 hook: "placement",
                 kind: event.kind.to_owned(),
                 level: event.level,
-                spawner: None,
-                cart: None,
+                spawner: event.spawner,
+                cart: cart_reads(host, event.spawner),
                 mob: None,
             });
         }
@@ -3074,6 +3175,86 @@ mod tests {
                 mob: Some(reads),
             });
             mod_api::Flow::Continue
+        }
+    }
+
+    /// What `predicate_with_light` answered at one placement check, beside the spawner that asked
+    /// and the check's real-light default.
+    #[cfg(test)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct LightReads {
+        spawner: Option<mod_api::Spawner>,
+        default_result: bool,
+        bright: bool,
+        dark: bool,
+        any: bool,
+    }
+
+    /// Replaces the zombie's spawn predicate with one that draws and passes only on stone below at
+    /// block light 15, and, when `ask`, re-runs it through `predicate_with_light`. Records the
+    /// listener's own draws around the calls and what the predicate drew.
+    #[cfg(test)]
+    struct LightPlacementMod {
+        ask: bool,
+        reads: std::sync::Arc<std::sync::Mutex<Vec<LightReads>>>,
+        draws: std::sync::Arc<std::sync::Mutex<Vec<(i32, i32)>>>,
+        predicate_draws: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+    #[cfg(test)]
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for LightPlacementMod {
+        fn register(
+            &self,
+            registrar: &mut dyn mod_api::Registrar,
+            _: &mod_api::RegistrationContext,
+        ) {
+            let draws = self.predicate_draws.clone();
+            let predicate: std::sync::Arc<dyn mod_api::SpawnPlacementPredicate> =
+                std::sync::Arc::new(
+                    move |_: mod_api::EntityTypeKey,
+                          ctx: &mut dyn mod_api::SpawnPlacementContext,
+                          _: mod_api::SpawnReason,
+                          pos: mod_api::BlockPos| {
+                        draws.lock().unwrap().push(ctx.random().next_int());
+                        ctx.level().block_name(pos.offset(0, -1, 0)) == "minecraft:stone"
+                            && ctx.level().block_light(pos) == 15
+                    },
+                );
+            let zombie = registrar.entity_type_key("minecraft:zombie");
+            registrar
+                .register_spawn_placement(
+                    zombie,
+                    None,
+                    None,
+                    predicate,
+                    mod_api::SpawnPlacementOperation::Replace,
+                )
+                .unwrap();
+        }
+        fn mob_spawn_placement_check(
+            &self,
+            _: &dyn mod_api::Host,
+            event: &mut mod_api::MobSpawnPlacementCheckEvent<'_>,
+        ) {
+            let before = event.random.next_int();
+            let (bright, dark, any) = if self.ask {
+                (
+                    event.predicate_with_light(mod_api::LightOverride::Level(15)),
+                    event.predicate_with_light(mod_api::LightOverride::Level(0)),
+                    event.predicate_with_light(mod_api::LightOverride::Any),
+                )
+            } else {
+                (false, false, false)
+            };
+            let after = event.random.next_int();
+            self.draws.lock().unwrap().push((before, after));
+            self.reads.lock().unwrap().push(LightReads {
+                spawner: event.spawner,
+                default_result: event.default_result,
+                bright,
+                dark,
+                any,
+            });
         }
     }
 
@@ -3205,13 +3386,12 @@ mod tests {
         });
     }
 
-    /// A spawner block and a spawner minecart: placement checks carry no spawner (NeoForge's
-    /// `SpawnPlacementCheck`), while position checks (`PositionCheck.getSpawner`) and
-    /// `finalize_spawn` (`FinalizeSpawnEvent.getSpawner`) carry `Spawner::Block` for a block
-    /// spawner and `Spawner::Minecart` for a spawner minecart; a `Default` listener on the
-    /// position check leaves the draws, the real ids and the mobs that join as with none (the lent
-    /// mob is the one that joins); a `Fail` adds no mob, uses no entity id and leaves no tracking
-    /// entry. Configured spawn data lends a fully loaded mob.
+    /// A spawner block and a spawner minecart: placement checks, position checks
+    /// (`PositionCheck.getSpawner`) and `finalize_spawn` (`FinalizeSpawnEvent.getSpawner`) all
+    /// carry `Spawner::Block` for a block spawner and `Spawner::Minecart` for a spawner minecart;
+    /// a `Default` listener on the position check leaves the draws, the real ids and the mobs that
+    /// join as with none (the lent mob is the one that joins); a `Fail` adds no mob, uses no entity
+    /// id and leaves no tracking entry. Configured spawn data lends a fully loaded mob.
     #[test]
     #[ignore = "daily"]
     fn spawner_checks_tell_the_block_and_keep_the_draws() {
@@ -3276,14 +3456,9 @@ mod tests {
             assert!(heard.iter().any(|h| h.hook == "position"));
             assert!(heard.iter().any(|h| h.hook == "finalize"));
             for h in &heard {
-                let expected = if h.hook == "placement" {
-                    None
-                } else {
-                    Some(block)
-                };
                 assert_eq!(
                     (h.kind.as_str(), h.level, h.spawner),
-                    (SULFUR_CUBE, level, expected)
+                    (SULFUR_CUBE, level, Some(block))
                 );
                 if let Some(reads) = &h.mob {
                     assert_eq!(reads.2, Ok(true), "a fresh spawn lends the whole mob");
@@ -3340,6 +3515,103 @@ mod tests {
             assert!(heard.iter().any(|h| h.hook == "finalize"));
             assert_eq!((cancelled.0.len(), cancelled.1, cancelled.2), (0, 0, 0));
         });
+    }
+
+    /// A spawner whose type's predicate is replaced: the check's `default_result` is the
+    /// replacement's real-light answer (false), while `predicate_with_light` re-runs it under an
+    /// override on the listener's own stream. The rest of the rule still runs (the same spot over
+    /// air refuses at every light), registered replacements are honoured, the draws advance the
+    /// listener's stream, and the hook is not re-entered.
+    #[test]
+    #[ignore = "daily"]
+    fn a_placement_listener_reruns_the_rule_under_a_light_override() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use std::sync::{Arc, Mutex};
+        use sunrise_level::chunk::block_entity::Next;
+        use sunrise_sim::mobs::spawner::{SpawnData, SpawnDataExt, Spawner};
+
+        let run = |ask: bool, pos: [f64; 3]| {
+            let reads = Arc::new(Mutex::new(Vec::new()));
+            let draws = Arc::new(Mutex::new(Vec::new()));
+            let predicate_draws = Arc::new(Mutex::new(Vec::new()));
+            let probe = LightPlacementMod {
+                ask,
+                reads: reads.clone(),
+                draws: draws.clone(),
+                predicate_draws: predicate_draws.clone(),
+            };
+            mod_platform::testing::with_mods(
+                vec![mod_api::ModEntry::new("light-placement", Box::new(probe))].into(),
+                || {
+                    with_game(|game| {
+                        spawn_check_world(game, Vec3::new(0.5, 70.0, 0.5));
+                        let stone = game
+                            .pack
+                            .assets
+                            .registry
+                            .default_state("minecraft:stone")
+                            .unwrap();
+                        game.world.set(4, 69, 4, stone).unwrap();
+                        game.world.random.set_seed(7);
+                        let mut entity = Compound::default();
+                        entity.insert("id".into(), Tag::String("minecraft:zombie".into()));
+                        entity.insert(
+                            "Pos".into(),
+                            Tag::List(pos.map(|n| Tag::Double(n.to_bits())).to_vec()),
+                        );
+                        let mut spawner = Spawner {
+                            spawn_delay: 0,
+                            spawn_count: 1,
+                            next: Some(Next::Own(SpawnData::new(entity, None, None))),
+                            ..Default::default()
+                        };
+                        game.server_tick_spawner_of((2, 70, 2), &mut spawner, None)
+                            .unwrap();
+                    });
+                },
+            );
+            (
+                reads.lock().unwrap().clone(),
+                draws.lock().unwrap().clone(),
+                predicate_draws.lock().unwrap().clone(),
+            )
+        };
+
+        let (on_stone, draws, predicate_draws) = run(true, [4.5, 70.0, 4.5]);
+        assert_eq!(on_stone.len(), 1, "one placement check per tick");
+        let read = on_stone[0];
+        assert_eq!(
+            read.spawner,
+            Some(mod_api::Spawner::Block {
+                pos: mod_api::BlockPos::new(2, 70, 2)
+            })
+        );
+        assert!(
+            !read.default_result,
+            "the real light fails the bright-only rule"
+        );
+        assert!(read.bright, "light 15 passes");
+        assert!(!read.dark, "light 0 fails");
+        assert!(read.any, "Any finds 15 after trying the rest");
+        // One draw for the real-light default, one for `Level(15)`, one for `Level(0)`, and 0
+        // through 15 for `Any`.
+        assert_eq!(predicate_draws.len(), 1 + 1 + 1 + 16);
+
+        // Without the calls the listener's two draws are consecutive on the same stream; the tries
+        // move its stream, so the second draw differs while the first does not.
+        let (_, control_draws, control_predicate_draws) = run(false, [4.5, 70.0, 4.5]);
+        assert_eq!(control_predicate_draws.len(), 1, "only the default draws");
+        assert_eq!(control_draws[0].0, draws[0].0, "the pre-draw is the same");
+        assert_ne!(
+            control_draws[0].1, draws[0].1,
+            "the tries advanced the listener's own stream"
+        );
+
+        // The rule's ground half still runs: over air every light attempt refuses.
+        let (over_air, _, _) = run(true, [6.5, 70.0, 6.5]);
+        assert!(!over_air[0].default_result);
+        assert!(!over_air[0].bright, "air refuses under light 15");
+        assert!(!over_air[0].any, "air refuses at every light");
     }
 
     #[test]
@@ -3400,7 +3672,7 @@ mod tests {
             let (_, heard) = with_checks(Some(SpawnCheck::Default), Vec::new, || game.tick_carts());
             let position = game.entities.carts[0].core.position.components();
             assert_ne!(position, start, "the cart moved before its spawner ticked");
-            for hook in ["position", "finalize"] {
+            for hook in ["placement", "position", "finalize"] {
                 let event = heard.iter().find(|h| h.hook == hook).unwrap();
                 assert_eq!(
                     event.spawner,
@@ -3415,8 +3687,8 @@ mod tests {
         });
     }
 
-    /// A trial spawner: `mob_spawn_placement_check` runs with no spawner (NeoForge's
-    /// `SpawnPlacementCheck`), `mob_spawn_position_check` does not run (NeoForge's `TrialSpawner`
+    /// A trial spawner: `mob_spawn_placement_check` runs with no spawner (a trial spawner is not a
+    /// `BaseSpawner`), `mob_spawn_position_check` does not run (NeoForge's `TrialSpawner`
     /// is not a `BaseSpawner`), and `finalize_spawn` hears `Spawner::Trial` at the block; a
     /// `Default` listener leaves the draws, ids and mob as with none; a `Fail` placement check
     /// adds no mob and no tracking entry.

@@ -308,7 +308,7 @@ impl crate::game::ServerGame<'_> {
         reason: mod_api::SpawnReason,
         light: mod_api::LightOverride,
     ) -> Result<bool, mod_api::LevelReadError> {
-        use mod_api::{LevelReadError, LightOverride};
+        use mod_api::LevelReadError;
         if !self.is_logical_server() {
             return Err(LevelReadError::Unavailable);
         }
@@ -318,12 +318,9 @@ impl crate::game::ServerGame<'_> {
         if self.dim.key() != level.dimension() {
             return Err(LevelReadError::Unavailable);
         }
-        let lights: Vec<Option<i32>> = match light {
-            LightOverride::Real => vec![None],
-            LightOverride::Level(n) => vec![Some(i32::from(n.min(15)))],
-            LightOverride::Any => (0..=15).map(Some).collect(),
+        let Some(lights) = Self::light_attempts(light) else {
             // A variant this build does not know is refused, not read as another.
-            _ => return Err(LevelReadError::Unavailable),
+            return Err(LevelReadError::Unavailable);
         };
         if LevelRandomLent::held() {
             return Err(LevelReadError::Unavailable);
@@ -335,7 +332,7 @@ impl crate::game::ServerGame<'_> {
             return Ok(false);
         }
         Ok(self
-            .check_spawn_rules_with_light(kind, reason, pos, &lights)
+            .check_spawn_rules_with_light(kind, reason, pos, lights.as_slice())
             .unwrap_or(false))
     }
     /// `ServerLevel.canSpawnEntitiesInChunk` as natural spawning answers it. None for a
