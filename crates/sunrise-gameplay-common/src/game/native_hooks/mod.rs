@@ -133,6 +133,7 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             stack,
             player,
             player_entity_id,
+            sneaking: self.side_click_sneaking(),
         })
     }
     /// The living entity an effect decision names: `Some(id)` a mob's

@@ -349,6 +349,8 @@ pub enum Placement {
 /// A player's right click on a block, shared by the block's use behaviours
 /// and `right_click_block` (`PlayerInteractEvent.RightClickBlock`). The
 /// event hears it once per hand on the clicking client and on the server.
+/// `sneaking` is the state the click was gated on, so a block can give a
+/// plain click and a sneak click different meanings.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct BlockClick<'a> {
@@ -368,6 +370,12 @@ pub struct BlockClick<'a> {
     pub player: u128,
     /// The player entity id.
     pub player_entity_id: i32,
+    /// Whether the clicking player holds secondary use (`getEntity().isShiftKeyDown()`,
+    /// which [`PlayerRef::is_secondary_use_active`](crate::PlayerRef::is_secondary_use_active)
+    /// reads live): the state the click itself is gated on, not the key now. On the
+    /// server it is the flag the client last sent; on the client, the input as of the
+    /// player's last tick.
+    pub sneaking: bool,
 }
 
 /// The server's staged writes during a step-on Part call.

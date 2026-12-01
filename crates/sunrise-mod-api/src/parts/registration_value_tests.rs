@@ -1026,6 +1026,7 @@ fn a_block_use_hears_the_hand_the_hit_and_the_player() {
             hand,
             stack,
             (7, 41),
+            false,
         );
         let (mut block, mut item) = (TriState::Default, TriState::Default);
         let (mut result, mut was_canceled) = (InteractionResult::Pass, false);
