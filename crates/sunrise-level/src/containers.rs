@@ -188,12 +188,10 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Runs `test` with `menus` as this thread's menu types, whatever the process-wide table holds
-/// (and without touching it), so a test needs neither to register first nor a process of its
-/// own. Only the calling thread sees them, and only for the call.
+/// Runs `test` with `menus` as this thread's scoped menu types (accepting [`ModMenuTypeEntry`] or [`ModMenuType`]).
 #[cfg(feature = "test-support")]
 pub fn with_mod_menu_types<R>(
-    menus: impl IntoIterator<Item = ModMenuTypeEntry>,
+    menus: impl IntoIterator<Item = impl Into<ModMenuType>>,
     test: impl FnOnce() -> R,
 ) -> R {
     struct Restore(Option<&'static [ModMenuType]>);
@@ -203,7 +201,7 @@ pub fn with_mod_menu_types<R>(
         }
     }
     let menus: &'static [ModMenuType] =
-        Vec::leak(menus.into_iter().map(ModMenuType::from).collect::<Vec<_>>());
+        Vec::leak(menus.into_iter().map(Into::into).collect::<Vec<_>>());
     let _restore = Restore(SCOPED_MOD_MENU_TYPES.with(|scoped| scoped.replace(Some(menus))));
     test()
 }

@@ -37,7 +37,7 @@ pub(crate) mod tests {
 
     use sunrise_gameplay::game::server_side::native_menus::tests::watched_guest;
 
-    use super::super::native_entity_refs::tests::with_game;
+    use super::super::native_entity_refs::tests::{with_game, with_game_at};
 
     use super::*;
 
@@ -1255,6 +1255,242 @@ pub(crate) mod tests {
             )],
             || with_game(test),
         );
+    }
+
+    /// [`with_game_at`] over [`crate::prepared_test_root::prepared_root`] with [`MOD_MENU`] declaring `slots` and `player_equipment`.
+    fn with_equipment_menu_game(
+        slots: usize,
+        test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
+    ) {
+        sunrise_level::containers::with_mod_menu_types(
+            [sunrise_level::containers::ModMenuType {
+                id: MOD_MENU,
+                owner: "status_package",
+                slots,
+                player_inventory: true,
+                player_equipment: true,
+                data_slots: 0,
+                owned_slots: None,
+                results: Vec::new(),
+                inputs: Vec::new(),
+                crafting: None,
+                links: None,
+            }],
+            || with_game_at(crate::prepared_test_root::prepared_root(&[]), test),
+        );
+    }
+
+    /// A `player_equipment` menu opens blockless with worn armour (head to feet) and off hand (#7838).
+    #[test]
+    #[ignore = "daily"]
+    fn a_blockless_mod_menu_shows_the_players_armour_and_off_hand() {
+        with_equipment_menu_game(0, |game| {
+            let (rx, key) = mod_menu_guest(game);
+            let worn = |item: &str| Some(ItemStack::new(item, 1));
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.sender.menu_extra_rev = sunrise_protocol::menu_extra::LIVE_DATA_REVISION;
+                g.armor = [
+                    worn("minecraft:iron_helmet"),
+                    worn("minecraft:iron_chestplate"),
+                    worn("minecraft:iron_leggings"),
+                    worn("minecraft:iron_boots"),
+                ];
+                g.offhand = worn("minecraft:shield");
+            });
+            let player = game.player(123).unwrap();
+            let menu = game
+                .player_open_mod_menu(
+                    player,
+                    ModMenuOpen::new(key, mod_api::Text::literal("Tweaker")),
+                )
+                .unwrap()
+                .unwrap();
+            let window = menu.container_id(game).unwrap();
+            let Some(C::ContainerSetContent(content)) = sent(&rx)
+                .into_iter()
+                .find(|packet| matches!(packet, C::ContainerSetContent(_)))
+            else {
+                panic!("the open sent the menu's first contents");
+            };
+            assert_eq!(content.container, window);
+            // No container slots: the 36 player slots, then the armour head to feet and off hand.
+            assert_eq!(content.items.len(), 41);
+            let hub = &game.server.lan.as_ref().unwrap().hub;
+            let shown: Vec<_> = content.items[36..41]
+                .iter()
+                .map(|item| {
+                    item.as_ref()
+                        .map(|stack| hub.stack_from_network(stack).item.to_string())
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    Some("minecraft:iron_helmet".to_owned()),
+                    Some("minecraft:iron_chestplate".to_owned()),
+                    Some("minecraft:iron_leggings".to_owned()),
+                    Some("minecraft:iron_boots".to_owned()),
+                    Some("minecraft:shield".to_owned()),
+                ]
+            );
+            // The handle reads the same five slots over the player's own gear.
+            let worn_api = |item: &str| Some(ItemStack::new(item, 1).try_into_api().unwrap());
+            let read: Vec<_> = (36..41)
+                .map(|slot| menu.slot(&*game, slot).flatten())
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    worn_api("minecraft:iron_helmet"),
+                    worn_api("minecraft:iron_chestplate"),
+                    worn_api("minecraft:iron_leggings"),
+                    worn_api("minecraft:iron_boots"),
+                    worn_api("minecraft:shield"),
+                ]
+            );
+        });
+    }
+
+    /// Guest shift-clicks on a backed blockless `player_equipment` menu route through the 36 inventory slots.
+    #[test]
+    #[ignore = "daily"]
+    fn a_backed_blockless_equipment_menu_quick_moves_through_the_36_inventory_slots() {
+        use mod_api::{Hand, MenuSlotPlace};
+        struct Backpack;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Backpack {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                let item = r.item_key("minecraft:shulker_box");
+                r.item_container(&item, |_: &dyn mod_api::Host| Some(27));
+            }
+        }
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "equipment_backpack_fixture",
+            Box::new(Backpack),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods.clone(), || {
+            sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+            with_equipment_menu_game(2, |game| {
+                let (_rx, key) = mod_menu_guest(game);
+                game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    g.selected = 0;
+                    g.inventory[0] = Some(ItemStack::new("minecraft:shulker_box", 1));
+                    g.armor[0] = Some(ItemStack::new("minecraft:iron_helmet", 1));
+                    g.offhand = None;
+                });
+                let player = game.player(123).unwrap();
+                let menu = game
+                    .player_open_mod_menu(
+                        player,
+                        ModMenuOpen::new(key, mod_api::Text::literal("Pack")),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let window = menu.container_id(game).unwrap();
+                let places = vec![
+                    MenuSlotPlace::HeldItem {
+                        hand: Hand::Main,
+                        slot: 0,
+                    },
+                    MenuSlotPlace::HeldItem {
+                        hand: Hand::Main,
+                        slot: 1,
+                    },
+                ];
+                assert_eq!(menu.back_slots(game, places), Ok(()));
+                let stone =
+                    ItemResource::of(&ItemStack::new("minecraft:stone", 1).try_into_api().unwrap());
+                let host: &mut dyn ServerHost = game;
+                let put = host.transaction(|host, tx| {
+                    (ItemPlace::MenuSlot { menu, slot: 0 }).insert(host, tx, &stone, 16)
+                });
+                assert_eq!(put, Ok(16));
+                let shift_click = |game: &mut sunrise_gameplay::game::ServerGame<'_>, slot: i16| {
+                    let state = game
+                        .server
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(1)
+                        .unwrap()
+                        .menu
+                        .as_ref()
+                        .unwrap()
+                        .state;
+                    game.lan_guest_packet(
+                        1,
+                        S::ContainerClick(play::ContainerClick {
+                            container: window,
+                            state,
+                            slot,
+                            button: 0,
+                            input: 1,
+                            changed: Vec::new(),
+                            carried: None,
+                        }),
+                    );
+                };
+                // Container -> player: ordinary stack goes to hotbar end (slot 37), never the empty off hand (42).
+                shift_click(game, 0);
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                assert_eq!(guest.offhand, None);
+                assert_eq!(
+                    guest.inventory[8]
+                        .as_ref()
+                        .map(|s| (s.item.as_ref(), s.count)),
+                    Some(("minecraft:stone", 16))
+                );
+                assert_eq!((ItemPlace::MenuSlot { menu, slot: 0 }).amount(game), 0);
+
+                // Equipment -> player: armour (38) and off hand (42) go to main inventory, never empty container slots.
+                game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    g.offhand = Some(ItemStack::new("minecraft:shield", 1));
+                });
+                shift_click(game, 38);
+                shift_click(game, 42);
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                assert_eq!(guest.armor[0], None);
+                assert_eq!(guest.offhand, None);
+                assert_eq!(
+                    guest.inventory[9].as_ref().map(|s| s.item.as_ref()),
+                    Some("minecraft:iron_helmet")
+                );
+                assert_eq!(
+                    guest.inventory[10].as_ref().map(|s| s.item.as_ref()),
+                    Some("minecraft:shield")
+                );
+                assert_eq!((ItemPlace::MenuSlot { menu, slot: 0 }).amount(game), 0);
+                assert_eq!((ItemPlace::MenuSlot { menu, slot: 1 }).amount(game), 0);
+
+                // Player -> equipment fallback: with both container slots full, armour equips and plain stone stays put.
+                let dirt =
+                    ItemResource::of(&ItemStack::new("minecraft:dirt", 1).try_into_api().unwrap());
+                let host: &mut dyn ServerHost = game;
+                for slot in 0..2 {
+                    let filled = host.transaction(|host, tx| {
+                        (ItemPlace::MenuSlot { menu, slot }).insert(host, tx, &dirt, 64)
+                    });
+                    assert_eq!(filled, Ok(64));
+                }
+                shift_click(game, 2);
+                shift_click(game, 37);
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                assert_eq!(
+                    guest.armor[0].as_ref().map(|s| s.item.as_ref()),
+                    Some("minecraft:iron_helmet")
+                );
+                assert_eq!(guest.inventory[9], None);
+                assert_eq!(guest.offhand, None);
+                assert_eq!(
+                    guest.inventory[8]
+                        .as_ref()
+                        .map(|s| (s.item.as_ref(), s.count)),
+                    Some(("minecraft:stone", 16))
+                );
+            });
+        });
     }
     #[test]
     #[ignore = "daily"]

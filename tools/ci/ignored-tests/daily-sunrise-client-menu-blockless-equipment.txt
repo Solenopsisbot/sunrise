@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::native_menus::tests::a_blockless_mod_menu_shows_the_players_armour_and_off_hand lib daily resources
+sunrise-client cut_layout::game::server_side::native_menus::tests::a_backed_blockless_equipment_menu_quick_moves_through_the_36_inventory_slots lib daily resources
