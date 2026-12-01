@@ -61,6 +61,12 @@ An id the registry doesn't hold is skipped, with one warning per file. A layer m
 an array of `{"key": ..., "remover": ...}` objects, or an object mapping keys to remover payloads.
 When a later layer writes an entry already present without `"replace": true`, the map's `merge`
 callback combines the layers (default last-wins); partial removers invoke `remove_partial`.
+Both callbacks are lent a `DataMapContext` (`&dyn DataMapContext`): `holder_set` reads what a value
+names in the map's own registry (a `#tag`'s members, one entry, or a list of them) and
+`tag_members` reads one tag's members in tag order. A value holding a `#tag` therefore merges the
+way NeoForge's `DataMapValueMerger` merges its `HolderSet`s, and a tag the load cannot resolve is
+`None`, which a merger keeps as it is. The context reads only: it cannot write, load a chunk, or
+reach another registry.
 A malformed layer is logged and skipped without changing earlier layers. A value may carry
 its own load conditions (`WithConditions`), including on an unwrapped object: it counts only
 when they hold, and the condition metadata isn't part of the value. A top-level
