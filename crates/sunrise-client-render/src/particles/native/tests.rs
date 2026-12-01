@@ -424,20 +424,21 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
 
 #[test]
 fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
-    use mod_api::{ParticleExtractView, ParticleQuad, QuadParticleRenderState};
+    use mod_api::{ParticleBlend, ParticleExtractView, ParticleQuad, QuadParticleRenderState};
     let mut engine = engine();
     let provider = Arc::new(Extract(
         |_: &dyn ParticleView,
          _: &ParticleExtractView,
          output: &mut dyn QuadParticleRenderState| {
             for (center, rotation) in [
-                ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+                ([0.0, 0.0, -5.0], [0.0, 0.0, 0.0, 1.0]),
                 (
-                    [10.0, 0.0, 0.0],
+                    [4.0, 0.0, -8.0],
                     glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_4).to_array(),
                 ),
             ] {
                 let mut quad = ParticleQuad::default();
+                quad.layer = ParticleBlend::Opaque;
                 quad.center = center;
                 quad.rotation = rotation;
                 quad.half_extent = [2.0, 0.5];
@@ -446,30 +447,31 @@ fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
         },
     ));
     let mut particle = provided(&mut engine, provider);
-    particle.position = [0.0, 0.0, -10.0];
-    particle.previous = [0.0, 0.0, -10.0];
+    particle.position = [14.0, 20.0, 25.0];
+    particle.previous = [14.0, 20.0, 25.0];
     engine.particles.push(particle);
-    let cull = ParticleCullView::new(DVec3::ZERO, [0.0, 0.0], [512, 512], 70.0, 70.0, 128.0);
+    let camera = DVec3::new(10.0, 20.0, 30.0);
+    let cull = ParticleCullView::new(camera, [180.0, 0.0], [512, 512], 70.0, 70.0, 128.0);
     let mut quads = ParticleQuads::default();
     engine.render_world(
-        DVec3::ZERO,
-        Quat::IDENTITY,
-        0.0,
+        camera,
+        Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+        0.5,
         Some((&cull, &mut quads)),
         None,
         &|_| 0,
         &mut Vec::new(),
     );
-    let vertices = quads.translucent;
+    let vertices = quads.opaque;
     assert_eq!(vertices.len(), 8);
     // The unturned quad's corners, in submission order.
     assert_eq!(
         vertices[0..4].iter().map(|v| v.pos).collect::<Vec<_>>(),
         [
-            [2.0, -0.5, 0.0],
-            [2.0, 0.5, 0.0],
-            [-2.0, 0.5, 0.0],
-            [-2.0, -0.5, 0.0]
+            [2.0, -0.5, -5.0],
+            [2.0, 0.5, -5.0],
+            [-2.0, 0.5, -5.0],
+            [-2.0, -0.5, -5.0]
         ]
     );
     // A quarter turn about Z only moves the two half lengths; it never squashes one of them into
