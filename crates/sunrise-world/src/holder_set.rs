@@ -90,6 +90,17 @@ pub trait HolderLookup<E = String> {
     fn defined_tag_keys(&self, _tag: &str) -> Option<Result<Vec<String>, E>> {
         None
     }
+
+    /// Whether `#tag` exists in this registry, without materializing its members.
+    fn contains_tag(&self, tag: &str) -> bool {
+        self.tag(tag).is_ok()
+    }
+
+    /// Whether `#tag` names `id`, for [`contains`]. `None` (the default) reads the
+    /// tag's members; a reader holding a tag table answers directly.
+    fn tag_has(&self, _tag: &str, _id: &str) -> Option<Result<bool, E>> {
+        None
+    }
 }
 
 /// The members `value` names in `lookup`'s registry, in holder-set order
@@ -255,6 +266,275 @@ fn decode_iterative<L: HolderLookup<E> + ?Sized, E: From<String>>(
     }
 
     Ok(results.pop().unwrap_or_default())
+}
+
+/// The set `value` writes in canonical form: every identifier namespaced, and
+/// every kind checked against `kinds`. No registry is read, so this is the
+/// shape half of the dispatch that [`resolve`] and [`contains`] share: the
+/// same reading serves item component JSON, the saved component codec, the
+/// item table and any field that types a `HolderSet`.
+pub fn normalize(value: &Value, kinds: &HolderSetKinds) -> Result<Value, String> {
+    normalize_admitting(value, kinds, &mut |_, _| Ok(()))
+}
+
+/// [`normalize`], also admitting every id and `#tag` it names against `lookup`.
+pub fn normalize_with<L: HolderLookup + ?Sized>(
+    value: &Value,
+    kinds: &HolderSetKinds,
+    lookup: &L,
+) -> Result<Value, String> {
+    normalize_admitting(value, kinds, &mut |name, is_tag| {
+        if is_tag {
+            if lookup.contains_tag(name) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Missing tag: '{name}' in '{}'",
+                    lookup.registry_key().unwrap_or_else(|| lookup.what())
+                ))
+            }
+        } else if lookup.contains_key(name) {
+            Ok(())
+        } else {
+            Err(format!("unknown {} {name}", lookup.what()))
+        }
+    })
+}
+
+fn normalize_admitting(
+    root: &Value,
+    kinds: &HolderSetKinds,
+    admit: &mut dyn FnMut(&str, bool) -> Result<(), String>,
+) -> Result<Value, String> {
+    enum Frame<'v> {
+        Eval(&'v Value),
+        Or { kind: String, count: usize },
+        And { kind: String, count: usize },
+        Not { kind: String },
+    }
+
+    // Evaluation is iterative, so a deeply nested set (a pack's or a mod's) does
+    // not grow the native stack: `values` frames collect the results they own.
+    let mut work = vec![Frame::Eval(root)];
+    let mut out: Vec<Value> = Vec::new();
+    while let Some(frame) = work.pop() {
+        match frame {
+            Frame::Eval(value) => match value {
+                Value::String(name) => {
+                    if let Some(tag) = name.strip_prefix('#') {
+                        let tag = canonical(tag)?;
+                        admit(&tag, true)?;
+                        out.push(Value::String(format!("#{tag}")));
+                    } else {
+                        let id = canonical(name)?;
+                        admit(&id, false)?;
+                        out.push(Value::String(id));
+                    }
+                }
+                Value::Array(list) => {
+                    let mut ids = Vec::with_capacity(list.len());
+                    for value in list {
+                        let Value::String(name) = value else {
+                            return Err("a holder set list holds ids only".into());
+                        };
+                        let id = canonical(name)?;
+                        admit(&id, false)?;
+                        ids.push(Value::String(id));
+                    }
+                    out.push(Value::Array(ids));
+                }
+                Value::Object(object) => {
+                    let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+                    match kind.strip_prefix("neoforge:").unwrap_or(kind) {
+                        "any" => out.push(Value::Object(Map::from_iter([(
+                            "type".to_owned(),
+                            Value::String(kind.to_owned()),
+                        )]))),
+                        short @ ("or" | "and") => {
+                            let values = object
+                                .get("values")
+                                .and_then(Value::as_array)
+                                .ok_or_else(|| format!("holder set {kind}: no values"))?;
+                            work.push(if short == "or" {
+                                Frame::Or {
+                                    kind: kind.to_owned(),
+                                    count: values.len(),
+                                }
+                            } else {
+                                Frame::And {
+                                    kind: kind.to_owned(),
+                                    count: values.len(),
+                                }
+                            });
+                            work.extend(values.iter().rev().map(Frame::Eval));
+                        }
+                        "not" => {
+                            let value = object
+                                .get("value")
+                                .ok_or_else(|| format!("holder set {kind}: no value"))?;
+                            work.push(Frame::Not {
+                                kind: kind.to_owned(),
+                            });
+                            work.push(Frame::Eval(value));
+                        }
+                        _ => {
+                            if kinds.get(kind).is_some() {
+                                // The registered kind's own codec owns its fields.
+                                out.push(Value::Object(object.clone()));
+                            } else {
+                                return Err(format!("holder set type {kind:?} is not read"));
+                            }
+                        }
+                    }
+                }
+                _ => return Err("not a holder set id, tag or list".into()),
+            },
+            Frame::Or { kind, count } => {
+                let start = out.len() - count;
+                let values = out.split_off(start);
+                out.push(Value::Object(Map::from_iter([
+                    ("type".to_owned(), Value::String(kind)),
+                    ("values".to_owned(), Value::Array(values)),
+                ])));
+            }
+            Frame::And { kind, count } => {
+                let start = out.len() - count;
+                let values = out.split_off(start);
+                out.push(Value::Object(Map::from_iter([
+                    ("type".to_owned(), Value::String(kind)),
+                    ("values".to_owned(), Value::Array(values)),
+                ])));
+            }
+            Frame::Not { kind } => {
+                let value = out.pop().unwrap_or(Value::Null);
+                out.push(Value::Object(Map::from_iter([
+                    ("type".to_owned(), Value::String(kind)),
+                    ("value".to_owned(), value),
+                ])));
+            }
+        }
+    }
+    Ok(out.pop().unwrap_or(Value::Null))
+}
+
+/// `name` as `Identifier.CODEC` reads it: default namespace, valid characters.
+fn canonical(name: &str) -> Result<String, String> {
+    let id =
+        Identifier::parse(name).map_err(|error| format!("invalid identifier {name}: {error}"))?;
+    if id.path().is_empty() {
+        return Err(format!("invalid identifier {name}"));
+    }
+    Ok(id.to_string())
+}
+
+/// Whether the set `value` names `id`: the predicate half of [`resolve`]'s
+/// dispatch. `any` answers `true` without reading the registry, a `#tag` asks
+/// the lookup's membership test, `and`/`or`/`not` recurse, and a registered
+/// kind resolves its own subtree. `value` is expected to be [`normalize`]d.
+pub fn contains<L, E>(value: &Value, lookup: &L, id: &str) -> Result<bool, E>
+where
+    L: HolderLookup<E, Id = String> + ?Sized,
+    E: From<String>,
+{
+    let kinds = HolderSetKinds::installed();
+    contains_with_kinds(value, lookup, &kinds, id)
+}
+
+/// Like [`contains`], using an explicit load-scoped [`HolderSetKinds`] table.
+pub fn contains_with_kinds<L, E>(
+    value: &Value,
+    lookup: &L,
+    kinds: &HolderSetKinds,
+    id: &str,
+) -> Result<bool, E>
+where
+    L: HolderLookup<E, Id = String> + ?Sized,
+    E: From<String>,
+{
+    enum Frame<'v> {
+        Eval(&'v Value),
+        Or { count: usize },
+        And { count: usize },
+        Not,
+    }
+
+    let mut work = vec![Frame::Eval(value)];
+    let mut out: Vec<bool> = Vec::new();
+    while let Some(frame) = work.pop() {
+        match frame {
+            Frame::Eval(value) => match value {
+                Value::String(name) => {
+                    let matched = match name.strip_prefix('#') {
+                        Some(tag) => match lookup.tag_has(tag, id) {
+                            Some(result) => result?,
+                            None => lookup.tag(tag)?.iter().any(|member| member == id),
+                        },
+                        None => name == id,
+                    };
+                    out.push(matched);
+                }
+                Value::Array(list) => {
+                    let mut matched = false;
+                    for value in list {
+                        let Value::String(name) = value else {
+                            return Err(format!("a {} list holds ids only", lookup.what()).into());
+                        };
+                        matched |= !name.starts_with('#') && name == id;
+                    }
+                    out.push(matched);
+                }
+                Value::Object(object) => {
+                    let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+                    match kind.strip_prefix("neoforge:").unwrap_or(kind) {
+                        "any" => out.push(true),
+                        short @ ("or" | "and") => {
+                            let values =
+                                object.get("values").and_then(Value::as_array).ok_or_else(
+                                    || format!("{} holder set {kind}: no values", lookup.what()),
+                                )?;
+                            work.push(if short == "or" {
+                                Frame::Or {
+                                    count: values.len(),
+                                }
+                            } else {
+                                Frame::And {
+                                    count: values.len(),
+                                }
+                            });
+                            work.extend(values.iter().rev().map(Frame::Eval));
+                        }
+                        "not" => {
+                            let value = object.get("value").ok_or_else(|| {
+                                format!("{} holder set {kind}: no value", lookup.what())
+                            })?;
+                            work.push(Frame::Not);
+                            work.push(Frame::Eval(value));
+                        }
+                        _ => {
+                            let resolved = resolve_with_kinds(value, lookup, kinds)?;
+                            out.push(resolved.iter().any(|member| member == id));
+                        }
+                    }
+                }
+                _ => return Err(format!("not a {} id, tag or list", lookup.what()).into()),
+            },
+            Frame::Or { count } => {
+                let start = out.len() - count;
+                let matched = out.drain(start..).any(|matched| matched);
+                out.push(matched);
+            }
+            Frame::And { count } => {
+                let start = out.len() - count;
+                let matched = out.drain(start..).all(|matched| matched);
+                out.push(matched);
+            }
+            Frame::Not => {
+                let matched = out.pop().unwrap_or(false);
+                out.push(!matched);
+            }
+        }
+    }
+    Ok(out.pop().unwrap_or(false))
 }
 
 fn canonical_registry_id<L: HolderLookup<E> + ?Sized, E>(lookup: &L) -> Identifier {
@@ -1130,5 +1410,135 @@ mod tests {
         // 1 call for `lookup.entries()`, 1 call to populate `ErasedKeyAdapter::known_keys`
         // (constant, not proportional to the 3 returned IDs).
         assert_eq!(id_calls.get(), 2);
+    }
+
+    #[test]
+    fn normalize_namespaces_ids_and_keeps_every_written_form() {
+        let kinds = HolderSetKinds::empty();
+        assert_eq!(
+            normalize(&json!("plains"), &kinds).unwrap(),
+            json!("minecraft:plains")
+        );
+        assert_eq!(
+            normalize(&json!("#is_ocean"), &kinds).unwrap(),
+            json!("#minecraft:is_ocean")
+        );
+        // A list stays a list (vanilla's direct form); nesting keeps its shape.
+        assert_eq!(
+            normalize(
+                &json!({"type": "neoforge:not", "value": {"type": "neoforge:or",
+                    "values": ["plains", "#is_ocean"]}}),
+                &kinds
+            )
+            .unwrap(),
+            json!({"type": "neoforge:not", "value": {"type": "neoforge:or",
+                "values": ["minecraft:plains", "#minecraft:is_ocean"]}})
+        );
+        // `any` keeps no universe.
+        assert_eq!(
+            normalize(&json!({"type": "neoforge:any"}), &kinds).unwrap(),
+            json!({"type": "neoforge:any"})
+        );
+        for value in [
+            json!(3),
+            json!({"type": "neoforge:or"}),
+            json!({"type": "example:custom"}),
+        ] {
+            assert!(normalize(&value, &kinds).is_err(), "{value}");
+        }
+        // 80 levels deep (> 64) normalizes without an arbitrary cap.
+        let mut deep = json!("minecraft:desert");
+        for _ in 0..80 {
+            deep = json!({"type": "neoforge:or", "values": [deep]});
+        }
+        assert!(normalize(&deep, &kinds).is_ok());
+    }
+
+    #[test]
+    fn contains_answers_any_without_reading_the_registry() {
+        struct Unreadable;
+        impl HolderLookup for Unreadable {
+            type Id = String;
+            fn what(&self) -> &str {
+                "biome"
+            }
+            fn entry(&self, _: &str) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+            fn tag(&self, _: &str) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+            fn all(&self) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+        }
+        let kinds = HolderSetKinds::empty();
+        let any = json!({"type": "neoforge:any"});
+        assert_eq!(
+            contains_with_kinds::<_, String>(&any, &Unreadable, &kinds, "minecraft:stone"),
+            Ok(true)
+        );
+        // An id and a list are comparisons; a tag asks the lookup's membership test.
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!(["minecraft:stone", "minecraft:dirt"]),
+                &Unreadable,
+                &kinds,
+                "minecraft:dirt"
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!("minecraft:stone"),
+                &Unreadable,
+                &kinds,
+                "minecraft:dirt"
+            ),
+            Ok(false)
+        );
+        let tagged = StringLookup {
+            what: "biome",
+            ids: None,
+            tag: &|tag| {
+                if tag == "minecraft:is_ocean" {
+                    Ok(vec!["minecraft:ocean".to_owned()])
+                } else {
+                    Err("Missing tag".to_owned())
+                }
+            },
+            entry: &|id| Ok(vec![id.to_owned()]),
+            defined_tag: None,
+        };
+        // `not`/`or`/`and` recurse; `not` over an id needs no universe.
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!({"type": "neoforge:not", "value": "minecraft:ocean"}),
+                &tagged,
+                &kinds,
+                "minecraft:plains"
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!({"type": "neoforge:or", "values": [
+                    "minecraft:plains", "#minecraft:is_ocean"]}),
+                &tagged,
+                &kinds,
+                "minecraft:ocean"
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!({"type": "neoforge:and", "values": [
+                    "#minecraft:is_ocean", "minecraft:plains"]}),
+                &tagged,
+                &kinds,
+                "minecraft:ocean"
+            ),
+            Ok(false)
+        );
     }
 }
