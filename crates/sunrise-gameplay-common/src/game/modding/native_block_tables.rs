@@ -578,6 +578,8 @@ impl<'a> BlockTables<'a> {
             BlockClass::Wall => data.is(Class::Wall),
             BlockClass::Fence => data.is(Class::Fence),
             BlockClass::Fallable => data.implements(Interface::Fallable),
+            BlockClass::Liquid => data.is(Class::Liquid),
+            BlockClass::BubbleColumn => data.is(Class::BubbleColumn),
         }))
     }
 
@@ -586,6 +588,18 @@ impl<'a> BlockTables<'a> {
     pub fn block_state_is_liquid_block_container(&self, state: BlockStateId) -> Option<bool> {
         self.pack.assets.registry.state(state)?;
         Some(self.res.behaviours().is_liquid_container(state))
+    }
+    /// `instanceof BucketPickup`, from the block's exported interfaces: the two liquids, the bubble
+    /// column and powder snow. None for an unknown state.
+    pub fn block_state_is_bucket_pickup(&self, state: BlockStateId) -> Option<bool> {
+        use sunrise_world::level::classes::Interface;
+        self.pack.assets.registry.state(state)?;
+        Some(
+            self.res
+                .behaviours()
+                .data(state)
+                .implements(Interface::BucketPickup),
+        )
     }
     /// `instanceof SimpleWaterloggedBlock`, from the block's exported interfaces. None for an
     /// unknown state.
