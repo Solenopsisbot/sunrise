@@ -49,6 +49,10 @@ impl dyn Registrar + '_ {
     /// Register a typed entry into a previously declared static custom registry
     /// (called in dependency order during [`Hooks::register`](crate::Hooks::register)).
     ///
+    /// An entry of a [`DatapackVariantSchema`](crate::DatapackVariantSchema) registry is one
+    /// variant of the dispatch that names the registry, so a dependent mod adds a serializer the
+    /// declaring mod never named.
+    ///
     /// Returns a dense [`EntryKey<T>`] for O(1) runtime lookups on [`CustomRegistry<T>`].
     /// If registration is refused (undeclared registry, type mismatch, foreign or duplicate
     /// entry ID, or a `side = "server"` package registering into a synced registry), startup

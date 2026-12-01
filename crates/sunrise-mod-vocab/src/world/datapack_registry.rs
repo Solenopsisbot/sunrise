@@ -7,6 +7,9 @@ use serde_json::Value;
 use std::borrow::Cow;
 use sunrise_core::identifier::Identifier;
 
+use crate::wire::{Reader, Wire, WireError, WireSchema, Writer};
+use crate::world::custom_registries::{FrozenCustomRegistries, RegistryKey};
+
 /// How a registry's entries reach joining clients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -99,13 +102,14 @@ pub enum DatapackFieldKind {
     /// A JSON object whose `key` field names one of `variants`, with that variant's fields beside
     /// it (vanilla's `Codec.dispatch`, `KeyDispatchCodec`). The id reads as `byNameCodec` reads
     /// one (`growing` is `minecraft:growing`); an id no variant declares, or an absent key, fails
-    /// the entry. The variants are the declaring mod's alone: a dispatch other mods extend is a
-    /// custom registry of variant types, as vanilla's `BLOCK_PREDICATE_TYPE` is.
+    /// the entry. [`DatapackVariants`] says where the set comes from: the declaring mod's own list,
+    /// or a custom registry of variant types that any mod adds to, as vanilla's
+    /// `BLOCK_PREDICATE_TYPE` is.
     Dispatch {
         /// The key naming the variant (`type`).
         key: String,
-        /// The variants, each an id and the fields that follow it.
-        variants: Vec<DatapackVariant>,
+        /// Where the variants come from, each an id and the fields that follow it.
+        variants: DatapackVariants,
     },
     /// A vanilla `IntProvider` (`IntProviders.codec(min, max)`): an integer constant or a typed
     /// provider (`constant`, `uniform`, `biased_to_bottom`, `very_biased_to_bottom`, `clamped`,
@@ -383,6 +387,90 @@ impl DatapackVariant {
             id: id.to_owned(),
             fields,
         }
+    }
+}
+
+/// Where a [`DatapackFieldKind::Dispatch`]'s variants come from.
+///
+/// A dispatch over a [custom registry](crate::RegistryKey) is vanilla's dispatch over a
+/// `Registry<MapCodec<? extends T>>`: the registry holds a [`DatapackVariantSchema`] per variant
+/// type, so a dependent mod adds a serializer the declaring mod never named. Registration resolves
+/// such a set into [`Self::Declared`] once custom registries freeze
+/// ([`resolve_dispatch_variants`]), so an installed schema, the snapshot a client receives and
+/// every decode hold the variants themselves. A variant's id is its registry entry's id, so ids,
+/// ordering, duplicates and namespace ownership are the custom registry's own rules.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum DatapackVariants {
+    /// The declaring mod's own list, fixed in the schema.
+    Declared(Vec<DatapackVariant>),
+    /// A custom registry of variant types ([`DatapackVariantSchema`] entries): the dispatch reads
+    /// its entries when registration ends. A registry-backed dispatch is required and has no
+    /// default, because the variants it could default to are not known when the schema is
+    /// validated; declare the field [`DatapackField::optional`] to let an entry leave it out.
+    Registry(RegistryKey<DatapackVariantSchema>),
+}
+
+impl DatapackVariants {
+    /// The variants the schema names now: its own list, or none while a registry set waits for
+    /// registration to resolve it.
+    fn declared(&self) -> &[DatapackVariant] {
+        match self {
+            Self::Declared(variants) => variants,
+            Self::Registry(_) => &[],
+        }
+    }
+}
+
+// The wire form is the resolved list: registration turns a registry set into `Declared` before a
+// schema crosses a target boundary, so the process-local registry handle never does.
+impl Wire for DatapackVariants {
+    const MIN: usize = <Vec<DatapackVariant> as Wire>::MIN;
+
+    fn describe(schema: &mut WireSchema) -> u64
+    where
+        Self: 'static,
+    {
+        schema.named::<Self>(|schema| {
+            WireSchema::mix(
+                WireSchema::leaf("datapack-variants:declared-v1"),
+                <Vec<DatapackVariant> as Wire>::describe(schema),
+            )
+        })
+    }
+
+    fn put(&self, out: &mut Writer) {
+        match self {
+            Self::Declared(variants) => out.put(variants),
+            Self::Registry(_) => out.fail(WireError::Invalid(
+                "a dispatch over a variant registry is resolved at startup",
+            )),
+        }
+    }
+
+    fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Ok(Self::Declared(input.take::<Vec<DatapackVariant>>()?))
+    }
+}
+
+/// One variant type a [`DatapackVariants::Registry`] set holds: the fields that follow the
+/// dispatch's key, as a [`DatapackVariant`]'s are. The variant's id is the registry entry's id.
+///
+/// A library mod declares the registry and publishes the [`RegistryKey`] and this type's
+/// [`DatapackField`] schemas; any mod adds a serializer with
+/// [`Registrar::register_entry`](crate::Registrar::register_entry).
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: a variant schema is its fields; a mod builds it directly
+// no wire: a custom registry entry's value stays in the process that registered it
+pub struct DatapackVariantSchema {
+    /// The fields beside the dispatch's key, in the order the decoded variant lists them.
+    pub fields: Vec<DatapackField>,
+}
+
+impl DatapackVariantSchema {
+    /// The variant schema `fields`.
+    pub fn new(fields: Vec<DatapackField>) -> Self {
+        Self { fields }
     }
 }
 
@@ -708,9 +796,13 @@ pub enum DatapackRegistrationError {
     /// A field's kind is unusable: bounds that are not finite or `min > max`,
     /// a scalar text field's `max_len` of 0, a list's `min_len` over its `max_len`, an
     /// optional kind nested in another, a reference to a malformed registry key, a dispatch
-    /// with an empty key, no variants, or a variant id that is malformed or repeated, or a
-    /// holder set for a registry other than `minecraft:block`, at any depth.
+    /// with an empty key, no variants, or a variant id that is malformed or repeated, a dispatch
+    /// over a variant registry with no entries, or a holder set for a registry other than
+    /// `minecraft:block`, at any depth.
     InvalidFieldKind,
+    /// A dispatch's variant registry is not a custom registry of [`DatapackVariantSchema`]
+    /// entries in this startup (undeclared, or declared with another entry type).
+    UnknownVariantRegistry,
     /// A default is not a value of its field's kind, or is out of its bounds.
     InvalidDefault,
     /// A default's map has two keys naming the same key once ids are normalised.
@@ -891,18 +983,7 @@ impl DatapackFieldKind {
                 true
             }
             Self::Dispatch { key, variants } => {
-                for (index, variant) in variants.iter().enumerate() {
-                    if !canonical_id(&variant.id)
-                        || variants[..index].iter().any(|seen| seen.id == variant.id)
-                    {
-                        return Err(DatapackRegistrationError::InvalidFieldKind);
-                    }
-                    if variant.fields.iter().any(|field| field.name == *key) {
-                        return Err(DatapackRegistrationError::InvalidFieldName);
-                    }
-                    check_schema(&variant.fields)?;
-                }
-                !key.is_empty() && !variants.is_empty()
+                !key.is_empty() && check_dispatch_variants(key, variants)?
             }
             Self::IntProvider { min, max } => min <= max,
             Self::BlockStateProvider | Self::BlockPredicate => true,
@@ -958,6 +1039,7 @@ impl DatapackFieldKind {
             (Self::Optional { .. }, DatapackValue::Absent) => true,
             (Self::Optional { of }, value) => of.accepts(value),
             (Self::Dispatch { variants, .. }, DatapackValue::Variant { id, fields }) => variants
+                .declared()
                 .iter()
                 .find(|variant| variant.id == *id)
                 .is_some_and(|variant| record_accepts(&variant.fields, fields)),
@@ -1006,6 +1088,34 @@ impl DatapackFieldKind {
     }
 }
 
+/// Checks a dispatch's variant set at registration: a declared list's ids, its variants' fields
+/// and the key none of them may name, or the registry id a set resolves from once custom
+/// registries freeze ([`resolve_dispatch_variants`]). Returns whether the set can name a variant
+/// (`false` is a [`DatapackRegistrationError::InvalidFieldKind`]).
+fn check_dispatch_variants(
+    key: &str,
+    variants: &DatapackVariants,
+) -> Result<bool, DatapackRegistrationError> {
+    match variants {
+        DatapackVariants::Declared(variants) => {
+            for (index, variant) in variants.iter().enumerate() {
+                if !canonical_id(&variant.id)
+                    || variants[..index].iter().any(|seen| seen.id == variant.id)
+                {
+                    return Err(DatapackRegistrationError::InvalidFieldKind);
+                }
+                if variant.fields.iter().any(|field| field.name == key) {
+                    return Err(DatapackRegistrationError::InvalidFieldName);
+                }
+                check_schema(&variant.fields)?;
+            }
+            Ok(!variants.is_empty())
+        }
+        // The registry's entries are checked when they are read, after they freeze.
+        DatapackVariants::Registry(registry) => Ok(valid_namespaced(registry.id())),
+    }
+}
+
 /// Whether `pairs` are a record of `fields`: each field's value, by name and in schema order.
 fn record_accepts(fields: &[DatapackField], pairs: &[(String, DatapackValue)]) -> bool {
     pairs.len() == fields.len()
@@ -1048,7 +1158,7 @@ pub(super) fn references<'v>(
             }
         }
         (DatapackFieldKind::Dispatch { variants, .. }, DatapackValue::Variant { id, fields }) => {
-            let Some(variant) = variants.iter().find(|variant| variant.id == *id) else {
+            let Some(variant) = variants.declared().iter().find(|variant| variant.id == *id) else {
                 return;
             };
             for (field, (_, v)) in variant.fields.iter().zip(fields) {
@@ -1082,6 +1192,72 @@ pub(crate) fn check_schema(fields: &[DatapackField]) -> Result<(), DatapackRegis
         }
     }
     Ok(())
+}
+
+/// Resolves every [`DatapackVariants::Registry`] in `fields`, at any depth, into the variants its
+/// custom registry holds, then checks the schema again with them in place.
+///
+/// Registration calls this once, after custom registries freeze and before it publishes a
+/// declaration: an installed schema, the snapshot a peer receives and every decode then hold the
+/// variants themselves, so a dispatch over a registry costs no lookup. A registry this startup did
+/// not declare as a custom registry of [`DatapackVariantSchema`] entries is
+/// [`DatapackRegistrationError::UnknownVariantRegistry`]; an empty registry, a variant that names
+/// the dispatch's key, or a variant field that does not check is what
+/// [`check_schema`] answers for a declared list.
+pub fn resolve_dispatch_variants(
+    fields: &mut [DatapackField],
+    registries: &FrozenCustomRegistries,
+) -> Result<(), DatapackRegistrationError> {
+    resolve_dispatches(fields, registries)?;
+    check_schema(fields)
+}
+
+fn resolve_dispatches(
+    fields: &mut [DatapackField],
+    registries: &FrozenCustomRegistries,
+) -> Result<(), DatapackRegistrationError> {
+    fields
+        .iter_mut()
+        .try_for_each(|field| resolve_dispatch_kind(&mut field.kind, registries))
+}
+
+fn resolve_dispatch_kind(
+    kind: &mut DatapackFieldKind,
+    registries: &FrozenCustomRegistries,
+) -> Result<(), DatapackRegistrationError> {
+    match kind {
+        DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
+            resolve_dispatch_kind(of, registries)
+        }
+        DatapackFieldKind::Map { value, .. } => resolve_dispatch_kind(value, registries),
+        DatapackFieldKind::Record { fields } => resolve_dispatches(fields, registries),
+        DatapackFieldKind::Dispatch { variants, .. } => {
+            if let DatapackVariants::Registry(key) = variants {
+                let registry = registries
+                    .get::<DatapackVariantSchema>(key.id())
+                    .ok_or(DatapackRegistrationError::UnknownVariantRegistry)?;
+                let mut resolved: Vec<_> = registry
+                    .iter()
+                    .map(|(_, id, schema)| DatapackVariant {
+                        id: id.to_string(),
+                        fields: schema.fields.clone(),
+                    })
+                    .collect();
+                for variant in &mut resolved {
+                    normalize_defaults(&mut variant.fields)?;
+                }
+                *variants = DatapackVariants::Declared(resolved);
+            }
+            // A variant's own fields can hold a dispatch of their own.
+            if let DatapackVariants::Declared(variants) = variants {
+                for variant in variants {
+                    resolve_dispatches(&mut variant.fields, registries)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether a map anywhere in `value` has a key twice.
@@ -1125,9 +1301,15 @@ fn normalize_kind(kind: &mut DatapackFieldKind) -> Result<(), DatapackRegistrati
         }
         DatapackFieldKind::Map { value, .. } => normalize_kind(value),
         DatapackFieldKind::Record { fields } => normalize_defaults(fields),
-        DatapackFieldKind::Dispatch { variants, .. } => variants
-            .iter_mut()
-            .try_for_each(|variant| normalize_defaults(&mut variant.fields)),
+        DatapackFieldKind::Dispatch { variants, .. } => {
+            if let DatapackVariants::Declared(variants) = variants {
+                for variant in variants {
+                    normalize_defaults(&mut variant.fields)?;
+                }
+            }
+            // A registry set's variants are normalised when registration resolves it.
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -1167,7 +1349,7 @@ fn normalize_value(
         (DatapackFieldKind::Optional { of }, value) => normalize_value(of, value),
         (DatapackFieldKind::Dispatch { variants, .. }, DatapackValue::Variant { id, fields }) => {
             normalize_id(id)?;
-            let Some(variant) = variants.iter().find(|variant| variant.id == *id) else {
+            let Some(variant) = variants.declared().iter().find(|variant| variant.id == *id) else {
                 return Ok(());
             };
             variant
@@ -1232,6 +1414,7 @@ fn kind_has_vanilla(kind: &DatapackFieldKind) -> bool {
         DatapackFieldKind::Map { value, .. } => kind_has_vanilla(value),
         DatapackFieldKind::Record { fields } => schema_has_vanilla_kind(fields),
         DatapackFieldKind::Dispatch { variants, .. } => variants
+            .declared()
             .iter()
             .any(|variant| schema_has_vanilla_kind(&variant.fields)),
         _ => false,
@@ -1310,7 +1493,7 @@ pub(super) fn bind_vanilla_values(
                 bind_vanilla_values(&field.kind, v, &joined(path, &field.name), decoder)
             }),
         (DatapackFieldKind::Dispatch { variants, .. }, DatapackValue::Variant { id, fields }) => {
-            let Some(variant) = variants.iter().find(|variant| variant.id == *id) else {
+            let Some(variant) = variants.declared().iter().find(|variant| variant.id == *id) else {
                 return Ok(());
             };
             variant
@@ -1792,7 +1975,7 @@ fn decode_value(
             let id = Identifier::parse(named)
                 .map_err(|_| DatapackDecodeError::InvalidIdentifier { field: at.clone() })?
                 .to_string();
-            let Some(variant) = variants.iter().find(|variant| variant.id == id) else {
+            let Some(variant) = variants.declared().iter().find(|variant| variant.id == id) else {
                 return Err(DatapackDecodeError::UnknownVariant { field: at, id });
             };
             let fields = decode_fields(
@@ -2650,7 +2833,7 @@ pub(crate) mod tests {
                 "behavior",
                 DatapackFieldKind::Dispatch {
                     key: "type".into(),
-                    variants: vec![
+                    variants: DatapackVariants::Declared(vec![
                         DatapackVariant::new(
                             "example:growing_plant",
                             vec![
@@ -2674,7 +2857,7 @@ pub(crate) mod tests {
                                 DatapackValue::Int(1),
                             )],
                         ),
-                    ],
+                    ]),
                 },
             )],
             ..spell()
@@ -2775,7 +2958,7 @@ pub(crate) mod tests {
                 "a",
                 DatapackFieldKind::Dispatch {
                     key: key.into(),
-                    variants,
+                    variants: DatapackVariants::Declared(variants),
                 },
             )]
         };
@@ -2836,7 +3019,10 @@ pub(crate) mod tests {
                 "a",
                 DatapackFieldKind::Dispatch {
                     key: "type".into(),
-                    variants: vec![DatapackVariant::new("example:a", bool_field())],
+                    variants: DatapackVariants::Declared(vec![DatapackVariant::new(
+                        "example:a",
+                        bool_field(),
+                    )]),
                 },
                 default,
             )]
@@ -2854,6 +3040,175 @@ pub(crate) mod tests {
                 fields: vec![("x".into(), DatapackValue::Bool(true))],
             })),
             Err(E::InvalidDefault)
+        );
+    }
+
+    /// The variant registry a dispatch can read: `example:serializers`, one entry per variant type.
+    const SERIALIZERS: RegistryKey<DatapackVariantSchema> = RegistryKey::new("example:serializers");
+
+    /// A frozen `example:serializers` holding `(entry id, fields)` in that order.
+    fn serializers(entries: Vec<(&str, Vec<DatapackField>)>) -> FrozenCustomRegistries {
+        let entries = entries
+            .into_iter()
+            .map(|(id, fields)| {
+                (
+                    Identifier::parse(id).unwrap(),
+                    Box::new(DatapackVariantSchema::new(fields))
+                        as Box<dyn std::any::Any + Send + Sync>,
+                )
+            })
+            .collect();
+        FrozenCustomRegistries::from_directories(vec![
+            crate::world::custom_registries::CustomRegistryFreezer::of::<DatapackVariantSchema>()
+                .freeze(
+                    0,
+                    Identifier::parse("example:serializers").unwrap(),
+                    false,
+                    None,
+                    entries,
+                ),
+        ])
+    }
+
+    /// `example:behavior`, its `behavior` field dispatched over [`SERIALIZERS`].
+    fn registry_dispatch() -> Vec<DatapackField> {
+        vec![DatapackField::required(
+            "behavior",
+            DatapackFieldKind::Dispatch {
+                key: "type".into(),
+                variants: DatapackVariants::Registry(SERIALIZERS),
+            },
+        )]
+    }
+
+    /// `#7677`: a dispatch takes its variants from a custom registry of variant types, as NeoForge's
+    /// dispatch over a `Registry<MapCodec<? extends T>>` does, so a dependent mod adds a serializer
+    /// the declaring mod never named. Registration resolves the set once that registry freezes,
+    /// and the variant's id is its registry entry's id.
+    #[test]
+    fn a_dispatch_over_a_variant_registry_resolves_to_its_entries() {
+        let mut fields = registry_dispatch();
+        // A registry set is a usable schema before startup reads the registry, and has no variant
+        // to default to until then.
+        assert_eq!(check_schema(&fields), Ok(()));
+        assert_eq!(
+            check_schema(&[DatapackField::with_default(
+                "behavior",
+                fields[0].kind.clone(),
+                DatapackValue::Variant {
+                    id: "example:growing_plant".into(),
+                    fields: vec![("max_height".into(), DatapackValue::Int(8))],
+                },
+            )]),
+            Err(DatapackRegistrationError::InvalidDefault)
+        );
+        resolve_dispatch_variants(
+            &mut fields,
+            &serializers(vec![
+                (
+                    "example:growing_plant",
+                    vec![DatapackField::required(
+                        "max_height",
+                        DatapackFieldKind::Int { min: 1, max: 64 },
+                    )],
+                ),
+                (
+                    "addon:slurry",
+                    vec![DatapackField::required(
+                        "blocks",
+                        DatapackFieldKind::Int { min: 1, max: 8 },
+                    )],
+                ),
+            ]),
+        )
+        .unwrap();
+        let DatapackFieldKind::Dispatch { variants, .. } = &fields[0].kind else {
+            panic!("the field is a dispatch");
+        };
+        let DatapackVariants::Declared(variants) = variants else {
+            panic!("registration resolves a registry set into its entries");
+        };
+        assert_eq!(
+            variants
+                .iter()
+                .map(|variant| variant.id.as_str())
+                .collect::<Vec<_>>(),
+            ["example:growing_plant", "addon:slurry"],
+            "the registry's entries in registration order"
+        );
+        let declaration = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:behavior".into(),
+            fields: fields.clone(),
+            sync: DatapackRegistrySync::ServerOnly,
+        };
+        // The dependent mod's variant decodes beside its key, as the declaring mod's does.
+        let entry = declaration
+            .decode_entry(r#"{"behavior":{"type":"addon:slurry","blocks":3}}"#)
+            .unwrap();
+        let behavior = entry.get("behavior").unwrap();
+        assert_eq!(behavior.variant_id(), Some("addon:slurry"));
+        assert_eq!(behavior.get("blocks"), Some(&DatapackValue::Int(3)));
+        // The resolved variant's own bounds apply.
+        assert_eq!(
+            declaration
+                .decode_entry(r#"{"behavior":{"type":"addon:slurry","blocks":9}}"#)
+                .unwrap_err(),
+            DatapackDecodeError::OutOfRange {
+                field: "behavior.blocks".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_dispatch_registry_that_is_missing_empty_or_another_type_refuses() {
+        use DatapackRegistrationError as E;
+        let resolves = |registries: &FrozenCustomRegistries| {
+            let mut fields = registry_dispatch();
+            resolve_dispatch_variants(&mut fields, registries)
+        };
+        // No mod declared the registry in this startup.
+        assert_eq!(
+            resolves(&FrozenCustomRegistries::default()),
+            Err(E::UnknownVariantRegistry)
+        );
+        // The same id declared with another entry type.
+        let wrong_type = FrozenCustomRegistries::from_directories(vec![
+            crate::world::custom_registries::CustomRegistryFreezer::of::<u32>().freeze(
+                0,
+                Identifier::parse("example:serializers").unwrap(),
+                false,
+                None,
+                vec![(Identifier::parse("example:x").unwrap(), Box::new(1u32))],
+            ),
+        ]);
+        assert_eq!(resolves(&wrong_type), Err(E::UnknownVariantRegistry));
+        // A dispatch over nothing cannot name a variant.
+        assert_eq!(resolves(&serializers(Vec::new())), Err(E::InvalidFieldKind));
+        // A variant field named like the dispatch's key could never be read.
+        assert_eq!(
+            resolves(&serializers(vec![(
+                "example:a",
+                vec![DatapackField::required("type", DatapackFieldKind::Bool)],
+            )])),
+            Err(E::InvalidFieldName)
+        );
+    }
+
+    /// An installed schema holds the variants themselves, so the process-local registry handle has
+    /// no wire form: a peer receives the resolved list and compares it as a declared one.
+    #[test]
+    fn a_variant_registry_set_does_not_cross_the_wire() {
+        let mut out = Writer::new();
+        out.put(&DatapackVariants::Registry(SERIALIZERS));
+        assert!(out.error().is_some());
+        let declared =
+            DatapackVariants::Declared(vec![DatapackVariant::new("example:a", Vec::new())]);
+        let mut out = Writer::new();
+        out.put(&declared);
+        assert_eq!(
+            Reader::decode::<DatapackVariants>(out.bytes()).unwrap(),
+            declared
         );
     }
 
@@ -3037,7 +3392,7 @@ pub(crate) mod tests {
                     "behavior",
                     DatapackFieldKind::Dispatch {
                         key: "type".into(),
-                        variants: vec![
+                        variants: DatapackVariants::Declared(vec![
                             DatapackVariant::new(
                                 "universalbonemeal:growing_plant",
                                 vec![
@@ -3067,7 +3422,7 @@ pub(crate) mod tests {
                                     },
                                 )],
                             ),
-                        ],
+                        ]),
                     },
                 ),
                 DatapackField::optional("predicate", DatapackFieldKind::BlockPredicate),
