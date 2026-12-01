@@ -399,6 +399,15 @@ pub trait PlacementContext {
     ) -> Result<(), PlacementQueryError> {
         Ok(())
     }
+    /// Ensure a template-placed block that carried no block-entity NBT gets its
+    /// default block entity (`EntityBlock.newBlockEntity`) on a live level;
+    /// generated chunks create missing defaults during chunk promotion.
+    fn ensure_template_block_entity(
+        &mut self,
+        _position: [i32; 3],
+    ) -> Result<(), PlacementQueryError> {
+        Ok(())
+    }
     fn generation(&self) -> WorldGenerationContext;
     /// Recreate the generation bounds for a block-predicate invocation. World
     /// adapters may perform fallible level/generator queries here; ordinary
