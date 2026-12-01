@@ -46,7 +46,10 @@ if needed. Use `host.players.get_mut(uuid)` to change those facts later and test
 player handle before and after the change.
 
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
-outside the journal, as the game sends them at once. Fluids a test uses are resolved with
+outside the journal, as the game sends them at once. A hook's own sound — `ClientHost::play_local_sound`, the one
+this player hears and no one else does — is kept too: `host.local_sounds()` lists each play with the event, volume,
+source and position it asked for and where the `SoundRef` it returned stands, the read and writes
+[client effects](../how-to/client/client-effects.md) describes. Fluids a test uses are resolved with
 `host.registries.resolve_fluids([...])`, `host.registries.fluid_sounds(fluid, fill, empty)` gives one the
 bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer through `host.block_states()`, and
 `host.registries.fluid_bucket(fluid, item)` the bucket the game registers for it, which `FluidKey::bucket` answers
