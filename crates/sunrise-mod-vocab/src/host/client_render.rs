@@ -239,6 +239,15 @@ pub trait ClientRenderClientHost {
     fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// The appearance [`BlockEntityDrawContext::fluid_box`](crate::BlockEntityDrawContext::fluid_box)
+    /// would use for `fluid` (`sprite`, `tint` and block `light` level), resolved from the same
+    /// fluid look table and cached per resource load; `None` for an empty (`amount == 0` or
+    /// `minecraft:empty`) or unresolved fluid, or before the blocks atlas is loaded. Components
+    /// on `fluid` do not change the answer. Callers that draw per frame should cache the result
+    /// and drop their cache when [`Self::block_sprites_version`] changes.
+    fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook>;
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
     /// sprite): ask `native_block_sprites` again then. API 380.
     fn block_sprites_version(&self) -> u64;

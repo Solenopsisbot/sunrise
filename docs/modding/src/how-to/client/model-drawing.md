@@ -504,6 +504,17 @@ draw.fluid_box(&tank.stack, [0.125, 0.0625, 0.125, 0.875, level, 0.875], options
   Valid quads are submitted individually up to the device's vertex and index buffer capacity for
   the combined entity batch without artificial coordinate or quad caps.
 
+To read the sprite, tint and block light level `fluid_box` uses without drawing a box — for
+example to scale a fluid's own tint alpha before passing it to `FluidBoxOptions::with_argb`, or
+to build custom geometry — call `host.fluid_look(&stack)` on `ClientRenderClientHost` (and
+`ClientReloadHost` during `client_setup` or `client_resources_reloaded`). It returns
+`Option<FluidLook>` (`sprite`, `tint` as `0xAARRGGBB`, and `light` in `0..=15`) from the same
+per-resource-load table, or `None` for an empty (`amount == 0` or `minecraft:empty`) or
+unresolved fluid. `look.sprite` uses the packed atlas name (`block/water_still`, a mod look's
+`sprite`, `sunrise:flat_color`, or `missingno`), which `quad`, `cube` and `texture_sprites`
+accept directly. Callers that draw per frame should cache the look and invalidate the cache when
+`host.block_sprites_version()` changes.
+
 ## Carried block entities
 
 A mod that moves blocks (a contraption drawn from an entity renderer) draws the block entities

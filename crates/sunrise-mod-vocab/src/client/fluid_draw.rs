@@ -1,5 +1,41 @@
 //! Still-fluid boxes drawn by block entity, mob and player submit hooks
-//! ([`BlockEntityDrawContext::fluid_box`](crate::BlockEntityDrawContext::fluid_box)).
+//! ([`BlockEntityDrawContext::fluid_box`](crate::BlockEntityDrawContext::fluid_box)), and their
+//! resolved client appearance
+//! ([`ClientRenderClientHost::fluid_look`](crate::prelude::ClientRenderClientHost::fluid_look)).
+
+/// A fluid's client appearance, resolved once per resource load
+/// ([`ClientRenderClientHost::fluid_look`](crate::prelude::ClientRenderClientHost::fluid_look)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+// no wire: an owned read of the published fluid look, never sent.
+pub struct FluidLook {
+    /// The packed atlas sprite `fluid_box` tiles (`block/water_still`, a look's `sprite`,
+    /// `sunrise:flat_color` for a look without a sprite, or `missingno` when no look or sprite is
+    /// loaded). Usable directly with
+    /// [`BlockEntityDrawContext::quad`](crate::BlockEntityDrawContext::quad),
+    /// [`BlockEntityDrawContext::cube`](crate::BlockEntityDrawContext::cube), and
+    /// [`ClientRenderClientHost::texture_sprites`](crate::prelude::ClientRenderClientHost::texture_sprites).
+    pub sprite: String,
+    /// `0xAARRGGBB`: the fluid's colour (water `0xFF3F76E4`, lava `0xFFFF_FFFF`, a look's `tint`,
+    /// or `0xFF9A_9A9A` when a look omits it).
+    pub tint: u32,
+    /// The fluid's block light level, 0 to 15 (15 for lava, 0 for water, a mod fluid's block
+    /// `light_level`).
+    pub light: u8,
+}
+
+impl FluidLook {
+    /// A resolved fluid appearance from its packed atlas sprite name, `0xAARRGGBB` tint, and
+    /// block light level (0 to 15).
+    #[inline]
+    pub fn new(sprite: String, tint: u32, light: u8) -> Self {
+        Self {
+            sprite,
+            tint,
+            light,
+        }
+    }
+}
 
 /// How [`BlockEntityDrawContext::fluid_box`](crate::BlockEntityDrawContext::fluid_box) draws a
 /// still fluid: a machine's tank, a basin's contents.

@@ -17,6 +17,26 @@ pub(in crate::game) struct FluidBoxLook {
     luminosity: u8,
 }
 
+/// One resolved fluid appearance shared by `BlockEntityDrawContext::fluid_box` and
+/// `ClientRenderClientHost::fluid_look`: `box_look` stays `Copy` so per-box draws never allocate,
+/// while `sprite` keeps the packed atlas sprite name (`block/water_still`, a look's `sprite`,
+/// `sunrise:flat_color`, or `missingno`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::game) struct ResolvedFluidLook {
+    pub(super) box_look: FluidBoxLook,
+    pub(super) sprite: String,
+}
+
+impl ResolvedFluidLook {
+    pub(super) fn to_api(&self) -> mod_api::FluidLook {
+        mod_api::FluidLook::new(
+            self.sprite.clone(),
+            self.box_look.tint,
+            self.box_look.luminosity,
+        )
+    }
+}
+
 impl crate::game::ClientGame<'_> {
     /// Draws `stack` as a still fluid filling `bounds` under `draw`'s pose, sampling the fluid's
     /// still sprite from the block sprite arrays. See `BlockEntityDrawContext::fluid_box`.
@@ -33,19 +53,44 @@ impl crate::game::ClientGame<'_> {
         let Some(key) = stack.key() else {
             return;
         };
-        let Some(look) = self.client.standalone_geometry.fluid_look(
+        let Some(look) = self.client.standalone_geometry.with_fluid_look(
             mod_api::__private::parts_installation::fluid_key_slot(key),
-            || self.resolve_fluid_look(key),
+            || self.resolve_fluid_look_in(key, &self.client.client_pack.render.sprite_layers),
+            |look| look.map(|resolved| resolved.box_look),
         ) else {
             return;
         };
         draw_fluid_box(draw, look, stack, bounds, options);
     }
 
-    /// The look of `key`, once per resource generation: water and lava keep their own sprite,
-    /// tint and light, any other fluid reads its look (`data/<mod>/sunrise/fluid/`).
-    fn resolve_fluid_look(&self, key: mod_api::FluidKey) -> Option<FluidBoxLook> {
-        let layers = &self.client.client_pack.render.sprite_layers;
+    /// The appearance `BlockEntityDrawContext::fluid_box` would use for `fluid`; `None` for an
+    /// empty or unresolved fluid, or before the blocks atlas is loaded.
+    /// See `ClientRenderClientHost::fluid_look`.
+    pub(in crate::game) fn fluid_look(&self, fluid: &FluidStack) -> Option<mod_api::FluidLook> {
+        if fluid.amount == 0 {
+            return None;
+        }
+        let key = fluid.key()?;
+        if let Some(stitching) = self.client.stitching_block_atlas.0.as_ref() {
+            return self
+                .resolve_fluid_look_in(key, &stitching.sprite_layers)
+                .map(|resolved| resolved.to_api());
+        }
+        self.client.standalone_geometry.with_fluid_look(
+            mod_api::__private::parts_installation::fluid_key_slot(key),
+            || self.resolve_fluid_look_in(key, &self.client.client_pack.render.sprite_layers),
+            |look| look.map(ResolvedFluidLook::to_api),
+        )
+    }
+
+    /// The look of `key` against `layers`, once per resource generation: water and lava keep
+    /// their own sprite, tint and light, any other fluid reads its look
+    /// (`data/<mod>/sunrise/fluid/`).
+    fn resolve_fluid_look_in(
+        &self,
+        key: mod_api::FluidKey,
+        layers: &std::collections::BTreeMap<String, u32>,
+    ) -> Option<ResolvedFluidLook> {
         let id = mod_api::__private::fluid_id(key)?;
         let luminosity =
             super::native_block_tables::BlockTables::new(&self.common.res, &self.common.pack)
@@ -76,7 +121,7 @@ pub(super) fn fluid_box_look(
     look: Option<&sunrise_mod_package::content::FluidLook>,
     luminosity: u8,
     sprite_layer: impl Fn(&str) -> Option<u32>,
-) -> Option<FluidBoxLook> {
+) -> Option<ResolvedFluidLook> {
     let (sprite, tint) = match id {
         "minecraft:empty" => return None,
         "minecraft:water" => ("minecraft:block/water_still", 0xFF3F_76E4),
@@ -91,10 +136,20 @@ pub(super) fn fluid_box_look(
             None => ("minecraft:missingno", 0xFFFF_FFFF),
         },
     };
-    Some(FluidBoxLook {
-        layer: sprite_layer(sprite).or_else(|| sprite_layer("minecraft:missingno"))?,
-        tint,
-        luminosity,
+    let (resolved_sprite, layer) = match sprite_layer(sprite) {
+        Some(layer) => (sprite, layer),
+        None => ("minecraft:missingno", sprite_layer("minecraft:missingno")?),
+    };
+    Some(ResolvedFluidLook {
+        box_look: FluidBoxLook {
+            layer,
+            tint,
+            luminosity,
+        },
+        sprite: resolved_sprite
+            .strip_prefix("minecraft:")
+            .unwrap_or(resolved_sprite)
+            .to_owned(),
     })
 }
 
@@ -184,7 +239,7 @@ mod tests {
     /// Resolve the fixture's fluid appearance without an installed registry.
     fn look(id: &str, sprite_layer: impl Fn(&str) -> Option<u32>) -> Option<FluidBoxLook> {
         let light = if id == "minecraft:lava" { 15 } else { 0 };
-        fluid_box_look(id, None, light, sprite_layer)
+        fluid_box_look(id, None, light, sprite_layer).map(|resolved| resolved.box_look)
     }
 
     fn honey() -> sunrise_mod_package::content::FluidLook {
@@ -360,7 +415,9 @@ mod tests {
         };
         let drawn_with = |stack: &FluidStack, options| {
             let mut draw = frame();
-            let look = fluid_box_look("test:potion", Some(&honey), 15, layers).unwrap();
+            let look = fluid_box_look("test:potion", Some(&honey), 15, layers)
+                .unwrap()
+                .box_look;
             draw_fluid_box(
                 &mut draw,
                 look,
@@ -401,17 +458,128 @@ mod tests {
         let layers = |sprite: &str| (sprite == "sunrise:flat_color").then_some(4);
         assert_eq!(
             fluid_box_look("test:honey", Some(&flat), 0, layers),
-            Some(FluidBoxLook {
-                layer: 4,
-                tint: 0xC0FF_AA00,
-                luminosity: 0
+            Some(ResolvedFluidLook {
+                box_look: FluidBoxLook {
+                    layer: 4,
+                    tint: 0xC0FF_AA00,
+                    luminosity: 0,
+                },
+                sprite: "sunrise:flat_color".into(),
             })
         );
         // No tint is the colour `DrawContext::fluid` draws: an opaque mid grey.
         let plain = sunrise_mod_package::content::FluidLook { tint: None, ..flat };
         assert_eq!(
-            fluid_box_look("test:honey", Some(&plain), 0, layers).map(|look| look.tint),
+            fluid_box_look("test:honey", Some(&plain), 0, layers).map(|look| look.box_look.tint),
             Some(0xFF9A_9A9A)
+        );
+    }
+
+    #[test]
+    fn fluid_look_api_reports_sprite_tint_and_light_for_vanilla_mod_and_fallback_fluids() {
+        let all_present = |sprite: &str| {
+            Some(if sprite == "minecraft:missingno" {
+                1
+            } else {
+                7
+            })
+        };
+        let api = |id: &str,
+                   declared: Option<&sunrise_mod_package::content::FluidLook>,
+                   light: u8,
+                   layers: &dyn Fn(&str) -> Option<u32>| {
+            fluid_box_look(id, declared, light, layers).map(|resolved| resolved.to_api())
+        };
+        assert_eq!(
+            api("minecraft:water", None, 0, &all_present),
+            Some(mod_api::FluidLook::new(
+                "block/water_still".into(),
+                0xFF3F_76E4,
+                0,
+            ))
+        );
+        assert_eq!(
+            api("minecraft:lava", None, 15, &all_present),
+            Some(mod_api::FluidLook::new(
+                "block/lava_still".into(),
+                0xFFFF_FFFF,
+                15,
+            ))
+        );
+        let honey = honey();
+        assert_eq!(
+            api("test:honey", Some(&honey), 6, &all_present),
+            Some(mod_api::FluidLook::new(
+                "test:block/honey".into(),
+                0xC0FF_AA00,
+                6,
+            ))
+        );
+        // A missing sprite falls back to `missingno`, keeping the fluid's own tint and light.
+        let missing_only = |sprite: &str| (sprite == "minecraft:missingno").then_some(1);
+        assert_eq!(
+            api("test:honey", Some(&honey), 6, &missing_only),
+            Some(mod_api::FluidLook::new("missingno".into(), 0xC0FF_AA00, 6,))
+        );
+        // A registered fluid with no look falls back to `missingno` and white tint.
+        assert_eq!(
+            api("test:potion", None, 3, &all_present),
+            Some(mod_api::FluidLook::new("missingno".into(), 0xFFFF_FFFF, 3,))
+        );
+        // `minecraft:empty` and a missing atlas both answer `None`.
+        assert_eq!(api("minecraft:empty", None, 0, &all_present), None);
+        assert_eq!(api("minecraft:water", None, 0, &|_| None), None);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn host_fluid_look_matches_fluid_box_for_vanilla_and_empty_stacks() {
+        use mod_api::prelude::ClientRenderClientHost;
+        use mod_api::{ClientReloadHost, FluidIdentity, FluidLook, FluidStack};
+
+        sunrise_gameplay_common::game::in_own_process(
+            "game::client_side::native_fluid_render::tests::host_fluid_look_matches_fluid_box_for_vanilla_and_empty_stacks",
+            || {
+                crate::game::native_entity_refs::tests::with_client_game(|game| {
+                    let water_key = mod_api::__private::fluid_key("minecraft:water").unwrap();
+                    let lava_key = mod_api::__private::fluid_key("minecraft:lava").unwrap();
+                    let empty_key = mod_api::__private::fluid_key("minecraft:empty").unwrap();
+
+                    let water = FluidStack::new(water_key, 1000);
+                    let lava = FluidStack::new(lava_key, 250);
+                    let zero_water = FluidStack::new(water_key, 0);
+                    let empty = FluidStack::new(empty_key, 1000);
+                    let unresolved = FluidStack {
+                        fluid: FluidIdentity::of_name("test:no_such_fluid").unwrap(),
+                        amount: 1000,
+                        components: None,
+                    };
+
+                    let water_look = ClientRenderClientHost::fluid_look(game, &water)
+                        .expect("water look resolves");
+                    assert_eq!(
+                        water_look,
+                        FluidLook::new("block/water_still".into(), 0xFF3F_76E4, 0)
+                    );
+                    assert!(
+                        ClientRenderClientHost::texture_sprites(game, &[&water_look.sprite])[0]
+                            .is_some(),
+                        "returned sprite must be present in the blocks atlas"
+                    );
+
+                    let lava_look = ClientRenderClientHost::fluid_look(game, &lava)
+                        .expect("lava look resolves");
+                    assert_eq!(
+                        lava_look,
+                        FluidLook::new("block/lava_still".into(), 0xFFFF_FFFF, 15)
+                    );
+                    assert_eq!(ClientReloadHost::fluid_look(game, &lava), Some(lava_look));
+
+                    assert_eq!(ClientRenderClientHost::fluid_look(game, &zero_water), None);
+                    assert_eq!(ClientRenderClientHost::fluid_look(game, &empty), None);
+                    assert_eq!(ClientRenderClientHost::fluid_look(game, &unresolved), None);
+                });
+            },
         );
     }
 }
