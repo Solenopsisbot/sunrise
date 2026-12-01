@@ -2309,17 +2309,14 @@ impl crate::game::ClientGame<'_> {
             .view
             .tabs
             .iter()
-            .map(|tab| {
-                let (a, b) = tab.icons();
-                TabView {
-                    icons: (a.to_owned(), b.map(str::to_owned)),
-                    selected: *tab == current,
-                    anim: ui
-                        .tab_anim
-                        .iter()
-                        .find(|e| e.0 == *tab)
-                        .map_or(0.0, |e| e.1),
-                }
+            .map(|tab| TabView {
+                icons: tab.icons(),
+                selected: *tab == current,
+                anim: ui
+                    .tab_anim
+                    .iter()
+                    .find(|e| e.0 == *tab)
+                    .map_or(0.0, |e| e.1),
             })
             .collect();
         let pages = ui.view.buttons.len().div_ceil(20);

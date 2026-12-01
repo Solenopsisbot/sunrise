@@ -34,6 +34,13 @@ pub mod slot_layout;
 pub use custom_books::{BookFlags, CustomBooks};
 pub use mod_index::{DisplayLoadError, DisplayResources, ModBookIndex, ModBookPanel};
 
+/// A fixture tab icon: an opaque registered-item token, for tests whose fake
+/// registry never resolves item names.
+#[cfg(test)]
+pub(crate) fn test_icon(slot: u32) -> mod_api::ItemStack {
+    mod_api::ItemStack::of(mod_api::__private::parts_installation::item_key(slot))
+}
+
 /// `RecipeBookType`: the menus with a recipe book and their own settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BookType {
@@ -166,7 +173,16 @@ pub enum Tab {
 }
 impl Tab {
     /// The tab's icon items (`TabInfo`).
-    pub fn icons(self) -> (&'static str, Option<&'static str>) {
+    pub fn icons(self) -> mod_presentation::TabIcon {
+        let (primary, secondary) = self.icon_ids();
+        mod_presentation::TabIcon {
+            primary: ItemStack::new(primary, 1),
+            secondary: secondary.map(|id| ItemStack::new(id, 1)),
+        }
+    }
+
+    /// The ids vanilla's `RecipeBookCategories` names for the tab.
+    fn icon_ids(self) -> (&'static str, Option<&'static str>) {
         use Category::*;
         match self {
             Self::Search => ("minecraft:compass", None),

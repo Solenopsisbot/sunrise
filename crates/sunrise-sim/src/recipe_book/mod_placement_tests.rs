@@ -10,6 +10,9 @@ impl DisplayResources for Registry {
     fn stack(&self, _: &mod_api::ItemStack) -> bool {
         false
     }
+    fn icon(&self, _: &mod_api::ItemStack) -> Result<crate::items::ItemStack, DisplayLoadError> {
+        Ok(crate::items::ItemStack::new("minecraft:stone", 1))
+    }
     fn tag(&self, _: &str) -> bool {
         false
     }
@@ -29,13 +32,23 @@ impl DisplayResources for Registry {
         true
     }
 }
+/// A catalogue icon a wire round trip can carry: decoding a stack resolves its item
+/// key against this thread's item table, which the game has and the fake registry
+/// below does not. The other fixtures keep the opaque token.
+fn wire_icon() -> mod_api::ItemStack {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).ok();
+    mod_api::__private::resolve_items(["minecraft:stone"]).ok();
+    mod_api::ItemStack::of(
+        mod_api::__private::item_key("minecraft:stone").expect("stone is resolved"),
+    )
+}
 fn batch(info: Option<PlacementInfo>) -> Vec<RecipeBookCategory> {
     let mut wire = mod_api::wire::Writer::new();
     wire.put(&"demo:book".to_owned());
     vec![RecipeBookCategory {
         id: "demo:category".into(),
         recipe_type: "demo:cooking".into(),
-        icon: "minecraft:stone".into(),
+        icon: crate::recipe_book::test_icon(0),
         secondary_icon: None,
         target_menu: "demo:pot".into(),
         book: mod_api::wire::Reader::decode(wire.bytes()).unwrap(),
@@ -172,6 +185,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
 
     // Direct custom ingredient with partial holder order projects to a plain item set
     // covering all candidate items, while the server's original keeps its predicate.
+    let icon = wire_icon();
     let mut direct = batch(Some(PlacementInfo {
         cells: vec![Some(mod_api::Ingredient {
             items: expected_items.clone(),
@@ -183,6 +197,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
         })],
         shape: None,
     }));
+    direct[0].icon = icon.clone();
     direct[0].displays[0]
         .displays
         .push(mod_api::RecipeBookDisplay::Shapeless {
@@ -226,7 +241,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
     // plain item set carrying the composite's candidate items and full deterministic order.
     let mut child = mod_api::Ingredient::of(vec!["minecraft:stone".into()]);
     child.custom = Some(predicate());
-    let composite = batch(Some(PlacementInfo {
+    let mut composite = batch(Some(PlacementInfo {
         cells: vec![Some(mod_api::Ingredient {
             items: expected_items.clone(),
             order: Vec::new(),
@@ -243,6 +258,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
         })],
         shape: None,
     }));
+    composite[0].icon = icon;
     validate_batch(&composite, &Registry).unwrap();
     let received = decode_catalogue(&encode_catalogue(&composite).unwrap()).unwrap();
     validate_batch(&received, &Registry).unwrap();
@@ -263,6 +279,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
 #[test]
 fn network_catalogue_collapses_empty_candidate_ingredients_to_not_placeable() {
     use crate::recipe_book::placement_sync::{decode_catalogue, encode_catalogue};
+    let icon = wire_icon();
     let mut declarations = batch(Some(PlacementInfo {
         cells: vec![
             Some(mod_api::Ingredient::of(vec!["minecraft:stone".into()])),
@@ -285,6 +302,7 @@ fn network_catalogue_collapses_empty_candidate_ingredients_to_not_placeable() {
         ],
         shape: Some([2, 1]),
     }));
+    declarations[0].icon = icon;
     declarations[0].displays[0]
         .displays
         .push(mod_api::RecipeBookDisplay::Shapeless {
@@ -330,16 +348,19 @@ fn deep_native_declarations_are_stack_safe_across_index_compile_drop_and_send() 
         },
     };
     const DEPTH: usize = 16_000;
+    let icon = wire_icon();
     let wrap = |mut leaf: mod_api::Ingredient| {
         for _ in 0..DEPTH {
             let mut parent = mod_api::Ingredient::of(vec!["minecraft:stone".into()]);
             parent.children = Some((Shape::Compound, vec![leaf]));
             leaf = parent;
         }
-        batch(Some(PlacementInfo {
+        let mut categories = batch(Some(PlacementInfo {
             cells: vec![Some(leaf)],
             shape: None,
-        }))
+        }));
+        categories[0].icon = icon.clone();
+        categories
     };
 
     // Valid deep declaration: validate, build index, compile placement, send refusal, drop.

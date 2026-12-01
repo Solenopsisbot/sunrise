@@ -844,17 +844,22 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use sunrise_sim::recipe_book::mod_presentation::PresentedRecipe;
+    use sunrise_sim::recipe_book::mod_presentation::{PresentedRecipe, TabIcon};
+
+    fn tab(icon: &str) -> TabView {
+        TabView {
+            icons: TabIcon {
+                primary: ItemStack::new(icon, 1),
+                secondary: None,
+            },
+            selected: false,
+            anim: 0.0,
+        }
+    }
 
     #[test]
     fn overflow_tabs_are_reachable_without_moving_search_offscreen() {
-        let tabs = (0..14)
-            .map(|_| TabView {
-                icons: ("minecraft:stone".into(), None),
-                selected: false,
-                anim: 0.0,
-            })
-            .collect();
+        let tabs = (0..14).map(|_| tab("minecraft:stone")).collect();
         let mut ui = ModRecipeUi {
             presentation: Some(ModPresentation {
                 tab_ids: (0..14).map(|i| format!("test:tab{i}")).collect(),
@@ -882,9 +887,8 @@ mod tests {
     #[test]
     fn the_registered_book_region_excludes_recipe_page_arrows() {
         let tab = TabView {
-            icons: ("minecraft:compass".into(), None),
             selected: true,
-            anim: 0.0,
+            ..tab("minecraft:compass")
         };
         let layout = Layout {
             book: BookType::Crafting,
@@ -933,9 +937,8 @@ mod tests {
         ui.presentation = Some(ModPresentation {
             tab_ids: vec!["test:search".into()],
             tabs: vec![TabView {
-                icons: ("minecraft:compass".into(), None),
                 selected: true,
-                anim: 0.0,
+                ..tab("minecraft:compass")
             }],
             recipes: (0..21)
                 .map(|index| PresentedRecipe {

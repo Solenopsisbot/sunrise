@@ -92,4 +92,6 @@ look. A second declaration, a malformed sprite ID, or an empty tooltip key refus
 installation even if the mod ignores the returned error. Missing sprites draw nothing.
 
 A category's tab can show two icons: set `RecipeBookCategory::secondary_icon` (see
-[Recipe book categories and displays](../how-to/items/recipe-book-categories.md)).
+[Recipe book categories and displays](../how-to/items/recipe-book-categories.md)). Both are
+`ItemStack`s drawn as the book's other stacks are, components included, so a category about a
+chemical can draw the tank that holds it.

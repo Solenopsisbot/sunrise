@@ -140,7 +140,7 @@ pub enum Frame {
 
 /// Bump when the placement frame or catalogue protocol changes. Part size is
 /// also included independently in `schema()`.
-const PROTOCOL: u64 = 4;
+const PROTOCOL: u64 = 5;
 
 /// Borrowed category view with concretized displays, avoiding deep copies of
 /// `PlacementInfo` trees before wire depth and size limits are enforced.

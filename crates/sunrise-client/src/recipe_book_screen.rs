@@ -185,7 +185,7 @@ pub struct Search {
     pub blink_ms: u64,
 }
 
-pub use crate::recipe_book::mod_presentation::{ButtonView, OverlayRecipe, TabView};
+pub use crate::recipe_book::mod_presentation::{ButtonView, OverlayRecipe, TabIcon, TabView};
 
 /// The alternatives overlay of a button, at the corner [`overlay_origin`] gives.
 #[derive(Clone, Debug)]
@@ -289,18 +289,18 @@ fn put_tab(x: i32, y: i32, tab: &TabView, put: &mut impl FnMut(Call, [f32; 6])) 
     };
     let left = if tab.selected { -2 } else { 0 };
     put(sprite_call(sprite, x + left, y, 35, 27), pose);
-    let fake = |id: &str, x: i32| Call::Item {
+    let fake = |stack: &ItemStack, x: i32| Call::Item {
         call: ItemCall::Fake,
-        stack: ItemStack::new(id, 1),
+        stack: stack.clone(),
         x,
         y: y + 5,
     };
-    match &tab.icons.1 {
+    match &tab.icons.secondary {
         Some(second) => {
-            put(fake(&tab.icons.0, x + 3 + left), pose);
+            put(fake(&tab.icons.primary, x + 3 + left), pose);
             put(fake(second, x + 14 + left), pose);
         }
-        None => put(fake(&tab.icons.0, x + 9 + left), pose),
+        None => put(fake(&tab.icons.primary, x + 9 + left), pose),
     }
 }
 
@@ -356,7 +356,7 @@ pub fn draw_grouped(s: &Screen) -> DrawnBook {
         widgets.push(BookWidget {
             range: start..out.len(),
             bucket: WidgetBucket::Button,
-            explicit_key: format!("recipe_book/tab:{}", tab.icons.0),
+            explicit_key: format!("recipe_book/tab:{}", tab.icons.primary.item),
             message: BookWidgetMessage::None,
             tooltip_key: None,
             rect: [x as f32, y as f32, 35.0, 27.0],
@@ -976,11 +976,21 @@ mod overlay_tests;
 
 #[cfg(test)]
 mod tab_column_tests {
-    use super::{Drawn, IDENTITY, TabView, draw_tabs_for_test, is_tab_sprite, sprite_bounds};
+    use super::{
+        Drawn, IDENTITY, ItemStack, TabIcon, TabView, draw_tabs_for_test, is_tab_sprite,
+        sprite_bounds,
+    };
+
+    fn icons(item: &str) -> TabIcon {
+        TabIcon {
+            primary: ItemStack::new(item, 1),
+            secondary: None,
+        }
+    }
 
     fn tab(selected: bool, anim: f32) -> TabView {
         TabView {
-            icons: ("minecraft:compass".into(), None),
+            icons: icons("minecraft:compass"),
             selected,
             anim,
         }
@@ -1041,12 +1051,12 @@ mod tab_column_tests {
         let search = Search::default();
         let tabs = [
             TabView {
-                icons: ("minecraft:compass".into(), None),
+                icons: icons("minecraft:compass"),
                 selected: true,
                 anim: 0.0,
             },
             TabView {
-                icons: ("minecraft:iron_axe".into(), None),
+                icons: icons("minecraft:iron_axe"),
                 selected: false,
                 anim: 0.0,
             },
