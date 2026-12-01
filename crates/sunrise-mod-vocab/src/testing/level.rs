@@ -19,6 +19,14 @@ pub struct FakeLevel {
     /// ([`LevelRef::play_fluid_effects`](crate::LevelRef::play_fluid_effects)): kept with the
     /// level, so an abort drops them.
     pub(super) fluid_effects: Vec<QueuedFluidEffects>,
+    /// The capability generation of each position a provider invalidated
+    /// ([`LevelRef::invalidate_capabilities`](crate::LevelRef::invalidate_capabilities)), counted
+    /// from one; a position nothing invalidated reads as zero. Kept with the level, so an abort
+    /// drops the bump.
+    capability_generations: HashMap<[i32; 3], u64>,
+    /// Block updates queued for the outermost commit (`break progress`, `send_block_updated`,
+    /// `block_event` and the neighbour notices): kept with the level, so an abort drops them.
+    pub(super) block_updates: Vec<FakeBlockUpdate>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +64,8 @@ impl FakeLevel {
             last_block_entity_generation: 0,
             entities: BTreeMap::new(),
             fluid_effects: Vec::new(),
+            capability_generations: HashMap::new(),
+            block_updates: Vec::new(),
         }
     }
     /// The handle of this level.
@@ -130,6 +140,29 @@ impl FakeLevel {
             .then(|| self.blocks.get(&pos))
             .flatten()
             .map(String::as_str)
+    }
+    /// Whether `pos` in `level` holds a block or a block entity: what the fake answers for a
+    /// position a chunk would be loaded for, as no chunk is drawn.
+    pub(super) fn loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool {
+        level == self.level
+            && (self.blocks.contains_key(&pos) || self.block_entities.contains_key(&pos))
+    }
+    /// The capability generation at `pos`: zero where nothing invalidated it, as the real
+    /// level counts from zero too. None where `pos` isn't loaded in `level`.
+    pub(super) fn capability_generation(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64> {
+        self.loaded(level, pos)
+            .then(|| self.capability_generations.get(&pos).copied().unwrap_or(0))
+    }
+    /// Moves the capability generation at `pos` on; whether `pos` was loaded in `level`.
+    pub(super) fn invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        if !self.loaded(level, pos) {
+            return false;
+        }
+        let generation = self.capability_generations.entry(pos).or_insert(0);
+        *generation = generation
+            .checked_add(1)
+            .expect("fake capability generation exhausted");
+        true
     }
     /// The fluid source block at `pos` taken away: its fluid (never `minecraft:empty`, which has
     /// no world form).
@@ -430,4 +463,64 @@ pub struct FakeGameEvent {
     pub at: [f64; 3],
     /// Its source and affected state.
     pub context: crate::GameEventContext,
+}
+
+// no wire: in-process testing harness state, not a mod boundary payload.
+/// A block update the test host was told about, in call order
+/// ([`FakeHost::block_updates`](super::FakeHost::block_updates)): the level received it and did
+/// nothing with it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FakeBlockUpdate {
+    /// [`LevelRef::set_break_progress`](crate::LevelRef::set_break_progress).
+    BreakProgress {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The breaker the stage belongs to.
+        breaker: i32,
+        /// The block being broken.
+        pos: [i32; 3],
+        /// The stage, 0..9 for a crack and anything else to remove it.
+        progress: i32,
+    },
+    /// [`LevelRef::send_block_updated`](crate::LevelRef::send_block_updated).
+    BlockUpdated {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The block the clients were told about.
+        pos: [i32; 3],
+    },
+    /// [`LevelRef::block_event`](crate::LevelRef::block_event).
+    BlockEvent {
+        /// The level it was queued in.
+        level: LevelRef,
+        /// Where the block stands.
+        pos: [i32; 3],
+        /// The block the event is for.
+        block: crate::BlockKey,
+        /// The event's first number, as vanilla's `triggerEvent` receives it.
+        a: i32,
+        /// The event's second number.
+        b: i32,
+    },
+    /// [`LevelRef::update_neighbors`](crate::LevelRef::update_neighbors).
+    NeighborsUpdated {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The position whose neighbours were told.
+        pos: [i32; 3],
+        /// The state whose block changed.
+        source: crate::BlockState,
+        /// Which neighbours were told.
+        update: crate::NeighbourUpdate,
+    },
+    /// [`LevelRef::neighbor_changed`](crate::LevelRef::neighbor_changed).
+    NeighborChanged {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The block that heard its neighbour changed.
+        pos: [i32; 3],
+        /// The state whose block changed beside it.
+        source: crate::BlockState,
+    },
 }

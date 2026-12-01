@@ -46,7 +46,13 @@ if needed. Use `host.players.get_mut(uuid)` to change those facts later and test
 player handle before and after the change.
 
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
-outside the journal, as the game sends them at once. Fluids a test uses are resolved with
+outside the journal, as the game sends them at once. The block updates your code sends are kept in
+`host.block_updates` the same way, each `FakeBlockUpdate` naming the call it came from
+(`set_break_progress`, `send_block_updated`, `block_event` or a neighbour notice) with its arguments; the fake
+delivers none of them. `level.invalidate_capabilities(host, pos)` moves that position's capability generation, so a
+`BlockCapabilityCache` on a fake level polls: the fake answers no push listener, and the cache looks its capability
+up again at its next `get` when the generation it kept has moved. Read it back with
+`level.capability_generation(host, pos)`. Fluids a test uses are resolved with
 `host.registries.resolve_fluids([...])`, `host.registries.fluid_sounds(fluid, fill, empty)` gives one the
 bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer through `host.block_states()`, and
 `host.registries.fluid_bucket(fluid, item)` the bucket the game registers for it, which `FluidKey::bucket` answers
