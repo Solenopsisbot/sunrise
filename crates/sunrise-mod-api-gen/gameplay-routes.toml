@@ -804,6 +804,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
 
+[host.client."LevelFluidsBackend::level_fluid_placeable"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
+
 [host.client."LevelFluidsBackend::level_fluid_shape"]
 borrow = "shared"
 kind = "shared_trait"
@@ -2000,6 +2005,11 @@ kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
 
 [host.server."LevelFluidsBackend::level_fluid_height_for_camera"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
+
+[host.server."LevelFluidsBackend::level_fluid_placeable"]
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"

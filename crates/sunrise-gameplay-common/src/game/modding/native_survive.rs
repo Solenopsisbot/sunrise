@@ -2,7 +2,7 @@
 use super::super::api_values::TryIntoApi;
 use super::super::{
     mod_api_host::{FireOddsBase, FireOddsLevel, SidedLevel},
-    native_hooks::LevelView,
+    native_hooks::{LevelView, survival_query_guard::Guard},
 };
 use super::ReadLevel;
 use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
@@ -20,10 +20,40 @@ use sunrise_world::{
 
 /// A writable simulation facade over immutable world data. Only scratch ticks and random state
 /// can change; survival hooks receive the same read-only LevelHost the level handle exposes.
-struct SurvivalReadLevel<'a, 'g, G: crate::game::SideGame<'g>> {
+pub(in crate::game) struct SurvivalReadLevel<'a, 'g, G: crate::game::SideGame<'g>> {
     read: ReadLevel<'a, 'g, G>,
     signal_ticks: &'a Ticks,
     random: LegacyRandom,
+}
+
+impl<'a, 'g, G: crate::game::SideGame<'g>> SurvivalReadLevel<'a, 'g, G> {
+    /// A read-only view of `level` at `pos` for a question about `state`, with the guard that
+    /// refuses the same position's question asked from inside its own answer: the view the
+    /// survival and liquid-container queries answer from.
+    pub(in crate::game) fn open(
+        game: &'a G,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockStateId,
+    ) -> Result<(Self, &'a Ticks, BlockPos, Guard), LevelReadError>
+    where
+        'g: 'a,
+    {
+        let (world, ticks, pos) = game.native_level_block_query(level, pos, state)?;
+        let guard = super::super::native_hooks::enter_survival_query(world as *const _, pos, state)
+            .ok_or(LevelReadError::Unavailable)?;
+        let read = ReadLevel::new(game, level, world);
+        Ok((
+            Self {
+                read,
+                signal_ticks: ticks,
+                random: LegacyRandom::new(0),
+            },
+            ticks,
+            pos,
+            guard,
+        ))
+    }
 }
 
 super::super::native_tags::impl_tags!(
@@ -217,6 +247,28 @@ impl<'g, G: crate::game::SideGame<'g>> sunrise_world::level::BlockEntityNeighbor
 }
 
 impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g, G> {
+    fn has_liquid_container_part(&self, state: BlockStateId) -> bool {
+        crate::game::api_values::block_state::block_listens(mod_api::HookId::CanPlaceLiquid, state)
+    }
+    /// The container part's own answer, asked through this read-only view: a query cannot
+    /// write, so the part reads the level as the handle does.
+    fn can_place_liquid(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+        fluid: sunrise_world::fluid::FluidKind,
+        user: sunrise_world::level::LiquidUser,
+    ) -> Option<bool> {
+        crate::game::native_hooks::place_liquid::part_can_place_liquid(
+            self,
+            self.read.world(),
+            Some(self.read.level),
+            pos,
+            state,
+            fluid,
+            user,
+        )
+    }
     fn within_world_border(&self, pos: BlockPos) -> bool {
         self.read
             .border()
@@ -489,16 +541,7 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
         pos: [i32; 3],
         state: BlockStateId,
     ) -> Result<bool, LevelReadError> {
-        let (world, ticks, pos) = self.native_level_block_query(level, pos, state)?;
-        let _query =
-            super::super::native_hooks::enter_survival_query(world as *const _, pos, state)
-                .ok_or(LevelReadError::Unavailable)?;
-        let read = ReadLevel::new(self, level, world);
-        let mut query = SurvivalReadLevel {
-            read,
-            signal_ticks: ticks,
-            random: LegacyRandom::new(0),
-        };
+        let (mut query, ticks, pos, _guard) = SurvivalReadLevel::open(self, level, pos, state)?;
         Ok(self
             .res
             .behaviours()
@@ -590,16 +633,7 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
         state: BlockStateId,
         face: sunrise_core::geometry::Direction,
     ) -> Result<(i32, i32), LevelReadError> {
-        let (world, ticks, pos) = self.native_level_block_query(level, pos, state)?;
-        let _query =
-            super::super::native_hooks::enter_survival_query(world as *const _, pos, state)
-                .ok_or(LevelReadError::Unavailable)?;
-        let read = ReadLevel::new(self, level, world);
-        let mut query = SurvivalReadLevel {
-            read,
-            signal_ticks: ticks,
-            random: LegacyRandom::new(0),
-        };
+        let (mut query, ticks, pos, _guard) = SurvivalReadLevel::open(self, level, pos, state)?;
         Ok(self
             .res
             .behaviours()

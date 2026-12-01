@@ -788,6 +788,65 @@ fn validated_fluid_utility_keeps_a_refusing_parts_writes_in_its_outer_transactio
     });
 }
 
+/// `FluidType.canBePlacedInLevel` through the handle: the test `place_fluid` runs before it
+/// writes, answered without a write, the container Part's own answer first.
+#[test]
+#[ignore = "daily"]
+fn a_fluid_placement_read_answers_what_a_placement_would_do() {
+    with_liquid_part(|game, level, calls| {
+        let water = key("minecraft:water");
+        let lava = key("minecraft:lava");
+        let slab = state(game, "minecraft:stone_slab");
+        let full_cauldron = game
+            .with_props(state(game, "minecraft:water_cauldron"), &[("level", "3")])
+            .unwrap();
+        for (pos, block) in [
+            ([1, 65, 2], state(game, "minecraft:dirt")),
+            ([2, 65, 2], slab),
+            ([3, 65, 2], full_cauldron),
+            ([4, 65, 2], state(game, "minecraft:air")),
+        ] {
+            game.world.set(pos[0], pos[1], pos[2], block).unwrap();
+        }
+
+        // The read asks the container Part, with no living user, so a block that takes one
+        // fluid answers for itself.
+        let before = calls.queried.lock().unwrap().len();
+        assert_eq!(level.fluid_placeable(game, AT, water), Some(true));
+        assert_eq!(
+            calls.queried.lock().unwrap()[before..],
+            [(false, None, water)]
+        );
+
+        // Air takes anything, dirt takes neither, a slab takes water but not lava, and a cauldron
+        // is no liquid container, so a bucket's placement neither fills nor replaces it.
+        for (pos, expected) in [
+            (AT, [true, true]),
+            ([1, 65, 2], [false, false]),
+            ([2, 65, 2], [true, false]),
+            ([3, 65, 2], [false, false]),
+            ([4, 65, 2], [true, true]),
+        ] {
+            for (fluid, accepts) in [(water, expected[0]), (lava, expected[1])] {
+                assert_eq!(
+                    level.fluid_placeable(game, pos, fluid),
+                    Some(accepts),
+                    "{pos:?} {fluid:?}"
+                );
+                // The placement itself agrees, in a transaction that leaves the world as it
+                // was, so a pump's two calls can never disagree.
+                let written = game
+                    .storage_transaction(|game, tx| {
+                        Err::<(), _>(game.level_place_fluid(level, pos, fluid, None, true, tx))
+                    })
+                    .unwrap_err()
+                    .unwrap();
+                assert_eq!(written, accepts, "{pos:?} {fluid:?}");
+            }
+        }
+    });
+}
+
 struct DecliningLiquidPart(Arc<std::sync::atomic::AtomicBool>);
 struct AcceptingLiquidPart;
 
