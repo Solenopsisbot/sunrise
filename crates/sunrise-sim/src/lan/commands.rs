@@ -878,6 +878,69 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_bounded_doubles_and_floats_cross_the_wire_with_their_bounds() {
+        let mut builtin = Builtin::default();
+        builtin.registries.insert(
+            "minecraft:command_argument_type".into(),
+            sunrise_protocol::registry::Ids::from_names(
+                sunrise_protocol::packets::play::ARGUMENT_TYPES
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            ),
+        );
+        let mods = serde_json::json!({"type": "root", "children": {
+            "ratio": {"type": "literal", "children": {
+                "value": {"type": "argument", "parser": "brigadier:double",
+                    "properties": {"min": 4.9e-324, "max": 10000.0},
+                    "executable": true, "execution_level": 0}
+            }},
+            "pitch": {"type": "literal", "children": {
+                "angle": {"type": "argument", "parser": "brigadier:float",
+                    "properties": {"min": 0.0, "max": 2.0},
+                    "executable": true, "execution_level": 0}
+            }}
+        }});
+        let tree = CommandTree { root: Value::Null };
+        let packet = tree.packet_with(0, true, &builtin, &mods);
+        let parser = |name: &str| {
+            packet
+                .nodes
+                .iter()
+                .find(|node| node.name == name)
+                .and_then(|node| node.parser.clone())
+                .unwrap()
+        };
+        // `brigadier:double` (id 2) and `brigadier:float` (id 1): the bounds flags byte, then
+        // `min` and `max` as big-endian IEEE 754 doubles/floats (`DoubleArgumentInfo` /
+        // `FloatArgumentInfo`).
+        assert_eq!(
+            parser("value"),
+            (
+                2,
+                vec![
+                    3, 0, 0, 0, 0, 0, 0, 0, 1, // 4.9e-324, Java's Double.MIN_VALUE
+                    0x40, 0xC3, 0x88, 0, 0, 0, 0, 0, // 10000
+                ]
+            )
+        );
+        assert_eq!(
+            parser("angle"),
+            (1, vec![3, 0, 0, 0, 0, 0x40, 0, 0, 0]) // 0 and 2
+        );
+        use sunrise_protocol::packets::play::ArgumentProperties;
+        let (id, bytes) = parser("value");
+        assert_eq!(
+            ArgumentProperties::decode(id, &bytes),
+            Ok(ArgumentProperties::Double {
+                min: Some(4.9e-324),
+                max: Some(10000.0),
+            }),
+            "an unmodded client reads both bounds"
+        );
+    }
+
+    #[test]
     fn server_mods_commands_follow_vanillas() {
         let report: Value = serde_json::from_str(
             r#"{"type":"root","children":{"me":{"type":"literal","children":{"action":{"type":"argument","parser":"minecraft:message","executable":true}}}}}"#,
