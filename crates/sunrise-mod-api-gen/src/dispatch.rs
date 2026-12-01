@@ -709,12 +709,24 @@ pub(super) fn emit<'a>(
         let mut rollback: Vec<(String, bool)> = Vec::new();
         let mut cloned: Vec<String> = Vec::new();
         let mut surfaces: Vec<String> = Vec::new();
+        // A scoped collect whose output is the sweep's `InsideEffects` collector hands every
+        // part its own staged collector, so a part's panic drops only what that part queued and
+        // block and fluid parts of one cell share one ordered slot list.
+        let staged_inside = contract == Contract::Collect
+            && !answered_return
+            && output.as_ref().is_some_and(|(_, ty)| {
+                matches!(ty, Type::Reference(reference)
+                    if reference.mutability.is_some()
+                        && matches!(&*reference.elem, Type::Path(path)
+                            if path.path.segments.last().is_some_and(|part| part.ident == "InsideEffects")))
+            });
         // Domain batches already have a deliberate atomic contract. Only ordinary
         // engine conversions use per-output admission; direct and API-carrier owners
         // (notably the resident menu routes) already own their writes.
         let checked_crossing = in_game
             && matches!(hook.dispatch, DispatchStyle::Carrier | DispatchStyle::Flat)
-            && !matches!(name, "fall_on" | "entity_inside");
+            && !matches!(name, "fall_on")
+            && !staged_inside;
         let list_type = |ty: &Type| checked_crossing.then(|| reply_list(ty)).flatten();
         let collected = output
             .as_ref()
@@ -825,7 +837,7 @@ pub(super) fn emit<'a>(
             let stacked_click = event_type == "ItemStackedOnOtherEvent" && name == "click";
             let staged_mob_registrar = (event_type == "RegisterGoalsEvent" && name == "goals")
                 || (event_type == "RegisterBehaviorsEvent" && name == "behaviors");
-            let inside_effects = event_type == "EntityInsideEvent" && name == "effects";
+            let inside_effects = staged_inside && Some(name.as_str()) == out;
             if scalar || task_registration || custom_spawners || stacked_click {
                 rollback.push((name.clone(), false));
             } else if staged_mob_registrar {
@@ -1499,7 +1511,7 @@ pub(super) fn emit<'a>(
         if declaration_only {
             continue;
         }
-        let build = if declaration.is_some() || name == "entity_inside" {
+        let build = if declaration.is_some() || staged_inside {
             String::new()
         } else {
             format!(
@@ -2219,13 +2231,25 @@ pub(super) fn emit<'a>(
                          {} Ok(())",
                         call(&part_item, &listener_id, "return Err(());", ""),
                     )
-                } else if name == "entity_inside" {
+                } else if staged_inside {
                     let inside_stage = fresh_name("inside_stage", &mut used);
+                    let effects_field = out.unwrap();
+                    let staged_inits = inits
+                        .iter()
+                        .map(|init| {
+                            if init == effects_field {
+                                format!("{effects_field}: {inside_stage}")
+                            } else {
+                                init.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let invoke_inside = call(&part_item, &listener_id, "return false;", "break");
                     format!(
                         "for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{
-                             effects.stage({listener_id}, |{inside_stage}| {{
-                                 let mut {event} = {event_type} {{ dimension, entity, kind, state, pos, precise, effects: {inside_stage} }};
+                             {effects_field}.stage({listener_id}, |{inside_stage}| {{
+                                 let mut {event} = {event_type} {{ {staged_inits} }};
                                  {invoke_inside}
                                  true
                              }});
