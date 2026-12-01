@@ -322,6 +322,22 @@ impl<'g> ServerGame<'g> {
         let parked = (level.dimension() != self.common.dim.key()).then_some(level);
         self.load_full_chunk(parked, (pos[0], pos[1]))
     }
+    /// `ServerChunkCache.tick`'s ticket purge and unload/save sweep, run now for the level
+    /// asked (active or parked), through the level's own chunk source: the sweep a server tick
+    /// runs, not a second implementation. Reports the columns it dropped; see
+    /// `ServerGame::unload_unneeded_chunks_now`.
+    pub(in crate::game) fn level_unload_unneeded_chunks(
+        &mut self,
+        level: LevelRef,
+    ) -> Result<u32, LevelReadError> {
+        self.with_server_level_mut(
+            level,
+            LevelReadError::Unavailable,
+            LevelReadError::Stale,
+            Some(LevelReadError::Unavailable),
+            |game| game.unload_unneeded_chunks_now(),
+        )
+    }
     /// Whether `/forceload` holds the chunk (`ServerLevel.getForcedChunks`),
     /// loaded or not; a mod's own ticket on it does not count. None for a stale handle or on a client.
     pub fn chunk_forced(&self, chunk: ChunkRef) -> Option<bool> {

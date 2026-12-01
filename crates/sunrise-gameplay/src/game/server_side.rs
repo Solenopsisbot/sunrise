@@ -982,6 +982,9 @@ pub struct ServerState {
     /// Nether portals: the player's, items' and mobs' (game/blocks/nether_portal.rs).
     pub portals: nether_portal::Portals,
     pub(in crate::game::server_side) hold_server: bool,
+    /// This level's chunk update is running: its hooks must not start another
+    /// (`ServerGame::unload_unneeded_chunks_now`).
+    pub(in crate::game::server_side) world_update_running: bool,
     pub(in crate::game::server_side) collider_histories: native_colliders::Histories,
     /// This world is open to the network (game/lan.rs).
     pub lan: Option<lan::LanHost>,
@@ -1410,6 +1413,7 @@ impl ServerState {
             cat: Default::default(),
             portals: Default::default(),
             hold_server: false,
+            world_update_running: false,
             collider_histories: Default::default(),
             lan: None,
             serving: None,

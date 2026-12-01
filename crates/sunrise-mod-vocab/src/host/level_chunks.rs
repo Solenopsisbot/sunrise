@@ -155,6 +155,24 @@ pub trait LevelChunksBackendMut {
     /// unloaded level), `Client` and `NotLoaded`.
     fn chunk_resend(&mut self, chunk: ChunkRef) -> Result<(), ChunkRefusal>;
     /// Side: server.
+    /// Run this server level's chunk unload pass once, now: the ticket purge and the
+    /// unload/save sweep of vanilla's `ServerChunkCache.tick`, as the level's own chunk
+    /// source runs them each tick, and the `chunk_unload` listeners fire as they do then.
+    /// Chunks a ticket, a player's view, `/forceload` or a mod's requested load holds stay
+    /// loaded, with their light and save state.
+    ///
+    /// Returns how many loaded chunks the pass dropped. A `load_chunk` this tick placed its
+    /// `UNKNOWN` ticket under survives this purge, as it survives a tick's, so it goes at a
+    /// later pass; chunks a `load_chunk` loaded around it hold no ticket and go at once.
+    ///
+    /// The server already runs this pass once a tick, so call it for a command or an admin
+    /// action that wants stale chunks gone now (`/mek chunk flush`), not every tick. Works
+    /// on active and parked server levels, one level at a time, and allocates nothing of its
+    /// own. Refuses with `LevelReadError::Unavailable` on a client, inside a `Host`
+    /// transaction and from a listener the pass's own sweep runs (`chunk_unload`), whose
+    /// columns it would retire under the pass; `Stale` for a closed or reopened level.
+    fn level_unload_unneeded_chunks(&mut self, level: LevelRef) -> Result<u32, LevelReadError>;
+    /// Side: server.
     /// Load chunk `pos` (`[x, z]`, in chunks) of the level from its save, or generate it, to
     /// FULL, as vanilla's `Level.getChunk(x, z)` does (`ServerChunkCache.getChunk(x, z,
     /// ChunkStatus.FULL, true)`), then read or write it with the level's other calls.

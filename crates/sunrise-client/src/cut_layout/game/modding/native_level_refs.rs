@@ -2169,6 +2169,75 @@ mod tests {
         });
     }
 
+    /// `ServerChunkCache.tick`'s unload sweep for a mod (#7762): the level's own pass drops a
+    /// loaded column nothing holds, keeps a forced one, and answers how many it dropped.
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
+    fn unload_unneeded_chunks_drops_unticketed_columns_and_counts_them() {
+        // The game fixture publishes process-wide worldgen tables: a child process of its own.
+        if run_fresh_cases(
+            concat!(
+                "cut_layout::game::server_side::native_level_refs::tests::",
+                "unload_unneeded_chunks_drops_unticketed_columns_and_counts_them"
+            ),
+            "SUNRISE_UNLOAD_CHUNKS_CHILD",
+            &["unload"],
+        ) {
+            return;
+        }
+        mod_platform::testing::with_mods(Vec::new().into(), || {
+            with_chunk_streaming(|game| {
+                use mod_api::Host;
+
+                let level = game.level(game.dim.id()).unwrap();
+                let unheld = ChunkRef::new(level, [40, -7]);
+                let kept = ChunkRef::new(level, [140, -70]);
+                assert_eq!(level.load_chunk(game, [40, -7]), Ok(()));
+                // Forcing loads it under a `/forceload` entry, no `UNKNOWN` ticket.
+                assert!(kept.set_forced(game, true));
+                assert_eq!(game.chunk_forced(unheld), Some(false));
+                assert_eq!(game.chunk_forced(kept), Some(true));
+                // The load's one-tick `UNKNOWN` ticket expires at the second purge, as it
+                // would over two ticks, so nothing holds the column any more.
+                game.server.streaming.purge_unknown_tickets();
+                game.server.streaming.purge_unknown_tickets();
+                let resident = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                    let host: &dyn Host = game;
+                    let mut positions = std::collections::BTreeSet::new();
+                    assert_eq!(
+                        level.visit_loaded_chunks(host, &mut |chunk| {
+                            positions.insert(chunk.pos());
+                            ControlFlow::Continue(())
+                        }),
+                        Ok(ControlFlow::Continue(()))
+                    );
+                    positions
+                };
+                let before = resident(game);
+                assert!(before.contains(&[40, -7]) && before.contains(&[140, -70]));
+                let dropped = level.unload_unneeded_chunks(game).unwrap();
+                assert!(dropped >= 1, "the pass dropped the unheld column");
+                let after = resident(game);
+                assert!(!game.chunk_loaded(unheld), "unticketed column unloaded");
+                assert!(game.chunk_loaded(kept), "forced column stays");
+                assert_eq!(
+                    dropped as usize,
+                    before.difference(&after).count(),
+                    "answers the columns the pass dropped"
+                );
+                assert_eq!(
+                    after.difference(&before).count(),
+                    0,
+                    "the sweep loads nothing"
+                );
+                // Nothing is left to drop, and the resident set does not move.
+                assert_eq!(level.unload_unneeded_chunks(game), Ok(0));
+                assert_eq!(resident(game), after);
+            });
+        });
+    }
+
     #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
