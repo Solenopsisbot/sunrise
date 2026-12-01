@@ -1,3 +1,11 @@
 # The daily tests of sunrise-client-gameplay: each is #[ignore = "daily"] in its source and runs once a day in the daily run,
 # where it must pass (README.md). Rows: PACKAGE TEST TARGET daily REASON, sorted; tools/ci/move_to_daily.py writes them.
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::a_part_on_another_state_is_not_asked lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::a_part_replaces_the_local_players_crumb_and_is_told_its_entity lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::a_rabbits_hop_asks_with_its_own_entity lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::a_remote_runners_crumb_names_its_own_entity lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::an_explicit_call_asks_once_and_a_call_inside_it_draws_vanilla lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::an_invisible_state_is_asked_and_can_be_handled lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::continue_draws_vanillas_crumb_and_an_invisible_state_still_skips_it lib daily resources
+sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::no_part_draws_todays_crumb lib daily resources
 sunrise-client-gameplay game::client_side::fov::camera_tests::spyglass_mouse_sensitivity_only_applies_in_first_person lib daily child-process
