@@ -276,17 +276,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
 }
 
 impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
-    /// The state whose cached support facts stand in for the block at `pos`.
+    /// The state whose cached support facts stand in for the block at `pos`
+    /// (`state` is the raw block state already read at `pos`).
     /// Vanilla reads a retracting piston's `moving_piston` block through its
     /// block entity, whose collision shape contains the extended base; the
     /// exported facts see no block entity and call every face unsupported,
     /// which made a lever on the piston's back pop off when it retracted.
-    pub(super) fn support_state(&self, pos: BlockPos) -> BlockStateId {
-        self.support_state_for(pos, self.state(pos))
-    }
-    /// [`Self::support_state`] for `state`, which a shape update hands over as
-    /// the neighbour's state, read with the block entity at `pos`.
-    fn support_state_for(&self, pos: BlockPos, state: BlockStateId) -> BlockStateId {
+    pub(super) fn support_state_for(&self, pos: BlockPos, state: BlockStateId) -> BlockStateId {
         if self.b.is_block(state, self.b.named.moving_piston)
             && let Some(piston) = self.moving_piston(pos)
         {
@@ -436,6 +432,15 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     }
     pub fn sturdy(&self, pos: BlockPos, direction: Direction) -> bool {
         let state = self.state(pos);
+        self.sturdy_on(pos, state, direction)
+    }
+    /// [`Self::sturdy`] when the caller already read the raw `state` at `pos`.
+    pub(super) fn sturdy_on(
+        &self,
+        pos: BlockPos,
+        state: BlockStateId,
+        direction: Direction,
+    ) -> bool {
         if let Some(sturdy) = self.positioned_support(pos, state, direction, SupportType::Full) {
             return sturdy;
         }
@@ -445,7 +450,8 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         if let Some(sturdy) = self.shulker_support(pos, state, direction, SupportType::Full) {
             return sturdy;
         }
-        self.b.is_face_sturdy(self.support_state(pos), direction)
+        self.b
+            .is_face_sturdy(self.support_state_for(pos, state), direction)
     }
     /// `Block.canSupportRigidBlock(level, below)`.
     pub(crate) fn can_support_rigid_block(&self, pos: BlockPos) -> bool {
@@ -472,12 +478,12 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     }
     /// `Block.canSupportCenter(level, pos, direction)`.
     pub(crate) fn can_support_center(&self, pos: BlockPos, direction: Direction) -> bool {
-        let state = self.support_state(pos);
+        let raw = self.state(pos);
+        let state = self.support_state_for(pos, raw);
         if direction == Direction::Down && self.b.in_set(state, &self.b.tags.unstable_bottom_center)
         {
             return false;
         }
-        let raw = self.state(pos);
         if let Some(center) = self.positioned_support(pos, raw, direction, SupportType::Center) {
             return center;
         }

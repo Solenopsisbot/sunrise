@@ -1135,6 +1135,9 @@ fn a_prediction_asks_the_live_level_over_its_writes() {
         fn game_time(&self) -> i64 {
             0
         }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         /// Survives over the block the preview set below it, from the live ticks.
         fn before_can_survive(
             &self,

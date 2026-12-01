@@ -406,6 +406,10 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
         self.asks_mods && self.base.has_signal_hook()
     }
     #[inline]
+    fn has_wire_update_hooks(&self) -> bool {
+        self.asks_mods && self.base.has_wire_update_hooks()
+    }
+    #[inline]
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         if self.asks_mods {
             self.base.adjust_signal_source(state, vanilla)

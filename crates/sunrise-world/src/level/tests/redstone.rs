@@ -1752,3 +1752,463 @@ fn leaves_count_their_distance_from_a_log_and_decay_only_at_seven() {
         );
     }
 }
+
+/// Recording level used to verify bit-exact write-order, event-order, final-state
+/// and RNG equivalence between the per-cascade indexed `WireGraph` and the
+/// uncached vanilla path (`has_wire_update_hooks() == true`).
+struct RecordingLevel {
+    blocks: std::collections::HashMap<BlockPos, BlockStateId>,
+    air: BlockStateId,
+    random: LegacyRandom,
+    time: i64,
+    reads: std::cell::Cell<u64>,
+    writes: Vec<(BlockPos, BlockStateId)>,
+    events: Vec<LevelEvent>,
+    uncached: bool,
+}
+
+impl RecordingLevel {
+    fn new(air: BlockStateId, seed: i64, uncached: bool) -> Self {
+        Self {
+            blocks: std::collections::HashMap::new(),
+            air,
+            random: LegacyRandom::new(seed),
+            time: 0,
+            reads: std::cell::Cell::new(0),
+            writes: Vec::new(),
+            events: Vec::new(),
+            uncached,
+        }
+    }
+
+    fn put(&mut self, pos: BlockPos, state: BlockStateId) {
+        if state == self.air {
+            self.blocks.remove(&pos);
+        } else {
+            self.blocks.insert(pos, state);
+        }
+    }
+}
+
+impl crate::level::BlockEntityNeighbors for RecordingLevel {}
+impl LevelAccess for RecordingLevel {
+    fn has_wire_update_hooks(&self) -> bool {
+        self.uncached
+    }
+    fn block_state(&self, pos: BlockPos) -> BlockStateId {
+        self.reads.set(self.reads.get() + 1);
+        self.blocks.get(&pos).copied().unwrap_or(self.air)
+    }
+    fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+        let old = self.blocks.get(&pos).copied().unwrap_or(self.air);
+        if state == self.air {
+            self.blocks.remove(&pos);
+        } else {
+            self.blocks.insert(pos, state);
+        }
+        self.writes.push((pos, state));
+        Some(old)
+    }
+    fn is_loaded(&self, _pos: BlockPos) -> bool {
+        true
+    }
+    fn random(&mut self) -> &mut LegacyRandom {
+        &mut self.random
+    }
+    fn game_time(&self) -> i64 {
+        self.time
+    }
+    fn emit(&mut self, event: LevelEvent) {
+        self.events.push(event);
+    }
+}
+
+fn recording_ticks() -> Ticks {
+    let mut ticks = Ticks::new(0);
+    for cx in -2..=2 {
+        for cz in -2..=2 {
+            let _ = ticks.add_chunk(
+                sunrise_core::position::ChunkPos::new(cx, cz),
+                sunrise_core::ticks::ChunkTicks::default(),
+                sunrise_core::ticks::ChunkTicks::default(),
+            );
+        }
+    }
+    ticks
+}
+
+fn assert_cached_matches_uncached(
+    b: &Behaviours,
+    seed: i64,
+    initial: &[(BlockPos, BlockStateId)],
+    ops: &[(BlockPos, Option<BlockStateId>, u32)],
+    label: &str,
+) -> (u64, u64) {
+    let air = b.air();
+    let run_one = |uncached: bool| {
+        let mut level = RecordingLevel::new(air, seed, uncached);
+        let mut ticks = recording_ticks();
+        for &(pos, state) in initial {
+            level.put(pos, state);
+        }
+        level.reads.set(0);
+        for &(pos, write, step_ticks) in ops {
+            match write {
+                Some(state) => {
+                    b.set_block(&mut level, &mut ticks, pos, state, flags::UPDATE_ALL);
+                }
+                None => {
+                    let state = level.block_state(pos);
+                    let _ = b.use_without_item(
+                        &mut level,
+                        &mut ticks,
+                        state,
+                        sunrise_core::geometry::BlockHit {
+                            block: pos,
+                            direction: Direction::Up,
+                            location: sunrise_core::geometry::Vec3::new(
+                                f64::from(pos.x) + 0.5,
+                                f64::from(pos.y) + 0.5,
+                                f64::from(pos.z) + 0.5,
+                            ),
+                            inside: false,
+                        },
+                        PlayerContext {
+                            yaw: 0.0,
+                            pitch: 0.0,
+                            may_build: true,
+                            can_eat: false,
+                            game_master: false,
+                            respawn_point: None,
+                        },
+                    );
+                }
+            }
+            for _ in 0..step_ticks {
+                level.time += 1;
+                b.tick_scheduled(&mut level, &mut ticks);
+                b.run_block_events(&mut level, &mut ticks);
+                b.tick_block_entities(&mut level, &mut ticks);
+            }
+        }
+        let rng_tail = level.random.next_long();
+        (
+            level.reads.get(),
+            level.writes,
+            level.events,
+            level.blocks,
+            ticks.blocks.count(),
+            ticks.fluids.count(),
+            ticks.comparator_outputs,
+            rng_tail,
+        )
+    };
+    let (
+        cached_reads,
+        cached_writes,
+        cached_events,
+        cached_blocks,
+        cached_bt,
+        cached_ft,
+        cached_comp,
+        cached_rng,
+    ) = run_one(false);
+    let (
+        uncached_reads,
+        uncached_writes,
+        uncached_events,
+        uncached_blocks,
+        uncached_bt,
+        uncached_ft,
+        uncached_comp,
+        uncached_rng,
+    ) = run_one(true);
+    assert_eq!(
+        cached_writes, uncached_writes,
+        "{label}: write order diverged"
+    );
+    assert_eq!(
+        cached_events, uncached_events,
+        "{label}: event order diverged"
+    );
+    assert_eq!(
+        cached_blocks, uncached_blocks,
+        "{label}: final states diverged"
+    );
+    assert_eq!(
+        (cached_bt, cached_ft, cached_comp, cached_rng),
+        (uncached_bt, uncached_ft, uncached_comp, uncached_rng),
+        "{label}: scheduled ticks, comparators or RNG diverged"
+    );
+    (cached_reads, uncached_reads)
+}
+
+/// Every write, event, final block state, scheduled tick count, comparator
+/// output and RNG draw of the indexed `WireGraph` must match the uncached
+/// vanilla evaluator bit-for-bit across dense fields, 3D staircases and 500
+/// randomized multi-component circuits (including unsettled wire shapes).
+#[test]
+#[ignore = "daily"]
+fn wire_graph_matches_uncached_reference_across_random_circuits() {
+    let f = fixture();
+    let b = &f.behaviours;
+    let reg = &f.registry;
+    let id = |name: &str| reg.default_state(name).unwrap();
+    let with = |name: &str, props: &[(&str, &str)]| {
+        let mut s = reg.state(id(name)).unwrap().clone();
+        for (k, v) in props {
+            s.properties.insert((*k).to_string(), (*v).to_string());
+        }
+        reg.id(&s).unwrap()
+    };
+
+    // 1. 16x16 wire field toggled on and off.
+    let mut field = Vec::new();
+    let lever_pos = BlockPos::new(-1, 64, 0);
+    field.push((lever_pos, id("minecraft:lever")));
+    for x in 0..16 {
+        for z in 0..16 {
+            field.push((BlockPos::new(x, 63, z), id("minecraft:stone")));
+            field.push((BlockPos::new(x, 64, z), id("minecraft:redstone_wire")));
+        }
+    }
+    let (cached_reads, uncached_reads) = assert_cached_matches_uncached(
+        b,
+        1,
+        &field,
+        &[
+            (lever_pos, None, 2),
+            (lever_pos, None, 2),
+            (lever_pos, None, 2),
+        ],
+        "16x16 wire field",
+    );
+    assert!(
+        cached_reads * 10 < uncached_reads,
+        "16x16 field should cut reads by >10x (cached={cached_reads}, uncached={uncached_reads})"
+    );
+
+    // 2. 3D stair-stepping wire spiral exercising indirect shape updates and step-up/down links.
+    let mut stairs = Vec::new();
+    let stair_lever = BlockPos::new(-1, 64, 0);
+    stairs.push((stair_lever, id("minecraft:lever")));
+    for i in 0..14 {
+        let y = 64 + (i % 4);
+        stairs.push((BlockPos::new(i, y - 1, 0), id("minecraft:stone")));
+        stairs.push((BlockPos::new(i, y, 0), id("minecraft:redstone_wire")));
+    }
+    assert_cached_matches_uncached(
+        b,
+        2,
+        &stairs,
+        &[(stair_lever, None, 2), (stair_lever, None, 2)],
+        "3d wire staircase",
+    );
+
+    // 3. 500 randomized dense 3D circuits over the full redstone component palette.
+    let palette: Vec<BlockStateId> = vec![
+        id("minecraft:redstone_wire"),
+        with(
+            "minecraft:redstone_wire",
+            &[("power", "7"), ("north", "side")],
+        ),
+        with(
+            "minecraft:redstone_wire",
+            &[("power", "15"), ("east", "up"), ("west", "side")],
+        ),
+        with(
+            "minecraft:redstone_wire",
+            &[
+                ("north", "side"),
+                ("south", "side"),
+                ("east", "side"),
+                ("west", "side"),
+            ],
+        ),
+        id("minecraft:redstone_wire"),
+        id("minecraft:redstone_wire"),
+        with("minecraft:repeater", &[("facing", "north")]),
+        with("minecraft:repeater", &[("facing", "east"), ("delay", "2")]),
+        with("minecraft:repeater", &[("facing", "south")]),
+        with("minecraft:repeater", &[("facing", "west")]),
+        with(
+            "minecraft:comparator",
+            &[("facing", "north"), ("mode", "compare")],
+        ),
+        with(
+            "minecraft:comparator",
+            &[("facing", "east"), ("mode", "subtract")],
+        ),
+        with(
+            "minecraft:comparator",
+            &[("facing", "south"), ("mode", "compare")],
+        ),
+        id("minecraft:redstone_torch"),
+        with("minecraft:redstone_wall_torch", &[("facing", "east")]),
+        with("minecraft:observer", &[("facing", "north")]),
+        with("minecraft:observer", &[("facing", "down")]),
+        with("minecraft:piston", &[("facing", "up")]),
+        with("minecraft:sticky_piston", &[("facing", "east")]),
+        with("minecraft:redstone_lamp", &[("lit", "false")]),
+        with(
+            "minecraft:lever",
+            &[("face", "floor"), ("powered", "false")],
+        ),
+        with(
+            "minecraft:stone_button",
+            &[("face", "floor"), ("powered", "false")],
+        ),
+        id("minecraft:note_block"),
+        id("minecraft:oak_door"),
+        id("minecraft:oak_trapdoor"),
+        id("minecraft:oak_fence_gate"),
+        id("minecraft:hopper"),
+        id("minecraft:dispenser"),
+        id("minecraft:tnt"),
+        id("minecraft:stone"),
+        id("minecraft:glass"),
+        with("minecraft:oak_slab", &[("type", "top")]),
+        id("minecraft:slime_block"),
+    ];
+    let stone = id("minecraft:stone");
+    let redstone_block = id("minecraft:redstone_block");
+    let air = b.air();
+
+    let mut rng_state = 0x5EED_2588_CAFE_BABEu64;
+    let mut next = || {
+        rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = rng_state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+
+    for case in 0..500u64 {
+        let mut cells = Vec::new();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                cells.push((BlockPos::new(x, 63, z), stone));
+                if next() % 100 < 70 {
+                    let s = palette[(next() as usize) % palette.len()];
+                    cells.push((BlockPos::new(x, 64, z), s));
+                    if next() % 100 < 25 {
+                        let s2 = palette[(next() as usize) % palette.len()];
+                        cells.push((BlockPos::new(x, 65, z), s2));
+                    }
+                }
+            }
+        }
+        let sx = (next() % 7) as i32 - 3;
+        let sz = (next() % 7) as i32 - 3;
+        let source_pos = BlockPos::new(sx, 64, sz);
+        let lever_pos = BlockPos::new(-sx, 64, -sz);
+        cells.push((
+            lever_pos,
+            with(
+                "minecraft:lever",
+                &[("face", "floor"), ("powered", "false")],
+            ),
+        ));
+        assert_cached_matches_uncached(
+            b,
+            case as i64 + 100,
+            &cells,
+            &[
+                (source_pos, Some(redstone_block), 6),
+                (lever_pos, None, 6),
+                (source_pos, Some(air), 6),
+                (lever_pos, None, 6),
+            ],
+            &format!("random circuit {case}"),
+        );
+    }
+}
+
+/// Mid-cascade non-wire writes (a lamp lighting, a door opening, and a piston
+/// firing) invalidate the `WireGraph` generation mid-`WireFanout` while an
+/// observer watches wire shape updates; the fallback over remaining raw slots
+/// must preserve exact vanilla write and event order.
+#[test]
+#[ignore = "daily"]
+fn wire_graph_handles_mid_cascade_invalidation_and_observer_order() {
+    let f = fixture();
+    let b = &f.behaviours;
+    let reg = &f.registry;
+    let id = |name: &str| reg.default_state(name).unwrap();
+    let with = |name: &str, props: &[(&str, &str)]| {
+        let mut s = reg.state(id(name)).unwrap().clone();
+        for (k, v) in props {
+            s.properties.insert((*k).to_string(), (*v).to_string());
+        }
+        reg.id(&s).unwrap()
+    };
+
+    let stone = id("minecraft:stone");
+    let wire = id("minecraft:redstone_wire");
+    let lever_pos = BlockPos::new(-1, 64, 0);
+    let mut cells = Vec::new();
+    for x in -2..=12 {
+        for z in -3..=3 {
+            cells.push((BlockPos::new(x, 63, z), stone));
+        }
+    }
+    cells.push((
+        lever_pos,
+        with(
+            "minecraft:lever",
+            &[("face", "floor"), ("powered", "false")],
+        ),
+    ));
+    for x in 0..=10 {
+        cells.push((BlockPos::new(x, 64, 0), wire));
+    }
+    // Non-wire blocks that mutate immediately inside `neighbor_changed` mid-fanout:
+    cells.push((
+        BlockPos::new(2, 64, 1),
+        with("minecraft:redstone_lamp", &[("lit", "false")]),
+    ));
+    cells.push((
+        BlockPos::new(4, 64, -1),
+        with("minecraft:oak_trapdoor", &[("powered", "false")]),
+    ));
+    cells.push((
+        BlockPos::new(6, 64, 1),
+        with(
+            "minecraft:piston",
+            &[("facing", "south"), ("extended", "false")],
+        ),
+    ));
+    cells.push((BlockPos::new(6, 64, 2), stone));
+    // Observer watching a wire's power change via `updateShape`:
+    cells.push((
+        BlockPos::new(3, 64, -1),
+        with("minecraft:observer", &[("facing", "south")]),
+    ));
+    cells.push((BlockPos::new(3, 64, -2), wire));
+    // Repeater and lamp downstream:
+    cells.push((
+        BlockPos::new(11, 64, 0),
+        with("minecraft:repeater", &[("facing", "west")]),
+    ));
+    cells.push((
+        BlockPos::new(12, 64, 0),
+        with("minecraft:redstone_lamp", &[("lit", "false")]),
+    ));
+
+    let (cached_reads, uncached_reads) = assert_cached_matches_uncached(
+        b,
+        42,
+        &cells,
+        &[
+            (lever_pos, None, 10),
+            (lever_pos, None, 10),
+            (lever_pos, None, 10),
+            (lever_pos, None, 10),
+        ],
+        "mid-cascade invalidation + observer",
+    );
+    assert!(
+        cached_reads < uncached_reads,
+        "cached path must read fewer cells even with mid-cascade invalidation ({cached_reads} vs {uncached_reads})"
+    );
+}

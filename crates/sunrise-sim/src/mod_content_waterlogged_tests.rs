@@ -60,6 +60,9 @@ impl LevelAccess for Level {
     ) {
         *answer = self.placement_answer.map(Some);
     }
+    fn has_wire_update_hooks(&self) -> bool {
+        true
+    }
     fn before_update_shape(
         &self,
         _: &mut Ticks,

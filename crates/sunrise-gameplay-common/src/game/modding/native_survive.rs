@@ -342,6 +342,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
         }
         .native_fire_odds(self.read.dimension(), state, pos, face, odds);
     }
+    fn has_wire_update_hooks(&self) -> bool {
+        true
+    }
     fn before_can_survive(
         &self,
         _ticks: &Ticks,

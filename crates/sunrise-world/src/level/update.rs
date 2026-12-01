@@ -93,6 +93,17 @@ enum Update {
         skip: Option<Direction>,
         index: usize,
     },
+    /// Compressed 7 x 6 `updateNeighborsAt` fan-out of a redstone wire power
+    /// change, iterating only active (non-inert) targets while the graph's
+    /// `generation` is unbroken, and falling back to vanilla's remaining raw
+    /// `raw_slot..42` slots on mid-cascade invalidation.
+    WireFanout {
+        origin: BlockPos,
+        node_id: u32,
+        generation: u32,
+        fanout_idx: u8,
+        raw_slot: u8,
+    },
 }
 
 enum Step {
@@ -208,6 +219,9 @@ impl Update {
                     },
                     *index < UPDATE_ORDER.len(),
                 )
+            }
+            Self::WireFanout { .. } => {
+                unreachable!("WireFanout is stepped directly in run_updates")
             }
         }
     }
@@ -459,14 +473,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         // A wire's own power and shape feed neither cached wire input, so a
         // cascade's own writes keep its cache; any other write can change one.
-        let wire = self.b.named.redstone_wire;
-        let (old_wire, new_wire) = (self.b.is_block(old, wire), self.b.is_block(state, wire));
-        if !old_wire || !new_wire {
-            self.ticks.wire_graph.invalidate();
-        } else {
-            // Keep the node's copy of the power in step with the level.
-            let power = self.b.table.int(state, self.b.props.power) as u8;
-            self.ticks.wire_graph.set_power(pos, power);
+        if self.ticks.wire_graph.active() {
+            let ws = &self.b.wire_states;
+            if ws.is_wire(old) && ws.is_wire(state) {
+                let power = ws.power(state);
+                let shape_changed = ws.shape(old) != ws.shape(state);
+                self.ticks
+                    .wire_graph
+                    .update_wire_state(pos, state, power, shape_changed);
+            } else {
+                self.ticks.wire_graph.invalidate();
+            }
         }
         self.level
             .observe_block_changed(pos, old, state, update_flags);
@@ -798,6 +815,320 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             limit,
         });
     }
+    /// Whether `updater.count` has room for a full wire power change (up to 16
+    /// indirect shape updates, 6 direct shape updates, and 7 `updateNeighborsAt`
+    /// calls) without crossing `MAX_CHAINED_NEIGHBOR_UPDATES`.
+    #[inline]
+    pub(super) fn can_fast_wire_step(&self) -> bool {
+        self.ticks.updater.count + 29 <= MAX_CHAINED_NEIGHBOR_UPDATES
+    }
+
+    /// Fast-path `set_block(pos, next, UPDATE_CLIENTS)` for a pure redstone-wire
+    /// power change (`old` and `next` share the same connection shape) inside an
+    /// active server-side wire cascade with no mod hooks.
+    pub(super) fn wire_write_power_fast(
+        &mut self,
+        node_id: super::redstone::wire_graph::NodeId,
+        old_state: BlockStateId,
+        next: BlockStateId,
+        target_power: u8,
+    ) {
+        let pos = self.ticks.wire_graph.nodes[node_id as usize].pos;
+        if !self.is_in_valid_bounds(pos) || !self.level.is_loaded(pos) {
+            return;
+        }
+        let Some(old) = self.level.set_raw(pos, next) else {
+            return;
+        };
+        if old == next {
+            return;
+        }
+        debug_assert_eq!(old, old_state);
+        self.ticks
+            .wire_graph
+            .set_wire_power_by_id(node_id, next, target_power);
+        self.level
+            .observe_block_changed(pos, old, next, flags::UPDATE_CLIENTS);
+        self.level.ensure_block_entity(pos, next);
+        self.level.send_block_updated(pos);
+        // `UPDATE_CLIENTS` has `UPDATE_NEIGHBORS == 0` and `UPDATE_KNOWN_SHAPE == 0`.
+        let neighbour_flags = flags::UPDATE_CLIENTS;
+        let limit = flags::UPDATE_LIMIT - 1;
+        self.wire_indirect_shapes_graph(node_id, next, neighbour_flags, limit);
+        self.wire_neighbour_shapes_graph(node_id, next, neighbour_flags, limit);
+        self.wire_indirect_shapes_graph(node_id, next, neighbour_flags, limit);
+        self.notify_state_change(pos, old, next);
+    }
+
+    fn wire_indirect_shapes_graph(
+        &mut self,
+        node_id: super::redstone::wire_graph::NodeId,
+        state: BlockStateId,
+        update_flags: i32,
+        limit: i32,
+    ) {
+        use super::redstone::wire_graph::NODE_INDIRECT_KNOWN;
+        let node = self.ticks.wire_graph.nodes[node_id as usize];
+        let pos = node.pos;
+        let mask = if node.flags & NODE_INDIRECT_KNOWN != 0 {
+            node.indirect_mask
+        } else {
+            let mut mask = 0u8;
+            for (h, direction) in HORIZONTAL.into_iter().enumerate() {
+                if self.b.wire_states.connected(state, direction) {
+                    let rel_pos = rel(pos, direction);
+                    let (_, rel_state) = self.graph_cell(rel_pos);
+                    if !self.b.wire_states.is_wire(rel_state) {
+                        let down = below(rel_pos);
+                        let (_, down_state) = self.graph_cell(down);
+                        if self.b.wire_states.is_wire(down_state) {
+                            mask |= 1 << (h * 2);
+                        }
+                        let up = above(rel_pos);
+                        let (_, up_state) = self.graph_cell(up);
+                        if self.b.wire_states.is_wire(up_state) {
+                            mask |= 1 << (h * 2 + 1);
+                        }
+                    }
+                }
+            }
+            let n = &mut self.ticks.wire_graph.nodes[node_id as usize];
+            n.indirect_mask = mask;
+            n.flags |= NODE_INDIRECT_KNOWN;
+            mask
+        };
+        if mask == 0 {
+            return;
+        }
+        for (h, direction) in HORIZONTAL.into_iter().enumerate() {
+            let opp = direction.opposite();
+            let opp_bit = 1u8 << (opp as u8);
+            if mask & (1 << (h * 2)) != 0 {
+                let down = below(rel(pos, direction));
+                let (down_id, _) = self.graph_cell(down);
+                self.ticks.updater.count += 1;
+                if self.ticks.wire_graph.nodes[down_id as usize].settled_shape_dirs & opp_bit == 0 {
+                    let neighbour = rel(down, opp);
+                    let (_, neighbour_state) = self.graph_cell(neighbour);
+                    self.ticks.updater.added.push(Update::Shape {
+                        direction: opp,
+                        neighbor_state: neighbour_state,
+                        pos: down,
+                        neighbor_pos: neighbour,
+                        flags: update_flags,
+                        limit,
+                    });
+                }
+            }
+            if mask & (1 << (h * 2 + 1)) != 0 {
+                let up = above(rel(pos, direction));
+                let (up_id, _) = self.graph_cell(up);
+                self.ticks.updater.count += 1;
+                if self.ticks.wire_graph.nodes[up_id as usize].settled_shape_dirs & opp_bit == 0 {
+                    let neighbour = rel(up, opp);
+                    let (_, neighbour_state) = self.graph_cell(neighbour);
+                    self.ticks.updater.added.push(Update::Shape {
+                        direction: opp,
+                        neighbor_state: neighbour_state,
+                        pos: up,
+                        neighbor_pos: neighbour,
+                        flags: update_flags,
+                        limit,
+                    });
+                }
+            }
+        }
+    }
+
+    fn wire_neighbour_shapes_graph(
+        &mut self,
+        node_id: super::redstone::wire_graph::NodeId,
+        state: BlockStateId,
+        update_flags: i32,
+        limit: i32,
+    ) {
+        use super::redstone::wire_graph::{NODE_SHAPES_BUILT, ShapeTarget};
+        let node = self.ticks.wire_graph.nodes[node_id as usize];
+        let pos = node.pos;
+        let (start, len) = if node.flags & NODE_SHAPES_BUILT != 0 {
+            (node.shape_start as usize, usize::from(node.shape_len))
+        } else {
+            let start = self.ticks.wire_graph.shape_targets.len();
+            for direction in UPDATE_SHAPE_ORDER {
+                let npos = rel(pos, direction);
+                let (nid, nstate) = self.graph_cell(npos);
+                if self.b.block_has_update_shape(nstate) {
+                    let opp = direction.opposite();
+                    self.ticks.wire_graph.shape_targets.push(ShapeTarget {
+                        node_id: nid,
+                        opp_dir: opp,
+                        opp_bit: 1 << (opp as u8),
+                        is_wire: self.b.wire_states.is_wire(nstate),
+                    });
+                }
+            }
+            let len = self.ticks.wire_graph.shape_targets.len() - start;
+            let n = &mut self.ticks.wire_graph.nodes[node_id as usize];
+            n.shape_start = start as u32;
+            n.shape_len = len as u8;
+            n.flags |= NODE_SHAPES_BUILT;
+            (start, len)
+        };
+        self.ticks.updater.count += 6;
+        for i in 0..len {
+            let st = self.ticks.wire_graph.shape_targets[start + i];
+            let target = &self.ticks.wire_graph.nodes[st.node_id as usize];
+            if st.is_wire && (target.settled_shape_dirs & st.opp_bit != 0) {
+                continue;
+            }
+            self.ticks.updater.added.push(Update::Shape {
+                direction: st.opp_dir,
+                neighbor_state: state,
+                pos: target.pos,
+                neighbor_pos: pos,
+                flags: update_flags,
+                limit,
+            });
+        }
+    }
+
+    pub(super) fn push_wire_fanout(
+        &mut self,
+        origin: BlockPos,
+        node_id: super::redstone::wire_graph::NodeId,
+        generation: u32,
+    ) {
+        self.ticks.updater.count += 7;
+        self.ticks.updater.added.push(Update::WireFanout {
+            origin,
+            node_id,
+            generation,
+            fanout_idx: 0,
+            raw_slot: 0,
+        });
+    }
+
+    fn run_wire_fanout(
+        &mut self,
+        origin: BlockPos,
+        node_id: super::redstone::wire_graph::NodeId,
+        generation: u32,
+        fanout_idx: &mut u8,
+        raw_slot: &mut u8,
+    ) -> bool {
+        let wire = self.b.named.redstone_wire;
+        if self.ticks.wire_graph.is_generation(generation) {
+            let node = self.ticks.wire_graph.nodes[node_id as usize];
+            let start = node.fanout_start as usize;
+            let len = node.fanout_len;
+            while *fanout_idx < len {
+                let entry = self.ticks.wire_graph.fanout_entries[start + usize::from(*fanout_idx)];
+                *fanout_idx += 1;
+                *raw_slot = entry.raw_slot + 1;
+                if entry.is_wire {
+                    if self.graph_wire_can_survive(entry.node_id) {
+                        if self.wire_update_power_node(entry.node_id) {
+                            return if self.ticks.wire_graph.is_generation(generation) {
+                                *fanout_idx < len
+                            } else {
+                                *raw_slot < 42
+                            };
+                        }
+                    } else {
+                        let n = self.ticks.wire_graph.nodes[entry.node_id as usize];
+                        self.drop_resources(n.state, n.pos);
+                        self.remove_block(n.pos, false);
+                        return *raw_slot < 42;
+                    }
+                } else {
+                    let n = self.ticks.wire_graph.nodes[entry.node_id as usize];
+                    self.neighbor_changed_oriented(n.state, n.pos, wire, None, false);
+                    if !self.ticks.updater.added.is_empty() {
+                        return if self.ticks.wire_graph.is_generation(generation) {
+                            *fanout_idx < len
+                        } else {
+                            *raw_slot < 42
+                        };
+                    }
+                    if !self.ticks.wire_graph.is_generation(generation) {
+                        break;
+                    }
+                }
+            }
+            if self.ticks.wire_graph.is_generation(generation) {
+                return false;
+            }
+        }
+        // Fallback after a mid-cascade non-wire write invalidated `generation`:
+        // finish the remaining vanilla slots `raw_slot..42` against live state.
+        let targets = super::redstone::wire_fanout_targets(origin);
+        while *raw_slot < 42 {
+            let slot = usize::from(*raw_slot);
+            *raw_slot += 1;
+            let target_pos = targets[slot / 6];
+            let direction = UPDATE_ORDER[slot % 6];
+            let npos = rel(target_pos, direction);
+            if self.ticks.wire_graph.active() {
+                let (nid, state) = self.graph_cell(npos);
+                if !self.b.block_has_neighbor_changed(state) {
+                    continue;
+                }
+                if self.b.wire_states.is_wire(state) {
+                    if self.graph_wire_can_survive(nid) {
+                        self.wire_update_power_node(nid);
+                    } else {
+                        self.drop_resources(state, npos);
+                        self.remove_block(npos, false);
+                    }
+                } else {
+                    self.neighbor_changed_oriented(state, npos, wire, None, false);
+                }
+            } else {
+                let state = self.state(npos);
+                self.neighbor_changed_oriented(state, npos, wire, None, false);
+            }
+            if !self.ticks.updater.added.is_empty() {
+                break;
+            }
+        }
+        *raw_slot < 42
+    }
+
+    fn run_multi_graph(
+        &mut self,
+        source: BlockPos,
+        block: BlockId,
+        skip: Option<Direction>,
+        index: &mut usize,
+    ) -> bool {
+        while *index < UPDATE_ORDER.len() {
+            let direction = UPDATE_ORDER[*index];
+            *index += 1;
+            if *index < UPDATE_ORDER.len() && Some(UPDATE_ORDER[*index]) == skip {
+                *index += 1;
+            }
+            let npos = rel(source, direction);
+            let (nid, state) = self.graph_cell(npos);
+            if !self.b.block_has_neighbor_changed(state) {
+                continue;
+            }
+            if self.b.wire_states.is_wire(state) {
+                if self.graph_wire_can_survive(nid) {
+                    self.wire_update_power_node(nid);
+                } else {
+                    self.drop_resources(state, npos);
+                    self.remove_block(npos, false);
+                }
+            } else {
+                self.neighbor_changed_oriented(state, npos, block, None, false);
+            }
+            if !self.ticks.updater.added.is_empty() || !self.ticks.wire_graph.active() {
+                break;
+            }
+        }
+        *index < UPDATE_ORDER.len()
+    }
+
     fn add_and_run(&mut self, update: Update) {
         let updater = &mut self.ticks.updater;
         let running = updater.count > 0;
@@ -812,7 +1143,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         if !running {
             // One run is one cascade; the wire cache lives exactly as long.
-            self.ticks.wire_graph.begin();
+            let enabled = self.b.wire_states.is_valid()
+                && !self.level.redstone_experiments()
+                && !self.level.has_signal_hook()
+                && !self.level.has_weak_power_hook()
+                && !self.level.has_redstone_wire_connection_hook()
+                && !self.level.has_wire_update_hooks();
+            self.ticks.wire_graph.begin(enabled);
             self.run_updates();
             self.ticks.wire_graph.end();
         }
@@ -826,15 +1163,77 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             while let Some(update) = updater.added.pop() {
                 updater.stack.push(update);
             }
-            while let Some(top) = self.ticks.updater.stack.last_mut() {
-                let (step, more) = top.next(self.level);
-                self.execute(step);
-                if !more {
-                    self.ticks.updater.stack.pop();
-                    break;
-                }
-                if !self.ticks.updater.added.is_empty() {
-                    break;
+            while let Some(top) = self.ticks.updater.stack.last().copied() {
+                match top {
+                    Update::WireFanout {
+                        origin,
+                        node_id,
+                        generation,
+                        mut fanout_idx,
+                        mut raw_slot,
+                    } => {
+                        let more = self.run_wire_fanout(
+                            origin,
+                            node_id,
+                            generation,
+                            &mut fanout_idx,
+                            &mut raw_slot,
+                        );
+                        if more {
+                            *self.ticks.updater.stack.last_mut().unwrap() = Update::WireFanout {
+                                origin,
+                                node_id,
+                                generation,
+                                fanout_idx,
+                                raw_slot,
+                            };
+                        } else {
+                            self.ticks.updater.stack.pop();
+                        }
+                        if !more || !self.ticks.updater.added.is_empty() {
+                            break;
+                        }
+                    }
+                    Update::Multi {
+                        source,
+                        block,
+                        orientation,
+                        skip,
+                        mut index,
+                    } if self.ticks.wire_graph.active() => {
+                        let more = self.run_multi_graph(source, block, skip, &mut index);
+                        if more {
+                            *self.ticks.updater.stack.last_mut().unwrap() = Update::Multi {
+                                source,
+                                block,
+                                orientation,
+                                skip,
+                                index,
+                            };
+                        } else {
+                            self.ticks.updater.stack.pop();
+                        }
+                        if !more || !self.ticks.updater.added.is_empty() {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let (step, more) = self
+                            .ticks
+                            .updater
+                            .stack
+                            .last_mut()
+                            .unwrap()
+                            .next(self.level);
+                        self.execute(step);
+                        if !more {
+                            self.ticks.updater.stack.pop();
+                            break;
+                        }
+                        if !self.ticks.updater.added.is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -856,6 +1255,32 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 flags: update_flags,
                 limit,
             } => {
+                if self.ticks.wire_graph.active() {
+                    let (nid, current) = self.graph_cell(pos);
+                    if update_flags & flags::UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE != 0
+                        && self.b.wire_states.is_wire(current)
+                    {
+                        return;
+                    }
+                    if !self.b.block_has_update_shape(current) {
+                        return;
+                    }
+                    if self.b.wire_states.is_wire(current) {
+                        self.graph_wire_shape_step(
+                            nid,
+                            direction,
+                            neighbor_pos,
+                            neighbor_state,
+                            update_flags,
+                            limit,
+                        );
+                        return;
+                    }
+                    let new =
+                        self.update_shape(current, pos, direction, neighbor_pos, neighbor_state);
+                    self.update_or_destroy(current, new, pos, update_flags, limit);
+                    return;
+                }
                 let current = self.state(pos);
                 if update_flags & flags::UPDATE_SKIP_SHAPE_UPDATE_ON_WIRE == 0
                     || !self.b.table.is(current, self.b.named.redstone_wire)

@@ -787,6 +787,9 @@ impl Snapshot {
             }
         }
         let potted_by_content = super::potted_by_content(&blocks, &table);
+        let wire_states =
+            super::super::redstone::WireStates::new(&table, &props, named.redstone_wire);
+        let block_flags = super::super::compute_block_flags(&blocks);
         let behaviours = Behaviours {
             table,
             props,
@@ -807,6 +810,8 @@ impl Snapshot {
             growth: Default::default(),
             block_maps: Default::default(),
             fluid_interactions: Default::default(),
+            wire_states,
+            block_flags,
         };
         behaviours.install_vanilla_fluid_interactions();
         Ok(behaviours)

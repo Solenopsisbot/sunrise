@@ -1159,6 +1159,8 @@ fn build_with_gameplay<G: GameplayStateSource>(
             }
         }
     }
+    let wire_states = super::redstone::WireStates::new(&table, &props, named.redstone_wire);
+    let block_flags = super::compute_block_flags(&blocks);
     let behaviours = Behaviours {
         table,
         props,
@@ -1179,6 +1181,8 @@ fn build_with_gameplay<G: GameplayStateSource>(
         growth: Default::default(),
         block_maps: Default::default(),
         fluid_interactions: Default::default(),
+        wire_states,
+        block_flags,
     };
     behaviours.install_vanilla_fluid_interactions();
     Ok(behaviours)
@@ -1297,7 +1301,7 @@ pub(super) fn inert_support_fixture() -> Behaviours {
     let props = Props::resolve(&mut table);
     let named = Named::resolve(&table).unwrap();
     let plant = table.block_by_name("test:plant").unwrap();
-    let blocks = (0..table.block_count())
+    let blocks: Vec<BlockData> = (0..table.block_count())
         .map(|index| {
             let block = BlockId(index as u16);
             let class = if block == plant {
@@ -1364,6 +1368,8 @@ pub(super) fn inert_support_fixture() -> Behaviours {
             collision_offset: None,
         })
         .collect();
+    let wire_states = super::redstone::WireStates::new(&table, &props, named.redstone_wire);
+    let block_flags = super::compute_block_flags(&blocks);
     Behaviours {
         table,
         props,
@@ -1384,6 +1390,8 @@ pub(super) fn inert_support_fixture() -> Behaviours {
         growth: Default::default(),
         block_maps: Default::default(),
         fluid_interactions: Default::default(),
+        wire_states,
+        block_flags,
     }
 }
 
@@ -1440,7 +1448,7 @@ pub(super) fn can_place_fixture() -> (BlockRegistry, Behaviours) {
     let slab = table.block_by_name("minecraft:oak_slab").unwrap();
     let candle = table.block_by_name("minecraft:white_candle").unwrap();
     let grass = table.block_by_name("minecraft:short_grass").unwrap();
-    let blocks = (0..table.block_count())
+    let blocks: Vec<BlockData> = (0..table.block_count())
         .map(|index| {
             let block = BlockId(index as u16);
             let name = table.info(block).name.clone();
@@ -1527,6 +1535,8 @@ pub(super) fn can_place_fixture() -> (BlockRegistry, Behaviours) {
         })
         .collect();
     let liquid_blocks = FluidBlockBindings::new(&registry).unwrap();
+    let wire_states = super::redstone::WireStates::new(&table, &props, named.redstone_wire);
+    let block_flags = super::compute_block_flags(&blocks);
     let behaviours = Behaviours {
         table,
         props,
@@ -1547,6 +1557,8 @@ pub(super) fn can_place_fixture() -> (BlockRegistry, Behaviours) {
         growth: Default::default(),
         block_maps: Default::default(),
         fluid_interactions: Default::default(),
+        wire_states,
+        block_flags,
     };
     (registry, behaviours)
 }

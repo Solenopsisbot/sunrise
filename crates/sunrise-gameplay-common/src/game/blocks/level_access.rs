@@ -676,6 +676,15 @@ impl LevelAccess for GameLevel<'_> {
                 || mod_api::__private::has_scoped_hook(mod_api::HookId::IsSignalSource))
     }
     #[inline]
+    fn has_wire_update_hooks(&self) -> bool {
+        (self.native_authoritative
+            && (mod_api::__private::listened(mod_api::HookId::NeighborNotify)
+                || mod_api::__private::has_scoped_hook(mod_api::HookId::NeighborChanged)
+                || mod_api::__private::has_scoped_hook(mod_api::HookId::OnPlace)
+                || mod_api::__private::has_scoped_hook(mod_api::HookId::UpdateShape)))
+            || mod_api::__private::has_scoped_hook(mod_api::HookId::CanSurvive)
+    }
+    #[inline]
     fn adjust_should_check_weak_power(
         &self,
         pos: BlockPos,

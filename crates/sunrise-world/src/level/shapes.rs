@@ -25,6 +25,126 @@ const GEYSER_ERUPTION_START: &str = "minecraft:block.potent_sulfur.geyser_erupti
 /// `SoundEvents.GEYSER_CONTINUOUS_START`.
 const GEYSER_CONTINUOUS_START: &str = "minecraft:block.potent_sulfur.geyser_continuous_eruption";
 
+/// Whether [`Sim::update_shape_class`] has an override for `class`.
+///
+/// Precomputed per block into `Behaviours::block_flags` so pure wire cascades
+/// can skip blocks whose `updateShape` is guaranteed to return `state` unchanged.
+pub(super) const fn handles_update_shape(class: Class) -> bool {
+    matches!(
+        class,
+        Class::AbstractBed
+            | Class::AmethystCluster
+            | Class::ShelfMushroom
+            | Class::AttachedStem
+            | Class::BambooSapling
+            | Class::BambooStalk
+            | Class::Banner
+            | Class::BasePressurePlate
+            | Class::BaseTorch
+            | Class::Cake
+            | Class::CandleCake
+            | Class::FlowerPot
+            | Class::StandingSign
+            | Class::Barrier
+            | Class::BaseRail
+            | Class::Candle
+            | Class::Chain
+            | Class::Conduit
+            | Class::CopperGolemStatue
+            | Class::DecoratedPot
+            | Class::DriedGhast
+            | Class::EnderChest
+            | Class::HeavyCore
+            | Class::Light
+            | Class::LightningRod
+            | Class::MangroveRoots
+            | Class::SculkSensor
+            | Class::SculkShrieker
+            | Class::Shelf
+            | Class::Sign
+            | Class::Slab
+            | Class::SmallDripleaf
+            | Class::TrapDoor
+            | Class::WaterloggedTransparent
+            | Class::BaseCoralPlantType
+            | Class::BaseCoralWallFan
+            | Class::Beehive
+            | Class::Bell
+            | Class::BigDripleaf
+            | Class::BigDripleafStem
+            | Class::Brushable
+            | Class::BubbleColumn
+            | Class::Cactus
+            | Class::SugarCane
+            | Class::Campfire
+            | Class::Carpet
+            | Class::SnowLayer
+            | Class::Vegetation
+            | Class::Frogspawn
+            | Class::SeaPickle
+            | Class::CeilingHangingSign
+            | Class::SporeBlossom
+            | Class::Chest
+            | Class::CopperChest
+            | Class::ChorusFlower
+            | Class::ChorusPlant
+            | Class::Pipe
+            | Class::Cocoa
+            | Class::Comparator
+            | Class::ConcretePowder
+            | Class::Coral
+            | Class::CoralFan
+            | Class::CoralPlant
+            | Class::CoralWallFan
+            | Class::CreakingHeart
+            | Class::Door
+            | Class::DoublePlant
+            | Class::PitcherCrop
+            | Class::FaceAttachedHorizontalDirectional
+            | Class::Lantern
+            | Class::FallingBlock
+            | Class::Farmland
+            | Class::Path
+            | Class::Fence
+            | Class::IronBars
+            | Class::FenceGate
+            | Class::Fire
+            | Class::SoulFire
+            | Class::GrowingPlantBody
+            | Class::GrowingPlantHead
+            | Class::HangingMoss
+            | Class::HangingRoots
+            | Class::HugeMushroom
+            | Class::Ladder
+            | Class::Leaves
+            | Class::Liquid
+            | Class::MangrovePropagule
+            | Class::MossyCarpet
+            | Class::Multiface
+            | Class::PistonHead
+            | Class::Note
+            | Class::Observer
+            | Class::RedstoneWallTorch
+            | Class::WallTorch
+            | Class::TripWireHook
+            | Class::WallBanner
+            | Class::WallSign
+            | Class::RedstoneWire
+            | Class::Repeater
+            | Class::Scaffolding
+            | Class::Seagrass
+            | Class::Snowy
+            | Class::Speleothem
+            | Class::Stair
+            | Class::TripWire
+            | Class::Vine
+            | Class::Wall
+            | Class::WallHangingSign
+            | Class::PotentSulfur
+            | Class::NetherPortal
+    )
+}
+
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.updateShape(level, ticks, pos, direction, neighbourPos, neighbourState, random)`.
     pub fn update_shape(

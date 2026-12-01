@@ -199,6 +199,9 @@ impl LevelAccess for TestLevel {
     fn has_weak_power_hook(&self) -> bool {
         !self.weak_power.is_empty()
     }
+    fn has_signal_hook(&self) -> bool {
+        !self.signals.is_empty()
+    }
     fn adjust_should_check_weak_power(
         &self,
         pos: BlockPos,
@@ -548,6 +551,9 @@ fn block_observation_follows_successful_commits_only() {
                 .borrow_mut()
                 .push(Observation::Block(pos, old, new, flags));
         }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         fn observe_neighbor_changed(
             &mut self,
             _: &mut Ticks,
@@ -645,6 +651,9 @@ fn neighbor_observation_follows_dispatch_order() {
         fn game_time(&self) -> i64 {
             self.inner.game_time()
         }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         fn observe_neighbor_changed(
             &mut self,
             _: &mut Ticks,
@@ -710,6 +719,9 @@ impl LevelAccess for Asker {
     }
     fn game_time(&self) -> i64 {
         self.inner.game_time()
+    }
+    fn has_wire_update_hooks(&self) -> bool {
+        true
     }
     fn observe_neighbor_changed(
         &mut self,
@@ -920,6 +932,9 @@ fn random_tick_hook_can_change_the_block_and_skip_its_own_tick() {
         }
         fn game_time(&self) -> i64 {
             self.inner.game_time()
+        }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
         }
         fn observe_neighbor_changed(
             &mut self,
@@ -1695,6 +1710,9 @@ fn a_dropped_wire_notifies_its_neighbours_from_its_removed_state() {
         }
         fn game_time(&self) -> i64 {
             self.inner.game_time()
+        }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
         }
         fn observe_neighbor_changed(
             &mut self,
@@ -4165,6 +4183,9 @@ fn update_shape_hook_can_answer_for_the_block() {
         fn emit(&mut self, event: LevelEvent) {
             self.inner.emit(event);
         }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         fn before_update_shape(
             &self,
             ticks: &mut Ticks,
@@ -4905,6 +4926,9 @@ fn survive_hooks_answer_for_the_block() {
         fn emit(&mut self, event: LevelEvent) {
             self.inner.emit(event);
         }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         fn before_can_survive(
             &self,
             _: &Ticks,
@@ -5474,6 +5498,9 @@ fn a_shulker_lid_updates_the_shapes_and_redstone_of_its_neighbours() {
         }
         fn game_time(&self) -> i64 {
             self.inner.game_time()
+        }
+        fn has_wire_update_hooks(&self) -> bool {
+            true
         }
         fn observe_neighbor_changed(
             &mut self,

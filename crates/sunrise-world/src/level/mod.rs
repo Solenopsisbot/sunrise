@@ -1239,6 +1239,14 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn has_signal_hook(&self) -> bool {
         false
     }
+    /// Whether any hook can intercept, observe, cancel, or override
+    /// `neighbor_notify`, `observe_neighbor_changed`, `observe_on_place`,
+    /// `before_update_shape`, or `before_can_survive`. When true, the
+    /// per-cascade wire graph defers to the uncached vanilla dispatch so every
+    /// hook runs on every step. The default is vanilla-only.
+    fn has_wire_update_hooks(&self) -> bool {
+        false
+    }
     /// Override `SignalGetter.getSignal`'s conductor check for a block.
     fn adjust_should_check_weak_power(
         &self,
@@ -1574,6 +1582,37 @@ pub struct Behaviours {
     block_maps: block_maps::Slot,
     /// The open world's fluid interactions: vanilla's two lava rules and the mods' entries.
     fluid_interactions: fluid_interactions::Slot,
+    /// Precomputed O(1) lookup tables for `minecraft:redstone_wire` states.
+    pub(crate) wire_states: redstone::WireStates,
+    /// Per-`BlockId` dispatch flags (`BLOCK_HAS_NEIGHBOR_CHANGED`, `BLOCK_HAS_UPDATE_SHAPE`).
+    block_flags: Box<[u8]>,
+}
+
+pub(crate) const BLOCK_HAS_NEIGHBOR_CHANGED: u8 = 1 << 0;
+pub(crate) const BLOCK_HAS_UPDATE_SHAPE: u8 = 1 << 1;
+
+pub(crate) fn compute_block_flags(blocks: &[BlockData]) -> Box<[u8]> {
+    blocks
+        .iter()
+        .map(|data| {
+            let mut flags = 0u8;
+            if data
+                .chain
+                .iter()
+                .any(|&c| hooks::handles_neighbor_changed(c))
+            {
+                flags |= BLOCK_HAS_NEIGHBOR_CHANGED;
+            }
+            if data.declared_waterlogged
+                || data.declared_vegetation
+                || data.chain.iter().any(|&c| shapes::handles_update_shape(c))
+            {
+                flags |= BLOCK_HAS_UPDATE_SHAPE;
+            }
+            flags
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
 }
 
 impl Behaviours {
@@ -1619,6 +1658,14 @@ impl Behaviours {
     }
     pub fn data(&self, state: BlockStateId) -> &BlockData {
         self.block_data(self.table.block(state))
+    }
+    #[inline]
+    pub(crate) fn block_has_neighbor_changed(&self, state: BlockStateId) -> bool {
+        self.block_flags[self.table.block(state).0 as usize] & BLOCK_HAS_NEIGHBOR_CHANGED != 0
+    }
+    #[inline]
+    pub(crate) fn block_has_update_shape(&self, state: BlockStateId) -> bool {
+        self.block_flags[self.table.block(state).0 as usize] & BLOCK_HAS_UPDATE_SHAPE != 0
     }
     /// The four physical properties (`Solid`, `Replaceable`, `Liquid`, `SolidRender`) in
     /// `BlockProperty` order, bound from the loaded behaviour tables.

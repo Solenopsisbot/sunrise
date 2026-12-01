@@ -12,6 +12,42 @@ use {
     sunrise_core::neighbour_update::NeighbourUpdate,
 };
 
+/// Whether [`Sim::neighbor_changed_oriented`] has an override for `class`.
+///
+/// Precomputed per block into `Behaviours::block_flags` so cascades can skip
+/// inert blocks (air, stone, ...) without walking `chain`.
+pub(super) const fn handles_neighbor_changed(class: Class) -> bool {
+    matches!(
+        class,
+        Class::AbstractSkull
+            | Class::BaseRail
+            | Class::Bell
+            | Class::BigDripleaf
+            | Class::Command
+            | Class::Structure
+            | Class::TestBlock
+            | Class::CopperBulb
+            | Class::Crafter
+            | Class::Diode
+            | Class::Dispenser
+            | Class::Door
+            | Class::FenceGate
+            | Class::FrostedIce
+            | Class::Hopper
+            | Class::Liquid
+            | Class::Note
+            | Class::PistonBase
+            | Class::PistonHead
+            | Class::RedstoneLamp
+            | Class::RedstoneTorch
+            | Class::RedstoneWire
+            | Class::Shelf
+            | Class::Sponge
+            | Class::Tnt
+            | Class::TrapDoor
+    )
+}
+
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.handleNeighborChanged`.
     pub fn neighbor_changed(
@@ -103,6 +139,18 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Class::RedstoneWire => {
                     if self.level.redstone_experiments() && changed == b.named.redstone_wire {
                         return;
+                    }
+                    if self.ticks.wire_graph.active() && b.wire_states.is_wire(state) {
+                        let (id, live_state) = self.graph_cell(pos);
+                        if live_state == state {
+                            if self.graph_wire_can_survive(id) {
+                                self.wire_update_power_node(id);
+                            } else {
+                                self.drop_resources(state, pos);
+                                self.remove_block(pos, false);
+                            }
+                            return;
+                        }
                     }
                     if self.can_survive(state, pos) {
                         self.wire_update_power(pos, state, orientation, false);

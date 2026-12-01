@@ -22,7 +22,7 @@ mod wire_cache;
 pub(crate) mod wire_graph;
 
 pub(crate) use wire_cache::WireConnections;
-pub(crate) use wire_graph::WireGraph;
+pub(crate) use wire_graph::{WireGraph, WireStates};
 
 const SIGNAL_ORDER: [Direction; 6] = [
     Direction::Down,
@@ -58,11 +58,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     // ---- redstone wire ----
 
     fn wire_is_cross(&self, state: BlockStateId) -> bool {
+        if self.b.wire_states.is_wire(state) {
+            return self.b.wire_states.is_cross(state);
+        }
         HORIZONTAL
             .into_iter()
             .all(|d| self.wire_connected(state, d))
     }
     pub(crate) fn wire_cross_state(&self, power: i32) -> BlockStateId {
+        if self.b.wire_states.is_valid() && (0..16).contains(&power) {
+            return self.b.wire_states.cross_state(power as u8);
+        }
         let b = self.b;
         let mut state = b.default_of(b.named.redstone_wire);
         for direction in HORIZONTAL {
@@ -104,7 +110,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 {
                     b.table.set_text(state, key, side)
                 } else {
-                    let power = b.table.int(state, b.props.power);
+                    let power = if b.wire_states.is_wire(state) {
+                        i32::from(b.wire_states.power(state))
+                    } else {
+                        b.table.int(state, b.props.power)
+                    };
                     let cross = b.table.set_text(self.wire_cross_state(power), key, side);
                     self.wire_connection_state_with_hook(cross, pos, has_hook)
                 }
@@ -122,9 +132,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let b = self.b;
         let wire = b.named.redstone_wire;
         for direction in HORIZONTAL {
-            if b.table.text(state, self.direction_prop(direction)) != "none"
-                && !b.is_block(self.rel_state(pos, direction), wire)
-            {
+            let connected = if b.wire_states.is_wire(state) {
+                b.wire_states.connected(state, direction)
+            } else {
+                b.table.text(state, self.direction_prop(direction)) != "none"
+            };
+            if connected && !b.is_block(self.rel_state(pos, direction), wire) {
                 let down = below(rel(pos, direction));
                 if b.is_block(self.state(down), wire) {
                     let neighbour = rel(down, direction.opposite());
@@ -161,7 +174,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         signal
     }
     fn wire_power_of(&self, state: BlockStateId) -> i32 {
-        if self.b.is_block(state, self.b.named.redstone_wire) {
+        if self.b.wire_states.is_wire(state) {
+            i32::from(self.b.wire_states.power(state))
+        } else if self.b.is_block(state, self.b.named.redstone_wire) {
             self.b.table.int(state, self.b.props.power)
         } else {
             0
@@ -184,87 +199,508 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         (signal - 1).max(0)
     }
-    /// The offsets around `pos` that [`Self::wire_incoming_signal`] reads a
-    /// wire's power from, as a bitmask over
-    /// [`SOURCE_OFFSETS`](wire_graph::SOURCE_OFFSETS).
-    ///
-    /// This is that walk with the position of each `powerOf` argument kept
-    /// instead of its value. A debug build holds the two against each other on
-    /// every identification ([`Self::wire_node`]).
-    fn wire_source_mask(&self, pos: BlockPos) -> u16 {
-        let wire = self.b.named.redstone_wire;
-        let mut mask = 0;
+
+    // ---- per-cascade indexed wire graph ----
+
+    /// Read `pos` through the active per-cascade cell cache, reading the level
+    /// at most once per unbroken wire-only segment of the run.
+    #[inline]
+    pub(super) fn graph_cell(&mut self, pos: BlockPos) -> (wire_graph::NodeId, BlockStateId) {
+        let level = &*self.level;
+        self.ticks
+            .wire_graph
+            .get_or_insert_with(pos, &self.b.wire_states, || level.block_state(pos))
+    }
+
+    /// `Signals::vanilla_signal` with `wire_signal_off = true` (active only when
+    /// no signal or weak-power mod hooks are subscribed).
+    #[inline]
+    fn graph_vanilla_signal_no_wire(
+        &self,
+        state: BlockStateId,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        let b = self.b;
+        if !b.has_flag(state, state_flags::SIGNAL_SOURCE) {
+            if b.has_flag(state, state_flags::BLOCK_ENTITY)
+                && b.data(state).class == Class::TestBlock
+            {
+                return self.level.block_entity_signal(pos, state, direction);
+            }
+            return 0;
+        }
+        if b.wire_states.is_wire(state) {
+            return 0;
+        }
+        match b.data(state).class {
+            Class::RedstoneWire => 0,
+            Class::Comparator => {
+                if b.facing(state) == direction && b.table.bool(state, b.props.powered) {
+                    self.ticks
+                        .comparator_outputs
+                        .get(&pos)
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            }
+            Class::TrappedChest | Class::Jukebox => {
+                self.level.block_entity_signal(pos, state, direction)
+            }
+            Class::TestBlock => self.level.block_entity_signal(pos, state, direction),
+            _ => Signals::<L>::nibble(b.facts(state).weak, direction),
+        }
+    }
+
+    /// `Signals::vanilla_direct_signal` with `wire_signal_off = true`.
+    #[inline]
+    fn graph_vanilla_direct_signal_no_wire(
+        &self,
+        state: BlockStateId,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        let b = self.b;
+        if !b.has_flag(state, state_flags::SIGNAL_SOURCE) || b.wire_states.is_wire(state) {
+            return 0;
+        }
+        match b.data(state).class {
+            Class::RedstoneWire => 0,
+            Class::Comparator => {
+                if b.facing(state) == direction && b.table.bool(state, b.props.powered) {
+                    self.ticks
+                        .comparator_outputs
+                        .get(&pos)
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            }
+            Class::TrappedChest => {
+                if direction == Direction::Up {
+                    self.level.block_entity_signal(pos, state, direction)
+                } else {
+                    0
+                }
+            }
+            _ => Signals::<L>::nibble(b.facts(state).strong, direction),
+        }
+    }
+
+    /// Cached `getDirectSignalTo(pos)` (wire signals off) for a conductor node.
+    fn graph_direct_signal_to_no_wire(&mut self, id: wire_graph::NodeId) -> i32 {
+        let node = self.ticks.wire_graph.nodes[id as usize];
+        if node.flags & wire_graph::NODE_DIRECT_SIGNAL_KNOWN != 0 {
+            return i32::from(node.direct_signal_no_wire);
+        }
+        let pos = node.pos;
+        let mut result = 0;
+        for direction in SIGNAL_ORDER {
+            let p2 = rel(pos, direction);
+            let (_, s2) = self.graph_cell(p2);
+            result = result.max(self.graph_vanilla_direct_signal_no_wire(s2, p2, direction));
+            if result >= 15 {
+                result = 15;
+                break;
+            }
+        }
+        let n = &mut self.ticks.wire_graph.nodes[id as usize];
+        n.direct_signal_no_wire = result as u8;
+        n.flags |= wire_graph::NODE_DIRECT_SIGNAL_KNOWN;
+        result
+    }
+
+    /// `wire_block_signal(pos)` evaluated through the per-cascade cell cache.
+    fn graph_wire_block_signal(&mut self, pos: BlockPos) -> i32 {
+        let mut best = 0;
+        for direction in SIGNAL_ORDER {
+            let npos = rel(pos, direction);
+            let (nid, nstate) = self.graph_cell(npos);
+            let mut sig = self.graph_vanilla_signal_no_wire(nstate, npos, direction);
+            if self.b.is_redstone_conductor(nstate) {
+                sig = sig.max(self.graph_direct_signal_to_no_wire(nid));
+            }
+            if sig >= 15 {
+                return 15;
+            }
+            best = best.max(sig);
+        }
+        best
+    }
+
+    /// Populate a wire node's cached `block_signal` and direct `source_ids` once.
+    fn graph_identify_wire(&mut self, id: wire_graph::NodeId) {
+        let pos = self.ticks.wire_graph.nodes[id as usize].pos;
+        let block_signal = self.graph_wire_block_signal(pos) as u8;
         let above_pos = above(pos);
-        let above_is_conductor = self.is_redstone_conductor(self.state(above_pos), above_pos);
-        let mut record = |at: BlockPos| {
-            mask |= 1 << wire_graph::source_index(at.x - pos.x, at.z - pos.z, at.y - pos.y);
-        };
+        let (_, above_state) = self.graph_cell(above_pos);
+        let above_is_conductor = self.b.is_redstone_conductor(above_state);
+        let mut source_ids = [wire_graph::NO_NODE; 8];
+        let mut source_count = 0usize;
         for direction in HORIZONTAL {
             let neighbour_pos = rel(pos, direction);
-            let neighbour = self.state(neighbour_pos);
-            if self.b.is_block(neighbour, wire) {
-                record(neighbour_pos);
+            let (nid, neighbour) = self.graph_cell(neighbour_pos);
+            if self.b.wire_states.is_wire(neighbour) {
+                source_ids[source_count] = nid;
+                source_count += 1;
             }
-            let conductor = self.is_redstone_conductor(neighbour, neighbour_pos);
+            let conductor = self.b.is_redstone_conductor(neighbour);
             if conductor && !above_is_conductor {
-                let step = above(neighbour_pos);
-                if self.b.is_block(self.state(step), wire) {
-                    record(step);
+                let step_pos = above(neighbour_pos);
+                let (sid, step) = self.graph_cell(step_pos);
+                if self.b.wire_states.is_wire(step) {
+                    source_ids[source_count] = sid;
+                    source_count += 1;
                 }
             } else if !conductor {
-                let step = below(neighbour_pos);
-                if self.b.is_block(self.state(step), wire) {
-                    record(step);
+                let step_pos = below(neighbour_pos);
+                let (sid, step) = self.graph_cell(step_pos);
+                if self.b.wire_states.is_wire(step) {
+                    source_ids[source_count] = sid;
+                    source_count += 1;
                 }
             }
         }
-        mask
-    }
-    /// The incoming signal for a cached source mask: the walk of
-    /// [`Self::wire_incoming_signal`] narrowed to the offsets the mask holds,
-    /// and reading the powers from the run's cache.
-    fn wire_incoming_from(&self, pos: BlockPos, sources: u16) -> i32 {
-        let mut signal = 0;
-        let mut mask = sources;
-        while mask != 0 {
-            let index = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            let (dx, dy, dz) = wire_graph::SOURCE_OFFSETS[index];
-            let at = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
-            signal = signal.max(self.cached_wire_power(at));
-        }
-        (signal - 1).max(0)
-    }
-    /// A wire's power, from the run's cache when it has the wire and from the
-    /// level otherwise (a source the cascade has not needed yet).
-    fn cached_wire_power(&self, pos: BlockPos) -> i32 {
-        match self.ticks.wire_graph.get(pos) {
-            Some(node) => i32::from(node.power),
-            None => self.wire_power_of(self.state(pos)),
-        }
-    }
-    /// The cached inputs for `pos`, walking the level once if this run has not
-    /// needed them yet.
-    fn wire_node(&mut self, pos: BlockPos) -> wire_graph::WireNode {
-        if let Some(node) = self.ticks.wire_graph.get(pos) {
-            return node;
-        }
-        let node = wire_graph::WireNode {
-            block_signal: self.wire_block_signal(pos) as u8,
-            sources: self.wire_source_mask(pos),
-            power: self.wire_power_of(self.state(pos)) as u8,
-        };
-        // The two walks are the same walk: one keeps the positions, the other
-        // sums the powers at them. Check the transcription on every
-        // identification a debug build makes, which includes every parity case
-        // the crate's own tests run.
-        debug_assert!(
-            self.wire_incoming_from(pos, node.sources) == self.wire_incoming_signal(pos),
-            "the cached wire sources at {pos:?} do not match the walk",
+        let node = &mut self.ticks.wire_graph.nodes[id as usize];
+        node.block_signal = block_signal;
+        node.source_ids = source_ids;
+        node.source_count = source_count as u8;
+        node.flags |= wire_graph::NODE_WIRE_IDENTIFIED;
+        debug_assert_eq!(
+            i32::from(block_signal),
+            self.wire_block_signal(pos),
+            "cached wire block_signal mismatch at {pos:?}",
         );
-        self.ticks.wire_graph.insert(pos, node);
-        node
+        debug_assert_eq!(
+            i32::from(self.graph_incoming_signal(id)),
+            self.wire_incoming_signal(pos),
+            "cached wire incoming_signal mismatch at {pos:?}",
+        );
     }
+
+    #[inline]
+    fn graph_incoming_signal(&self, id: wire_graph::NodeId) -> u8 {
+        let nodes = &self.ticks.wire_graph.nodes;
+        let node = &nodes[id as usize];
+        let mut signal = 0u8;
+        for &src in &node.source_ids[..usize::from(node.source_count)] {
+            let p = nodes[src as usize].power;
+            if p > signal {
+                signal = p;
+            }
+        }
+        signal.saturating_sub(1)
+    }
+
+    /// Cached `RedstoneWireBlock.canSurvive` for a live wire node.
+    #[inline]
+    pub(super) fn graph_wire_can_survive(&mut self, id: wire_graph::NodeId) -> bool {
+        let node = self.ticks.wire_graph.nodes[id as usize];
+        if node.flags & wire_graph::NODE_SURVIVE_KNOWN != 0 {
+            return node.flags & wire_graph::NODE_CAN_SURVIVE != 0;
+        }
+        let below_pos = below(node.pos);
+        let (_, below_state) = self.graph_cell(below_pos);
+        let survives = self
+            .signals()
+            .sturdy_on(below_pos, below_state, Direction::Up)
+            || self.b.is_block(below_state, self.b.named.hopper);
+        let n = &mut self.ticks.wire_graph.nodes[id as usize];
+        n.flags |= wire_graph::NODE_SURVIVE_KNOWN
+            | if survives {
+                wire_graph::NODE_CAN_SURVIVE
+            } else {
+                0
+            };
+        debug_assert_eq!(survives, self.can_survive(node.state, node.pos));
+        survives
+    }
+
+    /// Graph-backed `wire_connecting_side` (no connection hook active).
+    fn wire_connecting_side_graph(
+        &mut self,
+        pos: BlockPos,
+        direction: Direction,
+        can_connect_up: bool,
+    ) -> u8 {
+        let b = self.b;
+        let relative_pos = rel(pos, direction);
+        let (_, relative) = self.graph_cell(relative_pos);
+        if b.wire_states.is_wire(relative)
+            && self
+                .level
+                .published_collision_shape(relative_pos, relative)
+                .is_none()
+        {
+            return wire_graph::WIRE_SIDE;
+        }
+        if can_connect_up {
+            let placeable_above = b.instance_of(relative, Class::TrapDoor)
+                || self
+                    .signals()
+                    .wire_can_survive_on_state(relative_pos, relative);
+            if placeable_above {
+                let above_pos = above(relative_pos);
+                let (_, above_state) = self.graph_cell(above_pos);
+                if self
+                    .signals()
+                    .should_wire_connect_to(above_pos, above_state, None, false)
+                {
+                    return if self
+                        .signals()
+                        .sturdy_on(relative_pos, relative, direction.opposite())
+                    {
+                        wire_graph::WIRE_UP
+                    } else {
+                        wire_graph::WIRE_SIDE
+                    };
+                }
+            }
+        }
+        if !self
+            .signals()
+            .should_wire_connect_to(relative_pos, relative, Some(direction), false)
+        {
+            if b.is_redstone_conductor(relative) {
+                return wire_graph::WIRE_NONE;
+            }
+            let below_pos = below(relative_pos);
+            let (_, below_state) = self.graph_cell(below_pos);
+            if !self
+                .signals()
+                .should_wire_connect_to(below_pos, below_state, None, false)
+            {
+                return wire_graph::WIRE_NONE;
+            }
+        }
+        wire_graph::WIRE_SIDE
+    }
+
+    /// Graph-backed `RedstoneWireBlock.getConnectionState` with explicit `was_dot`.
+    fn wire_connection_state_graph_with_dot(
+        &mut self,
+        pos: BlockPos,
+        power: u8,
+        was_dot: bool,
+    ) -> BlockStateId {
+        let above_pos = above(pos);
+        let (_, above_state) = self.graph_cell(above_pos);
+        let can_up = !self.b.is_redstone_conductor(above_state);
+        let mut n = self.wire_connecting_side_graph(pos, Direction::North, can_up);
+        let mut e = self.wire_connecting_side_graph(pos, Direction::East, can_up);
+        let mut s = self.wire_connecting_side_graph(pos, Direction::South, can_up);
+        let mut w = self.wire_connecting_side_graph(pos, Direction::West, can_up);
+        if was_dot && (n | e | s | w) == 0 {
+            return self.b.wire_states.state_for_sides(0, 0, 0, 0, power);
+        }
+        let ns_empty = n == wire_graph::WIRE_NONE && s == wire_graph::WIRE_NONE;
+        let ew_empty = e == wire_graph::WIRE_NONE && w == wire_graph::WIRE_NONE;
+        if w == wire_graph::WIRE_NONE && ns_empty {
+            w = wire_graph::WIRE_SIDE;
+        }
+        if e == wire_graph::WIRE_NONE && ns_empty {
+            e = wire_graph::WIRE_SIDE;
+        }
+        if n == wire_graph::WIRE_NONE && ew_empty {
+            n = wire_graph::WIRE_SIDE;
+        }
+        if s == wire_graph::WIRE_NONE && ew_empty {
+            s = wire_graph::WIRE_SIDE;
+        }
+        self.b.wire_states.state_for_sides(n, e, s, w, power)
+    }
+
+    /// Graph-backed `Step::Shape` for a `minecraft:redstone_wire` cell.
+    ///
+    /// Returns without touching the level when `direction` is already settled for
+    /// this wire's current connection shape in this cascade generation.
+    pub(super) fn graph_wire_shape_step(
+        &mut self,
+        node_id: wire_graph::NodeId,
+        direction: Direction,
+        neighbour_pos: BlockPos,
+        neighbour_state: BlockStateId,
+        update_flags: i32,
+        limit: i32,
+    ) {
+        let dir_bit = 1u8 << (direction as u8);
+        let node = self.ticks.wire_graph.nodes[node_id as usize];
+        if node.settled_shape_dirs & dir_bit != 0 {
+            debug_assert_eq!(
+                self.redstone_wire_update_shape(
+                    node.state,
+                    node.pos,
+                    direction,
+                    neighbour_pos,
+                    neighbour_state,
+                ),
+                node.state,
+                "settled wire shape at {:?} dir {:?} diverged",
+                node.pos,
+                direction,
+            );
+            return;
+        }
+        let current = node.state;
+        let pos = node.pos;
+        let ws = &self.b.wire_states;
+        let power = ws.power(current);
+        let is_cross = ws.is_cross(current);
+        let new = match direction {
+            Direction::Down => {
+                let (_, nstate) = self.graph_cell(neighbour_pos);
+                if self
+                    .signals()
+                    .wire_can_survive_on_state(neighbour_pos, nstate)
+                {
+                    current
+                } else {
+                    self.b.air()
+                }
+            }
+            Direction::Up => {
+                let was_dot = ws.is_dot(current);
+                self.wire_connection_state_graph_with_dot(pos, power, was_dot)
+            }
+            _ => {
+                if is_cross {
+                    // For a cross, vanilla always builds a non-dot cross state and
+                    // recomputes all four sides in `getConnectionState`, which is
+                    // independent of `direction`.
+                    self.wire_connection_state_graph_with_dot(pos, power, false)
+                } else {
+                    let above_pos = above(pos);
+                    let (_, above_state) = self.graph_cell(above_pos);
+                    let can_up = !self.b.is_redstone_conductor(above_state);
+                    let side = self.wire_connecting_side_graph(pos, direction, can_up);
+                    if (side != wire_graph::WIRE_NONE)
+                        == self.b.wire_states.connected(current, direction)
+                    {
+                        self.b.wire_states.with_side(current, direction, side)
+                    } else {
+                        self.wire_connection_state_graph_with_dot(pos, power, false)
+                    }
+                }
+            }
+        };
+        debug_assert_eq!(
+            new,
+            self.redstone_wire_update_shape(
+                current,
+                pos,
+                direction,
+                neighbour_pos,
+                neighbour_state
+            ),
+            "graph wire updateShape mismatch at {pos:?} dir {direction:?}",
+        );
+        if new == current {
+            let settle_mask = if is_cross && !matches!(direction, Direction::Up | Direction::Down) {
+                wire_graph::HORIZONTAL_DIR_MASK
+            } else {
+                dir_bit
+            };
+            self.ticks.wire_graph.nodes[node_id as usize].settled_shape_dirs |= settle_mask;
+        } else {
+            self.update_or_destroy(current, new, pos, update_flags, limit);
+        }
+    }
+
+    /// Evaluate and update a live wire node inside an active cascade.
+    ///
+    /// Returns `true` when the wire's power changed (so new updates were pushed
+    /// to `updater.added` and the caller must yield back to `run_updates`).
+    #[inline]
+    pub(super) fn wire_update_power_node(&mut self, id: wire_graph::NodeId) -> bool {
+        let node = self.ticks.wire_graph.nodes[id as usize];
+        if node.flags & wire_graph::NODE_WIRE_IDENTIFIED == 0 {
+            self.graph_identify_wire(id);
+        }
+        let node = self.ticks.wire_graph.nodes[id as usize];
+        let target = if node.block_signal == 15 {
+            15
+        } else {
+            node.block_signal.max(self.graph_incoming_signal(id))
+        };
+        if node.power == target {
+            return false;
+        }
+        self.apply_wire_power_change_graph(id, node.state, node.power, target);
+        true
+    }
+
+    fn apply_wire_power_change_graph(
+        &mut self,
+        id: wire_graph::NodeId,
+        old_state: BlockStateId,
+        old_power: u8,
+        target: u8,
+    ) {
+        let pos = self.ticks.wire_graph.nodes[id as usize].pos;
+        let next = self.b.wire_states.set_power(old_state, old_power, target);
+        // Near the chained-update cap (or on client/placement capture), fall
+        // back to the exact vanilla write + 7 update_neighbors_at sequence.
+        if self.level.is_client_side()
+            || self.ticks.placement.is_some()
+            || !self.can_fast_wire_step()
+        {
+            self.set_block(pos, next, super::flags::UPDATE_CLIENTS);
+            self.fanout_wire_neighbors_vanilla(pos);
+            return;
+        }
+        let generation = self.ticks.wire_graph.generation();
+        self.wire_write_power_fast(id, old_state, next, target);
+        // If `wire_write_power_fast` didn't bump generation (normal case), use
+        // the cached active fan-out list; otherwise fall back to vanilla.
+        if self.ticks.wire_graph.is_generation(generation) {
+            self.queue_wire_fanout_graph(id);
+        } else {
+            self.fanout_wire_neighbors_vanilla(pos);
+        }
+    }
+
+    fn queue_wire_fanout_graph(&mut self, id: wire_graph::NodeId) {
+        let node = self.ticks.wire_graph.nodes[id as usize];
+        let pos = node.pos;
+        if node.flags & wire_graph::NODE_FANOUT_BUILT == 0 {
+            let targets = wire_fanout_targets(pos);
+            let start = self.ticks.wire_graph.fanout_entries.len();
+            for (t_idx, target_pos) in targets.into_iter().enumerate() {
+                for (d_idx, direction) in super::update::UPDATE_ORDER.into_iter().enumerate() {
+                    let npos = rel(target_pos, direction);
+                    let (nid, nstate) = self.graph_cell(npos);
+                    if self.b.block_has_neighbor_changed(nstate) {
+                        self.ticks
+                            .wire_graph
+                            .fanout_entries
+                            .push(wire_graph::FanoutEntry {
+                                node_id: nid,
+                                raw_slot: (t_idx * 6 + d_idx) as u8,
+                                is_wire: self.b.wire_states.is_wire(nstate),
+                            });
+                    }
+                }
+            }
+            let len = self.ticks.wire_graph.fanout_entries.len() - start;
+            let n = &mut self.ticks.wire_graph.nodes[id as usize];
+            n.fanout_start = start as u32;
+            n.fanout_len = len as u8;
+            n.flags |= wire_graph::NODE_FANOUT_BUILT;
+        }
+        let generation = self.ticks.wire_graph.generation();
+        self.push_wire_fanout(pos, id, generation);
+    }
+
+    fn fanout_wire_neighbors_vanilla(&mut self, pos: BlockPos) {
+        let wire = self.b.named.redstone_wire;
+        for target_pos in wire_fanout_targets(pos) {
+            self.update_neighbors_at(target_pos, wire);
+        }
+    }
+
     /// `DefaultRedstoneWireEvaluator.updatePowerStrength`.
     pub(crate) fn wire_update_power(
         &mut self,
@@ -277,28 +713,24 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             self.experimental_wire_update(pos, orientation, update_shape);
             return;
         }
-        // A signal part can read the wire's own state, so a wire's neighbour
-        // signal is not fixed while a run is propagating and must not be
-        // cached across it. A block templated from redstone wire has its own
-        // id, so `wire_power_of` cannot read its power and the cached
-        // comparison would be against zero: keep it on the uncached path too.
-        let cacheable = self.ticks.wire_graph.active()
-            && !self.level.has_signal_hook()
-            && !self.level.has_weak_power_hook()
-            && self.b.is_block(state, self.b.named.redstone_wire);
-        let node = cacheable.then(|| self.wire_node(pos));
-        let (block_signal, incoming) = match node {
-            Some(node) => (
-                i32::from(node.block_signal),
-                self.wire_incoming_from(pos, node.sources),
-            ),
-            None => (self.wire_block_signal(pos), self.wire_incoming_signal(pos)),
-        };
+        if self.ticks.wire_graph.active() && self.b.wire_states.is_wire(state) {
+            let (id, live_state) = self.graph_cell(pos);
+            if live_state == state {
+                self.wire_update_power_node(id);
+                return;
+            }
+        }
+        let block_signal = self.wire_block_signal(pos);
+        let incoming = self.wire_incoming_signal(pos);
         // `updatePowerStrength` compares the *passed* state's power: the
         // `affectNeighborsAfterRemoval` call after a wire is removed hands over
         // the old state, whose power — not the level's, already air — decides
         // the neighbour fan-out.
-        let power = self.b.table.int(state, self.b.props.power);
+        let power = if self.b.wire_states.is_wire(state) {
+            i32::from(self.b.wire_states.power(state))
+        } else {
+            self.b.table.int(state, self.b.props.power)
+        };
         let target = if block_signal == 15 {
             15
         } else {
@@ -306,23 +738,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         };
         if power != target {
             if self.state(pos) == state {
-                let next = self.b.table.set_int(state, self.b.props.power, target);
+                let next = if self.b.wire_states.is_wire(state) {
+                    self.b
+                        .wire_states
+                        .set_power(state, power as u8, target as u8)
+                } else {
+                    self.b.table.set_int(state, self.b.props.power, target)
+                };
                 self.set_block(pos, next, 2);
             }
-            // Vanilla iterates a HashSet of the position and its six
-            // neighbours; BlockPos hash order is reproduced below.
-            let wire = self.b.named.redstone_wire;
-            // `pos` and its six neighbours are always distinct, so keep this
-            // tiny HashSet iteration equivalent on the stack. The old path
-            // allocated three Vecs (the input, deduplication scratch and the
-            // sorted output) for every wire update.
-            let mut targets = [BlockPos::default(); 7];
-            targets[0] = pos;
-            targets[1..].copy_from_slice(&Direction::ALL.map(|d| rel(pos, d)));
-            java_hash_set_order(&mut targets);
-            for target_pos in targets {
-                self.update_neighbors_at(target_pos, wire);
-            }
+            self.fanout_wire_neighbors_vanilla(pos);
         }
     }
     fn wire_check_corner(&mut self, pos: BlockPos) {
@@ -1370,6 +1795,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
 }
 
+/// The seven positions `DefaultRedstoneWireEvaluator` notifies around `pos`,
+/// ordered as a `java.util.HashSet<BlockPos>` of capacity 16 iterates them.
+pub(super) fn wire_fanout_targets(pos: BlockPos) -> [BlockPos; 7] {
+    let mut targets = [BlockPos::default(); 7];
+    targets[0] = pos;
+    targets[1..].copy_from_slice(&Direction::ALL.map(|d| rel(pos, d)));
+    java_hash_set_order(&mut targets);
+    targets
+}
+
 /// Order the seven distinct positions as a `java.util.HashSet<BlockPos>` of
 /// capacity 16 would iterate them (bucket index of the spread hash, then
 /// insertion order).
@@ -1501,18 +1936,17 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         if self.wire_signal_off || direction == Direction::Down {
             return 0;
         }
-        let power = self.b.table.int(state, self.b.props.power);
+        let power = if self.b.wire_states.is_wire(state) {
+            i32::from(self.b.wire_states.power(state))
+        } else {
+            self.b.table.int(state, self.b.props.power)
+        };
         if power == 0 {
             return 0;
         }
         if direction != Direction::Up {
             let connected = self.wire_connection_state(state, pos);
-            if self
-                .b
-                .table
-                .text(connected, self.direction_prop(direction.opposite()))
-                == "none"
-            {
+            if !self.wire_connected(connected, direction.opposite()) {
                 return 0;
             }
         }
@@ -1601,8 +2035,14 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     /// `moving_piston` block carries the extended base only through its block
     /// entity and its exported facts call every face unsupported (#4728).
     fn wire_can_survive_on(&self, pos: BlockPos) -> bool {
-        let state = self.support_state(pos);
-        self.sturdy(pos, Direction::Up) || self.b.is_block(state, self.b.named.hopper)
+        let raw = self.state(pos);
+        self.wire_can_survive_on_state(pos, raw)
+    }
+    pub(super) fn wire_can_survive_on_state(&self, pos: BlockPos, raw: BlockStateId) -> bool {
+        self.sturdy_on(pos, raw, Direction::Up)
+            || self
+                .b
+                .is_block(self.support_state_for(pos, raw), self.b.named.hopper)
     }
     fn wire_connecting_side(
         &self,
@@ -1615,15 +2055,15 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         let relative_pos = rel(pos, direction);
         let relative = self.state(relative_pos);
         if can_connect_up {
-            let placeable_above =
-                b.instance_of(relative, Class::TrapDoor) || self.wire_can_survive_on(relative_pos);
+            let placeable_above = b.instance_of(relative, Class::TrapDoor)
+                || self.wire_can_survive_on_state(relative_pos, relative);
             let above_pos = above(relative_pos);
             if placeable_above
                 && self.should_wire_connect_to(above_pos, self.state(above_pos), None, has_hook)
             {
                 // The positioned `isFaceSturdy`: shulker boxes and moving pistons
                 // have dynamic shapes, so their block entity decides this face.
-                return if self.sturdy(relative_pos, direction.opposite()) {
+                return if self.sturdy_on(relative_pos, relative, direction.opposite()) {
                     "up"
                 } else {
                     "side"
@@ -1644,9 +2084,15 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         !self.is_redstone_conductor(self.above_state(pos), pos)
     }
     fn wire_connected(&self, state: BlockStateId, direction: Direction) -> bool {
+        if self.b.wire_states.is_wire(state) {
+            return self.b.wire_states.connected(state, direction);
+        }
         self.b.table.text(state, self.direction_prop(direction)) != "none"
     }
     fn wire_is_dot(&self, state: BlockStateId) -> bool {
+        if self.b.wire_states.is_wire(state) {
+            return self.b.wire_states.is_dot(state);
+        }
         !HORIZONTAL
             .into_iter()
             .any(|d| self.wire_connected(state, d))
@@ -1667,7 +2113,11 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
     ) -> BlockStateId {
         let b = self.b;
         let table = &b.table;
-        let power = table.int(state, b.props.power);
+        let power = if b.wire_states.is_wire(state) {
+            i32::from(b.wire_states.power(state))
+        } else {
+            table.int(state, b.props.power)
+        };
         let was_dot = self.wire_is_dot(state);
         // The shape is a pure function of the neighbours and `was_dot`, and a
         // `Signals` view holds the level and ticks shared, so no block state can
@@ -1681,8 +2131,44 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         {
             return cached;
         }
-        let mut result = table.set_int(b.default_of(b.named.redstone_wire), b.props.power, power);
         let can_up = self.wire_can_connect_up(pos);
+        if b.wire_states.is_valid() && (0..16).contains(&power) {
+            let side_code = |s: &str| match s {
+                "side" => wire_graph::WIRE_SIDE,
+                "up" => wire_graph::WIRE_UP,
+                _ => wire_graph::WIRE_NONE,
+            };
+            let mut n =
+                side_code(self.wire_connecting_side(pos, Direction::North, can_up, has_hook));
+            let mut e =
+                side_code(self.wire_connecting_side(pos, Direction::East, can_up, has_hook));
+            let mut s =
+                side_code(self.wire_connecting_side(pos, Direction::South, can_up, has_hook));
+            let mut w =
+                side_code(self.wire_connecting_side(pos, Direction::West, can_up, has_hook));
+            let result = if was_dot && (n | e | s | w) == 0 {
+                b.wire_states.state_for_sides(0, 0, 0, 0, power as u8)
+            } else {
+                let ns_empty = n == wire_graph::WIRE_NONE && s == wire_graph::WIRE_NONE;
+                let ew_empty = e == wire_graph::WIRE_NONE && w == wire_graph::WIRE_NONE;
+                if w == wire_graph::WIRE_NONE && ns_empty {
+                    w = wire_graph::WIRE_SIDE;
+                }
+                if e == wire_graph::WIRE_NONE && ns_empty {
+                    e = wire_graph::WIRE_SIDE;
+                }
+                if n == wire_graph::WIRE_NONE && ew_empty {
+                    n = wire_graph::WIRE_SIDE;
+                }
+                if s == wire_graph::WIRE_NONE && ew_empty {
+                    s = wire_graph::WIRE_SIDE;
+                }
+                b.wire_states.state_for_sides(n, e, s, w, power as u8)
+            };
+            self.cache_wire_connection(pos, power, was_dot, result);
+            return result;
+        }
+        let mut result = table.set_int(b.default_of(b.named.redstone_wire), b.props.power, power);
         for direction in HORIZONTAL {
             if !self.wire_connected(result, direction) {
                 let side = self.wire_connecting_side(pos, direction, can_up, has_hook);

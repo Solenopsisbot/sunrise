@@ -43,6 +43,9 @@ fn block_entity_neighbor_notices_and_weak_changes() {
             0
         }
 
+        fn has_wire_update_hooks(&self) -> bool {
+            true
+        }
         fn observe_neighbor_changed(
             &mut self,
             _: &mut Ticks,

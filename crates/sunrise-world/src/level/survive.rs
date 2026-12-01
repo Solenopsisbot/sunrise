@@ -316,7 +316,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 // `support_state` so a retracting piston's moving base still
                 // holds its dust (#4728).
                 let below = below(pos);
-                self.sturdy(below, Direction::Up) || b.is_block(self.state(below), n.hopper)
+                let below_state = self.state(below);
+                self.signals().sturdy_on(below, below_state, Direction::Up)
+                    || b.is_block(below_state, n.hopper)
             }
             Class::Scaffolding => self.scaffolding_distance(pos) < 7,
             Class::SeaPickle => {
