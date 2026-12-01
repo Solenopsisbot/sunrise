@@ -231,6 +231,12 @@ pub fn backend_of(host: &dyn Host) -> Option<&dyn Backend> {
 /// use mod_api::{Host, ServerHost};
 /// fn read(host: &dyn Host) { let _ = host.downcast_ref::<dyn ServerHost>(); }
 /// ```
+///
+/// A helper that only reads takes the base host and asks which side it is on:
+/// ```
+/// use mod_api::Host;
+/// fn server_side(host: &dyn Host) -> bool { !host.is_client_side() }
+/// ```
 impl HostSide<'_> {
     /// Borrows this side's host again for a shorter call.
     pub fn reborrow(&mut self) -> HostSide<'_> {
