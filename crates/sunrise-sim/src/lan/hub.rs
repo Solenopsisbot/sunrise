@@ -6281,6 +6281,26 @@ pub(super) mod tests {
         assert_eq!(sent_durations(&rx), vec![599]);
     }
 
+    /// An effect whose remaining time a mod shortens is sent again with what is left, as
+    /// `ClientboundUpdateMobEffectPacket` carries it: the client's own countdown would keep the
+    /// old duration otherwise, and vanilla's `onEffectUpdated` sends the change.
+    #[test]
+    fn an_effect_shortened_below_its_countdown_is_sent_again() {
+        let (mut hub, rx) = hub_with_a_guest();
+        hub.guests.update(0, |g| {
+            g.effects.add(EffectInstance::new("speed", 600, 1));
+        });
+        hub.sync_all_effects();
+        // Three ticks pass, then a mod takes a hundred ticks off (`tickDownDuration`):
+        // the client expects 597 left, the server has 497.
+        for _ in 0..3 {
+            hub.guests.update(0, |g| g.effects.tick());
+        }
+        hub.guests.update(0, |g| g.effects.list[0].duration = 497);
+        hub.sync_all_effects();
+        assert_eq!(sent_durations(&rx), vec![600, 497]);
+    }
+
     /// Minecraft.startAttack sends the attack, then the arm swing, and the next client tick
     /// a turn. Vanilla handles both in the tick they came in; the swing starts the attack
     /// strength again, so a swing left for the next tick took a tick off every hit's

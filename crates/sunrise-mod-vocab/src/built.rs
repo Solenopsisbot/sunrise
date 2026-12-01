@@ -264,6 +264,7 @@ pub struct ActiveEffect {
     pub ambient: bool,
     pub visible: bool,
     pub show_icon: bool,
+    pub hidden: Option<Box<ActiveEffect>>,
 }
 impl From<ActiveEffect> for super::ActiveEffect {
     fn from(v: ActiveEffect) -> Self {
@@ -274,6 +275,7 @@ impl From<ActiveEffect> for super::ActiveEffect {
             ambient,
             visible,
             show_icon,
+            hidden,
         } = v;
         Self {
             id,
@@ -282,6 +284,7 @@ impl From<ActiveEffect> for super::ActiveEffect {
             ambient,
             visible,
             show_icon,
+            hidden: hidden.map(|inner| Box::new(super::ActiveEffect::from(*inner))),
         }
     }
 }

@@ -1615,6 +1615,7 @@ sunrise-client cut_layout::game::server_side::native_living_absorption_server::t
 sunrise-client cut_layout::game::native_living_blocking::tests::a_raised_shield_blocks_after_its_delay_for_a_player_and_a_mob lib daily resources
 sunrise-client cut_layout::game::client_side::native_living_effects_client::tests::a_client_reads_the_local_players_effect_blend_factors lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::a_mob_takes_effects_by_the_games_own_paths lib daily resources
+sunrise-client cut_layout::game::server_side::native_living_effects::tests::a_mod_takes_ticks_off_a_running_effect_and_the_one_behind_it_takes_over lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::active_effect_ids_are_load_owned_slots lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::an_effects_icon_flag_is_written_and_read_for_players_and_mobs lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::indexed_consumable_effects_apply_to_a_mob lib daily resources

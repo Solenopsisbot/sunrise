@@ -4819,6 +4819,64 @@ impl Mob {
         self.effects_dirty |= changed;
         changed
     }
+    /// `MobEffectInstance.tickDownDuration` for the effect at `slot` of `extra.effects`: its own
+    /// time comes off, and the instance it hides counts down in step. Nothing ticks the effect.
+    pub fn tick_down_effect(&mut self, slot: usize) {
+        let Some(effect) = self.extra.effects.get(slot).map(|e| e.id) else {
+            return;
+        };
+        if let Some(hidden) = self.extra.effect_chains.iter_mut().find(|e| e.id == effect) {
+            hidden.tick_down();
+        }
+        let stored = &mut self.extra.effects[slot];
+        if stored.duration != 0 && stored.duration != -1 {
+            stored.duration = stored.duration.wrapping_sub(1);
+        }
+    }
+
+    /// `LivingEntity.tickEffects`' promotion for the effect at `slot`: once its own time is used
+    /// up, the instance it hides takes over (`MobEffectInstance.setDetailsFrom`), with that
+    /// amplifier's attribute modifiers, ambient and particle lists, and absorption's cap.
+    /// Returns whether an instance took over.
+    pub fn promote_hidden_effect(&mut self, slot: usize) -> bool {
+        let Some(effect) = self
+            .extra
+            .effects
+            .get(slot)
+            .filter(|e| e.duration == 0)
+            .map(|e| e.id)
+        else {
+            return false;
+        };
+        let Some(chain) = self.extra.effect_chains.iter().position(|e| e.id == effect) else {
+            return false;
+        };
+        let mut hidden = self.extra.effect_chains.remove(chain);
+        if effect == "minecraft:absorption" {
+            self.absorption = self.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
+        }
+        self.extra.effects[slot].update_from_instance(&hidden);
+        // `tickServer`'s onExpire: `onEffectUpdated(instance, true, null)`, the modifiers of the
+        // amplifier that is active now.
+        let def = self.extra.effects[slot]
+            .registry_index
+            .and_then(sunrise_game_data::potions::effect_by_index);
+        self.set_effect_modifiers(effect, def, Some(hidden.amplifier));
+        self.extra.ambient_effects.retain(|e| *e != effect);
+        if hidden.ambient {
+            self.extra.ambient_effects.push(effect);
+        }
+        self.extra.hidden_effects.retain(|e| *e != effect);
+        if !hidden.visible {
+            self.extra.hidden_effects.push(effect);
+        }
+        if let Some(next) = hidden.hidden.take() {
+            self.extra.effect_chains.push(*next);
+        }
+        self.effects_dirty = true;
+        true
+    }
+
     /// Loads an effect as `LivingEntity.readAdditionalSaveData` does: straight
     /// into the list, with no `onEffectAdded`, so it adds no attribute
     /// modifier (the saved `attributes` hold one the effect was given with).
@@ -6414,6 +6472,97 @@ mod magic_absorb_tests {
         m.add_effect("speed", 900, 0);
         assert!(!icon(&m));
         assert_eq!(m.extra.effects[0].duration, 900);
+    }
+
+    /// The countdown without the effect tick (`MobEffectInstance.tickDownDuration`) and the
+    /// promotion at zero land where the entity's own effect tick does: the instance behind a
+    /// stronger one keeps counting down beside it, takes over with its own amplifier, and the
+    /// attribute refresh `onEffectUpdated` runs there applies that amplifier's cap. Nothing the
+    /// effect does each tick happens, and an infinite or used-up effect is left as it is.
+    #[test]
+    fn an_effects_countdown_lands_where_the_effect_tick_does() {
+        let speed = "minecraft:speed";
+        let mut counted = witch();
+        counted.add_effect_with(speed, 600, 0, false, true);
+        counted.add_effect_with(speed, 90, 1, false, true);
+        assert_eq!(counted.extra.effects[0].duration, 90);
+        assert_eq!(counted.extra.effect_chains[0].duration, 600);
+        assert_eq!(counted.extra.effect_chains[0].amplifier, 0);
+
+        // Ten ticks come off both instances; the strong one still shows.
+        for _ in 0..10 {
+            counted.tick_down_effect(0);
+            assert!(!counted.promote_hidden_effect(0));
+        }
+        assert_eq!(
+            (
+                counted.extra.effects[0].duration,
+                counted.extra.effects[0].amplifier
+            ),
+            (80, 1)
+        );
+        assert_eq!(counted.extra.effect_chains[0].duration, 590);
+
+        // The last eighty use the strong one up, and the 510 ticks left of level I
+        // take over, as the entity's own effect tick promotes them.
+        for _ in 0..80 {
+            counted.tick_down_effect(0);
+        }
+        assert!(counted.promote_hidden_effect(0));
+        assert_eq!(
+            counted.extra.effects,
+            vec![crate::mobs::StoredEffect::new(speed, 510, 0)]
+        );
+        assert!(counted.extra.effect_chains.is_empty());
+
+        // The same two instances through `tickEffects`: the pass and the mod's own
+        // countdown leave the same effect, chain and absorption cap.
+        let mut ticked = witch();
+        for m in [&mut counted, &mut ticked] {
+            m.add_effect_with("minecraft:absorption", 600, 0, false, true);
+            m.add_effect_with("minecraft:absorption", 90, 1, false, true);
+        }
+        assert_eq!((counted.absorption, ticked.absorption), (8.0, 8.0));
+        let slot = counted.extra.effects.len() - 1;
+        for _ in 0..90 {
+            counted.tick_down_effect(slot);
+            counted.promote_hidden_effect(slot);
+            ai::tick_effects(
+                &mut ticked,
+                crate::test_resources::server_loop_context(),
+                &mut crate::health::TestLevel::new(0).level(),
+                None,
+            );
+        }
+        assert_eq!(
+            counted.extra.effects[slot],
+            crate::mobs::StoredEffect::new("minecraft:absorption", 510, 0)
+        );
+        assert_eq!(counted.extra.effects[slot], ticked.extra.effects[0]);
+        // `onEffectUpdated`'s refresh: level I's +4 hearts cap, not level II's +8.
+        assert_eq!((counted.absorption, ticked.absorption), (4.0, 4.0));
+
+        // Poison counts down without hurting: no `applyEffectTick` runs.
+        counted.add_effect_with("poison", 100, 0, false, true);
+        let health = counted.health;
+        let slot = counted.extra.effects.len() - 1;
+        for _ in 0..50 {
+            counted.tick_down_effect(slot);
+            counted.promote_hidden_effect(slot);
+        }
+        assert_eq!(counted.extra.effects[slot].duration, 50);
+        assert_eq!(counted.health, health);
+
+        // Infinite and used-up durations stay put, and a zero duration with nothing
+        // behind it promotes nothing.
+        counted.extra.effects[slot].duration = -1;
+        counted.tick_down_effect(slot);
+        assert_eq!(counted.extra.effects[slot].duration, -1);
+        counted.extra.effects[slot].duration = 0;
+        counted.tick_down_effect(slot);
+        assert_eq!(counted.extra.effects[slot].duration, 0);
+        assert!(!counted.promote_hidden_effect(slot));
+        assert_eq!(counted.extra.effects[slot].duration, 0);
     }
 
     #[test]
