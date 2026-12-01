@@ -921,7 +921,15 @@ impl crate::game::ServerGame<'_> {
                 velocity,
                 on_ground,
             );
-            self.spawn_projectile(arrow, ammo);
+            self.spawn_projectile(
+                arrow,
+                ammo,
+                crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                    shooter: self.own_launch_shooter(),
+                    weapon: weapon.as_ref(),
+                    force: power * 3.0,
+                },
+            );
             // ProjectileWeaponItem.shoot: one point of wear per arrow, and a
             // bow that breaks mid-volley shoots no more.
             let held = self.common.held().is_some();

@@ -2,6 +2,8 @@
 pub(in crate::game) mod item_picked_up_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod on_block_placed_by_tests;
+#[cfg(test)]
+pub(in crate::game) mod projectile_launch;
 pub mod xp_repair_ratio;
 
 pub mod xp_orb_targeting;

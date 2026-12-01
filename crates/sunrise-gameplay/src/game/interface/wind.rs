@@ -222,7 +222,15 @@ impl ServerGame<'_> {
             velocity,
             on_ground,
         );
-        self.spawn_projectile(proj, stack);
+        self.spawn_projectile(
+            proj,
+            stack,
+            crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                shooter: self.own_launch_shooter(),
+                weapon: Some(stack),
+                force: 1.5,
+            },
+        );
         let pitch = 0.4 / (self.common.world.random.next_float() * 0.4 + 0.8);
         self.server_play_sound("minecraft:entity.wind_charge.throw", eye, 0.5, pitch);
         self.award_stat("used", "minecraft:wind_charge", 1);

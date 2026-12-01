@@ -77,14 +77,38 @@ pub(in crate::game) fn float_provider(v: &Value) -> Option<FloatProvider> {
     FloatProvider::from_json(&v.to_string()).ok()
 }
 
+/// The launch `projectile_launch` reports for a fresh projectile: who shot it,
+/// what it was shot from, and how fast it left. Internal to the game and its
+/// joined tests: `spawn_projectile` takes one, and a mod never builds one.
+#[derive(Clone, Copy)]
+pub struct ProjectileLaunch<'a> {
+    /// The shooter's entity id: the server's own player or the LAN guest whose
+    /// turn launched it, the mob, or None for a dispenser or an anonymous
+    /// launch.
+    pub shooter: Option<u32>,
+    /// The stack the shot was made from: a bow, crossbow, trident or the
+    /// thrown item, or None for a mob's shot with no weapon stack.
+    pub weapon: Option<&'a ItemStack>,
+    /// The launch speed vanilla passed to `Projectile.shoot` or
+    /// `shootFromRotation`, before the shooter's known movement.
+    pub force: f32,
+}
+
 impl crate::game::ServerGame<'_> {
     /// `Projectile.spawnProjectile` once the shot is aimed: adds `projectile`
     /// to the level, then runs `applyOnProjectileSpawned` with `stack`, the
-    /// item it was made from (the held or dispensed stack, an arrow's ammo).
-    /// The projectile's id.
-    pub fn spawn_projectile(&mut self, projectile: Projectile, stack: &ItemStack) -> Option<u32> {
+    /// item it was made from (the held or dispensed stack, an arrow's ammo),
+    /// then tells `projectile_launch` for it. The projectile's id, or None when
+    /// a join listener vetoed it.
+    pub fn spawn_projectile(
+        &mut self,
+        projectile: Projectile,
+        stack: &ItemStack,
+        launch: ProjectileLaunch<'_>,
+    ) -> Option<u32> {
         let id = self.add_fresh_projectile(projectile)?;
         self.apply_on_projectile_spawned(id, stack);
+        self.announce_projectile_launch(id, launch);
         Some(id)
     }
 
@@ -92,11 +116,62 @@ impl crate::game::ServerGame<'_> {
     /// ammo, the mobs' other projectiles from fresh stacks with no
     /// enchantments. `Projectile.tick` posts on the first tick, through the
     /// shared arrow-state continuation for ordinary arrows and tridents.
-    pub fn spawn_mob_projectile(&mut self, projectile: Projectile) {
+    pub fn spawn_mob_projectile(&mut self, projectile: Projectile, launch: ProjectileLaunch<'_>) {
         let ammo = projectile.arrow.as_ref().map(|a| a.pickup_item.clone());
         let id = self.add_fresh_projectile(projectile);
         if let (Some(id), Some(ammo)) = (id, ammo) {
             self.apply_on_projectile_spawned(id, &ammo);
+        }
+        if let Some(id) = id {
+            self.announce_projectile_launch(id, launch);
+        }
+    }
+
+    /// Tell `projectile_launch` for the projectile `id` a spawn admitted.
+    /// Nothing when no mod listens, so no ref is built and no stack is copied on
+    /// the ordinary path; `launch.weapon` is never cloned.
+    pub(in crate::game) fn announce_projectile_launch(
+        &mut self,
+        id: u32,
+        launch: ProjectileLaunch<'_>,
+    ) {
+        if !mod_api::__private::listened(mod_api::HookId::ProjectileLaunch) {
+            return;
+        }
+        let Some(epoch) = self.common.native_lifecycle.epoch() else {
+            return;
+        };
+        self.native_projectile_launch(
+            launch.shooter.map(|id| mod_api::EntityRef::new(epoch, id)),
+            mod_api::EntityRef::new(epoch, id),
+            launch.weapon,
+            launch.force,
+        );
+    }
+
+    /// The acting player's entity id when a player body is bound (host or LAN
+    /// guest), else None so an unbound slot never reports id 0.
+    pub(in crate::game) fn own_launch_shooter(&self) -> Option<u32> {
+        u32::try_from(self.server_own_entity_id())
+            .ok()
+            .filter(|&id| id != 0)
+    }
+
+    /// The shooter a freshly launched projectile names, from its `owner` and
+    /// `guest`: a mob's id, the player's entity id (the host's or the guest's),
+    /// or None.
+    pub(in crate::game) fn projectile_launch_shooter(
+        &self,
+        owner: Option<Who>,
+        guest: Option<u32>,
+    ) -> Option<u32> {
+        match owner {
+            Some(Who::Mob(id)) => Some(id),
+            Some(Who::Player) => self
+                .player_entity_id_by_connection(guest)
+                .and_then(|id| u32::try_from(id).ok())
+                .filter(|&id| id != 0),
+            None => None,
         }
     }
 

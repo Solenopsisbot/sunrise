@@ -2107,7 +2107,16 @@ impl crate::game::ServerGame<'_> {
                     on_ground,
                 );
                 shot.guest = self.server.lan_acting;
-                self.add_fresh_projectile(shot);
+                if let Some(id) = self.add_fresh_projectile(shot) {
+                    self.announce_projectile_launch(
+                        id,
+                        crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                            shooter: self.own_launch_shooter(),
+                            weapon: Some(stack),
+                            force: power,
+                        },
+                    );
+                }
                 // ThrowablePotionItem.use / ExperienceBottleItem.use: awardStat(ITEM_USED).
                 self.award_stat("used", &stack.item, 1);
                 self.swing_arm();

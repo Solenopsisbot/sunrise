@@ -56,7 +56,12 @@ impl crate::game::ServerGame<'_> {
         (shot.owner_uuid, shot.guest, shot.owner_vehicle) = (uuid, guest, vehicle);
         shot.shoot_from_rotation(pitch, yaw, offset, power, inaccuracy, motion, on_ground);
         shot.item = Some(carried);
-        let id = self.spawn_owned_projectile(Some(target), shot, stack)?;
+        let launch = super::projectile_spawned::ProjectileLaunch {
+            shooter: Some(entity.id()),
+            weapon: Some(stack),
+            force: power,
+        };
+        let id = self.spawn_owned_projectile(Some(target), shot, stack, launch)?;
         self.projectile(self.entity(id)?)
     }
 
@@ -68,12 +73,13 @@ impl crate::game::ServerGame<'_> {
         owner: Option<Target>,
         shot: Projectile,
         stack: &ItemStack,
+        launch: super::projectile_spawned::ProjectileLaunch<'_>,
     ) -> Option<u32> {
         match owner {
             Some(t @ (Target::Player | Target::Guest(_))) => {
-                self.for_player(t, |game| game.spawn_projectile(shot, stack))?
+                self.for_player(t, |game| game.spawn_projectile(shot, stack, launch))?
             }
-            _ => self.spawn_projectile(shot, stack),
+            _ => self.spawn_projectile(shot, stack, launch),
         }
     }
 }

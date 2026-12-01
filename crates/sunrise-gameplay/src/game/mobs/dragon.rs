@@ -4562,7 +4562,18 @@ impl crate::game::ServerGame<'_> {
         );
         p.acceleration = 0.1;
         p.core.velocity = Vec3::new(n.x * 0.1, n.y * 0.1, n.z * 0.1);
-        self.add_fresh_projectile(p);
+        let shooter = self.projectile_launch_shooter(owner, None);
+        let force = p.core.velocity.length() as f32;
+        if let Some(id) = self.add_fresh_projectile(p) {
+            self.announce_projectile_launch(
+                id,
+                crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                    shooter,
+                    weapon: None,
+                    force,
+                },
+            );
+        }
     }
 }
 

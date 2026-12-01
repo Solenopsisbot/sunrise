@@ -328,11 +328,20 @@ impl crate::game::ServerGame<'_> {
             if rocket {
                 let at = Vec3::new(eye[0], eye[1] - f64::from(0.15f32), eye[2]);
                 // Its first tick posts the shot (Projectile.tick).
-                self.launch_angled_rocket(at, ammo, Some(Who::Player), |own| {
+                if let Some(id) = self.launch_angled_rocket(at, ammo, Some(Who::Player), |own| {
                     let mut shot = Projectile::new(ProjectileKind::Snowball, at, None);
                     shot.shoot(own, dir.to_array(), power, 1.0);
                     shot.core.velocity
-                });
+                }) {
+                    self.announce_projectile_launch(
+                        id,
+                        crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                            shooter: self.own_launch_shooter(),
+                            weapon: Some(&weapon),
+                            force: power,
+                        },
+                    );
+                }
             }
             if !rocket {
                 let effect = super::dispenser::tipped_effect(ammo).or_else(|| {
@@ -360,7 +369,15 @@ impl crate::game::ServerGame<'_> {
                 // Flame: `spawn_projectile` runs EnchantmentHelper.onProjectileSpawned
                 // for the weapon the arrow was fired from.
                 arrow.shoot_own(dir.to_array(), power, 1.0);
-                self.spawn_projectile(arrow, ammo);
+                self.spawn_projectile(
+                    arrow,
+                    ammo,
+                    crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                        shooter: self.own_launch_shooter(),
+                        weapon: Some(&weapon),
+                        force: power,
+                    },
+                );
             }
             // Ordinary arrows post from ArrowState on their first tick.
             let pitch = if index == 0 {

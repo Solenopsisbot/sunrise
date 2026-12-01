@@ -153,6 +153,13 @@ impl crate::game::ServerGame<'_> {
         // hurtWithoutBreaking (Unbreaking applies), then the thrown copy.
         self.hurt_held_without_breaking(1);
         let thrown = self.common.held().cloned().unwrap_or(stack);
+        // Only a listening mod needs the thrown trident's stack copied out
+        // before it is moved into the entity.
+        let launch_weapon = if mod_api::__private::listened(mod_api::HookId::ProjectileLaunch) {
+            Some(thrown.clone())
+        } else {
+            None
+        };
         if !self.common.creative {
             *self.common.held_mut() = None;
         }
@@ -230,6 +237,19 @@ impl crate::game::ServerGame<'_> {
         trident.previous_yaw = trident.yaw;
         trident.previous_pitch = trident.pitch;
         self.common.entities.tridents.push(trident);
+        let row = sunrise_gameplay_common::game::entity::EntityHandle::Trident(
+            self.common.entities.tridents.len() - 1,
+        );
+        if self.announce_fresh_join(row, id) {
+            self.announce_projectile_launch(
+                id,
+                crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                    shooter: self.own_launch_shooter(),
+                    weapon: launch_weapon.as_ref(),
+                    force: 2.5,
+                },
+            );
+        }
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
         let throw = LevelSound::new(

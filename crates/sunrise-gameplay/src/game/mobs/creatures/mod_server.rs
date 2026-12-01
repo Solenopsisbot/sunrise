@@ -2588,7 +2588,27 @@ impl crate::game::ServerGame<'_> {
                         // `CrossbowItem.createProjectile`: a rocket, from 0.15 under the eyes.
                         let mut at = arrow.core.position;
                         at.y -= f64::from(0.15f32) - 0.1;
-                        self.launch_angled_rocket(at, &ammo, arrow.owner, |_| arrow.core.velocity);
+                        let shooter = self.projectile_launch_shooter(arrow.owner, arrow.guest);
+                        let force = arrow
+                            .launch_speed
+                            .unwrap_or_else(|| arrow.core.velocity.length() as f32);
+                        let velocity = arrow.core.velocity;
+                        let weapon = arrow
+                            .arrow
+                            .as_ref()
+                            .and_then(|a| a.fired_from_weapon.as_ref());
+                        if let Some(id) =
+                            self.launch_angled_rocket(at, &ammo, arrow.owner, |_| velocity)
+                        {
+                            self.announce_projectile_launch(
+                                id,
+                                crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                                    shooter,
+                                    weapon,
+                                    force,
+                                },
+                            );
+                        }
                     } else {
                         Self::arrow_from_ammo(&ammo, &mut arrow);
                         self.launch_mob_projectile(arrow);
@@ -4655,7 +4675,21 @@ impl crate::game::ServerGame<'_> {
     /// A mob's projectile enters the level.
     pub fn launch_mob_projectile(&mut self, mut p: Projectile) {
         p.core.id = commit_next_entity_id(&mut self.server.next_entity);
-        self.spawn_mob_projectile(p);
+        // Only a listening mod needs the arrow's own weapon stack copied out of
+        // the projectile before it is moved into the level.
+        let weapon = if mod_api::__private::listened(mod_api::HookId::ProjectileLaunch) {
+            p.arrow.as_ref().and_then(|a| a.fired_from_weapon.clone())
+        } else {
+            None
+        };
+        let launch = crate::game::server_side::projectile_spawned::ProjectileLaunch {
+            shooter: self.projectile_launch_shooter(p.owner, p.guest),
+            weapon: weapon.as_ref(),
+            force: p
+                .launch_speed
+                .unwrap_or_else(|| p.core.velocity.length() as f32),
+        };
+        self.spawn_mob_projectile(p, launch);
     }
     /// `LivingEntity.die` / `dropAllDeathLoot`. Does not finish a hurt.
     pub fn mob_die(&mut self, m: &Mob) {
@@ -6327,7 +6361,15 @@ impl crate::game::ServerGame<'_> {
             velocity,
             on_ground,
         );
-        self.spawn_projectile(proj, stack);
+        self.spawn_projectile(
+            proj,
+            stack,
+            crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                shooter: self.own_launch_shooter(),
+                weapon: Some(stack),
+                force: 1.5,
+            },
+        );
         // SnowballItem.use / EggItem.use / EnderpearlItem.use: awardStat(ITEM_USED).
         self.award_stat("used", item, 1);
         // ItemStack.use's applyAfterUseComponentSideEffects: the pearl's

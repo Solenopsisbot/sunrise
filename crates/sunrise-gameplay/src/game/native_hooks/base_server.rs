@@ -1309,6 +1309,24 @@ impl crate::game::ServerGame<'_> {
         crate::game::state_seam::tests::record_arrival_ticket(self, false);
         self.fire_portal_create(dimension, pos);
     }
+    /// A shot or throw actually launched a projectile and it has joined the
+    /// server level. `shooter` is the player (the server's own or the LAN
+    /// guest released it), the mob, or None for a dispenser or another
+    /// anonymous launch. `projectile` is the new projectile. `weapon` is the
+    /// stack it came from (a bow, crossbow, trident or thrown item), or None
+    /// for a mob's shot without one. `force` is the launch speed vanilla shot
+    /// it at (`Projectile.shoot`/`shootFromRotation`'s value, before the
+    /// shooter's known movement). Does not fire when `entity_join_level`
+    /// vetoed the projectile's join.
+    pub(in crate::game) fn native_projectile_launch(
+        &mut self,
+        shooter: Option<mod_api::EntityRef>,
+        projectile: mod_api::EntityRef,
+        weapon: Option<&ItemStack>,
+        force: f32,
+    ) {
+        self.fire_projectile_launch(shooter, projectile, weapon, force);
+    }
     /// A thrown splash or lingering potion applied its hit effects.
     pub(in crate::game) fn native_potion_splash(&mut self, item: &str, pos: [f64; 3]) {
         self.fire_potion_splash(item, pos);

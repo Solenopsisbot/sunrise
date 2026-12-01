@@ -211,7 +211,12 @@ impl crate::game::ServerGame<'_> {
             None => shot.update_rotation(),
         }
         shot.item = Some(carried);
-        self.spawn_owned_projectile(owner.map(|(_, target)| target), shot, stack)
+        let launch = super::projectile_spawned::ProjectileLaunch {
+            shooter: owner.map(|(owner, _)| owner.id()),
+            weapon: Some(stack),
+            force: velocity.length() as f32,
+        };
+        self.spawn_owned_projectile(owner.map(|(_, target)| target), shot, stack, launch)
     }
     /// A new row of the general type `kind` at `pos`: a fresh UUID, the type's
     /// declared payload version and no payload bytes, through the insertion

@@ -456,6 +456,9 @@ pub struct Projectile {
     /// What `entity_size` answered at its last size refresh (`EntityEvent.Size`): its box takes
     /// the answer while it holds for its vanilla size.
     pub size_answer: Option<crate::pose::SizeAnswer>,
+    /// Launch speed last passed to [`Self::shoot`], before triangular spread or
+    /// the shooter's known movement changed `core.velocity`.
+    pub launch_speed: Option<f32>,
 }
 /// A new projectile's own random (`Entity.random`) and the UUID its first two
 /// draws make (`Mth.createInsecureUUID`).
@@ -875,6 +878,7 @@ impl Projectile {
             item,
             arrow: kind_is_arrow.then(|| Box::new(crate::entities::arrows::ArrowState::new())),
             uuid: Some(uuid),
+            launch_speed: None,
         }
     }
     /// Entity box (`EntityType.sized` cube of `kind.size()`), as `bounds`.
@@ -1262,6 +1266,7 @@ impl Projectile {
             (dir.z + random.triangle(0.0, spread)) * f64::from(speed),
         ];
         self.core.velocity = Vec3::new(v[0], v[1], v[2]);
+        self.launch_speed = Some(speed);
         self.needs_sync = true;
         self.update_rotation();
     }

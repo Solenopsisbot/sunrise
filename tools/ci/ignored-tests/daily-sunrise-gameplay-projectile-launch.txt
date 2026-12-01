@@ -1,0 +1,7 @@
+# Daily rows for the projectile_launch shoot-moment hook (prepared resources via with_game).
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-gameplay game::native_hooks::projectile_launch::a_bow_shot_reports_its_shooter_arrow_bow_and_force lib daily resources
+sunrise-gameplay game::native_hooks::projectile_launch::a_cancelled_loose_or_a_vetoed_join_fires_no_launch lib daily resources
+sunrise-gameplay game::native_hooks::projectile_launch::a_multishot_bow_fires_one_launch_per_arrow lib daily resources
+sunrise-gameplay game::native_hooks::projectile_launch::a_thrown_item_and_a_dispenser_report_their_launch lib daily resources
+sunrise-gameplay game::native_hooks::projectile_launch::a_trident_rocket_and_mob_crossbow_report_their_launch lib daily resources

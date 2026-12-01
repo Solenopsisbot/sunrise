@@ -1060,11 +1060,20 @@ impl crate::game::ServerGame<'_> {
         // A rocket makes its own random in `launch_angled_rocket`: the constructor's draws
         // and then the shot's spread come from that one.
         if item == "minecraft:firework_rocket" {
-            self.launch_angled_rocket(at, &one, None, |own| {
+            if let Some(id) = self.launch_angled_rocket(at, &one, None, |own| {
                 let mut shot = Projectile::new(ProjectileKind::Snowball, at, None);
                 shot.shoot(own, dir, power, uncertainty);
                 shot.core.velocity
-            });
+            }) {
+                self.announce_projectile_launch(
+                    id,
+                    crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                        shooter: None,
+                        weapon: Some(&one),
+                        force: power,
+                    },
+                );
+            }
             return;
         }
         // Projectile.shoot spreads the shot with the projectile's own random.
@@ -1072,10 +1081,21 @@ impl crate::game::ServerGame<'_> {
             "minecraft:experience_bottle"
             | "minecraft:splash_potion"
             | "minecraft:lingering_potion" => {
+                let weapon = mod_api::__private::listened(mod_api::HookId::ProjectileLaunch)
+                    .then(|| one.clone());
                 let mut shot =
                     crate::game::server_side::potions_server::thrown_projectile(one, at, false);
                 shot.shoot_own(dir, power, uncertainty);
-                self.add_fresh_projectile(shot);
+                if let Some(id) = self.add_fresh_projectile(shot) {
+                    self.announce_projectile_launch(
+                        id,
+                        crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                            shooter: None,
+                            weapon: weapon.as_ref(),
+                            force: power,
+                        },
+                    );
+                }
             }
             _ => {
                 let kind = match item.as_str() {
@@ -1123,7 +1143,15 @@ impl crate::game::ServerGame<'_> {
                     a.pickup = sunrise_sim::entities::arrows::Pickup::Allowed;
                 }
                 shot.shoot_own(dir, power, uncertainty);
-                self.spawn_projectile(shot, &one);
+                self.spawn_projectile(
+                    shot,
+                    &one,
+                    crate::game::server_side::projectile_spawned::ProjectileLaunch {
+                        shooter: None,
+                        weapon: Some(&one),
+                        force: power,
+                    },
+                );
             }
         }
     }

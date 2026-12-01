@@ -13,6 +13,15 @@ use sunrise_sim::{
     projectiles::{Projectile, ProjectileKind},
 };
 
+/// A neutral launch for a direct `spawn_projectile` in these tests.
+fn no_launch() -> sunrise_gameplay::game::ProjectileLaunch<'static> {
+    sunrise_gameplay::game::ProjectileLaunch {
+        shooter: None,
+        weapon: None,
+        force: 0.0,
+    }
+}
+
 /// The sounds played since capture began, as (event, volume, pitch).
 pub(crate) fn played(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> Vec<(String, f32, f32)> {
     std::mem::take(&mut game.server.pending_sounds)
@@ -61,7 +70,7 @@ fn requirements_draw_the_level_random_before_each_effect() {
             game.start_audio_capture();
             let shot = Projectile::new(ProjectileKind::Snowball, Vec3::new(0.5, 70.0, 0.5), None)
                 .with_entity_random(LegacyRandom::new(seed));
-            let id = game.spawn_projectile(shot, &stack).unwrap();
+            let id = game.spawn_projectile(shot, &stack, no_launch()).unwrap();
             assert_eq!(played(game), expected, "seed {seed}");
             let p = game
                 .entities
@@ -145,7 +154,9 @@ fn stack_then_weapon_in_component_order() {
             .map(str::to_owned)
             .collect();
         game.start_audio_capture();
-        let id = game.spawn_projectile(arrow(&bow), &ammo).unwrap();
+        let id = game
+            .spawn_projectile(arrow(&bow), &ammo, no_launch())
+            .unwrap();
         assert_eq!(names(played(game)), order);
         let p = game
             .entities
@@ -156,7 +167,9 @@ fn stack_then_weapon_in_component_order() {
         // igniteForTicks keeps the longer fire: the weapon's 5 s.
         assert_eq!(p.arrow.as_ref().unwrap().fire_ticks, 100);
         // The weapon is the ammo's own item: its effects run once.
-        let id = game.spawn_projectile(arrow(&ammo), &ammo).unwrap();
+        let id = game
+            .spawn_projectile(arrow(&ammo), &ammo, no_launch())
+            .unwrap();
         assert_eq!(names(played(game)).len(), 2);
         let p = game
             .entities

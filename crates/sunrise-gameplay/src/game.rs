@@ -558,6 +558,8 @@ pub(in crate::game) use server_side::projectile_block_impacts;
 #[allow(unused_imports)]
 pub(in crate::game) use server_side::projectile_spawned;
 #[allow(unused_imports)]
+pub use server_side::projectile_spawned::ProjectileLaunch;
+#[allow(unused_imports)]
 pub(in crate::game) use server_side::pumpkin;
 #[allow(unused_imports)]
 pub(in crate::game) use server_side::raids;
