@@ -183,7 +183,13 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 sunrise_level::block_entity_ticks::Bell::default(),
             );
             game.container = Some(from);
-            game.server.open_container_slots = Some((from, 27));
+            let from_generation = game
+                .world
+                .block_entities
+                .generation(&from)
+                .unwrap_or_default();
+            game.server.open_container_slots =
+                Some((from, 27, [Some((from, from_generation)), None]));
             if case == "same-scope" {
                 let far = (5, 64, 2);
                 let air = registry.default_state("minecraft:air").unwrap();

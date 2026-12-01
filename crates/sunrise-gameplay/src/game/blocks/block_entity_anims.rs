@@ -74,12 +74,32 @@ impl ServerGame<'_> {
                 self.barrel_openers_changed(key, open)
             }
             Some(Ticker::Shulker { .. }) => {
+                // `ShulkerBoxBlockEntity.openCount` lives on the block entity: a replacement
+                // at the same position starts from zero instead of inheriting the replaced
+                // shulker's opener count.
+                let generation = self.common.world.block_entities.generation(&key);
+                let replaced = generation.is_some_and(|generation| {
+                    self.server
+                        .lid_opener_entities
+                        .get(&key)
+                        .is_some_and(|known| *known != generation)
+                });
                 let shulker = self.server.be_anims.level.shulkers.entry(pos).or_default();
+                if replaced {
+                    shulker.open_count = 0;
+                }
                 let (count, edge) = if open {
                     shulker.start_open()
                 } else {
                     shulker.stop_open()
                 };
+                if let Some(generation) = generation {
+                    if count <= 0 {
+                        self.server.lid_opener_entities.remove(&key);
+                    } else {
+                        self.server.lid_opener_entities.insert(key, generation);
+                    }
+                }
                 self.block_entity_event(pos, 1, count);
                 self.lan_block_event(pos, 1, count);
                 edge

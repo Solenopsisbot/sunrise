@@ -173,6 +173,7 @@ impl crate::game::ClientGame<'_> {
         let mut scratch_random_tick_sections =
             sunrise_sim::random_tick_sections::RandomTickSections::default();
         let mut scratch_lid_openers = HashMap::new();
+        let mut scratch_lid_opener_entities = HashMap::new();
         let mut scratch_native_sounds = Vec::new();
         let mut scratch_native_particles = Vec::new();
 
@@ -268,6 +269,7 @@ impl crate::game::ClientGame<'_> {
             tickets: sunrise_sim::ticket_levels::ChunkTickets::default().levels(),
             random_tick_sections: &mut scratch_random_tick_sections,
             lid_openers: &mut scratch_lid_openers,
+            lid_opener_entities: &mut scratch_lid_opener_entities,
             open_containers: &open_containers,
             golem_chests: &golem_chests,
             client_side: true,

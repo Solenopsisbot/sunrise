@@ -1028,6 +1028,11 @@ pub struct GameLevel<'w> {
     /// Players with each chest open (a trapped chest's signal), also what a
     /// recount of the openers replaces (`ContainerOpenersCounter.recheckOpeners`).
     pub lid_openers: &'w mut HashMap<(i32, i32, i32), i32>,
+    /// The block entity each `lid_openers` count belongs to (its generation).
+    /// `ContainerOpenersCounter` lives on the block entity, so a recount at a
+    /// position a replacement took over starts from zero and ignores the old
+    /// entity's menus.
+    pub lid_opener_entities: &'w mut HashMap<(i32, i32, i32), u64>,
     /// The containers players have open at this moment, by position: the local
     /// player's and the guests' (`getEntitiesWithContainerOpen`). A double
     /// chest is in it as both halves.

@@ -339,6 +339,183 @@ pub(crate) mod tests {
         });
     }
 
+    /// `ContainerOpenersCounter` lives on the block entity: a replacement at
+    /// the position owns a fresh counter, so a menu still pointing at the
+    /// entity it replaced is not the replacement's opener. The five-tick
+    /// recount ignores the stale menu instead of counting it, the replacement's
+    /// first open goes zero to one (its sound and count-1 block event), and a
+    /// later close of the stale menu touches nothing of the replacement's.
+    #[test]
+    #[ignore = "daily"]
+    fn a_replacement_counts_only_the_openers_of_its_own_block_entity() {
+        use sunrise_core::position::ChunkPos;
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            game.options.dedicated = Some(Vec::new());
+            super::super::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                ChunkPos::new(0, 0),
+            );
+            let state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:chest")
+                .unwrap();
+            let level = game.level("minecraft:overworld").unwrap();
+            assert_eq!(
+                game.level_set_block(level, AT, state, BlockUpdateFlags::NEIGHBORS),
+                Ok(true)
+            );
+            game.set_allow_commands(true);
+            assert!(game.run_command("forceload add 0 0"), "the chest must tick");
+            let take = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                let lids: Vec<i32> = std::mem::take(&mut game.server.lan_queues.block_events)
+                    .into_iter()
+                    .filter_map(|(p, a, b, _)| (p == AT && a == 1).then_some(b))
+                    .collect();
+                let sounds: Vec<String> = std::mem::take(&mut game.server.pending_sounds)
+                    .into_iter()
+                    .map(|s| s.event)
+                    .collect();
+                (lids, sounds)
+            };
+            let recount = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                game.world.game_time += 5;
+                game.tick_scheduled().unwrap();
+            };
+            game.start_audio_capture();
+            // Case 1: B opens the replacement BEFORE the five-tick recount runs (the
+            // exact #7107 race): A opens the first generation, the block entity is
+            // replaced, B opens the replacement before recounting, and the replacement's
+            // count goes 0 -> 1 (open sound + count-1 block event, not 1 -> 2).
+            assert_eq!(game.open_block_menu(12, POS), MenuOpen::Opened);
+            assert_eq!(game.server.lid_openers.get(&POS).copied(), Some(1));
+            let (lids, sounds) = take(game);
+            assert_eq!(lids, [1], "A's open posts the count-1 block event");
+            assert!(
+                sounds.iter().any(|s| s == "minecraft:block.chest.open"),
+                "A's open plays the chest sound: {sounds:?}"
+            );
+            let entity = game.world.block_entities.get(&POS).unwrap().clone();
+            game.world.block_entities.replace(POS, entity).unwrap();
+            assert_eq!(game.open_block_menu(13, POS), MenuOpen::Opened);
+            assert_eq!(
+                game.server.lid_openers.get(&POS).copied(),
+                Some(1),
+                "opening the replacement before recount starts at one, not two"
+            );
+            let (lids, sounds) = take(game);
+            assert_eq!(
+                lids,
+                [1],
+                "opening the replacement before recount posts count 1: {lids:?}"
+            );
+            assert!(
+                sounds.iter().any(|s| s == "minecraft:block.chest.open"),
+                "opening the replacement before recount plays its first-open sound: {sounds:?}"
+            );
+            // Five-tick recount ignores A's stale menu and keeps only B's live menu.
+            recount(game);
+            assert_eq!(
+                game.server.lid_openers.get(&POS).copied(),
+                Some(1),
+                "the recount counts only B on the replacement, ignoring A's stale menu"
+            );
+            let (lids, sounds) = take(game);
+            assert!(
+                lids.is_empty(),
+                "recount with unchanged live count posts nothing: {lids:?}"
+            );
+            assert!(
+                sounds.is_empty(),
+                "recount with unchanged live count plays nothing: {sounds:?}"
+            );
+            // A's stale menu retiring must not decrement the replacement or play its close.
+            game.guest_close_all(12);
+            assert_eq!(game.server.lid_openers.get(&POS).copied(), Some(1));
+            let (lids, sounds) = take(game);
+            assert!(lids.is_empty(), "a stale close posts nothing: {lids:?}");
+            assert!(sounds.is_empty(), "a stale close plays nothing: {sounds:?}");
+            // B closes the replacement: its count crosses zero.
+            game.guest_close_all(13);
+            assert_eq!(game.server.lid_openers.get(&POS), None);
+            let (lids, sounds) = take(game);
+            assert_eq!(
+                lids,
+                [0],
+                "the replacement's last opener posts count 0: {lids:?}"
+            );
+            assert!(
+                sounds.iter().any(|s| s == "minecraft:block.chest.close"),
+                "the replacement's last close plays its sound: {sounds:?}"
+            );
+
+            // Case 2: The five-tick recount runs BEFORE anyone opens the replacement:
+            // A's stale menu is ignored, the stale count is dropped with no close sound/event,
+            // and B's later open still starts from zero.
+            assert_eq!(game.open_block_menu(12, POS), MenuOpen::Opened);
+            take(game);
+            let entity = game.world.block_entities.get(&POS).unwrap().clone();
+            game.world.block_entities.replace(POS, entity).unwrap();
+            recount(game);
+            assert_eq!(
+                game.server.lid_openers.get(&POS).copied(),
+                None,
+                "the recount counts no opener for the replacement"
+            );
+            let (lids, sounds) = take(game);
+            assert!(
+                lids.is_empty(),
+                "the recount posts no block event: {lids:?}"
+            );
+            assert!(
+                !sounds.iter().any(|s| s == "minecraft:block.chest.close"),
+                "the recount closes nothing: {sounds:?}"
+            );
+            assert_eq!(game.open_block_menu(13, POS), MenuOpen::Opened);
+            assert_eq!(game.server.lid_openers.get(&POS).copied(), Some(1));
+            let (lids, sounds) = take(game);
+            assert_eq!(lids, [1]);
+            assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+            game.guest_close_all(12);
+            game.guest_close_all(13);
+            take(game);
+
+            // Case 3: Host opens G1, G1 is replaced by G2, B opens G2, and the host's
+            // stale container closes via `tick_container_reach`: B's live opener on G2
+            // must stay intact with no spurious close sound or block event.
+            game.common.container = Some(POS);
+            let openers = game.open_container_block_openers(POS);
+            let slots = game.common.open_container_size();
+            game.server.open_container_slots = Some((POS, slots, openers));
+            assert!(game.container_openers_changed(POS, true));
+            take(game);
+            let entity = game.world.block_entities.get(&POS).unwrap().clone();
+            game.world.block_entities.replace(POS, entity).unwrap();
+            assert_eq!(game.open_block_menu(13, POS), MenuOpen::Opened);
+            assert_eq!(game.server.lid_openers.get(&POS).copied(), Some(1));
+            take(game);
+            game.tick_container_reach();
+            assert_eq!(
+                game.common.container, None,
+                "replaced host container closes"
+            );
+            assert_eq!(
+                game.server.lid_openers.get(&POS).copied(),
+                Some(1),
+                "retiring the host's stale menu keeps B's opener on the replacement"
+            );
+            let (lids, sounds) = take(game);
+            assert!(lids.is_empty(), "stale host close posts nothing: {lids:?}");
+            assert!(
+                sounds.is_empty(),
+                "stale host close plays nothing: {sounds:?}"
+            );
+            game.guest_close_all(13);
+            assert_eq!(game.server.lid_openers.get(&POS), None);
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn a_shulker_close_sounds_at_its_centre_when_the_listener_replaces_it() {

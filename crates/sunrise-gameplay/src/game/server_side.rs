@@ -999,11 +999,13 @@ pub struct ServerState {
     pub(in crate::game::server_side) data_map_registries: Vec<String>,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     pub craft_table: Option<[i32; 3]>,
-    /// The open container and the slots it had when it opened:
-    /// `Container.stillValid` holds only while every block entity the menu
-    /// took is still there, so a half of a double chest (or the container)
-    /// going away closes it.
-    pub open_container_slots: Option<((i32, i32, i32), usize)>,
+    /// The open container, the slots it had when it opened and the block entities
+    /// it belonged to (their positions and generations): `Container.stillValid` holds only while
+    /// every block entity the menu took is still the one it opened, so a half
+    /// of a double chest (or the container) going away, or a replacement at
+    /// either half's position (`Container.stillValidBlockEntity`), closes it.
+    pub open_container_slots:
+        Option<((i32, i32, i32), usize, sunrise_sim::lan::menu::BlockOpeners)>,
     pub destroy_delay: u32,
     /// The prepared world is installed. The session lock is taken earlier so tag
     /// reads see ready tables, and is not this marker: a final save before the

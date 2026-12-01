@@ -126,6 +126,7 @@ impl GameLevel<'_> {
             carried.position_data = data;
         }
         self.lid_openers.remove(&from);
+        self.lid_opener_entities.remove(&from);
         self.world.chest_openers.remove(&from);
         self.world.shulkers.remove(&[from.0, from.1, from.2]);
         self.spill
