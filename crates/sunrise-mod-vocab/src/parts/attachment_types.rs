@@ -659,6 +659,32 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         self.live()?.has(host.attachments(), holder)
     }
 
+    /// The existing value through a host that is only borrowed, decoded if needed, lent for
+    /// the call. Never inserts a default, so a mod's own read-only API can answer from an
+    /// attachment where [`Self::get`] needs a mutable host. Absent reads `None`.
+    ///
+    /// A saved or synced value decodes once into the entry's read cache, the one
+    /// [`crate::AttachmentQueries::query`] reads fill, and a later read decodes nothing again.
+    /// The call costs one map lookup and, the first time, one decode: hoist it out of a loop
+    /// that reads the same holder repeatedly.
+    pub fn read<R>(
+        &self,
+        host: &dyn Host,
+        holder: Holder,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        let checked = self.live()?;
+        let store = host.attachments_read();
+        let Some(map) = store.attachments(holder)? else {
+            return Ok(read(None));
+        };
+        let Some(entry) = map.entry(checked.namespace(), checked.name())? else {
+            return Ok(read(None));
+        };
+        let value = entry.read_checked_with_context(checked, store.decode_context().as_ref())?;
+        Ok(read(Some(value)))
+    }
+
     /// Lend the existing value or `None`. Decodes a saved or synced value once,
     /// and never inserts a default. On error `read` is not called.
     pub fn get_existing<R>(
@@ -1105,6 +1131,86 @@ mod tests {
         .unwrap();
         assert!(valid.has_codec());
         assert!(valid.policy().copy_on_death);
+    }
+
+    #[test]
+    fn borrowed_read_lends_the_stored_value_and_never_inserts_a_default() {
+        use crate::testing::FakeHost;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DECODES: AtomicUsize = AtomicUsize::new(0);
+        static DEFAULTS: AtomicUsize = AtomicUsize::new(0);
+        let key = install_attachment_fixture(
+            "readonly",
+            AttachmentDescriptor::new("readonly:saved", || {
+                DEFAULTS.fetch_add(1, Ordering::SeqCst);
+                0i32
+            })
+            .serialize(AttachmentCodec {
+                encode: |n, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+                decode: |tag, _| {
+                    DECODES.fetch_add(1, Ordering::SeqCst);
+                    match tag.get(&"v".into()) {
+                        Some(Tag::Int(n)) => Ok(*n),
+                        _ => Err(AttachmentError::Decode),
+                    }
+                },
+            }),
+        );
+        // A saved value as `Attachments::from_nbt` reads one: an envelope holding the payload.
+        let mut host = FakeHost::new();
+        host.attachments = Attachments::from_nbt(
+            [(
+                "readonly".into(),
+                Tag::Compound(
+                    [(
+                        "saved".into(),
+                        Tag::Compound(
+                            [(
+                                "value".into(),
+                                Tag::Compound([("v".into(), Tag::Int(41))].into()),
+                            )]
+                            .into(),
+                        ),
+                    )]
+                    .into(),
+                ),
+            )]
+            .into(),
+        );
+
+        // A mod's own read-only API holds the host borrowed, never mutably.
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        // Two borrowed reads decode the saved envelope once, into the entry's cache.
+        assert_eq!(DECODES.load(Ordering::SeqCst), 1);
+        assert_eq!(key.has(&mut host, Holder::Level), Ok(true));
+        // A mutable read sees the value too, and the borrowed read after it still answers
+        // without touching the binding a second time.
+        assert_eq!(
+            key.get_existing(&mut host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        let after_promotion = DECODES.load(Ordering::SeqCst);
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        assert_eq!(DECODES.load(Ordering::SeqCst), after_promotion);
+
+        // A holder without the key reads absent, and no descriptor default is made or stored.
+        host.attachments = Attachments::default();
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(None)
+        );
+        assert_eq!(key.has(&mut host, Holder::Level), Ok(false));
+        assert_eq!(DEFAULTS.load(Ordering::SeqCst), 0);
     }
 
     #[test]
