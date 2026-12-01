@@ -99,3 +99,115 @@ fn an_undeclared_fake_entity_kind_after_resolution_is_a_setup_error() {
     assert_eq!(host.level.entity(20, "test:unused").kind, "test:declared");
     host.level.entity(22, "test:late");
 }
+
+#[test]
+fn fake_level_height_and_logical_height_are_the_overworlds() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    let nether = crate::LevelRef::new(level.epoch(), crate::DimensionKey::NETHER);
+    // LevelHeightAccessor.getMinY/getHeight and getLogicalHeight for the Overworld.
+    assert_eq!(level.height(&host), Some((-64, 384)));
+    assert_eq!(level.logical_height(&host), Some(384));
+    assert_eq!(nether.height(&host), None);
+    assert_eq!(nether.logical_height(&host), None);
+}
+
+#[test]
+fn fake_level_sea_level_is_the_overworlds() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    let nether = crate::LevelRef::new(level.epoch(), crate::DimensionKey::NETHER);
+    // Level.getSeaLevel for the Overworld.
+    assert_eq!(level.sea_level(&host), Some(63));
+    assert_eq!(nether.sea_level(&host), None);
+}
+
+#[test]
+fn fake_dimension_key_ids_are_the_registrys_names() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    assert_eq!(
+        level.dimension().id(&host),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(
+        crate::DimensionKey::NETHER.id(&host),
+        Some("minecraft:the_nether")
+    );
+    assert_eq!(
+        crate::DimensionKey::END.id(&host),
+        Some("minecraft:the_end")
+    );
+}
+
+#[test]
+fn fake_level_world_bounds_follow_vanillas_rules() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    let nether = crate::LevelRef::new(level.epoch(), crate::DimensionKey::NETHER);
+    // Level.isInWorldBounds: LevelHeightAccessor.isInsideBuildHeight is
+    // getMinY() <= y <= getMaxY(), and getMaxY() is getMinY() + getHeight() - 1, so -64..=319
+    // here; and -30,000,000..30,000,000 on x and z.
+    for (pos, expected) in [
+        ([0, 64, 0], true),
+        ([0, -64, 0], true),
+        ([0, 319, 0], true),
+        ([0, 320, 0], false),
+        ([0, -65, 0], false),
+        ([-30_000_000, 64, 0], true),
+        ([30_000_000, 64, 0], false),
+        ([0, 64, -30_000_000], true),
+        ([0, 64, 30_000_000], false),
+    ] {
+        assert_eq!(level.in_world_bounds(&host, pos), Some(expected), "{pos:?}");
+    }
+    assert_eq!(nether.in_world_bounds(&host, [0, 64, 0]), None);
+}
+
+#[test]
+fn fake_level_spawnable_bounds_follow_vanillas_rules() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    let nether = crate::LevelRef::new(level.epoch(), crate::DimensionKey::NETHER);
+    // Level.isInSpawnableBounds: -30,000,000..30,000,000 on x and z, -20,000,000..20,000,000 on y,
+    // whatever the build height.
+    for (pos, expected) in [
+        ([0, 383, 0], true),
+        ([0, 384, 0], true),
+        ([0, 19_999_999, 0], true),
+        ([0, 20_000_000, 0], false),
+        ([0, -20_000_000, 0], true),
+        ([0, -20_000_001, 0], false),
+        ([29_999_999, 64, 0], true),
+        ([30_000_000, 64, 0], false),
+    ] {
+        assert_eq!(
+            level.in_spawnable_bounds(&host, pos),
+            Some(expected),
+            "{pos:?}"
+        );
+    }
+    assert_eq!(nether.in_spawnable_bounds(&host, [0, 64, 0]), None);
+}
+
+#[test]
+fn fake_level_dimension_type_and_portal_reads_are_unavailable() {
+    use crate::host::entities::EntitiesHost;
+    let host = FakeHost::new();
+    let level = host.level("minecraft:overworld").unwrap();
+    assert_eq!(level.dimension_shape(&host), None);
+    assert_eq!(level.dimension_type(&host), None);
+    assert_eq!(
+        level.is_village(&host, [0, 64, 0]),
+        Err(crate::LevelReadError::Unavailable)
+    );
+    assert_eq!(
+        level.portal_destination(&host, [0, 64, 0], [0.6, 1.8]),
+        Err(crate::PortalError::Unavailable)
+    );
+}

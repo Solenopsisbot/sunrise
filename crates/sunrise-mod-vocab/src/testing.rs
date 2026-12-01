@@ -1050,6 +1050,67 @@ crate::block::block_states::impl_block_states_without_tables!(FakeHost {
         Ok(self.registries.fluid_sound(fluid, false))
     }
 });
+/// The fake plays the Overworld: its one level has the Overworld's build and logical height
+/// (`LevelHeightAccessor.getMinY`, `getHeight` and `getLogicalHeight`) and sea level
+/// (`Level.getSeaLevel`), 63. `Level.isInWorldBounds` is the level's build height within
+/// ±30,000,000 blocks on x and z; `Level.isInSpawnableBounds` is ±30,000,000 on x and z and
+/// ±20,000,000 on y, whatever the build height. Every read refuses another `LevelRef`.
+impl crate::prelude::LevelDimensionBackend for FakeHost {
+    fn level_logical_height(&self, level: LevelRef) -> Option<i32> {
+        (level == self.level.level()).then_some(384)
+    }
+    fn dimension_key_id(&self, key: crate::DimensionKey) -> Option<&str> {
+        crate::content::registry_keys::dimension_id(key)
+    }
+    fn level_height(&self, level: LevelRef) -> Option<(i32, i32)> {
+        (level == self.level.level()).then_some((-64, 384))
+    }
+    fn level_in_world_bounds(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        let (min_y, height) = self.level_height(level)?;
+        Some(
+            (-30_000_000..30_000_000).contains(&pos[0])
+                && (-30_000_000..30_000_000).contains(&pos[2])
+                && (min_y..min_y.saturating_add(height)).contains(&pos[1]),
+        )
+    }
+    fn level_in_spawnable_bounds(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        (level == self.level.level()).then(|| {
+            (-30_000_000..30_000_000).contains(&pos[0])
+                && (-30_000_000..30_000_000).contains(&pos[2])
+                && (-20_000_000..20_000_000).contains(&pos[1])
+        })
+    }
+    /// The fake models no dimension type, so its shape is unavailable, as for a level this side
+    /// cannot read.
+    fn level_dimension_shape(&self, _: LevelRef) -> Option<crate::LevelDimensionShape> {
+        None
+    }
+    /// The fake models no dimension type, so its type is unavailable, as for a level this side
+    /// cannot read.
+    fn level_dimension_type(&self, _: LevelRef) -> Option<crate::LevelDimensionType<'_>> {
+        None
+    }
+    /// The fake models no village, so its points of interest are unavailable, as for a level
+    /// this side cannot read.
+    fn level_is_village(
+        &self,
+        _: LevelRef,
+        _: [i32; 3],
+    ) -> Result<bool, crate::LevelReadError> {
+        Err(crate::LevelReadError::Unavailable)
+    }
+    fn level_sea_level(&self, level: LevelRef) -> Option<i32> {
+        (level == self.level.level()).then_some(63)
+    }
+    fn level_portal_destination(
+        &self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: [f64; 2],
+    ) -> Result<crate::PortalExit, crate::PortalError> {
+        Err(crate::PortalError::Unavailable)
+    }
+}
 crate::impl_backend_areas!(
     FakeHost,
     except(
@@ -1060,6 +1121,7 @@ crate::impl_backend_areas!(
         items,
         keys,
         level_blocks,
+        level_dimension,
         level_ticking,
         player_inventory,
         player_modes,
