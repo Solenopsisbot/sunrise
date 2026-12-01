@@ -1,9 +1,9 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    Backend, BiomeKey, BiomeView, BlockEntityTypeKey, BlockKey, CustomRegistryEntry, EffectKey,
-    EnchantmentKey, EntityTypeKey, EntryKey, FluidKey, Host, Identifier, ItemKey, NoBackend,
-    ProfessionKey, RegistryName, Tag,
+    Backend, BiomeKey, BiomeView, BlockEntityTypeKey, BlockKey, CustomRegistryEntry, DamageTypeKey,
+    EffectKey, EnchantmentKey, EntityTypeKey, EntryKey, FluidKey, Host, Identifier, ItemKey,
+    NoBackend, ProfessionKey, RegistryName, Tag,
 };
 use entry::EntryName;
 use std::sync::{
@@ -581,6 +581,7 @@ mod entry {
             &self,
             key: crate::GameEventKey,
         ) -> Result<RegistryName, crate::GameEventKeyError>;
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError>;
         fn item_key_id(&self, key: ItemKey) -> Option<&str>;
         fn block_key_id(&self, key: BlockKey) -> Option<&str>;
         fn fluid_key_id(&self, key: FluidKey) -> Option<&str>;
@@ -606,6 +607,9 @@ mod entry {
             key: crate::GameEventKey,
         ) -> Result<RegistryName, crate::GameEventKeyError> {
             crate::prelude::KeysBackend::game_event_key_id(*self, key)
+        }
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError> {
+            crate::prelude::KeysBackend::damage_type_key_id(*self, key)
         }
         fn item_key_id(&self, key: ItemKey) -> Option<&str> {
             crate::prelude::KeysBackend::item_key_id(*self, key)
@@ -650,6 +654,9 @@ mod entry {
             key: crate::GameEventKey,
         ) -> Result<RegistryName, crate::GameEventKeyError> {
             crate::ReloadContext::game_event_key_id(*self, key)
+        }
+        fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError> {
+            crate::ReloadContext::damage_type_key_id(*self, key)
         }
         fn item_key_id(&self, key: ItemKey) -> Option<&str> {
             crate::ReloadContext::item_key_id(*self, key)
@@ -749,8 +756,14 @@ impl<'a> KeyIdResult<'a> for Result<RegistryName, crate::GameEventKeyError> {
         })
     }
 }
+impl<'a> KeyIdResult<'a> for Result<&'a str, DataMapError> {
+    fn into_result(self) -> Result<EntryName<'a>, DataMapError> {
+        self.map(EntryName::Borrowed)
+    }
+}
 typed_entries! {
     crate::GameEventKey => "minecraft:game_event", game_event_key_id;
+    DamageTypeKey => "minecraft:damage_type", damage_type_key_id;
     ItemKey => "minecraft:item", item_key_id;
     BlockKey => "minecraft:block", block_key_id;
     FluidKey => "minecraft:fluid", fluid_key_id;
