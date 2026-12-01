@@ -153,6 +153,8 @@ pub(crate) use atlas_pages::upload_atlas_page;
 use atlas_pages::{AtlasPageGpu, UploadedAtlasPage};
 mod image;
 pub use image::*;
+mod file_textures;
+pub use file_textures::*;
 mod batch;
 mod batch_text;
 mod renderer;

@@ -445,6 +445,9 @@ pub mod native_render_state_modifiers;
 #[path = "modding/native_section_dirty.rs"]
 pub(in crate::game) mod native_section_dirty;
 #[cfg(feature = "client")]
+#[path = "modding/native_texture_files.rs"]
+pub(in crate::game) mod native_texture_files;
+#[cfg(feature = "client")]
 #[path = "interface/pack_layers.rs"]
 pub(in crate::game) mod pack_layers;
 #[cfg(feature = "client")]
@@ -1443,6 +1446,10 @@ pub struct ClientState {
         std::cell::RefCell<native_block_entity_draw::KeptGeometry>,
     /// Client mods' dynamic textures in the GUI atlas's pool (game/modding/native_dynamic_textures.rs).
     pub dynamic_textures: sunrise_client::hud::dynamic_textures::DynamicTextures,
+    /// Texture files mods draw on their own quads, read once per resource load
+    /// (game/modding/native_texture_files.rs); `&self` draws ask for them by name.
+    pub(in crate::game::client_side) file_textures:
+        std::cell::RefCell<sunrise_client::hud::FileTextures>,
     /// Glyphs from `native_draw_text` (`&self`): uploaded to the font atlas with the frame.
     pub(in crate::game::client_side) text_patches:
         std::cell::RefCell<Vec<sunrise_client::font::Patch>>,
@@ -2135,6 +2142,7 @@ impl ClientState {
             glint_frame: Default::default(),
             kept_block_entities: Default::default(),
             dynamic_textures: Default::default(),
+            file_textures: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
             model_copy_order: RefCell::default(),

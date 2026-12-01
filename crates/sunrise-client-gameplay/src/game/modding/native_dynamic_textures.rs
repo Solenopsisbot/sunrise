@@ -90,5 +90,6 @@ impl ClientGame<'_> {
                 mods.code_owner_enabled(owner)
             });
         self.client.dynamic_textures.take_commands(commands);
+        self.texture_file_commands(commands);
     }
 }

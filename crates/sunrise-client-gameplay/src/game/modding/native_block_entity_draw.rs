@@ -2730,6 +2730,27 @@ impl crate::game::ClientGame<'_> {
         draw.textured_quad(corners, uv, overlay, handle, tint)
     }
 
+    /// Draws a quad of `corners` under `draw`'s pose showing the texture file `texture`
+    /// (`mymod:render/flame`, the PNG `assets/mymod/textures/render/flame.png`) at unit `uv`s
+    /// (`BlockEntityDrawContext::textured_quad_file`). The file is read from the active pack
+    /// stack once per resource load, which is why the first frame a mod draws it appends
+    /// nothing. False, with nothing appended, for a texture the stack does not hold, a
+    /// coordinate `draw` refuses, or one of the first-person hand and arm.
+    pub(in crate::game) fn native_draw_texture_quad(
+        &self,
+        draw: &mut BlockEntityDraw,
+        texture: &str,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        use sunrise_client::gfx::DYNAMIC_TEXTURE_CUTOUT_OVERLAY;
+        let Some(handle) = self.texture_file_handle(texture) else {
+            return false;
+        };
+        draw.textured_quad(corners, uv, DYNAMIC_TEXTURE_CUTOUT_OVERLAY, handle, tint)
+    }
+
     /// Draws `text` under `draw`'s pose as vanilla's `Font.drawInBatch` draws a
     /// component in the world (a sign's line, a text display's): in the pose's
     /// x-y plane, one unit a font pixel, y down, its left end at `at`, facing
@@ -5346,6 +5367,64 @@ pub mod tests {
                 .unwrap();
             assert!(!game.native_draw_textured_quad(&mut d, eyes, CORNERS, UNIT_UV, 0xFFFFFF));
             assert!(d.vertices.is_empty());
+        });
+    }
+
+    /// A texture file quad names the file's own handle in its vertices, read from the resource
+    /// stack, with the cutout overlay: the same name is the same handle for the rest of the load,
+    /// and a name the stack lacks draws nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_texture_file_quad_draws_the_file_at_its_handle() {
+        use sunrise_client::gfx::DYNAMIC_TEXTURE_CUTOUT_OVERLAY;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.client.file_textures.borrow_mut().bind(1, 4096);
+            let mut d = draw();
+            // The frame that reads the file draws nothing; the command drains with the frame's
+            // batch, as `dynamic_texture_commands` does, and the next draws it.
+            assert!(!game.native_draw_texture_quad(
+                &mut d,
+                "entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            game.texture_file_commands(&mut Vec::new());
+            assert!(game.native_draw_texture_quad(
+                &mut d,
+                "entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(d.vertices.len(), 4);
+            let named = d.vertices[0].glint_uv;
+            assert_ne!(named, [0.0, 0.0], "the quad names its texture");
+            assert!(
+                d.vertices
+                    .iter()
+                    .all(|v| v.layer == DYNAMIC_TEXTURE_CUTOUT_OVERLAY)
+            );
+            assert!(game.native_draw_texture_quad(
+                &mut d,
+                "minecraft:entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(
+                d.vertices[4].glint_uv, named,
+                "one texture a file, however it is named"
+            );
+            assert_eq!(d.vertices[4].uv, UNIT_UV[0], "unit UVs, as textured_quad's");
+            assert!(!game.native_draw_texture_quad(
+                &mut d,
+                "example:render/gone",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(d.vertices.len(), 8, "a missing file appends nothing");
         });
     }
 
