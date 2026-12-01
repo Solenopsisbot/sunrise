@@ -380,9 +380,20 @@ pub fn install_parts(
 }
 
 pub(crate) fn install_registrar(
-    mut registrar: PartRegistrar,
+    registrar: PartRegistrar,
     schema: &mod_vocab::__private::RuleSchema<'_>,
 ) -> Result<(), Vec<String>> {
+    let installed = validated_registrar(registrar, schema)?;
+    mod_vocab::__private::parts_installation::install(installed);
+    Ok(())
+}
+
+/// Run every startup check over a finished registrar and build the record installation freezes,
+/// without installing it: the one validation path, shared with the recorder tests run.
+pub(crate) fn validated_registrar(
+    mut registrar: PartRegistrar,
+    schema: &mod_vocab::__private::RuleSchema<'_>,
+) -> Result<Installed, Vec<String>> {
     let slots = schema.validate(&registrar.game_rule_categories, &registrar.game_rules);
     if let Err(errors) = &slots {
         registrar.refused.extend(errors.iter().cloned());
@@ -512,9 +523,7 @@ pub(crate) fn install_registrar(
         biome_sources: registrar.biome_sources,
         warnings: registrar.warnings,
     };
-    mod_vocab::__private::parts_installation::install(installed);
-
-    Ok(())
+    Ok(installed)
 }
 
 /// Fixtures that tests of other crates use to install Parts.

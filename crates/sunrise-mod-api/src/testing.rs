@@ -1,5 +1,32 @@
 //! Test support with API-owned registration and vocabulary-owned fakes.
+/// What a run of mods' `Hooks::register` declared, from [`run_parts`].
+pub use mod_vocab::__private::recorded_registration::RecordedRegistration;
 pub use mod_vocab::testing::*;
+
+/// Run these mods' `Hooks::register` against a registrar that records instead of installing, and
+/// hand back what they declared: their item, block and fluid keys, recipe types and serializers,
+/// menu types and data maps.
+///
+/// Every check startup registration runs runs here too — a declaration of a built-in id, an id
+/// declared twice, a serializer naming a recipe type nobody declared, a malformed menu id, a data
+/// map that cannot be validated — so a test finds at `cargo test` what the game would log at
+/// startup. `Err` holds the reasons startup would refuse the mod, in registration order.
+///
+/// Nothing is installed. The run starts from no frozen Parts, as startup does, and the calling
+/// thread's Parts and mod list come back on exit or unwind, so recording tests run in parallel
+/// with each other and with [`FakeHost`] tests. A mod list is the same one [`with_mods`] takes.
+pub fn run_parts(mods: &[crate::ModEntry]) -> Result<RecordedRegistration, Vec<String>> {
+    initialize_platform();
+    let schema = crate::__private::part_tests::rule_schema();
+    let dimension_shape = |_: &crate::DimensionSettings| false;
+    mod_vocab::__private::recorded_registration::without_frozen_parts(|| {
+        let registrar = crate::parts::with_active_rule_schema(&schema, || {
+            crate::parts::register_all(mods, dimension_shape)
+        });
+        crate::parts::validated_registrar(registrar, &schema)
+    })
+    .map(RecordedRegistration::new)
+}
 
 /// Install the platform's instrumentation for this test process, with no mods or test scope.
 ///
@@ -129,4 +156,50 @@ fn a_mod_scope_does_not_freeze_the_next_scopes_registration() {
             );
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_recorded_run_hands_back_the_recipe_type_and_serializer_it_declared() {
+    struct Machine;
+    #[mod_api::__subscriptions]
+    impl crate::Hooks for Machine {
+        fn register(&self, r: &mut dyn crate::Registrar, _: &crate::RegistrationContext) {
+            r.register_recipe_type("machine:grinding");
+            r.register_raw_recipe_serializer("machine:grinder", "machine:grinding");
+        }
+    }
+
+    let recorded = run_parts(&[crate::ModEntry::new("machine", Box::new(Machine))]).unwrap();
+    assert_eq!(recorded.recipe_types(), ["machine:grinding"]);
+    assert_eq!(
+        recorded.recipe_serializers(),
+        [("machine:grinder", "machine:grinding")]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn a_recorded_run_refuses_what_startup_refuses_and_installs_nothing() {
+    use mod_vocab::__private::parts_installation::parts_installed;
+
+    struct Unpaired;
+    #[mod_api::__subscriptions]
+    impl crate::Hooks for Unpaired {
+        fn register(&self, r: &mut dyn crate::Registrar, _: &crate::RegistrationContext) {
+            // The type nobody declared: startup refuses this serializer by name.
+            r.register_raw_recipe_serializer("machine:grinder", "machine:grinding");
+        }
+    }
+
+    let before = parts_installed();
+    let errors = run_parts(&[crate::ModEntry::new("machine", Box::new(Unpaired))]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("machine:grinder") && error.contains("machine:grinding")),
+        "{errors:?}"
+    );
+    // A refused run records nothing, and no run leaves an installation behind.
+    assert_eq!(parts_installed(), before);
 }
