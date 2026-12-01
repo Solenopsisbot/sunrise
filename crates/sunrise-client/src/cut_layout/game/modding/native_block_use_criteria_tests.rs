@@ -93,6 +93,11 @@ fn install(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
             "consume_item",
             json!({"item":{"items":"minecraft:stone","count":2}}),
         ),
+        (
+            "entity_types",
+            "test_entity_types",
+            json!({"tag":"#minecraft:skeletons","list":["minecraft:pig"],"id":"minecraft:pig"}),
+        ),
     ] {
         let trigger = format!("minecraft:{trigger}");
         let index = tree.list.len();
@@ -551,6 +556,61 @@ fn custom_trigger_borrows_conditions_and_uses_the_target_players_predicate() {
             assert_eq!(counts, [2; 15]);
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn custom_trigger_tests_entity_type_tags_lists_and_ids() {
+    use mod_api::EntityTypeKey;
+
+    struct EntityTypes<'a> {
+        skeleton: EntityTypeKey,
+        pig: EntityTypeKey,
+        seen: &'a mut Vec<bool>,
+    }
+    impl CriterionTest for EntityTypes<'_> {
+        fn test(&mut self, criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+            self.seen.push(criterion.entity_type("tag", self.skeleton)?);
+            self.seen.push(criterion.entity_type("tag", self.pig)?);
+            self.seen.push(criterion.entity_type("list", self.pig)?);
+            self.seen
+                .push(criterion.entity_type("list", self.skeleton)?);
+            self.seen.push(criterion.entity_type("id", self.pig)?);
+            self.seen.push(criterion.entity_type("id", self.skeleton)?);
+            self.seen.push(criterion.entity_type("absent", self.pig)?);
+            Ok(true)
+        }
+    }
+
+    fn key(id: &str) -> EntityTypeKey {
+        mod_api::__private::entity_type_keys()
+            .into_iter()
+            .find(|key| mod_api::__private::entity_type_key_id(*key).as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no entity type key for {id}"))
+    }
+
+    with_guests(|g| {
+        install(g);
+        let p = g.player(12).unwrap();
+        let trigger = Identifier::parse("minecraft:test_entity_types").unwrap();
+        let mut seen = Vec::new();
+        assert_eq!(
+            p.trigger_criterion(
+                g,
+                &trigger,
+                &mut EntityTypes {
+                    skeleton: key("minecraft:skeleton"),
+                    pig: key("minecraft:pig"),
+                    seen: &mut seen,
+                }
+            ),
+            Ok(())
+        );
+        // `#minecraft:skeletons` holds the skeleton and not the pig; a list and an id answer the
+        // other way; a key the conditions do not name passes.
+        assert_eq!(seen, [true, false, true, false, true, false, true]);
+        assert!(has(g, "entity_types"));
+    });
 }
 
 #[test]
