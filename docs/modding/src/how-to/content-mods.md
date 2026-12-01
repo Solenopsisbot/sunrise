@@ -1689,6 +1689,24 @@ Spawn modifiers also apply to those biomes: `add_spawns` appends `spawners` (one
 (`energy_budget` and `charge`) for its `entity_types`, and `remove_spawn_costs` removes them. Entity type selectors
 accept an id, `#tag`, list of ids, or NeoForge's `any`, `or`, `and` or `not`.
 
+`sunrise:add_spawns_from` derives spawners from the biome's own table instead of listing them: each spawner in the
+biome's `monster` category whose type is `parent` (an entity type id or a `#tag`) gets a copy for `child`, appended
+after it, with the weight multiplied by `weight_percentage` and the group size by `size_percentage`, each rounded up
+as Mekanism's baby spawns do (`Mth.ceil`). It reads the category as the additions before it, a data pack's or
+another mod's included, left it, so a mod that changes what a biome spawns is followed without listing the biome.
+A creature-only parent has nothing in `monster` to copy:
+
+```json
+{
+  "type": "sunrise:add_spawns_from",
+  "biomes": "#minecraft:is_overworld",
+  "parent": "minecraft:creeper",
+  "child": "mymod:baby_creeper",
+  "weight_percentage": 0.2,
+  "size_percentage": 0.5
+}
+```
+
 Carver modifiers edit the biome's `carvers`: `add_carvers` appends `carvers` (an id or a list of ids) that it lacks, and
 `remove_carvers` takes them out. They read the root's `worldgen/carvers.json` for the ids that exist, so a carver a
 data pack adds is not known to them, and carver tags are not read. NeoForge's docs call these legacy carvers: noise
@@ -1785,14 +1803,16 @@ load. Climate sets apply only to `biomes`, not `features`.
 ```
 
 A code mod declares the same modifiers without a file: `Registrar::declare_biome_modifier(path, modifier)` takes a
-`BiomeModifier` (its `biomes`, and an operation: `AddFeatures`, `RemoveFeatures`, `AddSpawns`, `RemoveSpawns`,
+`BiomeModifier` (its `biomes`, and an operation: `AddFeatures`, `RemoveFeatures`, `AddSpawns`, `AddSpawnsFrom`,
+`RemoveSpawns`,
 `AddSpawnCosts`, `RemoveSpawnCosts`, `AddCarvers`, `RemoveCarvers` or `ModifyBiome`, whose `Option` fields are the
 values above). `BiomeModifier::json` renders it as the file above, so a declared modifier and
 a shipped one are applied by the same code, in the same order (additions first, then removals, then modifications, mods in dispatch
 order, declarations in registration order). A bare path uses the declaring mod's namespace, while an explicit valid
 `namespace:path` keeps its namespace. A malformed id, a repeated id, an empty list, a name that is not namespaced, an
 unknown generation step, a spawner of weight 0 or with its smallest group above its largest, a spawn cost that is not
-finite, a climate number that is not finite, a colour above 0xFFFFFF and a temperature modifier other than `none` or
+finite, a climate number that is not finite, a spawn percentage that is not finite or negative, a colour above 0xFFFFFF
+and a temperature modifier other than `none` or
 `frozen` refuse the mods at startup, naming the mod.
 Declared modifiers apply when the world loads, through the same content loader as file modifiers, to both the
 generator and the game's biome table, including when no data pack is enabled.
