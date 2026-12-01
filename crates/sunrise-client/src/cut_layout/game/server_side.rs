@@ -157,6 +157,9 @@ pub(crate) mod native_explosions_tests;
 #[path = "modding/native_fake_disconnect_tests.rs"]
 pub(crate) mod native_fake_disconnect_tests;
 #[cfg(test)]
+#[path = "modding/native_fishing_hook_tests.rs"]
+pub(crate) mod native_fishing_hook_tests;
+#[cfg(test)]
 #[path = "modding/native_game_event_keys_tests.rs"]
 pub(crate) mod native_game_event_keys_tests;
 #[cfg(test)]

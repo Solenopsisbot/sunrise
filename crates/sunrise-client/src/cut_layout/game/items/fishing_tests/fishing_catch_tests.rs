@@ -68,7 +68,7 @@ impl mod_api::Hooks for InvalidCatch {
     }
 }
 
-fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, u32, i64, bool) {
+fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, i32, i64, bool) {
     let mut result = None;
     mod_platform::testing::with_mods(Default::default(), || {
         sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
