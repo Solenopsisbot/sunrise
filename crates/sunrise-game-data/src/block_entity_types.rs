@@ -23,7 +23,7 @@ pub struct RegisteredBlockEntityType {
     pub client_ticker: Option<BlockEntityTypeKey>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct BlockEntityTypes {
     blocks: BTreeMap<String, BlockMembership>,
     /// Names in protocol order: a reload may not change numeric wire IDs either.
@@ -32,7 +32,25 @@ pub struct BlockEntityTypes {
     native: BTreeSet<String>,
     /// Each registered name's numeric wire ID and tick subscription.
     registered: HashMap<Arc<str>, RegisteredBlockEntityType>,
+    /// Each block's accepted types, in [`Self::wire`] order, built on the first read: the
+    /// validity set read backwards.
+    by_block: OnceLock<HashMap<String, Vec<Arc<str>>>>,
 }
+
+/// Two tables are the same when they hold the same memberships and wire IDs. The block → types
+/// index is derived from `blocks` on its first read, so a table compared before that read holds
+/// the same identity without one.
+impl PartialEq for BlockEntityTypes {
+    fn eq(&self, other: &Self) -> bool {
+        self.blocks == other.blocks
+            && self.wire == other.wire
+            && self.keys == other.keys
+            && self.native == other.native
+            && self.registered == other.registered
+    }
+}
+
+impl Eq for BlockEntityTypes {}
 
 impl BlockEntityTypes {
     /// Membership has already been checked by the content plan.
@@ -77,6 +95,7 @@ impl BlockEntityTypes {
             keys,
             native: native.into_iter().collect(),
             registered,
+            by_block: OnceLock::new(),
         }
     }
 
@@ -130,9 +149,41 @@ impl BlockEntityTypes {
         Ok(())
     }
 
+    /// The block → types index, built once from the memberships in [`Self::wire`] order: the
+    /// order `BuiltInRegistries.BLOCK_ENTITY_TYPE` iterates them in. Reading it never mutates a
+    /// membership, so a table that freezes before its first read indexes the same sets.
+    fn blocked_types(&self) -> &HashMap<String, Vec<Arc<str>>> {
+        self.by_block.get_or_init(|| {
+            self.blocks
+                .iter()
+                .filter(|(_, entry)| !entry.valid.is_empty())
+                .map(|(block, entry)| {
+                    let mut kinds: Vec<Arc<str>> = Vec::with_capacity(entry.valid.len());
+                    for kind in self
+                        .wire
+                        .iter()
+                        .filter(|kind| !kind.is_empty() && entry.valid.contains(kind.as_ref()))
+                    {
+                        if !kinds.iter().any(|seen| seen == kind) {
+                            kinds.push(Arc::clone(kind));
+                        }
+                    }
+                    (block.clone(), kinds)
+                })
+                .collect()
+        })
+    }
+
     /// Explicit membership, including a negative result for known entity blocks.
     pub fn valid(&self, block: &str, kind: &str) -> Option<bool> {
         Some(self.blocks.get(block)?.valid.contains(kind))
+    }
+
+    /// The types whose valid-block set holds `block`, in registry order: `BlockEntityType.isValid`
+    /// over every registered type, additions included. Empty for a block no type accepts, and for
+    /// an unknown block.
+    pub fn types_for(&self, block: &str) -> &[Arc<str>] {
+        self.blocked_types().get(block).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a type beyond the selected factory has been accepted.
@@ -223,6 +274,12 @@ pub fn valid(block: &str, kind: &str) -> Option<bool> {
     current()?.valid(block, kind)
 }
 
+/// The types whose valid-block set holds `block` in the frozen table, in registry order. Empty
+/// before the table freezes and for a block no type accepts.
+pub fn types_of(block: &str) -> &'static [Arc<str>] {
+    current().map_or(&[], |types| types.types_for(block))
+}
+
 /// Whether an additional type has been accepted beyond the original factory.
 pub fn additional_valid(block: &str, kind: &str) -> bool {
     current().is_some_and(|types| types.additional_valid(block, kind))
@@ -303,6 +360,48 @@ fn freeze(slot: &OnceLock<BlockEntityTypes>, types: BlockEntityTypes) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_lists_the_types_that_accept_it_in_registry_order() {
+        let mut types = BlockEntityTypes::new(
+            [
+                ("test:press".into(), "test:mill".into()),
+                ("test:casing".into(), "test:casing".into()),
+            ]
+            .into(),
+            vec![
+                "test:zebra".into(),
+                "minecraft:chest".into(),
+                "test:casing".into(),
+                "test:mill".into(),
+            ],
+            ["test:mill".into(), "test:casing".into()],
+        );
+        types.add_valid("test:press", "test:zebra").unwrap();
+        types.add_valid("test:press", "minecraft:chest").unwrap();
+        types
+            .add_valid("test:chest_like", "minecraft:chest")
+            .unwrap();
+        let slot = OnceLock::new();
+        freeze(&slot, types).unwrap();
+        let frozen = slot.get().unwrap();
+        // Wire order, not the validity set's alphabetical order: `test:zebra` comes first.
+        assert_eq!(
+            frozen.types_for("test:press"),
+            [
+                Arc::from("test:zebra"),
+                Arc::from("minecraft:chest"),
+                Arc::from("test:mill"),
+            ]
+        );
+        assert_eq!(
+            frozen.types_for("test:chest_like"),
+            [Arc::from("minecraft:chest")]
+        );
+        assert_eq!(frozen.types_for("test:casing"), [Arc::from("test:casing")]);
+        assert_eq!(frozen.types_for("minecraft:stone"), []);
+        assert_eq!(frozen.types_for("test:absent"), []);
+    }
 
     #[test]
     fn many_to_many_validity_keeps_factories_and_freezes_additions() {

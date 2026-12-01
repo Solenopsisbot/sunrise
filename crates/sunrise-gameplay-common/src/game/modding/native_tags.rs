@@ -1,5 +1,7 @@
 //! One membership implementation for full-game and in-write tag services.
-use mod_api::{BlockKey, DamageTypeKey, FluidKey, Identifier, ItemKey, TagKey, TagMembers};
+use mod_api::{
+    BlockEntityTypeKey, BlockKey, DamageTypeKey, FluidKey, Identifier, ItemKey, TagKey, TagMembers,
+};
 use sunrise_items::items::{Items, TagRegistry};
 use sunrise_world::loot::LootTags;
 
@@ -35,6 +37,26 @@ pub fn item_tags(tags: &dyn LootTags, item: ItemKey) -> Option<Vec<Identifier>> 
 
 pub fn item_tag_names(tags: &dyn LootTags) -> Option<Vec<Identifier>> {
     tags.item_tag_names()?.matching(|_| true)
+}
+
+/// `Holder.tags()` of a block entity type: the names of the bound `block_entity_type` tags that
+/// contain `kind`, each once, or `None` when this side has no block entity type tag table and for
+/// a key its registry cannot name.
+pub fn block_entity_type_tags(
+    items: Option<&Items>,
+    kind: BlockEntityTypeKey,
+) -> Option<Vec<Identifier>> {
+    let items = items.filter(|items| items.tags_loaded(TagRegistry::BlockEntityType))?;
+    let kind = mod_api::__private::block_entity_type_name(kind)?;
+    items
+        .tag_names(TagRegistry::BlockEntityType)
+        .filter(|tag| {
+            items
+                .tag_members(TagRegistry::BlockEntityType, tag)
+                .is_some_and(|members| members.iter().any(|member| member == kind))
+        })
+        .map(|tag| Identifier::parse(tag).ok())
+        .collect()
 }
 
 pub fn block_in_tag(items: Option<&Items>, block: BlockKey, tag: TagKey<BlockKey>) -> Option<bool> {
@@ -75,6 +97,7 @@ fn items_tag_registry(registry: &Identifier) -> Option<TagRegistry> {
         "minecraft:potion" => TagRegistry::Potion,
         "minecraft:damage_type" => TagRegistry::DamageType,
         "minecraft:world_clock" => TagRegistry::WorldClock,
+        "minecraft:block_entity_type" => TagRegistry::BlockEntityType,
         _ => return None,
     })
 }
@@ -82,7 +105,8 @@ fn items_tag_registry(registry: &Identifier) -> Option<TagRegistry> {
 /// Read a tag's member identifiers from the loaded `Items` tag tables for a known built-in
 /// registry (`minecraft:item`, `minecraft:block`, `minecraft:fluid`, `minecraft:entity_type`,
 /// `minecraft:worldgen/biome`, `minecraft:enchantment`, `minecraft:worldgen/structure`,
-/// `minecraft:potion`, `minecraft:damage_type`, `minecraft:world_clock`).
+/// `minecraft:potion`, `minecraft:damage_type`, `minecraft:world_clock`,
+/// `minecraft:block_entity_type`).
 pub fn registry_tag_from_items(
     items: Option<&Items>,
     registry: &Identifier,
@@ -420,6 +444,14 @@ macro_rules! impl_tags {
                 let $this = self;
                 let items: Option<&sunrise_items::items::Items> = $items;
                 $crate::game::native_tags::item_tag_names(items?)
+            }
+            fn block_entity_type_tags(
+                &self,
+                kind: mod_api::BlockEntityTypeKey,
+            ) -> Option<Vec<mod_api::Identifier>> {
+                let $this = self;
+                let items: Option<&sunrise_items::items::Items> = $items;
+                $crate::game::native_tags::block_entity_type_tags(items, kind)
             }
             fn block_in_tag(
                 &self,
@@ -995,6 +1027,59 @@ mod tests {
             None
         );
         assert_eq!(custom_tag_names(CustomTagSource::None, "boiler:fuel"), None);
+    }
+
+    /// `Holder.tags()` of a block entity type: the bound `block_entity_type` tags that hold it,
+    /// each once, and `None` without a block entity type tag table.
+    #[test]
+    fn block_entity_type_tags_list_the_tags_that_hold_the_type() {
+        mod_api::__private::resolve_block_entity_types(["minecraft:chest", "test:mill"], |id| {
+            matches!(id, "minecraft:chest" | "test:mill").then_some(())
+        })
+        .unwrap();
+        let chest = mod_api::__private::block_entity_type_key("minecraft:chest").unwrap();
+        let mill = mod_api::__private::block_entity_type_key("test:mill").unwrap();
+        let sorted = |names: Option<Vec<Identifier>>| {
+            let mut names: Vec<String> = names
+                .expect("a bound block entity type tag table")
+                .into_iter()
+                .map(|name| name.as_str().to_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let mut table = Items::empty();
+        assert_eq!(
+            TagView(Some(&table)).block_entity_type_tags(chest),
+            None,
+            "not loaded"
+        );
+        assert_eq!(
+            TagView(None).block_entity_type_tags(chest),
+            None,
+            "no tables"
+        );
+        table.set_tags(
+            TagRegistry::BlockEntityType,
+            [
+                (
+                    "minecraft:wooden_containers".into(),
+                    vec!["minecraft:chest".into()],
+                ),
+                (
+                    "test:machines".into(),
+                    vec!["minecraft:chest".into(), "test:mill".into()],
+                ),
+                ("test:empty".into(), vec![]),
+            ]
+            .into(),
+        );
+        let view = TagView(Some(&table));
+        assert_eq!(
+            sorted(view.block_entity_type_tags(chest)),
+            ["minecraft:wooden_containers", "test:machines"]
+        );
+        assert_eq!(sorted(view.block_entity_type_tags(mill)), ["test:machines"]);
     }
 
     /// #7327: the side's synced registries are read first, as `registry_tag` reads them, then the

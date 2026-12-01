@@ -51,6 +51,15 @@ pub trait KeysHost {
     /// entry; an absent tag, or a tag not containing the entry, returns false.
     fn registry_entry_in_tag(&self, entry: &RegistryEntry, tag: &str) -> Option<bool>;
     /// Side: both.
+    /// Every registered block entity type whose valid-block set holds `block`
+    /// (`BlockEntityType.isValid`), the memberships `block_entity_type_add_blocks` added
+    /// included, in registry order: built-in types first, then mod types in the order they
+    /// registered. Empty for a block no type accepts and for an unknown block.
+    ///
+    /// The validity table freezes at startup, so an answer holds for the whole session: keep
+    /// it rather than asking per tick, as each call allocates the list.
+    fn block_entity_types_of(&self, block: BlockKey) -> Vec<BlockEntityTypeKey>;
+    /// Side: both.
     /// Every block key in the registry's registration order: vanilla's first, then
     /// mod blocks in the order they registered. A block registry lists a name once
     /// per state; this yields it once. Empty before the block table completes.

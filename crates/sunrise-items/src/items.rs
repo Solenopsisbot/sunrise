@@ -870,7 +870,7 @@ pub struct Items {
     /// place, first occurrence kept), the order `TagSlotDisplay` resolves.
     pub item_tag_order: HashMap<String, Vec<String>>,
     pub(crate) item_tag_names: Option<ItemTagNames>,
-    tags_loaded: [bool; 10],
+    tags_loaded: [bool; 11],
     /// Block tags in the same order.
     pub block_tag_order: HashMap<String, Vec<String>>,
     /// Fluid tags in the same order.
@@ -887,6 +887,8 @@ pub struct Items {
     pub damage_type_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// World clock tags in `TagLoader` order (`world_clock`).
     pub world_clock_tag_order: Arc<HashMap<String, Vec<String>>>,
+    /// Block entity type tags in `TagLoader` order (`block_entity_type`).
+    pub block_entity_type_tag_order: Arc<HashMap<String, Vec<String>>>,
     pub entity_type_tags: Arc<EntityTypeTags>,
     /// The bound `game_event` tags (`GameEventTags`), which the vibration listeners read.
     pub game_event_tags: Arc<HashMap<String, HashSet<String>>>,
@@ -980,6 +982,7 @@ impl Items {
             potion_tag_order: Arc::clone(&self.potion_tag_order),
             damage_type_tag_order: Arc::clone(&self.damage_type_tag_order),
             world_clock_tag_order: Arc::clone(&self.world_clock_tag_order),
+            block_entity_type_tag_order: Arc::clone(&self.block_entity_type_tag_order),
             entity_type_tags: Arc::clone(&self.entity_type_tags),
             game_event_tags: Arc::clone(&self.game_event_tags),
             loot: Arc::clone(&self.loot),
@@ -1255,6 +1258,7 @@ pub enum TagRegistry {
     Potion,
     DamageType,
     WorldClock,
+    BlockEntityType,
 }
 /// An entity type id or `#tag` as the set of entity type ids it names.
 fn entity_spec(tags: &HashMap<String, HashSet<String>>, spec: &str) -> HashSet<String> {
@@ -1788,6 +1792,11 @@ impl Items {
                 "worldgen/biome",
                 "minecraft:worldgen/biome",
             ),
+            (
+                TagRegistry::BlockEntityType,
+                "block_entity_type",
+                "minecraft:block_entity_type",
+            ),
         ] {
             let exported = self.component_registry.ids(reg_key);
             let fallback = builtin.get(kind);
@@ -1987,6 +1996,11 @@ impl Items {
                 &mut self.world_clock_tag_order,
                 &previous.world_clock_tag_order,
             ),
+            (
+                TagRegistry::BlockEntityType,
+                &mut self.block_entity_type_tag_order,
+                &previous.block_entity_type_tag_order,
+            ),
         ] {
             if slot.is_empty() && previous.tags_loaded(registry) {
                 *slot = Arc::clone(prev);
@@ -2059,6 +2073,10 @@ impl Items {
                 self.world_clock_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
+            TagRegistry::BlockEntityType => {
+                self.block_entity_type_tag_order = Arc::new(tags);
+                self.tags_loaded[registry as usize] = true;
+            }
         }
     }
     /// Whether `block` is in the block tag `tag` (`minecraft:fire`, no `#`).
@@ -2095,6 +2113,7 @@ impl Items {
             TagRegistry::Potion => &self.potion_tag_order,
             TagRegistry::DamageType => &self.damage_type_tag_order,
             TagRegistry::WorldClock => &self.world_clock_tag_order,
+            TagRegistry::BlockEntityType => &self.block_entity_type_tag_order,
         }
     }
     /// Whether an item belongs to a loaded item tag.
