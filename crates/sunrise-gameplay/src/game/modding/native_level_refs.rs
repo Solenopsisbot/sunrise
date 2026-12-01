@@ -11,6 +11,7 @@ use mod_api::{
     PlayerRef, RespawnData, TicketController, TicketOwner,
 };
 use sunrise_core::{geometry::Direction, position::BlockPos};
+use sunrise_gameplay_common::game::level_attachments::LevelAttachments;
 use sunrise_gameplay_common::game::native_level_refs_common::{block_pos, horizontal_in_bounds};
 use sunrise_gameplay_common::game::native_level_signals::ReadLevel;
 use sunrise_gameplay_common::game::native_state_shapes::NativeStateShapesGameExt1 as _;
@@ -143,6 +144,38 @@ impl<'g> ServerGame<'g> {
         let result = f(self);
         self.enter_command_level(back);
         result
+    }
+
+    /// The named level's own attachment map, for `LevelRef`'s attachment methods. Reads and
+    /// writes reach a parked level without moving it into place; a level of an earlier open, a
+    /// dimension the server never opened and a call on a client refuse with `MissingHolder`.
+    pub fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if !self.common.is_logical_server() {
+            return Err(AttachmentError::MissingHolder);
+        }
+        if !self.server_level_handle_current(level) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        let decode = self.server_attachment_codec_context();
+        let world = if level.dimension() == self.common.dim.key() {
+            &mut self.common.world
+        } else {
+            &mut self
+                .server
+                .levels
+                .0
+                .parked_mut_of(level.dimension_id())
+                .ok_or(AttachmentError::MissingHolder)?
+                .world
+        };
+        let mut store = LevelAttachments::new(world, decode);
+        visit(&mut store);
+        Ok(())
     }
 
     pub(in crate::game) fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool {

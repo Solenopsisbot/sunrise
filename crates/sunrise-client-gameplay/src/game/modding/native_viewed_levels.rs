@@ -17,6 +17,7 @@
 //! (until step 9d) refuse it.
 use crate::game::ClientGame;
 use mod_api::{DimensionKey, LevelReadError, LevelRef};
+use sunrise_gameplay_common::game::side_ops::modapi::ModapiSideGameExt as _;
 use sunrise_level::world::World;
 
 impl ClientGame<'_> {
@@ -65,6 +66,26 @@ impl ClientGame<'_> {
             .viewed
             .world_of(level.dimension())
             .ok_or(LevelReadError::Stale)
+    }
+    /// The shown level's own attachment map, for `LevelRef`'s attachment methods. A mod names
+    /// the level it shows; any other handle, one it only views included, and a call before
+    /// login refuse with `MissingHolder`.
+    pub fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if self.client_level_handle() != Some(level) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        let decode = self.side_attachment_codec_context();
+        let mut store = sunrise_gameplay_common::game::level_attachments::LevelAttachments::new(
+            &mut self.common.world,
+            decode,
+        );
+        visit(&mut store);
+        Ok(())
     }
     /// On a client, the handle the player's own level answers to now (its key and the client
     /// level's epoch): what a world view naming a level is compared with, resolved with the

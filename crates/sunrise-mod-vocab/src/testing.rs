@@ -273,8 +273,13 @@ pub struct FakeHost {
     pub sounds: Vec<FakeSound>,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
-    /// The holders' attachments: a lone map answers for any holder.
+    /// The holders' attachments: a lone map answers for any holder, and is the map of the level
+    /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
+    /// from these, so a test can tell one level's data from another's.
+    pub level_attachments:
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     scratch: scratch::FakeScratch,
 }
 
@@ -660,6 +665,23 @@ impl ServerHost for FakeHost {
 impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
+    }
+}
+impl crate::prelude::ModStateBackendMut for FakeHost {
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        // The level in place is the host's own map, as it is in the game; every other level
+        // keeps its own.
+        let map = if level == self.level.level() {
+            &mut self.attachments
+        } else {
+            self.level_attachments.entry(level).or_default()
+        };
+        visit(map);
+        Ok(())
     }
 }
 impl crate::prelude::ModStateServerHost for FakeHost {
@@ -1441,6 +1463,7 @@ crate::impl_backend_mut_areas!(
         items,
         level_effects,
         level_ticking,
+        mod_state,
         player_messages
     )
 );
