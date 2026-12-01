@@ -325,7 +325,7 @@ fn sided_composter_transactions_preserve_literal_chance_and_defer_all_effects() 
                             game,
                             source,
                             bulk,
-                            |_| true,
+                            |_, _| true,
                             64 - total,
                             Some(tx),
                         )?;

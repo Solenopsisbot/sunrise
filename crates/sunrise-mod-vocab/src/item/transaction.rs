@@ -1353,7 +1353,7 @@ mod tests {
         // Simulate / abort a transfer from the vanilla chest onto the belt: both ends restore.
         let simulated: Result<u32, TransactionError<u32>> = fake.transaction(|host, tx| {
             let moved =
-                move_resources(host, &chest, belt_ref, |_: &ItemResource| true, 3, Some(tx))
+                move_resources(host, &chest, belt_ref, |_, _: &ItemResource| true, 3, Some(tx))
                     .unwrap();
             assert_eq!(moved, 3);
             assert_eq!(chest.amount(host, 0), 2);
@@ -1369,7 +1369,7 @@ mod tests {
         let committed = fake
             .transaction(|host, tx| {
                 let moved =
-                    move_resources(host, &chest, belt_ref, |_: &ItemResource| true, 3, Some(tx))
+                    move_resources(host, &chest, belt_ref, |_, _: &ItemResource| true, 3, Some(tx))
                         .unwrap();
                 Ok::<_, ()>(moved)
             })

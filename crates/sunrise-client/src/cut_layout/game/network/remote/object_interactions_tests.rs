@@ -117,7 +117,7 @@ fn transactional_bucket_hands_reach_the_owning_client() {
                     let source = off.capability(host, &ITEM_FLUIDS).unwrap();
                     let target = main.capability(host, &ITEM_FLUIDS).unwrap();
                     assert_eq!(
-                        move_resources(host, &source, &target, |_| true, 1000, Some(tx)).unwrap(),
+                        move_resources(host, &source, &target, |_, _| true, 1000, Some(tx)).unwrap(),
                         1000
                     );
                     if commit { Ok(()) } else { Err(()) }
