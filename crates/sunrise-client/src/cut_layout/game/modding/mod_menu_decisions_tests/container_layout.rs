@@ -187,3 +187,94 @@ fn six_slot_menu_shift_click_uses_hotbar_zero_before_any_container_write() {
         );
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn an_early_state_bind_still_installs_the_registered_container() {
+    const TEST: &str = "cut_layout::game::client_side::mod_menu_decisions_tests::container_layout::an_early_state_bind_still_installs_the_registered_container";
+    const CASE: &str = "SUNRISE_TEST_MOD_CONTAINER_EARLY_BIND_CASE";
+    if run_fresh_cases(TEST, CASE, &["early-bind", "before-first-tick"]) {
+        return;
+    }
+    let case = std::env::var(CASE).unwrap();
+    let mods: Mods = vec![ModEntry::new("layout_test", Box::new(LayoutMod))].into();
+    mod_platform::testing::with_mods(mods.clone(), || {
+        api_values::install_parts(&mods).unwrap();
+        mod_api::__private::mark_game_thread();
+        let base = fixture_root();
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
+        containers::with_mod_menu_types(
+            [(
+                MENU.into(),
+                "layout_test".into(),
+                6,
+                0,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                true,
+                None,
+            )],
+            || {
+                with_guests_at(root.prepared().to_owned(), |game| {
+                    register_test_menu(game, MENU);
+                    game.world
+                        .chunks
+                        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                    let state = game.pack.assets.registry.default_state(BLOCK).unwrap();
+                    assert!(game.set_block_live(
+                        [POS.0, POS.1, POS.2],
+                        state,
+                        BlockUpdateFlags::NONE.bits(),
+                        true,
+                    ));
+                    if case == "early-bind" {
+                        // A state bind before the first block-entity pass must not cause
+                        // the pass to skip the mod tables.
+                        game.bind_server_ticking_states();
+                        game.tick_block_entities_with(&mut ()).unwrap();
+                    }
+                    // The menu the player sees lays out the block's six slots, not none,
+                    // even when opened before any block-entity tick pass has run.
+                    game.server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .update(0, |guest| {
+                            guest.brand = "sunrise".into();
+                            guest.sender.menu_extra_rev =
+                                sunrise_protocol::menu_extra::LIVE_DATA_REVISION;
+                        });
+                    assert_eq!(game.open_block_menu(12, POS), MenuOpen::Opened);
+                    let container = game
+                        .world
+                        .block_entities
+                        .mod_container(state.0)
+                        .expect("the per-level table must carry the registered container");
+                    assert_eq!(container.slots, 6);
+                    assert_eq!(game.mod_menu_at(POS), Some(MENU));
+                    let guest = &game.server.lan.as_ref().unwrap().hub.guests[0];
+                    let open = guest.menu.as_ref().expect("the block menu must be open");
+                    assert_eq!(open.size, 6);
+                    assert_eq!(
+                        open.slots.backing(&game.world, 0),
+                        Some(sunrise_sim::lan::menu::SlotBacking::Block(POS, 0)),
+                    );
+                    assert_eq!(
+                        open.slots.backing(&game.world, 5),
+                        Some(sunrise_sim::lan::menu::SlotBacking::Block(POS, 5)),
+                    );
+                    assert_eq!(open.slots.backing(&game.world, 6), None);
+                    let slots = sunrise_sim::lan::menu::Slots::Block(POS)
+                        .read(&game.world, guest)
+                        .unwrap();
+                    assert_eq!(slots.len(), 6);
+                })
+            },
+        );
+    });
+}

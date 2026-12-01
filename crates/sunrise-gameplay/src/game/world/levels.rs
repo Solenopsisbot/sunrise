@@ -1282,6 +1282,7 @@ impl crate::game::ServerGame<'_> {
         let dims = self.loaded_level_order();
         for &dim in &dims {
             self.enter_level(dim)?;
+            self.ensure_server_ticking_states();
             Self::load_saved_level_tickets(
                 &self.server.save.0,
                 &mut self.server.streaming,
@@ -1318,6 +1319,7 @@ impl crate::game::ServerGame<'_> {
     /// tickets at once. Mod tickets still wait for validation after `level_load`.
     pub fn open_runtime_level(&self, dim: Dim) -> Result<Box<Parked>> {
         let mut level = self.open_level(dim)?;
+        self.bind_server_block_entity_tables(&mut level.world.block_entities);
         Self::load_saved_level_tickets(
             &level.save,
             &mut level.streaming,
