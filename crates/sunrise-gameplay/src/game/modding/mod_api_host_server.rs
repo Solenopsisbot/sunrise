@@ -132,6 +132,97 @@ impl ServerGame<'_> {
         }
     }
 
+    /// [`Self::attachment_map_read`] for a read that cannot write: no
+    /// `entity_constructing` hook runs and no player map is bound. A holder whose first access
+    /// still owes that hook refuses with `NeedsMutableHost` instead of reading it as absent.
+    pub(in crate::game) fn attachment_map_lent(
+        &self,
+        holder: mod_api::Holder,
+    ) -> Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if !self.native_authoritative() {
+            return Err(AttachmentError::MissingHolder);
+        }
+        match self.lent_attachment_slot(holder)? {
+            LocalAttachmentSlot::Entity(id) => Ok(self.common.entity_attachments.get(&id)),
+            LocalAttachmentSlot::ActingPlayer => Ok(Some(&self.common.player_state.attachments)),
+            LocalAttachmentSlot::Guest(conn) => {
+                let guests = &self
+                    .server
+                    .lan
+                    .as_ref()
+                    .ok_or(AttachmentError::MissingHolder)?
+                    .hub
+                    .guests;
+                let index = guests
+                    .connection_index(conn)
+                    .ok_or(AttachmentError::MissingHolder)?;
+                Ok(Some(&guests[index].attachments))
+            }
+            LocalAttachmentSlot::World => {
+                super::mod_api_host::world_attachment_ref(&self.common.world, holder)
+            }
+        }
+    }
+
+    fn lent_attachment_slot(
+        &self,
+        holder: mod_api::Holder,
+    ) -> Result<LocalAttachmentSlot, mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if let mod_api::Holder::Entity(id) = holder {
+            if !self.common.entity_initialization.is_constructing(holder) {
+                if !self.attachment_entity_exists(id) {
+                    return Err(AttachmentError::MissingHolder);
+                }
+                attachment_compound(
+                    self.common
+                        .persist
+                        .raw
+                        .get(&id)
+                        .and_then(|tag| tag.get(ATTACHMENTS_KEY)),
+                )?;
+            }
+            if self.owes_construction(holder) {
+                return Err(AttachmentError::NeedsMutableHost);
+            }
+            return Ok(LocalAttachmentSlot::Entity(id));
+        }
+        if let mod_api::Holder::Player(uuid) = holder {
+            if self.owes_construction(holder) {
+                return Err(AttachmentError::NeedsMutableHost);
+            }
+            if self.server.lan_acting_uuid == Some(uuid) {
+                return Ok(LocalAttachmentSlot::ActingPlayer);
+            }
+            let conn = self
+                .attachment_player_connection(uuid)
+                .ok_or(AttachmentError::MissingHolder)?;
+            return Ok(LocalAttachmentSlot::Guest(conn));
+        }
+        Ok(LocalAttachmentSlot::World)
+    }
+
+    /// Whether [`Self::lent_attachment_slot`] must put `holder` through its
+    /// `entity_constructing` hook before its attachments exist.
+    fn owes_construction(&self, holder: mod_api::Holder) -> bool {
+        matches!(
+            holder,
+            mod_api::Holder::Entity(_) | mod_api::Holder::Player(_)
+        ) && mod_api::__private::listened(mod_api::HookId::EntityConstructing)
+            && !self
+                .common
+                .entity_initialization
+                .initialized
+                .contains(&holder)
+    }
+
+    /// The read-only door an issued key reads through (`AttachmentKey::read`), over
+    /// [`mod_api::AttachmentStoreRead`].
+    pub fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        self
+    }
+
     /// `attachment_map` without recording the holder for the sync. Inside a transaction, the
     /// map is kept as it was on its first access, so an abort puts it back.
     pub fn attachment_map_quiet(

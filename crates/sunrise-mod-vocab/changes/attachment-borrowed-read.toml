@@ -1,0 +1,13 @@
+ids = [
+    "handle:AttachmentKey::read",
+    "method:prelude::ModStateHost::attachments_read",
+    "type:AttachmentError.NeedsMutableHost",
+    "type:AttachmentStoreRead",
+    "method:AttachmentStoreRead::attachments",
+    "method:AttachmentStoreRead::decode_context",
+]
+why = "Read an attachment through a borrowed host (`AttachmentKey::read`), the read a mod's own API takes when it holds `&dyn Host`. `get`, `get_existing` and `has` keep their mutable host because a read may insert a default or run a holder's first construction hook; `read` only lends a value that already exists. It decodes a saved or synced value once into the entry's read cache, the one query reads fill, and never inserts a default, so `read` and a query row decode the same binding once. `AttachmentStoreRead` is the read-only view of a host's maps behind `ModStateHost::attachments_read`, and `AttachmentHost::read_attachments` now answers from `&self` so the view can find a holder without `&mut`. A holder whose first access still owes its `entity_constructing` hook refuses with `AttachmentError::NeedsMutableHost`, because running that hook needs a mutable host; read it once through a mutable host (`has` or `get_existing` answer without a default) and later borrowed reads see the value."
+migrate = """
+- Reads of an attachment from a method that only holds `&dyn Host` use `AttachmentKey::read(host, holder, |value| ...)`; it lends the existing value and never inserts the default, so `unwrap_or_default` your own value where the old code relied on `get`.
+- A holder an entity has never been constructed for refuses `read` with `AttachmentError::NeedsMutableHost`; call `has` or `get_existing` through a mutable host once (both run the construction hook without inserting a default).
+"""
