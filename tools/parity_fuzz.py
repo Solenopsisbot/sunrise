@@ -262,8 +262,13 @@ class Runner:
             ops = render(scenario, slot, game_time)
             rendered.append(ops)
             game_time += 1 + sum(op['n'] for op in ops if op['op'] == 'tick')
-        groups = [[f'fuzz {s["family"]} {s["seed"]}', [{k: v for k, v in op.items() if k not in ('step', 'read')}
-                                                       for op in ops]] for s, ops in zip(scenarios, rendered)]
+        # Disable random block ticks before any fuzz scenario runs: `ServerLevel.tickChunk` advances
+        # an unsynced per-level `randValue` across every ticking chunk and draws `level.getRandom()`
+        # on random ticks, which makes later level-random draws nondeterministic between vanilla
+        # passes once the oracle ticks all 121 chunks at distance 4 (#6428).
+        groups = [['fuzz setup', [{'op': 'cmd', 'cmd': '/gamerule random_tick_speed 0', 'record': False}]]]
+        groups += [[f'fuzz {s["family"]} {s["seed"]}', [{k: v for k, v in op.items() if k not in ('step', 'read')}
+                                                        for op in ops]] for s, ops in zip(scenarios, rendered)]
         (batch / 'groups.json').write_text(json.dumps(groups), encoding='utf-8')
         print(f'batch {self.batches}: {len(scenarios)} scenarios', flush=True)
         command = [sys.executable, str(ROOT / 'tools/test_command_exec_parity.py'), '--allow-gaps',

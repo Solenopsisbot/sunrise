@@ -1494,6 +1494,9 @@ public final class VanillaCommandExecOracle {
                     try {Thread.sleep(5);} catch (InterruptedException error) {throw new RuntimeException(error);}
                 }
             }
+            int sim = this.getPlayerList().getSimulationDistance();
+            int radius = Math.max(2, sim);
+            int border = radius + 1;
             int cx = player.chunkPosition().x(), cz = player.chunkPosition().z();
             for (int dz = -2; dz <= 2; dz++) {
                 for (int dx = -2; dx <= 2; dx++) {
@@ -1505,18 +1508,26 @@ public final class VanillaCommandExecOracle {
                     level.getChunk(cx + dx, cz + dz);
                 }
             }
-            // Entity sections become visible once their (asynchronous) load
-            // finished and the chunk entity-ticks. That load runs on other
-            // threads, so wait by the clock, not by a tick count: 400 ticks
-            // (~2 s) ran out on a loaded runner and failed main's parity
-            // (2026-10-29).
+            // Entity sections and block-ticking chunks within the player's
+            // simulation radius (plus the 1-chunk block-ticking border that
+            // `ChunkMap.collectSpawningChunks` shuffles) load asynchronously on
+            // background threads. Wait for all of them by the clock before the
+            // script starts so the spawning-chunk shuffle count never shifts
+            // between runs (#6428).
             long deadline = System.nanoTime() + 120_000_000_000L;
             for (int i = 0; System.nanoTime() < deadline; i++) {
                 tick();
                 boolean ready = true;
-                for (int dz = -2; dz <= 2 && ready; dz++) {
-                    for (int dx = -2; dx <= 2 && ready; dx++) {
+                for (int dz = -radius; dz <= radius && ready; dz++) {
+                    for (int dx = -radius; dx <= radius && ready; dx++) {
                         ready = level.areEntitiesActuallyLoadedAndTicking(new net.minecraft.world.level.ChunkPos(cx + dx, cz + dz));
+                    }
+                }
+                for (int dz = -border; dz <= border && ready; dz++) {
+                    for (int dx = -border; dx <= border && ready; dx++) {
+                        var holder = level.getChunkSource().chunkMap.getUpdatingChunkIfPresent(
+                            net.minecraft.world.level.ChunkPos.pack(cx + dx, cz + dz));
+                        ready = holder != null && holder.getTickingChunk() != null;
                     }
                 }
                 if (ready && i >= 5) {

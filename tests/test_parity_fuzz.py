@@ -72,6 +72,28 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result['vanilla-unstable'], commands[:1])
         self.assertEqual([cmd for _, cmd, _ in result['failures']], commands[1:])
 
+    def test_runner_disables_random_ticks_before_fuzz_scenarios(self):
+        scenario = {'family': 'persist', 'seed': 1, 'steps': [{'k': 'read_block', 'at': [1, 0, 1]}]}
+        command, = [op['cmd'] for op in fuzz.render(scenario, 0) if op.get('read')]
+        seen_groups = []
+
+        def fake_harness(args, **kwargs):
+            groups_path = Path(args[args.index('--groups-file') + 1])
+            seen_groups.append(json.loads(groups_path.read_text(encoding='utf-8')))
+            work = Path(args[args.index('--work-dir') + 1])
+            work.mkdir()
+            row = {**record('Chest has the following block data: {Items:[]}'), 'cmd': command}
+            for side in ('vanilla', 'rust'):
+                (work / f'{side}.jsonl').write_text(json.dumps(row) + '\n')
+            return subprocess.CompletedProcess(args, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz.subprocess, 'run', side_effect=fake_harness):
+            fuzz.Runner(Path(temp), None, 40).run([scenario], repeat_vanilla=False)
+        self.assertEqual(
+            seen_groups[0][0],
+            ['fuzz setup', [{'op': 'cmd', 'cmd': '/gamerule random_tick_speed 0', 'record': False}]],
+        )
+
 
     def test_demoted_but_not_released_chunk_invalidates_the_reload(self):
         scenario = {'family': 'persist', 'seed': 1, 'steps': [{'k': 'reload'}]}

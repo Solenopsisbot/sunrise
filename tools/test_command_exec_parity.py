@@ -559,6 +559,16 @@ def main():
         java_options.append(seed_agent.java_option(build, lock['minecraft']['java_major']))
     if args.record_fangs_ticking_witness:
         (build / 'vanilla.jsonl').unlink(missing_ok=True)
+    # The client's view/simulation distance decides how many chunks are entity-ticking, and natural
+    # spawning shuffles exactly those chunks with the level random (`ServerChunkCache.tickChunks`'
+    # `Util.shuffle(spawningChunks, level.getRandom())`). The oracle's default client
+    # (`ClientInformation.createDefault`) reports distance 2, so without this the oracle ticks 49
+    # spawning chunks while the Rust game's `--radius 4` ticks 121: the shuffle draws a different
+    # number of level-random values, the level stream drifts, and later reads diverge (a dispensed
+    # spawn egg's `Rotation`, a dispensed TNT's `Motion`). Pin the oracle to the Rust game's distance.
+    # The loaded fixture already runs at 2, and the fangs witness records its own distances.
+    if not args.record_fangs_ticking_witness:
+        java_options.append(f'-Dsunrise.parity.distance={2 if args.loaded_fixture else 4}')
     java_cmd = [
         'java', '-Xmx3G', '-Duser.timezone=UTC',
         *(['-Dsunrise.loadedFixture=true'] if args.loaded_fixture or args.record_fangs_ticking_witness else []),
