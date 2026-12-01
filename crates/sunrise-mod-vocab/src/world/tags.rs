@@ -1,6 +1,7 @@
 //! Resolved tag names, built-in convention tag key types, and the read-only merged-tag service.
 use crate::{
-    BiomeKey, BlockKey, DamageTypeKey, EnchantmentKey, EntityTypeKey, FluidKey, Identifier, ItemKey,
+    BiomeKey, BlockEntityTypeKey, BlockKey, DamageTypeKey, EnchantmentKey, EntityTypeKey, FluidKey,
+    Identifier, ItemKey,
 };
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -223,6 +224,21 @@ pub trait Tags {
     /// per-entity hooks, and keep the list between data reloads.
     fn item_tag_names(&self) -> Option<Vec<Identifier>> {
         unimplemented!("Tags::item_tag_names")
+    }
+    /// The names of the tags that currently contain block entity type `kind`, each once, in no
+    /// specified order (`Holder.tags()` of a `BlockEntityType`). Pair it with
+    /// [`block_entity_types_of`](crate::KeysHost::block_entity_types_of) to ask which types a
+    /// block belongs to and which tags those types carry.
+    ///
+    /// `None` means this side has no block entity type tags bound: before they load, on a client
+    /// whose server sent none, and for a tag service that carries no registries. A known type in
+    /// no tag returns an empty list. This does not resolve tag keys.
+    ///
+    /// Each call tests the type against every bound block entity type tag and builds a new list:
+    /// keep it out of per-tick and per-entity hooks, and keep the list between data reloads. The
+    /// type table itself freezes at startup, so those memberships never change within a session.
+    fn block_entity_type_tags(&self, _kind: BlockEntityTypeKey) -> Option<Vec<Identifier>> {
+        None
     }
     /// Whether `block` is in the current block tag (`BlockState.is(TagKey)`). An unknown tag
     /// is false; unavailable authoritative tags or block mappings answer None.

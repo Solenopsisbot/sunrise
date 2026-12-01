@@ -60,6 +60,16 @@ impl crate::game::CommonGame<'_> {
     pub fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> Option<&str> {
         mod_api::__private::block_entity_type_name(key)
     }
+    /// Every registered block entity type whose valid-block set holds `block`, in registry order.
+    pub fn block_entity_types_of(&self, block: BlockKey) -> Vec<BlockEntityTypeKey> {
+        let Some(block) = mod_api::__private::block_key_id(block) else {
+            return Vec::new();
+        };
+        sunrise_game_data::block_entity_types::types_of(block)
+            .iter()
+            .filter_map(|kind| mod_api::__private::block_entity_type_key(kind))
+            .collect()
+    }
     /// Every block key in registry order, mod blocks after vanilla's.
     pub fn block_keys(&self) -> Vec<BlockKey> {
         mod_api::__private::block_keys()

@@ -160,6 +160,17 @@ mod tests {
                 blocks.last().unwrap().id(host),
                 Some("minecraft:firefly_bush")
             );
+            // `BlockEntityType.isValid` read backwards through the host: the chest block's only
+            // type is `minecraft:chest`, and a block with no block entity belongs to none.
+            let chest_type = mod_api::__private::block_entity_type_key("minecraft:chest").unwrap();
+            assert_eq!(
+                host.block_entity_types_of(host.block_key("minecraft:chest").unwrap()),
+                [chest_type]
+            );
+            assert_eq!(
+                host.block_entity_types_of(host.block_key("minecraft:stone").unwrap()),
+                []
+            );
 
             let items = host.item_keys();
             assert_eq!(items.len(), 1658);

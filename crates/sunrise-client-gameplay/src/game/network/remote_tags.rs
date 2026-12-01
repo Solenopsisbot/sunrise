@@ -6,7 +6,7 @@ use sunrise_items::items::{Items, TagRegistry};
 use sunrise_protocol::{item::Names, packets::configuration::UpdateTags, registry::SyncedNames};
 
 /// The registries whose tags the tag helpers read.
-pub(in crate::game) const READ_REGISTRIES: [(&str, TagRegistry); 9] = [
+pub(in crate::game) const READ_REGISTRIES: [(&str, TagRegistry); 10] = [
     ("minecraft:block", TagRegistry::Block),
     ("minecraft:item", TagRegistry::Item),
     ("minecraft:fluid", TagRegistry::Fluid),
@@ -16,6 +16,7 @@ pub(in crate::game) const READ_REGISTRIES: [(&str, TagRegistry); 9] = [
     ("minecraft:worldgen/structure", TagRegistry::Structure),
     ("minecraft:potion", TagRegistry::Potion),
     ("minecraft:world_clock", TagRegistry::WorldClock),
+    ("minecraft:block_entity_type", TagRegistry::BlockEntityType),
 ];
 /// The synced registry whose tags `Tags::damage_type_in_tag` reads.
 pub(in crate::game) const DAMAGE_TYPE: &str = "minecraft:damage_type";

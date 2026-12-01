@@ -619,6 +619,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.client."KeysHost::block_entity_types_of"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
 [host.client."KeysHost::block_keys"]
 borrow = "shared"
 kind = "common"
@@ -1815,6 +1820,11 @@ kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
 
 [host.server."KeysHost::block_key"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.server."KeysHost::block_entity_types_of"]
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"

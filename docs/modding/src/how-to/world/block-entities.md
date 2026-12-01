@@ -33,6 +33,19 @@ vanilla vault entity. Adding another valid type does not replace that factory. S
 templates retain their existing membership defaults. Validity is frozen with the
 canonical type table and participates in the multiplayer content identity.
 
+## Reading which types accept a block
+
+`host.block_entity_types_of(block)` reads that validity table backwards: every registered
+type whose valid-block set holds the block (`BlockEntityType.isValid` over
+`BuiltInRegistries.BLOCK_ENTITY_TYPE`), in registry order and with the additions above
+included, empty for a block no type accepts. The table freezes at startup, so an answer holds
+for the session: keep it instead of asking per tick, as each call allocates the list.
+
+`host.tags().block_entity_type_tags(kind)` is `Holder.tags()` of one type: the names of the
+bound `block_entity_type` tags that hold it, or `None` when this side has no such table. Pair
+the two to ask whether any type valid for a block is in a tag, without creating a block entity.
+Both are session-stable reads and both allocate, so keep the answers out of per-tick hooks.
+
 ## Dropped items during block-entity ticks
 
 Use the tick scope's Host to read or write other objects. A dropped item's
