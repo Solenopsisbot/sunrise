@@ -1,7 +1,6 @@
-//! A feature placed by a native mod (`LevelRef::place_feature`), as `/place feature` places one:
-//! `PlaceCommand.placeFeature` without the command's feedback.
+//! Native mod feature placement (`LevelRef::place_feature`, `LevelRef::place_placed_feature`), matching `PlaceCommand.placeFeature` without feedback.
 use crate::game::ServerGame;
-use mod_api::{LevelReadError, LevelRef, PlaceFeatureRefusal};
+use mod_api::{LevelReadError, LevelRef, PlaceFeatureRefusal, PlacedFeaturePlacement};
 
 impl ServerGame<'_> {
     /// `Feature.place` of `feature` at `pos` in the level in place: the feature's own report of
@@ -12,28 +11,27 @@ impl ServerGame<'_> {
         feature: &str,
         pos: [i32; 3],
     ) -> Result<bool, PlaceFeatureRefusal> {
-        self.place_feature_by_id(level, feature, pos, false)
+        self.place_feature_by_id(level, feature, pos, None)
     }
 
-    /// `PlacedFeature.place` of `placed_feature` at `pos` in the level in place:
-    /// its modifiers from `pos`, then its feature at each position.
-    /// `Ok(false)` when no position remains or every feature invocation reports failure.
+    /// `PlacedFeature.placeWithBiomeCheck` of `placed_feature` at `pos` using `placement`'s random and top feature.
     pub(in crate::game) fn level_place_placed_feature(
         &mut self,
         level: LevelRef,
         placed_feature: &str,
         pos: [i32; 3],
+        placement: PlacedFeaturePlacement<'_>,
     ) -> Result<bool, PlaceFeatureRefusal> {
-        self.place_feature_by_id(level, placed_feature, pos, true)
+        self.place_feature_by_id(level, placed_feature, pos, Some(placement))
     }
 
-    /// The refusals and the placement both calls share; `placed` picks the registry.
+    /// Shared refusal checks and placement dispatch (`Some`: placed-feature registry; `None`: configured-feature registry).
     fn place_feature_by_id(
         &mut self,
         level: LevelRef,
         feature: &str,
         pos: [i32; 3],
-        placed: bool,
+        placement: Option<PlacedFeaturePlacement<'_>>,
     ) -> Result<bool, PlaceFeatureRefusal> {
         match self.native_level_world_result(level) {
             Err(LevelReadError::Unavailable) => return Err(PlaceFeatureRefusal::Client),
@@ -55,31 +53,31 @@ impl ServerGame<'_> {
             return Err(PlaceFeatureRefusal::NotLoaded);
         }
         // The live features the world installed as it opened, as `/place feature` reads them.
+        let Some(features) = self.common.res.behaviours().live_features() else {
+            return Err(PlaceFeatureRefusal::UnknownFeature);
+        };
         let known = feature.contains(':')
-            && self
-                .common
-                .res
-                .behaviours()
-                .live_features()
-                .is_some_and(|features| {
-                    if placed {
-                        features.placed(feature).is_some()
-                    } else {
-                        features.configured(feature).is_some()
-                    }
-                });
-        if !known {
+            && if placement.is_some() {
+                features.placed(feature).is_some()
+            } else {
+                features.configured(feature).is_some()
+            };
+        // A named top feature is a placed feature too: the biome filter checks membership of it.
+        let top_known = placement.as_ref().is_none_or(|placement| {
+            placement
+                .top_feature
+                .is_none_or(|top| top.contains(':') && features.placed(top).is_some())
+        });
+        if !known || !top_known {
             return Err(PlaceFeatureRefusal::UnknownFeature);
         }
         let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
         let answer = self
-            .with_level(|b, level, ticks| {
-                if placed {
-                    b.place_placed_feature(level, ticks, feature, at)
-                        .map(|result| result.map_err(|_| PlaceFeatureRefusal::BiomeFilter))
-                } else {
-                    b.place_feature(level, ticks, feature, at).map(Ok)
-                }
+            .with_level(|b, level, ticks| match placement {
+                Some(placement) => b
+                    .place_placed_feature(level, ticks, feature, at, placement)
+                    .map(|result| result.map_err(|_| PlaceFeatureRefusal::BiomeFilter)),
+                None => b.place_feature(level, ticks, feature, at).map(Ok),
             })
             .ok_or(PlaceFeatureRefusal::UnknownFeature)?;
         let _ = self.server_process_level_events();

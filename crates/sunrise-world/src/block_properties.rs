@@ -96,6 +96,10 @@ impl BoundBlockProperty {
             .get(id.0 as usize)
             .is_some_and(|flags| flags & self.mask != 0)
     }
+
+    pub(crate) fn mask(&self) -> u8 {
+        self.mask
+    }
 }
 /// The per-state flag of the block definition's `canOcclude`, past the
 /// [`BlockProperty`] bits.

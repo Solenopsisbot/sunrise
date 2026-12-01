@@ -1147,22 +1147,23 @@ impl crate::game::ServerGame<'_> {
                 super::world_loading::worldgen_overrides_of(&self.server.fns.0.data, &conditions)?.0
             }
         };
-        let (streaming, save, locator, generator_type) = super::world_loading::make_streaming(
-            &self.common.res,
-            &self.common.pack,
-            &self.common.options,
-            &self.server.settings,
-            &self.server.world_root,
-            dim,
-            self.server.level_shapes.get(dim.id()),
-            seed,
-            &self.common.level,
-            biomes.clone(),
-            &overrides,
-            generate,
-            self.server.save.0.chunk_reports().clone(),
-            self.server.save.0.save_failure_reporter().clone(),
-        )?;
+        let (streaming, save, locator, generator_type, generator_biome_settings) =
+            super::world_loading::make_streaming(
+                &self.common.res,
+                &self.common.pack,
+                &self.common.options,
+                &self.server.settings,
+                &self.server.world_root,
+                dim,
+                self.server.level_shapes.get(dim.id()),
+                seed,
+                &self.common.level,
+                biomes.clone(),
+                &overrides,
+                generate,
+                self.server.save.0.chunk_reports().clone(),
+                self.server.save.0.save_failure_reporter().clone(),
+            )?;
         self.bind_chunk_disk_worker(&save, dim);
         self.install_save_codec_context(&save);
         save.install_profession_snapshot(self.stations().professions.clone());
@@ -1184,6 +1185,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         world.generator_type = Some(generator_type);
+        world.generator_biome_settings = generator_biome_settings;
         world.fast_lava = self.common.dimension_type_of(dim).fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(self.common.dimension_type_of(dim)));
         world.golem_heads = Some(self.resolve_golem_heads());

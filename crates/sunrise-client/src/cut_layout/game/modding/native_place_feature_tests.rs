@@ -1,9 +1,9 @@
 //! `level.place_feature` through the public handle: a tree placed as `/place feature` places it,
 //! a feature with no room, and a literal test for each refusal.
 
-use mod_api::{LevelRef, PlaceFeatureRefusal, WorldEpoch};
+use mod_api::{LevelRef, PlaceFeatureRefusal, PlacedFeaturePlacement, WorldEpoch};
 use std::sync::Arc;
-use sunrise_gameplay::game::native_entity_refs::tests::with_game;
+use sunrise_gameplay::game::native_entity_refs::tests::{with_game, with_game_at};
 use sunrise_level::chunk::Chunk;
 
 /// The 3x3 chunks around (100, 100): a dirt floor at y 63 under open air, or, with `buried`,
@@ -34,6 +34,11 @@ fn ground(game: &mut sunrise_gameplay::game::ServerGame<'_>, buried: bool) {
 
 /// The middle of chunk (100, 100), one above the floor.
 const AT: [i32; 3] = [1608, 64, 1608];
+
+/// Direct placement using the level's live random and no top feature.
+fn level_random() -> PlacedFeaturePlacement<'static> {
+    PlacedFeaturePlacement::new(None, None)
+}
 
 fn stale(level: LevelRef) -> LevelRef {
     LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension())
@@ -139,7 +144,7 @@ fn a_placed_feature_runs_its_modifiers_before_the_feature() {
         ground(game, false);
         let level = game.level(game.dim.id()).unwrap();
         assert_eq!(
-            level.place_placed_feature(game, "minecraft:oak_checked", AT),
+            level.place_placed_feature(game, "minecraft:oak_checked", AT, level_random()),
             Ok(true)
         );
         let log = game.world.block(AT[0], AT[1], AT[2]);
@@ -150,7 +155,7 @@ fn a_placed_feature_runs_its_modifiers_before_the_feature() {
         let level = game.level(game.dim.id()).unwrap();
         let before = game.world.block(AT[0], AT[1], AT[2]);
         assert_eq!(
-            level.place_placed_feature(game, "minecraft:oak_checked", AT),
+            level.place_placed_feature(game, "minecraft:oak_checked", AT, level_random()),
             Ok(false)
         );
         assert_eq!(game.world.block(AT[0], AT[1], AT[2]), before);
@@ -170,7 +175,7 @@ fn a_biome_filter_refuses_only_when_reached() {
             *game.world.random = LegacyRandom::new(seed);
             let before = game.world.chunks.clone();
             assert_eq!(
-                level.place_placed_feature(game, "minecraft:iceberg_blue", AT),
+                level.place_placed_feature(game, "minecraft:iceberg_blue", AT, level_random()),
                 if reached {
                     Err(PlaceFeatureRefusal::BiomeFilter)
                 } else {
@@ -206,6 +211,206 @@ fn a_biome_filter_refuses_only_when_reached() {
     }
 }
 
+/// Borrowed RNG drives placement modifiers and feature bodies deterministically without advancing the level stream.
+#[test]
+#[ignore = "daily"]
+fn a_caller_random_places_instead_of_the_level_stream() {
+    use mod_api::LegacyRandomSource;
+    use sunrise_core::random::{LegacyRandom, RandomSource};
+    let root = crate::prepared_test_root::prepared_root(&[]);
+    with_game_at(root.clone(), |game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        // Seed 5133 passes `rarity_filter` and draws two `in_square` offsets before reaching `minecraft:biome`.
+        *game.world.random = LegacyRandom::new(5133);
+        let level_before = <(u64, Option<f64>)>::from(&*game.world.random);
+        let mut caller = LegacyRandomSource::new(5133);
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:iceberg_blue",
+                AT,
+                PlacedFeaturePlacement::new(Some(&mut caller), None),
+            ),
+            Err(PlaceFeatureRefusal::BiomeFilter)
+        );
+        let mut expected = LegacyRandom::new(5133);
+        assert!(expected.next_float() < 1.0 / 200.0);
+        expected.next_int_bound(16).unwrap();
+        expected.next_int_bound(16).unwrap();
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&caller),
+            <(u64, Option<f64>)>::from(&expected)
+        );
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&*game.world.random),
+            level_before
+        );
+    });
+    // Successful feature-body placement (`minecraft:oak_checked`) consumes the caller stream deterministically and leaves `game.world.random` untouched.
+    let mut placed_a = Vec::new();
+    let mut caller_a_after = (0_u64, None);
+    with_game_at(root.clone(), |game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        *game.world.random = LegacyRandom::new(12345);
+        let level_before = <(u64, Option<f64>)>::from(&*game.world.random);
+        let mut caller = LegacyRandomSource::new(42);
+        let caller_before = <(u64, Option<f64>)>::from(&caller);
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:oak_checked",
+                AT,
+                PlacedFeaturePlacement::new(Some(&mut caller), None),
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            game.res
+                .facts()
+                .get(game.world.block(AT[0], AT[1], AT[2]))
+                .name
+                .as_ref(),
+            "minecraft:oak_log"
+        );
+        caller_a_after = <(u64, Option<f64>)>::from(&caller);
+        assert_ne!(caller_a_after, caller_before);
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&*game.world.random),
+            level_before
+        );
+        for y in 63..=80 {
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    placed_a.push(game.world.block(AT[0] + dx, y, AT[2] + dz));
+                }
+            }
+        }
+    });
+    with_game_at(root, |game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        *game.world.random = LegacyRandom::new(99999);
+        let level_before = <(u64, Option<f64>)>::from(&*game.world.random);
+        let mut caller = LegacyRandomSource::new(42);
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:oak_checked",
+                AT,
+                PlacedFeaturePlacement::new(Some(&mut caller), None),
+            ),
+            Ok(true)
+        );
+        assert_eq!(<(u64, Option<f64>)>::from(&caller), caller_a_after);
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&*game.world.random),
+            level_before
+        );
+        let mut placed_b = Vec::new();
+        for y in 63..=80 {
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    placed_b.push(game.world.block(AT[0] + dx, y, AT[2] + dz));
+                }
+            }
+        }
+        assert_eq!(placed_a, placed_b);
+    });
+}
+
+/// Named top feature checks active generator-adjusted biome generation settings, while unknown or non-placed ids return `UnknownFeature`.
+#[test]
+#[ignore = "daily"]
+fn a_top_feature_is_checked_against_the_biome() {
+    use mod_api::LegacyRandomSource;
+    use sunrise_world::worldgen::{generator::FlatSettings, live::GeneratorBiomeSettings};
+    with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        // Pin `minecraft:plains` across `AT` and `in_square` offsets so biome membership is deterministic.
+        for dx in (-4..=20).step_by(4) {
+            for dy in (-4..=4).step_by(4) {
+                for dz in (-4..=20).step_by(4) {
+                    let _ = level.set_biome(
+                        game,
+                        [AT[0] + dx, AT[1] + dy, AT[2] + dz],
+                        "minecraft:plains",
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:freeze_top_layer",
+                AT,
+                PlacedFeaturePlacement::new(None, Some("minecraft:freeze_top_layer")),
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:freeze_top_layer",
+                AT,
+                PlacedFeaturePlacement::new(None, Some("minecraft:iceberg_blue")),
+            ),
+            Ok(false)
+        );
+        // Seed 5133 reaches `iceberg_blue`'s biome filter, which denies placement on `minecraft:plains` with `Ok(false)`.
+        let mut caller = LegacyRandomSource::new(5133);
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:iceberg_blue",
+                AT,
+                PlacedFeaturePlacement::new(Some(&mut caller), Some("minecraft:iceberg_blue")),
+            ),
+            Ok(false)
+        );
+        // Switching to classic superflat (`features: false, lakes: false`) omits raw `plains` features from the biome filter.
+        game.world.generator_biome_settings = GeneratorBiomeSettings::Flat {
+            settings: FlatSettings {
+                layers: vec![
+                    ("minecraft:bedrock".into(), 1),
+                    ("minecraft:grass_block".into(), 1),
+                ],
+                biome: "minecraft:plains".into(),
+                structure_overrides: Some(Vec::new()),
+                features: false,
+                lakes: false,
+            },
+            level_height: game.world.shape.height,
+        };
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:freeze_top_layer",
+                AT,
+                PlacedFeaturePlacement::new(None, Some("minecraft:freeze_top_layer")),
+            ),
+            Ok(false)
+        );
+        for (placed, top) in [
+            ("minecraft:iceberg_blue", "mymod:no_such_feature"),
+            ("minecraft:iceberg_blue", "minecraft:oak"),
+        ] {
+            assert_eq!(
+                level.place_placed_feature(
+                    game,
+                    placed,
+                    AT,
+                    PlacedFeaturePlacement::new(None, Some(top)),
+                ),
+                Err(PlaceFeatureRefusal::UnknownFeature),
+                "{top}"
+            );
+        }
+    });
+}
+
 /// Registry-exclusive feature ids must not resolve through the other registry.
 #[test]
 #[ignore = "daily"]
@@ -215,7 +420,7 @@ fn a_placed_feature_id_is_checked_in_its_own_registry() {
         let level = game.level(game.dim.id()).unwrap();
         for id in ["mymod:no_such_tree", "oak_checked", "minecraft:azalea_tree"] {
             assert_eq!(
-                level.place_placed_feature(game, id, AT),
+                level.place_placed_feature(game, id, AT, level_random()),
                 Err(PlaceFeatureRefusal::UnknownFeature),
                 "{id}"
             );

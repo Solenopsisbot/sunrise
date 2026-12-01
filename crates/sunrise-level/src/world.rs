@@ -127,6 +127,8 @@ pub struct World {
     /// The id of the chunk generator the server built this level with, as
     /// `BuiltInRegistries.CHUNK_GENERATOR` names its codec; None on a client.
     pub generator_type: Option<Identifier>,
+    /// Active chunk generator's biome generation adjustment (`ChunkGenerator.getBiomeGenerationSettings`).
+    pub generator_biome_settings: sunrise_world::worldgen::live::GeneratorBiomeSettings,
     pub chunks: crate::chunk_map::ChunkMap,
     /// The light the columns that left the level keep (`light_border.rs`).
     pub border: crate::fast_hash::FxHashMap<(i32, i32), crate::light_border::Border>,
@@ -400,6 +402,7 @@ impl World {
             air,
             fast_lava: false,
             generator_type: None,
+            generator_biome_settings: sunrise_world::worldgen::live::GeneratorBiomeSettings::Raw,
             dirty_sections: Default::default(),
             dirty_light: Default::default(),
             light_edits: Vec::new(),

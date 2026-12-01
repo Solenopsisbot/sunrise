@@ -18,7 +18,7 @@ use super::{
     feature_catalog::{BiomePlacedFeature, FeatureCatalog},
     feature_graph::PlacedFeatureDefinition,
     feature_region::{RegionError, TerrainRegion},
-    feature_sort::FeatureIdentity,
+    feature_sort::{FeatureIdentity, has_feature_bit, set_feature_bit},
     generator::{
         DecorateStats, DecorationDependencies, GenBlockStates, GeneratorData, GeneratorError,
         ProtoChunk, WorkerState,
@@ -133,11 +133,11 @@ pub(super) struct FlatDecoration {
     pub(super) lakes: bool,
 }
 /// `GenerationStep.Decoration` ordinals `adjustGenerationSettings` treats on their own.
-const LAKES_STEP: usize = 1;
-const UNDERGROUND_STRUCTURES_STEP: usize = 3;
-const SURFACE_STRUCTURES_STEP: usize = 4;
+pub(super) const LAKES_STEP: usize = 1;
+pub(super) const UNDERGROUND_STRUCTURES_STEP: usize = 3;
+pub(super) const SURFACE_STRUCTURES_STEP: usize = 4;
 /// `FlatLevelGeneratorSettings.createLakesList`.
-const FLAT_LAKES: [&str; 2] = [
+pub(super) const FLAT_LAKES: [&str; 2] = [
     "minecraft:lake_lava_underground",
     "minecraft:lake_lava_surface",
 ];
@@ -157,7 +157,7 @@ impl FlatDecoration {
         }
     }
     /// Which of the biome's own entries step `step` keeps.
-    fn keeps_biome_step(self, step: usize) -> bool {
+    pub(super) fn keeps_biome_step(self, step: usize) -> bool {
         self.features
             && step != UNDERGROUND_STRUCTURES_STEP
             && step != SURFACE_STRUCTURES_STEP
@@ -335,8 +335,9 @@ impl Decoration {
         W::Error: std::fmt::Display,
     {
         match self.piece_feature(feature) {
+            // A piece's feature has no biome-filter top feature, as vanilla's pieces.
             Some(feature) => feature
-                .place(world, random, pos, self.blocks)
+                .place(world, random, pos, self.blocks, None)
                 .map_err(|e| PlacementQueryError::Failed(e.to_string())),
             None => Ok(false),
         }
@@ -1740,11 +1741,10 @@ impl PlacementContext for World<'_> {
         feature: FeatureIdentity,
     ) -> Result<bool, PlacementQueryError> {
         let biome = self.biome_identity(position)?;
-        let bits = &self.decoration.biome_features[biome.0 as usize];
-        let word = feature.0 as usize / 64;
-        Ok(bits
-            .get(word)
-            .is_some_and(|w| w >> (feature.0 % 64) & 1 != 0))
+        Ok(has_feature_bit(
+            &self.decoration.biome_features[biome.0 as usize],
+            feature,
+        ))
     }
     #[inline]
     fn block_state(&mut self, position: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
@@ -1903,14 +1903,6 @@ fn block_of(nbt: &sunrise_core::nbt::Compound) -> Option<[i32; 3]> {
     }))
 }
 
-/// Marks `feature` in a biome's feature bitset (one bit per feature identity).
-fn set_feature_bit(bits: &mut Vec<u64>, feature: FeatureIdentity) {
-    let word = feature.0 as usize / 64;
-    if bits.len() <= word {
-        bits.resize(word + 1, 0);
-    }
-    bits[word] |= 1 << (feature.0 % 64);
-}
 #[cfg(test)]
 mod tests {
     use super::*;

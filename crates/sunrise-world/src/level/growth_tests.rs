@@ -542,6 +542,668 @@ fn random_ticks_advance_sapling_stage_then_grow() {
     }
     assert_eq!(w.name(pos), "minecraft:oak_log");
 }
+/// Live placed-feature placement uses the caller's random and top feature, including feature-body RNG draws.
+#[test]
+#[ignore = "daily"]
+fn placed_feature_placement_takes_the_callers_random_and_top_feature() {
+    use crate::worldgen::placement::PlacementQueryError;
+    use mod_api::{LegacyRandomSource, PlacedFeaturePlacement};
+    let f = fixture();
+    let mut w = World::new(f, 11);
+    w.floor("grass_block", 12);
+    let origin = BlockPos::new(0, 64, 0);
+    let state = |w: &World| <(u64, Option<f64>)>::from(&w.level.random);
+    let place = |w: &mut World, placement| {
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:freeze_top_layer",
+            origin,
+            placement,
+        )
+    };
+    // No top feature: direct placement's refusal, before the feature can run.
+    let before = state(&w);
+    assert_eq!(
+        place(&mut w, PlacedFeaturePlacement::new(None, None)),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_eq!(state(&w), before);
+    // The biome lists `freeze_top_layer`: the filter passes and the feature runs.
+    assert_eq!(
+        place(
+            &mut w,
+            PlacedFeaturePlacement::new(None, Some("minecraft:freeze_top_layer"))
+        ),
+        Some(Ok(true))
+    );
+    // A placed feature `minecraft:plains` does not add: the filter leaves no position.
+    assert_eq!(
+        place(
+            &mut w,
+            PlacedFeaturePlacement::new(None, Some("minecraft:iceberg_blue"))
+        ),
+        Some(Ok(false))
+    );
+    // `monster_room` draws before its biome filter: borrowed stream moves instead of the level stream.
+    let level_before = state(&w);
+    let mut caller = LegacyRandomSource::new(11);
+    let caller_before = <(u64, Option<f64>)>::from(&caller);
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:monster_room",
+            origin,
+            PlacedFeaturePlacement::new(Some(&mut caller), None),
+        ),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_eq!(state(&w), level_before);
+    assert_ne!(<(u64, Option<f64>)>::from(&caller), caller_before);
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:monster_room",
+            origin,
+            PlacedFeaturePlacement::new(None, None),
+        ),
+        Some(Err(PlacementQueryError::MissingTopFeature))
+    );
+    assert_ne!(state(&w), level_before);
+    // Successful feature-body placement (`minecraft:oak_checked`) draws from the caller stream deterministically without moving level RNG.
+    let mut run_a = World::new(f, 99);
+    run_a.floor("grass_block", 12);
+    let mut run_b = World::new(f, 777);
+    run_b.floor("grass_block", 12);
+    let level_a_before = state(&run_a);
+    let mut caller_a = LegacyRandomSource::new(42);
+    let mut caller_b = LegacyRandomSource::new(42);
+    let caller_start = <(u64, Option<f64>)>::from(&caller_a);
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut run_a.level,
+            &mut run_a.ticks,
+            "minecraft:oak_checked",
+            origin,
+            PlacedFeaturePlacement::new(Some(&mut caller_a), None),
+        ),
+        Some(Ok(true))
+    );
+    assert_eq!(
+        f.behaviours.place_placed_feature(
+            &mut run_b.level,
+            &mut run_b.ticks,
+            "minecraft:oak_checked",
+            origin,
+            PlacedFeaturePlacement::new(Some(&mut caller_b), None),
+        ),
+        Some(Ok(true))
+    );
+    assert_eq!(run_a.name(origin), "minecraft:oak_log");
+    assert_eq!(run_a.level.blocks, run_b.level.blocks);
+    assert_eq!(
+        <(u64, Option<f64>)>::from(&caller_a),
+        <(u64, Option<f64>)>::from(&caller_b)
+    );
+    assert_ne!(<(u64, Option<f64>)>::from(&caller_a), caller_start);
+    assert_eq!(state(&run_a), level_a_before);
+}
+
+/// Synthetic in-memory level for non-ignored placed-feature unit tests.
+struct SyntheticPlacedLevel {
+    blocks: HashMap<BlockPos, BlockStateId>,
+    air: BlockStateId,
+    random: LegacyRandom,
+    biome: &'static str,
+    generator_biome_settings: crate::worldgen::live::GeneratorBiomeSettings,
+}
+impl crate::level::BlockEntityNeighbors for SyntheticPlacedLevel {}
+impl LevelAccess for SyntheticPlacedLevel {
+    fn block_state(&self, pos: BlockPos) -> BlockStateId {
+        self.blocks.get(&pos).copied().unwrap_or(self.air)
+    }
+    fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+        Some(self.blocks.insert(pos, state).unwrap_or(self.air))
+    }
+    fn is_loaded(&self, _pos: BlockPos) -> bool {
+        true
+    }
+    fn random(&mut self) -> &mut LegacyRandom {
+        &mut self.random
+    }
+    fn game_time(&self) -> i64 {
+        0
+    }
+    fn biome_name(&self, _pos: BlockPos) -> Option<&str> {
+        Some(self.biome)
+    }
+    fn generator_biome_settings(&self) -> Option<&crate::worldgen::live::GeneratorBiomeSettings> {
+        Some(&self.generator_biome_settings)
+    }
+}
+
+fn synthetic_live_behaviours(
+    biomes: std::collections::BTreeMap<String, String>,
+    features: std::collections::BTreeMap<String, String>,
+    placed: std::collections::BTreeMap<String, String>,
+) -> (&'static BlockRegistry, Behaviours) {
+    let (registry, behaviours) = data::can_place_fixture();
+    let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+    let data = GeneratorData::synthetic_for_live_features(registry, biomes, features, placed)
+        .expect("synthetic worldgen data");
+    let live = LiveFeatures::new(&data)
+        .expect("live features")
+        .expect("feature resources");
+    behaviours.set_live_features(Arc::new(live));
+    (registry, behaviours)
+}
+
+fn synthetic_biome_json(steps: serde_json::Value) -> String {
+    serde_json::json!({
+        "temperature": 0.8,
+        "downfall": 0.4,
+        "has_precipitation": true,
+        "effects": {},
+        "spawners": {},
+        "spawn_costs": {},
+        "carvers": [],
+        "features": steps,
+    })
+    .to_string()
+}
+
+/// Live biome filter resolves membership against the level's active `FlatLevelSource` adjusted settings.
+#[test]
+fn live_biome_filter_uses_flat_generator_adjusted_biome_settings() {
+    use crate::worldgen::{generator::FlatSettings, live::GeneratorBiomeSettings};
+    use mod_api::PlacedFeaturePlacement;
+    use std::collections::BTreeMap;
+
+    let marker_feature = r#"{"type":"minecraft:replace_single_block","targets":[{"target":{"predicate_type":"minecraft:block_match","block":"minecraft:air"},"state":{"id":"minecraft:stone"}}]}"#;
+    let features = BTreeMap::from([("test:marker".into(), marker_feature.into())]);
+    let biome_placed = r#"{"feature":"test:marker","placement":[{"type":"minecraft:biome"}]}"#;
+    let fill_layer_air = r#"{"feature":{"type":"minecraft:fill_layer","height":0,"state":{"id":"minecraft:air"}},"placement":[]}"#;
+    let placed = BTreeMap::from([
+        ("test:raw_lake".into(), biome_placed.into()),
+        ("test:underground_struct".into(), biome_placed.into()),
+        ("test:surface_struct".into(), biome_placed.into()),
+        ("test:top_feature".into(), biome_placed.into()),
+        ("test:desert_feature".into(), biome_placed.into()),
+        ("test:void_feature".into(), biome_placed.into()),
+        // Distinct modifiers so each named lake has its own `PlacedFeature` value.
+        (
+            "minecraft:lake_lava_underground".into(),
+            r#"{"feature":"test:marker","placement":[{"type":"minecraft:rarity_filter","chance":2},{"type":"minecraft:biome"}]}"#.into(),
+        ),
+        (
+            "minecraft:lake_lava_surface".into(),
+            r#"{"feature":"test:marker","placement":[{"type":"minecraft:rarity_filter","chance":3},{"type":"minecraft:biome"}]}"#.into(),
+        ),
+        ("test:fill_layer_zero_air".into(), fill_layer_air.into()),
+    ]);
+    // Steps: 0=raw_gen, 1=lakes, 2=local_mods, 3=underground_structures, 4=surface_structures, ..., 10=top_layer.
+    let plains_steps = serde_json::json!([
+        [],
+        ["test:raw_lake"],
+        [],
+        ["test:underground_struct"],
+        ["test:surface_struct"],
+        [],
+        [],
+        [],
+        [],
+        [],
+        ["test:top_feature"]
+    ]);
+    // Use distinct placement modifier counts so each step feature has a distinct `PlacedFeature` value.
+    let mut placed = placed;
+    placed.insert(
+        "test:raw_lake".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":1},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:underground_struct".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":2},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:surface_struct".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":3},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:top_feature".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":4},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:desert_feature".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":5},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:void_feature".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:count","count":6},{"type":"minecraft:biome"}]}"#.into(),
+    );
+    placed.insert(
+        "test:probe".into(),
+        r#"{"feature":"test:marker","placement":[{"type":"minecraft:biome"}]}"#.into(),
+    );
+    let biomes = BTreeMap::from([
+        (
+            "minecraft:plains".into(),
+            synthetic_biome_json(plains_steps),
+        ),
+        (
+            "minecraft:desert".into(),
+            synthetic_biome_json(serde_json::json!([["test:desert_feature"]])),
+        ),
+        (
+            "minecraft:the_void".into(),
+            synthetic_biome_json(serde_json::json!([["test:void_feature"]])),
+        ),
+    ]);
+    let (registry, behaviours) = synthetic_live_behaviours(biomes, features, placed);
+    let air = registry.default_state("minecraft:air").unwrap();
+    let origin = BlockPos::new(0, 64, 0);
+    let allows = |biome: &'static str, settings: GeneratorBiomeSettings, top: &str| {
+        let mut level = SyntheticPlacedLevel {
+            blocks: HashMap::new(),
+            air,
+            random: LegacyRandom::new(1),
+            biome,
+            generator_biome_settings: settings,
+        };
+        let mut ticks = Ticks::new(0);
+        behaviours
+            .place_placed_feature(
+                &mut level,
+                &mut ticks,
+                "test:probe",
+                origin,
+                PlacedFeaturePlacement::new(None, Some(top)),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let solid_layers = vec![
+        ("minecraft:stone".into(), 1),
+        ("minecraft:grass_block".into(), 1),
+    ];
+    // Raw generator keeps all biome steps.
+    assert!(allows(
+        "minecraft:plains",
+        GeneratorBiomeSettings::Raw,
+        "test:raw_lake"
+    ));
+    assert!(allows(
+        "minecraft:plains",
+        GeneratorBiomeSettings::Raw,
+        "test:underground_struct"
+    ));
+    assert!(allows(
+        "minecraft:plains",
+        GeneratorBiomeSettings::Raw,
+        "test:top_feature"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        GeneratorBiomeSettings::Raw,
+        "minecraft:lake_lava_surface"
+    ));
+    // Classic flat (`features: false, lakes: false`) omits raw plains features, but leaves other biomes raw.
+    let classic_flat = GeneratorBiomeSettings::Flat {
+        settings: FlatSettings {
+            layers: solid_layers.clone(),
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(Vec::new()),
+            features: false,
+            lakes: false,
+        },
+        level_height: 384,
+    };
+    assert!(!allows(
+        "minecraft:plains",
+        classic_flat.clone(),
+        "test:top_feature"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        classic_flat.clone(),
+        "test:raw_lake"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        classic_flat.clone(),
+        "minecraft:lake_lava_surface"
+    ));
+    assert!(allows(
+        "minecraft:desert",
+        classic_flat,
+        "test:desert_feature"
+    ));
+    // Flat with `lakes: true, features: false` adds flat lakes only.
+    let lakes_only = GeneratorBiomeSettings::Flat {
+        settings: FlatSettings {
+            layers: solid_layers.clone(),
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(Vec::new()),
+            features: false,
+            lakes: true,
+        },
+        level_height: 384,
+    };
+    assert!(allows(
+        "minecraft:plains",
+        lakes_only.clone(),
+        "minecraft:lake_lava_underground"
+    ));
+    assert!(allows(
+        "minecraft:plains",
+        lakes_only.clone(),
+        "minecraft:lake_lava_surface"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        lakes_only.clone(),
+        "test:raw_lake"
+    ));
+    assert!(!allows("minecraft:plains", lakes_only, "test:top_feature"));
+    // Flat with `features: true, lakes: true` keeps non-structure steps, replaces lakes step with flat lakes, and drops structure steps.
+    let overworld_flat = GeneratorBiomeSettings::Flat {
+        settings: FlatSettings {
+            layers: solid_layers,
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(Vec::new()),
+            features: true,
+            lakes: true,
+        },
+        level_height: 384,
+    };
+    assert!(allows(
+        "minecraft:plains",
+        overworld_flat.clone(),
+        "test:top_feature"
+    ));
+    assert!(allows(
+        "minecraft:plains",
+        overworld_flat.clone(),
+        "minecraft:lake_lava_surface"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        overworld_flat.clone(),
+        "test:raw_lake"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        overworld_flat.clone(),
+        "test:underground_struct"
+    ));
+    assert!(!allows(
+        "minecraft:plains",
+        overworld_flat,
+        "test:surface_struct"
+    ));
+    // Void flat (`all air layers`) suppresses raw features on plains while registering `fill_layer`, and keeps raw features on `the_void`.
+    let void_plains = GeneratorBiomeSettings::Flat {
+        settings: FlatSettings {
+            layers: vec![("minecraft:air".into(), 1)],
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(Vec::new()),
+            features: true,
+            lakes: false,
+        },
+        level_height: 384,
+    };
+    assert!(!allows(
+        "minecraft:plains",
+        void_plains.clone(),
+        "test:top_feature"
+    ));
+    assert!(allows(
+        "minecraft:plains",
+        void_plains,
+        "test:fill_layer_zero_air"
+    ));
+    let void_preset = GeneratorBiomeSettings::Flat {
+        settings: FlatSettings {
+            layers: vec![("minecraft:air".into(), 1)],
+            biome: "minecraft:the_void".into(),
+            structure_overrides: Some(Vec::new()),
+            features: true,
+            lakes: false,
+        },
+        level_height: 384,
+    };
+    assert!(allows(
+        "minecraft:the_void",
+        void_preset,
+        "test:void_feature"
+    ));
+}
+
+/// Live biome filter matches `PlacedFeature` values across separately keyed entries and direct biome holders.
+#[test]
+fn live_biome_filter_matches_placed_feature_values_and_direct_holders() {
+    use crate::worldgen::live::GeneratorBiomeSettings;
+    use mod_api::PlacedFeaturePlacement;
+    use std::collections::BTreeMap;
+
+    let marker_a = r#"{"type":"minecraft:replace_single_block","targets":[{"target":{"predicate_type":"minecraft:block_match","block":"minecraft:air"},"state":{"id":"minecraft:stone"}}]}"#;
+    let features = BTreeMap::from([
+        ("test:marker_a".into(), marker_a.into()),
+        ("test:marker_b".into(), marker_a.into()),
+        ("test:direct_target".into(), marker_a.into()),
+    ]);
+    let placed = BTreeMap::from([
+        (
+            "test:named_in_biome".into(),
+            r#"{"feature":"test:marker_a","placement":[{"type":"minecraft:biome"}]}"#.into(),
+        ),
+        // Separately keyed `PlacedFeature` with identical feature holder and modifier list (reordered keys, omitted `minecraft:` prefix).
+        (
+            "test:alias_equal".into(),
+            r#"{"placement":[{"type":"biome"}],"feature":"test:marker_a"}"#.into(),
+        ),
+        // Matches the biome's direct holder with `IntProvider` constant object form vs integer shorthand.
+        (
+            "test:matches_direct".into(),
+            r#"{"feature":"test:direct_target","placement":[{"type":"count","count":{"type":"minecraft:constant","value":2}},{"type":"biome"}]}"#.into(),
+        ),
+        // Matches an inline configured-feature direct holder in the biome.
+        (
+            "test:matches_inline_configured".into(),
+            r#"{"feature":{"type":"no_op"},"placement":[{"type":"biome"}]}"#.into(),
+        ),
+        // Different configured-feature registry key (`Holder.Reference` inequality).
+        (
+            "test:other_configured_ref".into(),
+            r#"{"feature":"test:marker_b","placement":[{"type":"minecraft:biome"}]}"#.into(),
+        ),
+        // Direct configured feature vs named configured feature (`Holder.Direct` != `Holder.Reference`).
+        (
+            "test:direct_vs_named_feature".into(),
+            format!(r#"{{"feature":{marker_a},"placement":[{{"type":"minecraft:biome"}}]}}"#),
+        ),
+        // Same feature holder, different placement modifier list.
+        (
+            "test:different_modifiers".into(),
+            r#"{"feature":"test:marker_a","placement":[{"type":"minecraft:count","count":2},{"type":"minecraft:biome"}]}"#.into(),
+        ),
+        (
+            "test:probe".into(),
+            r#"{"feature":"test:marker_a","placement":[{"type":"minecraft:biome"}]}"#.into(),
+        ),
+    ]);
+    let biomes = BTreeMap::from([(
+        "minecraft:plains".into(),
+        synthetic_biome_json(serde_json::json!([[
+            "test:named_in_biome",
+            {"feature": "test:direct_target", "placement": [{"type": "minecraft:count", "count": 2}, {"type": "minecraft:biome"}]},
+            {"feature": {"type": "minecraft:no_op"}, "placement": [{"type": "minecraft:biome"}]}
+        ]])),
+    )]);
+    let (registry, behaviours) = synthetic_live_behaviours(biomes, features, placed);
+    let air = registry.default_state("minecraft:air").unwrap();
+    let origin = BlockPos::new(0, 64, 0);
+    let allows = |top: &str| {
+        let mut level = SyntheticPlacedLevel {
+            blocks: HashMap::new(),
+            air,
+            random: LegacyRandom::new(1),
+            biome: "minecraft:plains",
+            generator_biome_settings: GeneratorBiomeSettings::Raw,
+        };
+        let mut ticks = Ticks::new(0);
+        behaviours
+            .place_placed_feature(
+                &mut level,
+                &mut ticks,
+                "test:probe",
+                origin,
+                PlacedFeaturePlacement::new(None, Some(top)),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    assert!(allows("test:named_in_biome"));
+    assert!(allows("test:alias_equal"));
+    assert!(allows("test:matches_direct"));
+    assert!(allows("test:matches_inline_configured"));
+    assert!(!allows("test:other_configured_ref"));
+    assert!(!allows("test:direct_vs_named_feature"));
+    assert!(!allows("test:different_modifiers"));
+}
+
+/// Borrowed RNG drives a feature body deterministically, advances to the exact expected stream state, and stays separate from world-RNG draws.
+#[test]
+fn borrowed_random_drives_feature_body_deterministically_without_moving_world_random() {
+    use crate::worldgen::{
+        live::GeneratorBiomeSettings,
+        placement::{PlacementContext, PlacementQueryError},
+    };
+    use mod_api::{LegacyRandomSource, PlacedFeaturePlacement};
+    use std::collections::BTreeMap;
+    use sunrise_core::random::RandomSource;
+
+    let replace = |block: &str| {
+        format!(
+            r#"{{"type":"minecraft:replace_single_block","targets":[{{"target":{{"predicate_type":"minecraft:block_match","block":"minecraft:air"}},"state":{{"id":"{block}"}}}}]}}"#
+        )
+    };
+    let features = BTreeMap::from([
+        ("test:place_stone".into(), replace("minecraft:stone")),
+        ("test:place_cobble".into(), replace("minecraft:cobblestone")),
+        ("test:place_obsidian".into(), replace("minecraft:obsidian")),
+        (
+            "test:choose_block".into(),
+            r#"{"type":"minecraft:simple_random_selector","features":["test:stone_leaf","test:cobble_leaf","test:obsidian_leaf"]}"#.into(),
+        ),
+    ]);
+    let placed = BTreeMap::from([
+        (
+            "test:stone_leaf".into(),
+            r#"{"feature":"test:place_stone","placement":[]}"#.into(),
+        ),
+        (
+            "test:cobble_leaf".into(),
+            r#"{"feature":"test:place_cobble","placement":[]}"#.into(),
+        ),
+        (
+            "test:obsidian_leaf".into(),
+            r#"{"feature":"test:place_obsidian","placement":[]}"#.into(),
+        ),
+        // Zero modifier RNG draws: only the feature body (`simple_random_selector`) draws from the supplied RNG.
+        (
+            "test:choose_block_placed".into(),
+            r#"{"feature":"test:choose_block","placement":[{"type":"minecraft:biome"}]}"#.into(),
+        ),
+    ]);
+    let biomes = BTreeMap::from([(
+        "minecraft:plains".into(),
+        synthetic_biome_json(serde_json::json!([["test:choose_block_placed"]])),
+    )]);
+    let (registry, behaviours) = synthetic_live_behaviours(biomes, features, placed);
+    let air = registry.default_state("minecraft:air").unwrap();
+    let choices = [
+        registry.default_state("minecraft:stone").unwrap(),
+        registry.default_state("minecraft:cobblestone").unwrap(),
+        registry.default_state("minecraft:obsidian").unwrap(),
+    ];
+    let origin = BlockPos::new(4, 64, 4);
+    let mut saw = std::collections::BTreeSet::new();
+    for seed in 1..=12_i64 {
+        let mut expected_rng = LegacyRandom::new(seed);
+        let expected_block = choices[expected_rng.next_int_bound(3).unwrap() as usize];
+        saw.insert(expected_block);
+
+        let mut level = SyntheticPlacedLevel {
+            blocks: HashMap::new(),
+            air,
+            random: LegacyRandom::new(9001 + seed),
+            biome: "minecraft:plains",
+            generator_biome_settings: GeneratorBiomeSettings::Raw,
+        };
+        let world_before = <(u64, Option<f64>)>::from(&level.random);
+        let mut ticks = Ticks::new(0);
+        let mut caller = LegacyRandomSource::new(seed);
+        assert_eq!(
+            behaviours.place_placed_feature(
+                &mut level,
+                &mut ticks,
+                "test:choose_block_placed",
+                origin,
+                PlacedFeaturePlacement::new(Some(&mut caller), Some("test:choose_block_placed")),
+            ),
+            Some(Ok(true))
+        );
+        // Feature body placed the exact block chosen from `caller`, advanced `caller` to match the oracle, and left `level.random` untouched.
+        assert_eq!(level.block_state(origin), expected_block);
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&caller),
+            <(u64, Option<f64>)>::from(&expected_rng)
+        );
+        assert_eq!(<(u64, Option<f64>)>::from(&level.random), world_before);
+        // Absent `top_feature` still refuses a reached biome filter even with a borrowed RNG.
+        let caller_before_refusal = <(u64, Option<f64>)>::from(&caller);
+        assert_eq!(
+            behaviours.place_placed_feature(
+                &mut level,
+                &mut ticks,
+                "test:choose_block_placed",
+                origin,
+                PlacedFeaturePlacement::new(Some(&mut caller), None),
+            ),
+            Some(Err(PlacementQueryError::MissingTopFeature))
+        );
+        assert_eq!(<(u64, Option<f64>)>::from(&caller), caller_before_refusal);
+        assert_eq!(<(u64, Option<f64>)>::from(&level.random), world_before);
+    }
+    assert_eq!(
+        saw.len(),
+        3,
+        "seeds must exercise every branch of the feature body"
+    );
+    // Explicit world-RNG draws (`PlacementContext::next_world_boolean`) still advance `level.random`, separate from any caller stream.
+    let mut level = SyntheticPlacedLevel {
+        blocks: HashMap::new(),
+        air,
+        random: LegacyRandom::new(55),
+        biome: "minecraft:plains",
+        generator_biome_settings: GeneratorBiomeSettings::Raw,
+    };
+    let mut expected_world = LegacyRandom::new(55);
+    let expected_bool = expected_world.next_boolean();
+    let mut ticks = Ticks::new(0);
+    let live = behaviours.live_features().unwrap();
+    let mut sim = behaviours.sim(&mut level, &mut ticks);
+    let mut world = super::feature_world::LevelFeatureWorld::new(&mut sim, &live);
+    assert_eq!(world.next_world_boolean().unwrap(), expected_bool);
+    assert_eq!(
+        <(u64, Option<f64>)>::from(&level.random),
+        <(u64, Option<f64>)>::from(&expected_world)
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn grass_bone_meal_places_grass_and_flowers() {

@@ -11,10 +11,12 @@ use crate::{
         anchor::WorldGenerationContext,
         biome::BiomeId,
         feature::FeatureWorld,
+        feature_sort::{FeatureIdentity, has_feature_bit},
         live::LiveFeatures,
         placement::{LayerBlock, PlacementContext, PlacementQueryError},
     },
 };
+use std::sync::Arc;
 use sunrise_core::{geometry::Direction, position::BlockPos, random::RandomSource};
 
 pub(crate) struct LevelFeatureWorld<'s, 'a, L: LevelAccess + ?Sized> {
@@ -23,6 +25,23 @@ pub(crate) struct LevelFeatureWorld<'s, 'a, L: LevelAccess + ?Sized> {
     /// The entities a structure template placed (`add_entity`), for the caller
     /// to spawn.
     pub entities: Vec<sunrise_core::nbt::Compound>,
+    /// Placed feature checked by a biome filter (`PlacementContext::top_feature`).
+    pub top_feature: Option<FeatureIdentity>,
+    /// Adjusted feature bitset for a `FlatLevelSource` biome (`ChunkGenerator.getBiomeGenerationSettings`).
+    pub flat_biome_override: Option<(BiomeId, Arc<Vec<u64>>)>,
+}
+
+impl<'s, 'a, L: LevelAccess + ?Sized> LevelFeatureWorld<'s, 'a, L> {
+    /// The live level as a placement world, with no biome-filter top feature.
+    pub(crate) fn new(sim: &'s mut Sim<'a, L>, features: &'s LiveFeatures) -> Self {
+        Self {
+            sim,
+            features,
+            entities: Vec::new(),
+            top_feature: None,
+            flat_biome_override: None,
+        }
+    }
 }
 
 fn pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -350,6 +369,23 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
             .biome_name(pos(position))
             .and_then(|name| self.features.biome_id(name))
             .ok_or(PlacementQueryError::Unavailable)
+    }
+    /// `BiomeFilter`: checks the level's active generator-adjusted biome generation settings.
+    fn top_feature(&self) -> Option<FeatureIdentity> {
+        self.top_feature
+    }
+    fn biome_allows_feature(
+        &mut self,
+        position: [i32; 3],
+        feature: FeatureIdentity,
+    ) -> Result<bool, PlacementQueryError> {
+        let biome = self.biome_identity(position)?;
+        if let Some((flat_biome, bits)) = &self.flat_biome_override
+            && biome == *flat_biome
+        {
+            return Ok(feature != FeatureIdentity(u32::MAX) && has_feature_bit(bits, feature));
+        }
+        Ok(self.features.biome_allows_placed(biome, feature))
     }
     fn biome_key(&mut self, position: [i32; 3]) -> Result<mod_api::BiomeKey, PlacementQueryError> {
         self.sim

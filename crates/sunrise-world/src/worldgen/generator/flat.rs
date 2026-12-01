@@ -15,7 +15,7 @@ pub(super) struct FlatLayers {
     pub(super) biome: Option<BiomeId>,
 }
 /// A superflat world's generator settings (`FlatLevelGeneratorSettings`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FlatSettings {
     /// The layers, bottom up: block id and height.
     pub layers: Vec<(String, i32)>,

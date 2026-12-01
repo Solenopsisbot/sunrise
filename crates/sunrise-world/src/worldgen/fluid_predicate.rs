@@ -138,6 +138,10 @@ impl BoundFluidSet {
             .get(state)
             .is_some_and(|value| self.fluids.contains(value.kind()))
     }
+
+    pub(crate) fn indices(&self) -> Vec<u32> {
+        self.fluids.indices()
+    }
 }
 
 #[cfg(test)]

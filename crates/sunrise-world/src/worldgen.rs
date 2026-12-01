@@ -60,6 +60,7 @@ pub(crate) mod mod_random;
 pub mod mod_rule_tests;
 pub mod ore_feature;
 pub mod overrides;
+mod placed_key;
 pub mod placement;
 pub mod projected;
 pub mod replace_blobs;

@@ -460,6 +460,12 @@ impl FillLayerFeature {
             air: bindings.air,
         })
     }
+    pub(crate) fn height(&self) -> i32 {
+        self.height
+    }
+    pub(crate) fn state(&self) -> BlockStateId {
+        self.state
+    }
     pub fn place<W: FeatureWorld + PlacementContext>(
         &self,
         world: &mut W,

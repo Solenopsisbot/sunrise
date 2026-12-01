@@ -89,11 +89,7 @@ impl Behaviours {
         let mut sim = self.sim(level, ticks);
         let mut random = sim.random().clone();
         let entities = {
-            let mut world = LevelFeatureWorld {
-                sim: &mut sim,
-                features: &features,
-                entities: Vec::new(),
-            };
+            let mut world = LevelFeatureWorld::new(&mut sim, &features);
             let unbounded =
                 sunrise_core::bounding_box::BoundingBox::new([i32::MIN; 3], [i32::MAX; 3]);
             let mut place_feature =
@@ -149,11 +145,7 @@ impl Behaviours {
         let mut random = sim.random().clone();
         let mut placed = true;
         let entities = {
-            let mut world = LevelFeatureWorld {
-                sim: &mut sim,
-                features: &features,
-                entities: Vec::new(),
-            };
+            let mut world = LevelFeatureWorld::new(&mut sim, &features);
             let mut place_feature =
                 |w: &mut LevelFeatureWorld<'_, '_, L>,
                  r: &mut sunrise_core::random::LegacyRandom,
@@ -319,11 +311,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         };
         let mut random = self.random().clone();
         let placed = {
-            let mut world = LevelFeatureWorld {
-                sim: self,
-                features: &features,
-                entities: Vec::new(),
-            };
+            let mut world = LevelFeatureWorld::new(self, &features);
             features.place_configured(name, &mut world, &mut random, [pos.x, pos.y, pos.z])
         };
         *self.random() = random;
@@ -342,11 +330,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         };
         let mut random = self.random().clone();
         let placed = {
-            let mut world = LevelFeatureWorld {
-                sim: self,
-                features: &features,
-                entities: Vec::new(),
-            };
+            let mut world = LevelFeatureWorld::new(self, &features);
             features.place_definition(
                 feature,
                 "an inline feature",
@@ -358,27 +342,51 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         *self.random() = random;
         placed
     }
-    /// `PlacedFeature.place(level, generator, level.random, pos)`.
+    /// `PlacedFeature.placeWithBiomeCheck(level, generator, random, pos)` using `placement`'s stream and top feature.
     pub(crate) fn place_placed_feature(
         &mut self,
         name: &str,
         pos: BlockPos,
+        placement: mod_api::PlacedFeaturePlacement<'_>,
     ) -> Result<bool, crate::worldgen::placement::PlacementQueryError> {
         let b = self.b;
         let Some(features) = b.live_features() else {
             return Ok(false);
         };
-        let mut random = self.random().clone();
-        let placed = {
-            let mut world = LevelFeatureWorld {
-                sim: self,
-                features: &features,
-                entities: Vec::new(),
-            };
-            features.place_placed(name, &mut world, &mut random, [pos.x, pos.y, pos.z])
-        };
-        *self.random() = random;
-        placed
+        // Resolve the top feature's value identity and any generator-adjusted biome settings once.
+        let top = placement
+            .top_feature
+            .map(|name| features.placed_identity(name));
+        let flat_biome_override = top.and_then(|_| {
+            self.level
+                .generator_biome_settings()
+                .and_then(|settings| features.flat_biome_override(settings))
+        });
+        let at = [pos.x, pos.y, pos.z];
+        match placement.random {
+            Some(random) => {
+                let mut random = crate::worldgen::mod_random::ApiRandom::Borrowed(random);
+                let mut world = LevelFeatureWorld {
+                    top_feature: top,
+                    flat_biome_override,
+                    ..LevelFeatureWorld::new(self, &features)
+                };
+                features.place_placed(name, &mut world, &mut random, at, top)
+            }
+            None => {
+                let mut random = self.random().clone();
+                let placed = {
+                    let mut world = LevelFeatureWorld {
+                        top_feature: top,
+                        flat_biome_override,
+                        ..LevelFeatureWorld::new(self, &features)
+                    };
+                    features.place_placed(name, &mut world, &mut random, at, top)
+                };
+                *self.random() = random;
+                placed
+            }
+        }
     }
     pub(crate) fn feature_exists(&self, name: &str) -> bool {
         self.b

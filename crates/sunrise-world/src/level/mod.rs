@@ -1519,6 +1519,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn biome_name(&self, _pos: BlockPos) -> Option<&str> {
         None
     }
+    /// Active chunk generator's biome-generation override (`ChunkGenerator.getBiomeGenerationSettings`).
+    fn generator_biome_settings(&self) -> Option<&crate::worldgen::live::GeneratorBiomeSettings> {
+        None
+    }
     /// World seed (`WorldGenLevel.getSeed`) for seed-derived feature noise.
     fn world_seed(&self) -> i64 {
         0

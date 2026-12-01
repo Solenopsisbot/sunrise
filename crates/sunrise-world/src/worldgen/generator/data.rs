@@ -86,7 +86,7 @@ type RegistryCache = BTreeMap<&'static str, (OnceLock<Option<RegistryNames>>, Re
 /// generator. Biome identities are indices into the sorted biome registry.
 pub struct GeneratorData {
     pub(super) registry: &'static BlockRegistry,
-    pub(super) states: GenBlockStates,
+    pub(in crate::worldgen) states: GenBlockStates,
     pub(super) integers: BTreeSet<(String, String)>,
     pub(super) noises: BTreeMap<String, String>,
     pub(super) densities: BTreeMap<String, String>,
@@ -1182,5 +1182,109 @@ impl GeneratorData {
                 .get(tag)
                 .is_some_and(|members| members.iter().any(|member| member == id)),
         )
+    }
+
+    /// Minimal in-memory `GeneratorData` for unit tests exercising `LiveFeatures` without disk bundles.
+    #[cfg(test)]
+    pub(crate) fn synthetic_for_live_features(
+        registry: &'static BlockRegistry,
+        biomes: BTreeMap<String, String>,
+        features: BTreeMap<String, String>,
+        placed: BTreeMap<String, String>,
+    ) -> Result<Arc<Self>, GeneratorError> {
+        let states = (0..registry.len())
+            .map(|i| {
+                let state = registry.state(BlockStateId(i as u32)).unwrap();
+                let air = matches!(
+                    state.name.as_str(),
+                    "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+                );
+                let fluid = matches!(state.name.as_str(), "minecraft:water" | "minecraft:lava");
+                let motion = !air && state.name != "minecraft:short_grass";
+                GenBlockState {
+                    air,
+                    air_block: state.name == "minecraft:air",
+                    fluid,
+                    motion,
+                    no_leaves: motion,
+                }
+            })
+            .collect::<Vec<_>>();
+        let integers = super::super::block_feature::integer_properties(registry);
+        let biome_set: BTreeSet<String> = biomes.keys().cloned().collect();
+        let biome_keys = biomes
+            .keys()
+            .map(|name| {
+                mod_api::__private::parse_registered_biome_key(name)
+                    .map_err(|error| resource(format!("biome registry entry {name:?}: {error}")))
+            })
+            .collect::<Result<_, _>>()?;
+        let source_catalog =
+            BiomeSourceCatalog::new(&biome_set, &BTreeMap::new(), &BTreeSet::new())?;
+        let conditions = MaterialConditionRegistry::from_json_with_biome_tags(
+            &BTreeMap::new(),
+            &biome_set,
+            &BTreeMap::new(),
+        )?;
+        let carvers = CarverCatalog::from_json(&BTreeMap::new())?;
+        let mut biome_names = Vec::new();
+        let mut biome_ids = BTreeMap::new();
+        let mut biome_json = Vec::new();
+        let mut temperatures = Vec::new();
+        let mut biome_carvers = Vec::new();
+        for (name, json) in &biomes {
+            biome_ids.insert(name.clone(), BiomeId(biome_names.len() as u32));
+            biome_names.push(Arc::<str>::from(name.as_str()));
+            temperatures.push(BiomeTemperatureSettings::from_json(json)?);
+            biome_carvers.push(Vec::new());
+            biome_json.push(json.clone());
+        }
+        let carving_blocks = CarvingBlocks::from_registry(registry, &BTreeSet::new())
+            .map_err(|e| resource(format!("carving blocks: {e}")))?;
+        Ok(Arc::new(Self {
+            behaviours: None,
+            structure_resources: None,
+            structures: None,
+            registry,
+            states: GenBlockStates::new(states),
+            integers,
+            noises: BTreeMap::new(),
+            densities: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            settings: BTreeMap::new(),
+            world_presets: BTreeMap::new(),
+            dimensions: BTreeMap::new(),
+            dimension_types: BTreeMap::new(),
+            warnings: Vec::new(),
+            presets: BTreeMap::new(),
+            conditions,
+            source_catalog,
+            biome_names,
+            biome_keys,
+            biome_ids,
+            biome_json,
+            temperatures,
+            biome_carvers,
+            admitted_biomes: None,
+            carvers,
+            accepted_registries: OnceLock::new(),
+            decoded_structures: OnceLock::new(),
+            carving_blocks,
+            block_tags: BTreeMap::new(),
+            biome_tags: BTreeMap::new(),
+            bound_block_tags: OnceLock::new(),
+            feature_resources: Some(FeatureResources {
+                features,
+                placed,
+                feature_tags: BTreeMap::new(),
+                placed_tags: TagDefinitions::default(),
+                blocks: None,
+                fluid_tags: BTreeMap::new(),
+                state_providers: BTreeMap::new(),
+            }),
+            ring_cache: Mutex::new(Vec::new()),
+            decorations: Mutex::new(Vec::new()),
+            old_chunk_facts: OnceLock::new(),
+        }))
     }
 }
