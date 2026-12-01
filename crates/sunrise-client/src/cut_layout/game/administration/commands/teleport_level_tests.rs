@@ -238,6 +238,67 @@ fn a_mod_sends_an_armor_stand_to_another_level() {
     });
 }
 
+/// A teleporter asks the engine whether an entity may enter a level before it moves it
+/// (`Entity.canChangeDimensions`), and gets the answer the move then gives: an item crosses,
+/// a hanging entity and a leash knot do not.
+#[test]
+#[ignore = "daily"]
+fn a_teleporter_asks_whether_an_entity_can_change_level() {
+    use mod_api::{EntityRef, LevelRef, WorldEpoch};
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt(
+            "minecraft:item",
+            [0.5, 80.0, 0.5],
+            r#"{Item:{id:"minecraft:diamond",count:1}}"#,
+        )
+        .unwrap();
+        game.summon_with_nbt("minecraft:item_frame", [4.5, 200.5, 4.5], "{Facing:3b}")
+            .unwrap();
+        game.summon_with_nbt("minecraft:leash_knot", [2.5, 80.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let item = game.entity(game.entities.dropped[0].core.id).unwrap();
+        let frame = game
+            .entity(game.entities.item_frames.iter().next().unwrap().id)
+            .unwrap();
+        let knot = game
+            .entity(game.entities.knots.iter().next().unwrap().id)
+            .unwrap();
+        // A level of this world is a handle once it has been opened, entered or not.
+        game.enter_level(Dim::Nether).unwrap();
+        game.enter_level(Dim::Overworld).unwrap();
+        let nether = game.level("minecraft:the_nether").unwrap();
+        let overworld = game.level("minecraft:overworld").unwrap();
+        assert_eq!(game.entity_can_change_level(item, nether), Some(true));
+        assert_eq!(game.entity_can_change_level(frame, nether), Some(false));
+        assert_eq!(game.entity_can_change_level(knot, nether), Some(false));
+        // Its own level is no change to refuse.
+        assert_eq!(game.entity_can_change_level(item, overworld), Some(true));
+        // A handle of an earlier open names nothing, an entity and a level alike.
+        let next = WorldEpoch::new(item.epoch().get() + 1);
+        let stale_item = EntityRef::new(next, item.id());
+        assert_eq!(game.entity_can_change_level(stale_item, nether), None);
+        let stale_nether = LevelRef::new(next, nether.dimension());
+        assert_eq!(game.entity_can_change_level(item, stale_nether), None);
+        // Asking moved nothing, and the move keeps the answer.
+        assert_eq!(game.dim, Dim::Overworld);
+        assert_eq!(game.entities.dropped.len(), 1);
+        assert!(game.entity_teleport_to_level(
+            item,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            None
+        ));
+        assert!(!game.entity_teleport_to_level(
+            frame,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            None
+        ));
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn portal_arrival_effects_mod_items_merge_immediately() {

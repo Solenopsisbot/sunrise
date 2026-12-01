@@ -7,9 +7,9 @@ use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{
     Dim,
     commands::{Target, entity_pitch},
-    vehicle_teleport::TeleportMotion,
+    vehicle_teleport::{TeleportMotion, level_travel},
 };
-use mod_api::{EntityRef, MoveCause, MoveWriteError};
+use mod_api::{EntityRef, LevelRef, MoveCause, MoveWriteError};
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::{
     collision_source::Mover, entity_sections::EntitySectionsGameExt1 as _, move_gate::MoveWho,
@@ -28,6 +28,15 @@ pub(in crate::game) fn in_bounds([x, y, z]: [f64; 3]) -> bool {
 pub(in crate::game::server_side) fn facing(yaw: f32) -> &'static str {
     const BY_2D: [&str; 4] = ["south", "west", "north", "east"];
     BY_2D[((f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3) as usize]
+}
+
+/// Whether a mod's teleport can move `t` at all, whatever the place: the kinds
+/// `Entity.teleport` refuses (a wall-mounted entity and a dragon part).
+pub(in crate::game) fn teleportable_target(t: Target) -> bool {
+    !matches!(
+        t,
+        Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
+    )
 }
 
 impl crate::game::ServerGame<'_> {
@@ -71,6 +80,24 @@ impl crate::game::ServerGame<'_> {
         }
         self.teleport_to_level(t, Dim::from_id(dimension), pos, rotation)
     }
+    /// Whether the entity may enter the level `to` (`Entity.canChangeDimensions`): what
+    /// `entity_teleport_to_level` applies before it moves anything, so a teleporter that asks
+    /// first gets the answer the move gives. True for a player, for the entity's own level and
+    /// for every kind the teleport sends across; false for what it refuses. None for a stale
+    /// handle, on a client, and for a level handle of an earlier open or a level the world
+    /// does not have.
+    pub fn entity_can_change_level(&self, entity: EntityRef, to: LevelRef) -> Option<bool> {
+        if !Dim::exists(to.dimension_id()) || !self.server_level_handle_current(to) {
+            return None;
+        }
+        let t = self.native_entity_target(entity)?;
+        Some(self.target_can_change_level(t, Dim::from_id(to.dimension_id())))
+    }
+    /// `Entity.canChangeDimensions(from, to)` of a resolved target: the entity's own gate,
+    /// asked before anything moves.
+    fn target_can_change_level(&self, t: Target, to: Dim) -> bool {
+        teleportable_target(t) && (self.target_level(t) == to || level_travel(t).is_some())
+    }
     /// A mod sends `t` to `pos` in `level` (`Entity.teleport` with a
     /// `TeleportTransition` that keeps the motion, `TeleportMotion::Keep`): in
     /// its own level when that is `level`, else as `/tp` into another level
@@ -105,10 +132,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<Target> {
         let t = self.native_entity_target(entity)?;
         if !in_bounds(pos)
-            || matches!(
-                t,
-                Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
-            )
+            || !teleportable_target(t)
             || rotation.is_some_and(|r| {
                 !r.iter().all(|v| v.is_finite())
                     || !matches!(
@@ -973,6 +997,63 @@ pub(in crate::game) mod tests {
     #[test]
     fn move_boundaries_match_vanilla() {
         run_move_boundaries_match_vanilla();
+    }
+
+    /// Which kinds a level change moves (`Entity.canChangeDimensions`' kind gate): a player,
+    /// a vehicle tree, a general row tree, and every kind `Entity.teleportCrossDimension`
+    /// saves and recreates alone; a dragon part, a cast hook and a leash knot stay where they
+    /// are, and a wall-mounted entity or a part is not a teleport of its own at all.
+    #[test]
+    fn level_travel_follows_the_kinds_teleport_moves() {
+        use super::super::vehicle_teleport::{LevelTravel, level_travel};
+        use super::teleportable_target;
+        use crate::game::commands::Target;
+        let alone = [
+            Target::Item(1),
+            Target::Tnt(1),
+            Target::Trident(1),
+            Target::Rocket(1),
+            Target::Orb(1),
+            Target::Projectile(1),
+            Target::Stand(1),
+            Target::Frame(1),
+            Target::Painting(1),
+            Target::Falling(1),
+            Target::Cushion(1),
+            Target::Other(1),
+            Target::Fangs(1),
+            Target::Crystal(1),
+            Target::Dragon(1),
+            Target::Spawner(1),
+            Target::Cloud(1),
+            Target::Bolt(1),
+        ];
+        for t in alone {
+            assert_eq!(level_travel(t), Some(LevelTravel::Lone), "{t:?}");
+        }
+        for t in [Target::Mob(1), Target::Boat(1), Target::Cart(1)] {
+            assert_eq!(level_travel(t), Some(LevelTravel::Vehicle), "{t:?}");
+        }
+        for t in [Target::Player, Target::Guest(1)] {
+            assert_eq!(level_travel(t), Some(LevelTravel::Player), "{t:?}");
+        }
+        assert_eq!(level_travel(Target::General(1)), Some(LevelTravel::General));
+        for t in [Target::DragonPart(1), Target::Hook(1), Target::Knot(1)] {
+            assert_eq!(level_travel(t), None, "{t:?}");
+        }
+        // A mod's teleport refuses these whatever the destination, though a command's may
+        // still move a hanging entity.
+        for t in [Target::Frame(1), Target::Painting(1), Target::DragonPart(1)] {
+            assert!(!teleportable_target(t), "{t:?}");
+        }
+        for t in [
+            Target::Item(1),
+            Target::Mob(1),
+            Target::Boat(1),
+            Target::General(1),
+        ] {
+            assert!(teleportable_target(t), "{t:?}");
+        }
     }
 
     pub(in crate::game::server_side) fn run_move_boundaries_match_vanilla() {

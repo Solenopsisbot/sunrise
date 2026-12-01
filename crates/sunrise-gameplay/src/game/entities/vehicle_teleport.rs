@@ -71,6 +71,51 @@ fn vehicle_id(t: Target) -> Option<u32> {
     }
 }
 
+/// How a target changes level (`Entity.canChangeDimensions`' kind gate): the route
+/// `teleport_target_across` takes for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum LevelTravel {
+    /// A general entity tree, carried across with its identity kept
+    /// (`teleport_general_tree_across`).
+    General,
+    /// An entity that changes level alone, saved and recreated in the destination
+    /// (`teleport_lone_across`).
+    Lone,
+    /// A vehicle tree with its riders (`teleport_vehicle_across`).
+    Vehicle,
+    /// A player, whose arrival the caller queues (`ServerPlayer.teleport`).
+    Player,
+}
+
+/// The route `target` takes into another level, by its kind; None for a kind no level moves:
+/// a dragon part, a cast fishing hook, a leash knot.
+pub(in crate::game) fn level_travel(target: Target) -> Option<LevelTravel> {
+    Some(match target {
+        Target::General(_) => LevelTravel::General,
+        Target::Item(_)
+        | Target::Tnt(_)
+        | Target::Trident(_)
+        | Target::Rocket(_)
+        | Target::Orb(_)
+        | Target::Projectile(_)
+        | Target::Stand(_)
+        | Target::Frame(_)
+        | Target::Painting(_)
+        | Target::Falling(_)
+        | Target::Cushion(_)
+        | Target::Other(_)
+        | Target::Fangs(_)
+        | Target::Crystal(_)
+        | Target::Dragon(_)
+        | Target::Spawner(_)
+        | Target::Cloud(_)
+        | Target::Bolt(_) => LevelTravel::Lone,
+        Target::Boat(_) | Target::Cart(_) | Target::Mob(_) => LevelTravel::Vehicle,
+        Target::Player | Target::Guest(_) => LevelTravel::Player,
+        Target::DragonPart(_) | Target::Hook(_) | Target::Knot(_) => return None,
+    })
+}
+
 impl ServerGame<'_> {
     /// `AbstractMinecart.getDismountLocationForPassenger` for a standing mob.
     pub(in crate::game::server_side) fn cart_dismount_point(
@@ -314,49 +359,62 @@ impl ServerGame<'_> {
         turn_riders: bool,
         motion: TeleportMotion,
     ) -> sunrise_game_data::Result<Option<bool>> {
-        if let Target::General(id) = target {
-            // Entity.teleport's stopRiding(): a targeted rider leaves its vehicle first.
-            if self.common.dim != destination
-                && self
-                    .common
-                    .general_row(id)
-                    .is_some_and(|row| row.mount.is_some())
-                && let Some(entity) = self.entity(id)
-            {
-                self.entity_stop_riding(entity);
+        match level_travel(target) {
+            Some(LevelTravel::General) => {
+                let Target::General(id) = target else {
+                    return Ok(None);
+                };
+                // Entity.teleport's stopRiding(): a targeted rider leaves its vehicle first.
+                if self.common.dim != destination
+                    && self
+                        .common
+                        .general_row(id)
+                        .is_some_and(|row| row.mount.is_some())
+                    && let Some(entity) = self.entity(id)
+                {
+                    self.entity_stop_riding(entity);
+                }
+                let tree = self.vehicle_tree_ids(id);
+                if tree.iter().all(|&id| {
+                    self.common.general_row(id).is_some()
+                        && self.common.riding != Some(id)
+                        && !self.ridden_by_guest(id)
+                }) {
+                    return Ok(Some(self.teleport_general_tree_across(
+                        id,
+                        destination,
+                        at,
+                        rotation,
+                        turn_riders,
+                        motion,
+                    )?));
+                }
+                self.teleport_vehicle_across(target, destination, at, rotation, turn_riders, motion)
+                    .map(Some)
             }
-            let tree = self.vehicle_tree_ids(id);
-            if tree.iter().all(|&id| {
-                self.common.general_row(id).is_some()
-                    && self.common.riding != Some(id)
-                    && !self.ridden_by_guest(id)
-            }) {
-                return Ok(Some(self.teleport_general_tree_across(
-                    id,
-                    destination,
-                    at,
-                    rotation,
-                    turn_riders,
-                    motion,
-                )?));
+            Some(LevelTravel::Lone) => {
+                // A stand or a general-kind row carrying passengers crosses with them.
+                if let Target::Stand(id) | Target::Other(id) = target
+                    && self.common.general_passengers(id).next().is_some()
+                {
+                    return self
+                        .teleport_vehicle_across(
+                            target,
+                            destination,
+                            at,
+                            rotation,
+                            turn_riders,
+                            motion,
+                        )
+                        .map(Some);
+                }
+                self.teleport_lone_across(target, destination, at, rotation, motion)
             }
-            return self
-                .teleport_vehicle_across(target, destination, at, rotation, turn_riders, motion)
-                .map(Some);
+            Some(LevelTravel::Vehicle) => Ok(self
+                .teleport_vehicle_across(target, destination, at, rotation, turn_riders, motion)?
+                .then_some(true)),
+            Some(LevelTravel::Player) | None => Ok(None),
         }
-        if let Target::Stand(id) | Target::Other(id) = target
-            && self.common.general_passengers(id).next().is_some()
-        {
-            return self
-                .teleport_vehicle_across(target, destination, at, rotation, turn_riders, motion)
-                .map(Some);
-        }
-        if let Some(moved) = self.teleport_lone_across(target, destination, at, rotation, motion)? {
-            return Ok(Some(moved));
-        }
-        Ok(self
-            .teleport_vehicle_across(target, destination, at, rotation, turn_riders, motion)?
-            .then_some(true))
     }
 
     /// `Entity.teleportCrossDimension` for an entity that changes level alone
@@ -377,25 +435,10 @@ impl ServerGame<'_> {
         rotation: Option<[f32; 2]>,
         motion: TeleportMotion,
     ) -> sunrise_game_data::Result<Option<bool>> {
-        let (Target::Item(id)
-        | Target::Tnt(id)
-        | Target::Trident(id)
-        | Target::Rocket(id)
-        | Target::Orb(id)
-        | Target::Projectile(id)
-        | Target::Stand(id)
-        | Target::Frame(id)
-        | Target::Painting(id)
-        | Target::Falling(id)
-        | Target::Cushion(id)
-        | Target::Other(id)
-        | Target::Fangs(id)
-        | Target::Crystal(id)
-        | Target::Dragon(id)
-        | Target::Spawner(id)
-        | Target::Cloud(id)
-        | Target::Bolt(id)) = target
-        else {
+        if level_travel(target) != Some(LevelTravel::Lone) {
+            return Ok(None);
+        }
+        let Some(id) = sunrise_gameplay_common::game::commands_common::target_id(target) else {
             return Ok(None);
         };
         self.in_target_level(target, |game| {

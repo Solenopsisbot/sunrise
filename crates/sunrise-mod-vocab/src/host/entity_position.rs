@@ -90,6 +90,18 @@ pub trait EntityPositionBackend {
     /// The horizontal direction the entity faces (`Entity.getDirection`):
     /// `north`, `south`, `east` or `west`.
     fn entity_direction(&self, entity: EntityRef) -> Option<&'static str>;
+    /// Side: server.
+    /// Whether the entity may enter the level `to` (`Entity.canChangeDimensions`): the entity's
+    /// own answer, the one [`EntityRef::teleport_to_level`] applies before it moves anything, so a
+    /// teleporter that asks first never asks a second rule set. True for a player, whose arrival
+    /// is queued, for the entity's own level, and for every kind that teleport sends into another
+    /// level; false for the kinds it refuses (a dragon part, a hanging entity, a cast hook, a
+    /// leash knot, and the kinds no level saves). None for a stale handle, on a client, or for a
+    /// level handle of an earlier open. It does not promise the move: the travel hook
+    /// (`entity_travel_to_dimension`) can still cancel it, and a fake player neither moves nor
+    /// refuses. A portal's own rule for entering its destination (`ServerLevel.isAllowedToEnterPortal`)
+    /// is asked by `LevelRef::portal_destination`, not here.
+    fn entity_can_change_level(&self, entity: EntityRef, to: LevelRef) -> Option<bool>;
 }
 /// The handles' writes of the `entity_position` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
