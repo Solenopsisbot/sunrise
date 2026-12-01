@@ -584,8 +584,15 @@ mod tests {
         .unwrap();
         let binding = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
         let at = BlockPos::new(0, 64, 0);
-        let shape = |state: u32, y: f64, descending: bool| {
-            let context = CollisionContext::for_entity(
+        let shape = |state: u32, context: &CollisionContext<'_>| {
+            binding
+                .collision_shape_with_context(&mut NoWorld, BlockStateId(state), at, context)
+                .unwrap()
+                .boxes()
+                .to_vec()
+        };
+        let player = |y: f64, descending: bool| {
+            CollisionContext::for_entity(
                 CollisionEntity {
                     identity: EntityIdentity(1),
                     kind: EntityContextKind::Player,
@@ -594,12 +601,7 @@ mod tests {
                     main_hand: None,
                 },
                 false,
-            );
-            binding
-                .collision_shape_with_context(&mut NoWorld, BlockStateId(state), at, &context)
-                .unwrap()
-                .boxes()
-                .to_vec()
+            )
         };
         // (supported state, entity y, descending): standing on top, descending through it,
         // and in the bottom row of an unsupported bottom scaffold.
@@ -610,15 +612,25 @@ mod tests {
         ] {
             let (vanilla, declared) = if supported { (0, 2) } else { (1, 3) };
             assert_eq!(
-                shape(declared, y, descending),
-                shape(vanilla, y, descending)
+                shape(declared, &player(y, descending)),
+                shape(vanilla, &player(y, descending))
             );
         }
         assert!((0..4).all(|state| binding.is_scaffolding(BlockStateId(state))));
-        assert!(!shape(2, 65.0, false).is_empty());
-        assert!(shape(2, 65.0, true).is_empty());
+        assert!(!shape(2, &player(65.0, false)).is_empty());
+        assert!(shape(2, &player(65.0, true)).is_empty());
+        // A projectile's own path (#7748) is the entity's context too: the class a block can
+        // read is not a shape input, so scaffolding reads as it does for a standing entity.
         assert_eq!(
-            shape(3, 64.5, false),
+            shape(0, &CollisionContext::projectile(EntityIdentity(9), 65.0)),
+            shape(0, &player(65.0, false))
+        );
+        assert_eq!(
+            shape(0, &CollisionContext::projectile(EntityIdentity(9), 64.5)),
+            shape(0, &player(64.5, false))
+        );
+        assert_eq!(
+            shape(3, &player(64.5, false)),
             vec![Aabb::new(Vec3::ZERO, Vec3::new(1.0, 0.125, 1.0))]
         );
     }

@@ -6,18 +6,21 @@
 /// the position to stop at (pull-back included), the block that was hit and
 /// the normal of the face it was hit on.
 pub fn clip_block_stop(
+    projectile: EntityIdentity,
     world: &World,
     facts: &BlockFacts,
     collision: &BlockCollisionRegistry<'_>,
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
-    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement)?;
+    let (location, block, normal) =
+        clip_block_hit(projectile, world, facts, collision, from, movement)?;
     Some((back_off(location, movement), block, normal))
 }
 /// The clip of `clip_block_stop` before the back-off: the hit location (what a
 /// `BlockHitResult` carries), the block and the normal of the face.
 pub fn clip_block_hit(
+    projectile: EntityIdentity,
     world: &World,
     facts: &BlockFacts,
     collision: &BlockCollisionRegistry<'_>,
@@ -34,8 +37,9 @@ pub fn clip_block_hit(
         binding: collision,
         subject: None,
     };
-    // CollisionContext.of(projectile): scaffolding is open from below.
-    let context = sunrise_world::collision_context::CollisionContext::position(from.y);
+    // CollisionContext.of(projectile): scaffolding is open from below, and a block can tell
+    // that a projectile asks.
+    let context = sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
     let hit = sunrise_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
         let state = world.block(p.x, p.y, p.z);
         if facts.is_air(state) {

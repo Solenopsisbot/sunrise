@@ -687,7 +687,8 @@ published shape, is read without a call. It reverses the rule above for those bl
 
 `event.query` is a `CollisionQuery`, vanilla's `EntityCollisionContext` as it was when the query
 was made: `entity()` (the entity's id, `None` for the empty, position and cache contexts),
-`kind()`, `is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
+`kind()` (an item, a projectile, a player, another living entity or anything else),
+`is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
 `is_above(shape, pos, default)`, `is_holding_item(item)` and `can_stand_on_fluid(above, fluid)`;
 and `dimension()`, the dimension id of the level the query is in (the `level` vanilla's
 `getCollisionShape` gets), `None` only for a query a mod built by hand.

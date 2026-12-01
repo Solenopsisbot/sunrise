@@ -4,8 +4,9 @@ pub trait Hooks {
     /// The collision shape of the block state `state` at `pos` is being read for the collision
     /// query `query` (vanilla's `BlockBehaviour.getCollisionShape(state, level, pos, context)`),
     /// by an entity's move, a placement check or a projectile's path. `query` is vanilla's
-    /// `EntityCollisionContext`, captured when the query was made: the entity's id and class,
-    /// descending, placement, always-fluid, the main-hand item, and `is_above`. `shape`
+    /// `EntityCollisionContext`, captured when the query was made: the entity's id and class (a
+    /// projectile's path names it `CollisionEntityKind::Projectile`), descending, placement,
+    /// always-fluid, the main-hand item, and `is_above`. `shape`
     /// starts as `None`, which keeps the shape the block would otherwise have (its declared one,
     /// a context-keyed one, or the one its block entity published); a part that answers
     /// `Some(shape)` replaces it for this query with a block-local [`VoxelShape`]. Build it

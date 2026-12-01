@@ -16,6 +16,7 @@ use sunrise_sim::{
     mobs::Who,
     projectiles::{Hit, Projectile},
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 
 /// The hit target state an independent projectile decided against before a hook.
 #[derive(PartialEq)]
@@ -649,7 +650,7 @@ impl crate::game::ServerGame<'_> {
         }
         let include_guests = mob_shot || pvp;
         let query = TargetQuery::for_projectile(&p, include_guests);
-        let live = self.live_proj_world(query, &[]);
+        let live = self.live_proj_world(query, &[], EntityIdentity(u64::from(p.core.id)));
         let rain = self.arrow_rain();
         let scene = self.arrow_scene(&rain);
         let (keep, _) = if p.arrow.is_some() {
