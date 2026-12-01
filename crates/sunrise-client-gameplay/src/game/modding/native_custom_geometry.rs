@@ -5,7 +5,8 @@ use crate::game::host::draw::GameWorldDrawContext;
 use glam::{DVec3, Mat4, Vec3};
 use mod_api::{
     DrawError, InstanceError, ModelInstance, ModelRef, NameTagOptions, PipelineDrawError,
-    PipelineQuad, RenderLevelStage, RenderPipelineRef, WorldLine, WorldQuad, WorldTextOptions,
+    PipelineQuad, RenderLevelStage, RenderPipelineRef, WorldLine, WorldQuad, WorldSpriteQuad,
+    WorldTextOptions,
 };
 use sunrise_client::mesher::Vertex;
 use sunrise_client::screen_effects::{CameraQuads, sampling};
@@ -428,6 +429,18 @@ impl ClientGame<'_> {
         quads: &[WorldQuad],
     ) -> Result<(), DrawError> {
         draw.quads(quads)
+    }
+    /// Submit unlit, alpha-blended world quads atomically, each showing the atlas sprite its
+    /// `sprite` names: `native_world_draw_quads`' textured sibling, out of the same atlas and
+    /// storage. A sprite this resource load's atlas does not hold draws nothing, as `quad`
+    /// answers for an unknown sprite; refusals are `quads`'.
+    pub(in crate::game) fn native_world_draw_sprites(
+        &self,
+        draw: &mut WorldGeometry,
+        quads: &[WorldSpriteQuad],
+    ) -> Result<(), DrawError> {
+        let atlas = &self.client.gui.atlas.sprites;
+        draw.sprites(quads, |sprite| atlas.get(sprite).copied())
     }
     /// Allocate a retained GPU [`mod_api::MeshRef`] on the active renderer.
     pub(in crate::game) fn create_mesh(

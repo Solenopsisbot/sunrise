@@ -405,8 +405,8 @@ pub trait BlockEntityDrawContext {
     /// Lights what is drawn next by the level's sky and block light. Each element uses
     /// one level-light sample, at its centre under the pose and any applied `spin`:
     /// the unit-cell centre for `block`, `model` and `terrain_model`, the box midpoint
-    /// for `cube`, or the mean of the corners for `quad`. Baked emission and other
-    /// per-channel light floors still apply. Items, text and other draws keep the fixed
+    /// for `cube`, or the mean of the corners for `quad` and `quad_uv`. Baked emission
+    /// and other per-channel light floors still apply. Items, text and other draws keep the fixed
     /// light setting. `set_light` returns to fixed light, which is the default.
     ///
     /// Works in world block-entity and entity renderers. Level-less scenes, previews
@@ -417,7 +417,7 @@ pub trait BlockEntityDrawContext {
     fn level_light(&mut self) {
         unimplemented!("BlockEntityDrawContext::draw_level_light")
     }
-    /// While `on`, what is drawn next by `item`, `block`, `cube`, `quad`, `model` and
+    /// While `on`, what is drawn next by `item`, `block`, `cube`, `quad`, `quad_uv`, `model` and
     /// `model_part` skips directional face shading (brightness 1.0) and draws at full-bright
     /// light (block and sky 15), whatever the light setting or [`Self::level_light`]. The
     /// lightmap is still sampled there, so what changes its top cell (night, `darkness`,
@@ -441,8 +441,8 @@ pub trait BlockEntityDrawContext {
     fn crumbling_stage(&self) -> Option<u8> {
         unimplemented!("BlockEntityDrawContext::draw_crumbling_stage")
     }
-    /// While `on`, what is drawn next by `quad`, `cube`, `block`, `model` and `terrain_model`
-    /// receives the breaking crack at this position (`ModelFeatureRenderer.CrumblingOverlay`, as
+    /// While `on`, what is drawn next by `quad`, `quad_uv`, `cube`, `block`, `model` and
+    /// `terrain_model` receives the breaking crack at this position (`ModelFeatureRenderer.CrumblingOverlay`, as
     /// `ChestRenderer` covers the parts it chooses): that geometry is drawn again under the
     /// stage's `destroy_stage_0..9` sprite in the frame's `DESTROY` pass, after the block
     /// entities, wherever [`Self::crumbling_stage`] is `Some` at draw time. Items, text,
@@ -457,16 +457,39 @@ pub trait BlockEntityDrawContext {
     }
     /// Draws a quad with `corners` in blocks under `draw`'s pose, in a model
     /// face's order (top left, bottom left, bottom right, top right as seen
-    /// from its front), textured with the `uv` rectangle (u0, v0, u1, v1 in
-    /// texels of 16 per side) of `sprite` (`mymod:entity/screen`,
-    /// `mymod:block/casing`, `block/stone`) times the 0xRRGGBB `tint`
-    /// (0xFFFFFF for none). True when the quad's four vertices are appended to the current
+    /// from its front), textured with one UV per corner of `sprite`
+    /// (`mymod:entity/screen`, `mymod:block/casing`, `block/stone`) times the
+    /// 0xRRGGBB `tint` (0xFFFFFF for none). `uv` is each corner's texture
+    /// coordinate in the order of `corners`, in texels of 16 per side, as a model
+    /// face's UVs are (`FaceBakery`, `QuadCollection`): `[[0.0, 0.0], [0.0, 16.0],
+    /// [16.0, 16.0], [16.0, 0.0]]` is the whole sprite. A face that narrows from one
+    /// edge to the other — a pipe stub's tier rings, a tapered face — takes the UVs its
+    /// trapezoid maps to, which one rectangle cannot express ([`Self::quad`]).
+    /// True when the quad's four vertices are appended to the current
     /// draw; false, with nothing appended, for an unknown sprite, a transformed position or UV
     /// that is not finite, or a quad the frame's batch has no room for, as
     /// [`Self::textured_quad`] answers. Its UVs are texels of 16; those of
     /// [`Self::textured_quad`] are unit.
+    fn quad_uv(
+        &mut self,
+        sprite: &str,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::draw_quad_uv")
+    }
+    /// [`Self::quad_uv`] with one UV rectangle for the whole quad: u0, v0, u1 and v1 in texels
+    /// of 16, the rectangle each corner reads (top left, bottom left, bottom right, top right),
+    /// so a face that is not a trapezoid keeps the shorter call.
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
-        unimplemented!("BlockEntityDrawContext::draw_quad")
+        let [u0, v0, u1, v1] = uv;
+        self.quad_uv(
+            sprite,
+            corners,
+            [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
+            tint,
+        )
     }
     /// Draws a quad of `corners` in blocks under `draw`'s pose, in `quad`'s corner order, showing
     /// the client mod's dynamic texture (`create_dynamic_texture`) that `render_type` was made
@@ -481,8 +504,8 @@ pub trait BlockEntityDrawContext {
     /// `update_dynamic_texture` shows on the next frame with no new geometry, and kept geometry
     /// (`keep`) stays valid. A texture released after the quad was submitted draws the missing
     /// texture, as vanilla's `TextureManager.getTexture` answers after `release`. Light follows
-    /// `quad`: `set_light`, `level_light`, and `unlit(true)` for full bright and no directional
-    /// shading. `cutout` and `translucent` discard texels under alpha 0.1
+    /// `quad` and `quad_uv`: `set_light`, `level_light`, and `unlit(true)` for full bright and no
+    /// directional shading. `cutout` and `translucent` discard texels under alpha 0.1
     /// (`ALPHA_CUTOUT`); `translucent` blends, writes depth and, outside a shader pack, sorts far
     /// to near. `solid` keeps the entity shader's alpha discard too, where vanilla's
     /// `ENTITY_SOLID` has none: give it an opaque texture. Under a shader pack the quad draws through the pack's entity program (the
@@ -588,7 +611,7 @@ pub trait BlockEntityDrawContext {
     /// their phases apart (a cog meshing with its neighbour). Draw the part at rest; the
     /// game turns it each frame, and with `keep` without asking again until the block
     /// entity changes. With a new speed, pass `old_angle - animation_time() * new_speed`
-    /// as the phase to keep the part where it was. For `quad` and `cube`, directional
+    /// as the phase to keep the part where it was. For `quad`, `quad_uv` and `cube`, directional
     /// shading follows the turn. Light stays fixed unless `level_light` is on. Until
     /// `still` or the next `spin`. Entity renderer and mob model frames draw it at rest.
     fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], degrees_per_tick: f32, phase: f32) {
@@ -774,6 +797,25 @@ pub trait WorldDrawContext {
     fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), DrawError> {
         unimplemented!("WorldDrawContext::world_draw_quads")
     }
+    /// Submit unlit, alpha-blended world quads showing atlas sprites, each with a texture
+    /// coordinate per corner: [`Self::quads`] textured, where `quads` draws the atlas's white
+    /// texel. A highlighted face on a block, a selection marker or a mod machine's transmission
+    /// overlay takes the sprite it shows and the UVs its corners map: a trapezoid takes four
+    /// different ones, a rectangle the same four.
+    ///
+    /// Atlas binding is the engine's: the quads are drawn with the shared atlas and sampler the
+    /// world's own primitive quads and lines use (nearest texel, outside a shader pack), so the
+    /// sprite shows the frame its atlas rect holds. That rect is read as the batch is submitted,
+    /// so a sprite a resource reload placed anew shows there next time. Texels outside the
+    /// sprite's own square are the atlas's neighbours, so keep each UV inside `0..=1`.
+    ///
+    /// Refuses non-finite corners or UVs atomically ([`DrawError::NonFinite`], nothing appended
+    /// to the submitted geometry), and skips individually a quad whose `sprite` this resource
+    /// load's atlas does not hold, without refusing the valid quads of the same slice. Quad
+    /// storage grows dynamically into the GPU buffers with no fixed per-view cap.
+    fn sprites(&mut self, quads: &[WorldSpriteQuad]) -> Result<(), DrawError> {
+        unimplemented!("WorldDrawContext::world_draw_sprites")
+    }
     /// Submit world quads drawn by the mod pipeline `pipeline`: shorthand over
     /// [`Self::draw_vertices`] for pipelines using the default vertex format
     /// (`VertexFormat::position_tex_color`) and [`PrimitiveTopology::Quads`]. Checks
@@ -943,10 +985,11 @@ pub trait WorldDrawContext {
         unimplemented!("WorldDrawContext::draw_model_instances")
     }
     /// Run `draw` with `modifier` pushed onto the active pipeline modifier stack (NeoForge's
-    /// `RenderSystem.renderWithPipelineModifier`). Applies to `lines`, `quads`, `pipeline_quads`,
-    /// and `draw_model_instances` drawn inside `draw` (not `name_tag` labels). Only the
-    /// modifier's `depth` applies to the built-in `lines`, `quads` and `draw_model_instances`;
-    /// the whole `PipelineModifier` applies to a registered pipeline drawn with `pipeline_quads`.
+    /// `RenderSystem.renderWithPipelineModifier`). Applies to `lines`, `quads`, `sprites`,
+    /// `pipeline_quads`, and `draw_model_instances` drawn inside `draw` (not `name_tag` labels).
+    /// Only the modifier's `depth` applies to the built-in `lines`, `quads`, `sprites` and
+    /// `draw_model_instances`; the whole `PipelineModifier` applies to a registered pipeline drawn
+    /// with `pipeline_quads`.
     ///
     /// Scopes nest: the most recently pushed modifier applies first, then older ones, so for a
     /// field set by two modifiers the outermost wins (`PipelineModifierStack.apply`). The
@@ -994,6 +1037,19 @@ pub trait PrepareRenderBuffersContext {
         stage: RenderLevelStage,
         quads: &[WorldQuad],
     ) -> Result<PreparedWorldDraw, DrawError>;
+
+    /// Prepare an atomic batch of unlit, alpha-blended world sprite quads for `stage`, as
+    /// [`WorldDrawContext::sprites`] submits them: the same refusals ([`DrawError::NonFinite`]
+    /// for the whole batch, a quad whose sprite the atlas does not hold skipped) and no fixed
+    /// cap.
+    fn sprites(
+        &mut self,
+        stage: RenderLevelStage,
+        quads: &[WorldSpriteQuad],
+    ) -> Result<PreparedWorldDraw, DrawError> {
+        let _ = (stage, quads);
+        Err(DrawError::NoRenderPass)
+    }
 
     /// Prepare a batch of mod-pipeline quads for `stage` (standard pass stages or
     /// [`RenderLevelStage::OitTranslucent`]). Refuses pipelines whose effective
