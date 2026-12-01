@@ -164,7 +164,7 @@ pub(in crate::game::server_side) fn load_transform_maps<'providers>(
             }
             _ => Err("data map does not support partial removers".into()),
         },
-        |_reg, _entry, existing, incoming| match (existing, incoming) {
+        |_reg, _context, _entry, existing, incoming| match (existing, incoming) {
             (
                 TransformMapValue::Transformable(existing),
                 TransformMapValue::Transformable(incoming),
@@ -182,7 +182,7 @@ pub(in crate::game::server_side) fn load_transform_maps<'providers>(
             }
             _ => Err("mismatched transform data map value kinds".into()),
         },
-        |_reg, _entry, existing, remover| match existing {
+        |_reg, _context, _entry, existing, remover| match existing {
             TransformMapValue::Transformable(map) => {
                 if !map.contains_key(remover) {
                     return Ok(Some(TransformMapValue::Transformable(map.clone())));
@@ -330,8 +330,8 @@ pub(in crate::game) fn load(
             })
         },
         |_, _| -> Result<(), String> { Err("data map does not support partial removers".into()) },
-        |_, _, _, incoming| Ok(incoming.clone()),
-        |_, _, _, _| Err("data map does not support partial removers".into()),
+        |_, _, _, _, incoming| Ok(incoming.clone()),
+        |_, _, _, _, _| Err("data map does not support partial removers".into()),
     );
     let blocks = maps.remove("minecraft:block")?;
     let block_maps = BlockMaps::from_values(blocks.into_values().flatten(), |name| {

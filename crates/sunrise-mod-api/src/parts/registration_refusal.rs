@@ -664,11 +664,11 @@ mod tests {
                             let _ = &g1;
                             Some(tag.clone())
                         })
-                        .merge(move |_, _, incoming| {
+                        .merge(move |_, _, _, incoming| {
                             let _ = &g2;
                             Ok(incoming.clone())
                         })
-                        .remove_partial(move |_, existing, _| {
+                        .remove_partial(move |_, _, existing, _| {
                             let _ = &g3;
                             Ok(Some(existing.clone()))
                         }),
@@ -723,11 +723,11 @@ mod tests {
                             let _ = &g1;
                             Some(tag.clone())
                         })
-                        .merge(move |_, _, incoming| {
+                        .merge(move |_, _, _, incoming| {
                             let _ = &g2;
                             Ok(incoming.clone())
                         })
-                        .remove_partial(move |_, existing, _| {
+                        .remove_partial(move |_, _, existing, _| {
                             let _ = &g3;
                             Ok(Some(existing.clone()))
                         }),

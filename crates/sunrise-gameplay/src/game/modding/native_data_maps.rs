@@ -42,8 +42,8 @@ fn load_json_maps(
         registries,
         |_, value| Ok(value.clone()),
         |_, rem| Ok(rem.clone()),
-        |_, _, _, incoming| Ok(incoming.clone()),
-        |_, _, _, _| Err("data map does not support partial removers".into()),
+        |_, _, _, _, incoming| Ok(incoming.clone()),
+        |_, _, _, _, _| Err("data map does not support partial removers".into()),
     )
 }
 
@@ -694,7 +694,7 @@ mod tests {
             Identifier::parse_namespaced("minecraft:item").unwrap(),
             Identifier::parse_namespaced("test:tags_list").unwrap(),
             mod_api::RawDataMap::new("minecraft:item", "test:tags_list").merge(
-                |_, existing, incoming| match (existing, incoming) {
+                |_, _, existing, incoming| match (existing, incoming) {
                     (Tag::List(a), Tag::List(b)) => {
                         let mut combined = a.clone();
                         combined.extend(b.iter().cloned());
@@ -739,6 +739,80 @@ mod tests {
         );
     }
 
+    /// A merger of holder-set values reads the `#tag` a value names through the context the load
+    /// lends it, as NeoForge's `DataMapValueMerger` iterates the `HolderSet`s it is handed: a tag
+    /// expands to its members in tag order, and a tag the load has no members for is not
+    /// resolvable, so the merger nests the two values instead.
+    #[test]
+    fn merge_expands_a_tag_value_through_the_loads_tag_view() {
+        let reg = Arc::new(mod_api::__private::RegisteredDataMap::from_raw(
+            "test",
+            Identifier::parse_namespaced("minecraft:item").unwrap(),
+            Identifier::parse_namespaced("test:embers").unwrap(),
+            mod_api::RawDataMap::new("minecraft:item", "test:embers").merge(
+                |context, _, existing, incoming| {
+                    let (Some(mut members), Some(more)) =
+                        (context.holder_set(existing), context.holder_set(incoming))
+                    else {
+                        return Ok(Tag::List(vec![existing.clone(), incoming.clone()]));
+                    };
+                    for member in more {
+                        if !members.contains(&member) {
+                            members.push(member);
+                        }
+                    }
+                    Ok(Tag::List(
+                        members
+                            .iter()
+                            .map(|member| Tag::String(member.as_str().into()))
+                            .collect(),
+                    ))
+                },
+            ),
+        ));
+        let layers = files(&[(
+            "data_maps/test:item/embers",
+            &[
+                json!({"values": {
+                    "minecraft:coal": "#minecraft:logs",
+                    "minecraft:stick": "#minecraft:logs"
+                }}),
+                json!({"values": {
+                    "minecraft:coal": "minecraft:stone",
+                    "minecraft:stick": "#minecraft:planks"
+                }}),
+            ],
+        )]);
+        let registries = Fixture::with(&[(
+            "minecraft:item",
+            "minecraft:logs",
+            &["minecraft:oak_log", "minecraft:birch_log"],
+        )]);
+        let maps = DataMaps::load(
+            &[reg],
+            &sunrise_world::loot::PackOverlay {
+                files: &layers,
+                ..sunrise_world::loot::PackOverlay::default()
+            },
+            &registries,
+        );
+        assert_eq!(
+            maps.value("minecraft:item", "test:embers", "minecraft:coal"),
+            Ok(Some(&Tag::List(vec![
+                Tag::String("minecraft:oak_log".into()),
+                Tag::String("minecraft:birch_log".into()),
+                Tag::String("minecraft:stone".into()),
+            ])))
+        );
+        assert_eq!(
+            maps.value("minecraft:item", "test:embers", "minecraft:stick"),
+            Ok(Some(&Tag::List(vec![
+                Tag::String("#minecraft:logs".into()),
+                Tag::String("#minecraft:planks".into()),
+            ])))
+        );
+    }
+
     #[test]
     fn partial_removers_support_object_and_array_of_objects_forms() {
         let reg = Arc::new(mod_api::__private::RegisteredDataMap::from_raw(
@@ -746,7 +820,7 @@ mod tests {
             Identifier::parse_namespaced("minecraft:item").unwrap(),
             Identifier::parse_namespaced("test:bag").unwrap(),
             mod_api::RawDataMap::new("minecraft:item", "test:bag").remove_partial(
-                |_, existing, remover| match (existing, remover) {
+                |_, _, existing, remover| match (existing, remover) {
                     (Tag::List(items), Tag::Int(drop_val)) => {
                         let kept: Vec<Tag> = items
                             .iter()
@@ -852,7 +926,7 @@ mod tests {
             Identifier::parse_namespaced("minecraft:item").unwrap(),
             Identifier::parse_namespaced("test:atomic").unwrap(),
             mod_api::RawDataMap::new("minecraft:item", "test:atomic")
-                .remove_partial(|_, _, _| Ok(None)),
+                .remove_partial(|_, _, _, _| Ok(None)),
         ));
         let layers = files(&[(
             "data_maps/test:item/atomic",
@@ -893,7 +967,7 @@ mod tests {
             Identifier::parse_namespaced("minecraft:item").unwrap(),
             Identifier::parse_namespaced("panicker:bad_merge").unwrap(),
             mod_api::RawDataMap::new("minecraft:item", "panicker:bad_merge").merge(
-                move |_, _, _| {
+                move |_, _, _, _| {
                     calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     panic!("boom in data map merger");
                 },

@@ -284,9 +284,16 @@ pub fn load_maps<V: Clone, R>(
     registries: &dyn MapRegistries,
     decode_value: impl Fn(&str, &Value) -> Result<V, String>,
     decode_remover: impl Fn(&str, &Value) -> Result<R, String>,
-    merge: impl Fn(&mod_api::__private::RegisteredDataMap, &str, &V, &V) -> Result<V, String>,
+    merge: impl Fn(
+        &mod_api::__private::RegisteredDataMap,
+        &dyn mod_api::DataMapContext,
+        &str,
+        &V,
+        &V,
+    ) -> Result<V, String>,
     remove_partial: impl Fn(
         &mod_api::__private::RegisteredDataMap,
+        &dyn mod_api::DataMapContext,
         &str,
         &V,
         &R,
@@ -307,6 +314,10 @@ pub fn load_maps<V: Clone, R>(
             log::warn!("Sunrise: data map {map_id} registered twice: the first is kept");
             continue;
         }
+        let context = MapContext {
+            registries,
+            registry,
+        };
         let map = data_map_files::load_registered(
             reg.id(),
             registry,
@@ -320,16 +331,36 @@ pub fn load_maps<V: Clone, R>(
                 tags: |tag: &str| registries.tag(registry, tag),
                 known: |entry: &str| registries.contains(registry, entry),
                 merge: |entry: &str, existing: &V, incoming: &V| {
-                    merge(reg, entry, existing, incoming)
+                    merge(reg, &context, entry, existing, incoming)
                 },
                 remove_partial: |entry: &str, existing: &V, remover: &R| {
-                    remove_partial(reg, entry, existing, remover)
+                    remove_partial(reg, &context, entry, existing, remover)
                 },
             },
         );
         by_map.insert(map_id.to_owned(), map);
     }
     maps
+}
+
+/// The tag view one data map's load hands its merge and partial-removal callbacks
+/// ([`mod_api::DataMapContext`]): the members the load itself resolves `#tag` keys with.
+struct MapContext<'a> {
+    registries: &'a dyn MapRegistries,
+    registry: &'a str,
+}
+
+impl mod_api::DataMapContext for MapContext<'_> {
+    fn tag_members(&self, tag: &Identifier) -> Option<Vec<Identifier>> {
+        let members = self.registries.tag(self.registry, tag.as_str());
+        if members.is_empty() {
+            return None;
+        }
+        members
+            .iter()
+            .map(|id| Identifier::parse(id).ok())
+            .collect()
+    }
 }
 
 pub struct Loaded {
@@ -355,15 +386,15 @@ impl DataMaps {
             registries,
             |_, value| to_tag(value).map_err(|_| "value cannot be represented as NBT".to_owned()),
             |_, rem| to_tag(rem).map_err(|_| "remover cannot be represented as NBT".to_owned()),
-            |reg, entry, existing, incoming| {
+            |reg, context, entry, existing, incoming| {
                 let entry_id = Identifier::parse(entry)
                     .map_err(|e| format!("invalid entry id {entry:?}: {e}"))?;
-                reg.merge(&entry_id, existing, incoming)
+                reg.merge(context, &entry_id, existing, incoming)
             },
-            |reg, entry, existing, remover| {
+            |reg, context, entry, existing, remover| {
                 let entry_id = Identifier::parse(entry)
                     .map_err(|e| format!("invalid entry id {entry:?}: {e}"))?;
-                reg.remove_partial(&entry_id, existing, remover)
+                reg.remove_partial(context, &entry_id, existing, remover)
             },
         );
         let mut published = Self::default();
@@ -555,7 +586,7 @@ mod tests {
                 Identifier::parse_namespaced("minecraft:item").unwrap(),
                 Identifier::parse_namespaced("test:order_panic").unwrap(),
                 mod_api::RawDataMap::new("minecraft:item", "test:order_panic").merge(
-                    |entry, existing, incoming| {
+                    |_, entry, existing, incoming| {
                         if entry.to_string() == "minecraft:stick" {
                             panic!("stick merger fails");
                         }
