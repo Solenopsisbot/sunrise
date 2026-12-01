@@ -76,41 +76,38 @@ pub(crate) struct CapabilityMetadata {
 /// The registrar's table, as the game reads it.
 pub(crate) struct InstalledProviders;
 
-/// Visits two sorted provider slices (a block entity type's and a block's) as one sequence in
-/// dispatch order: those asked ahead of the game, then the others, each group in registration
-/// order across both slices.
-pub(crate) struct MergedProviders<'a, P> {
-    first: &'a [CapabilityPart<P>],
-    second: &'a [CapabilityPart<P>],
+/// Visits sorted provider slices as one sequence in dispatch order: a block's and its block
+/// entity type's, or an entity type's and the family rows it falls back to. Those asked ahead of
+/// the game come first, then the others, each group in registration order across every slice.
+pub(crate) struct MergedProviders<'a, P, const N: usize> {
+    rows: [&'a [CapabilityPart<P>]; N],
 }
 
-impl<'a, P> MergedProviders<'a, P> {
-    pub(crate) fn new(first: &'a [CapabilityPart<P>], second: &'a [CapabilityPart<P>]) -> Self {
-        Self { first, second }
+impl<'a, P, const N: usize> MergedProviders<'a, P, N> {
+    pub(crate) fn new(rows: [&'a [CapabilityPart<P>]; N]) -> Self {
+        Self { rows }
     }
 }
 
-impl<'a, P> Iterator for MergedProviders<'a, P> {
+impl<'a, P, const N: usize> Iterator for MergedProviders<'a, P, N> {
     type Item = &'a CapabilityPart<P>;
 
     fn next(&mut self) -> Option<Self::Item> {
         // Each slice is already in this order: those ahead of the game first, by registration.
         let rank = |part: &CapabilityPart<P>| (!part.before_game, part.order);
-        match (self.first.split_first(), self.second.split_first()) {
-            (Some((a, _)), Some((b, rest))) if rank(b) < rank(a) => {
-                self.second = rest;
-                Some(b)
+        let mut first: Option<usize> = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(head) = row.first() else {
+                continue;
+            };
+            if first.is_none_or(|first| rank(head) < rank(&self.rows[first][0])) {
+                first = Some(index);
             }
-            (Some((a, rest)), _) => {
-                self.first = rest;
-                Some(a)
-            }
-            (None, Some((b, rest))) => {
-                self.second = rest;
-                Some(b)
-            }
-            (None, None) => None,
         }
+        let first = first?;
+        let (part, rest) = self.rows[first].split_first()?;
+        self.rows[first] = rest;
+        Some(part)
     }
 }
 

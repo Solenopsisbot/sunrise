@@ -267,7 +267,7 @@ impl<T: ?Sized + 'static> BlockProviders<T> {
         });
         ask_providers(
             &mut (),
-            MergedProviders::new(entity, block),
+            MergedProviders::new([entity, block]),
             ("block capability provider", "block_capability"),
             |provider, _| call(provider.get::<Arc<BlockProvider<T>>>()?.as_ref()),
             |_| game,

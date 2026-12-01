@@ -14,7 +14,9 @@ impl dyn Registrar + '_ {
         self.block_capability_registered(key.name, key.binding(), block)
     }
 
-    /// Whether the game or an earlier/current registration covers this entity type.
+    /// Whether the game or an earlier/current registration covers this entity type. A
+    /// registration for a family covers the types in it once the game has resolved its entity
+    /// types: before that, a living family covers no type, as the classification is not known.
     /// An invalid capability name, mismatched binding, or invalid target key refuses registration.
     pub fn is_entity_capability_registered<T: ?Sized + 'static, C: 'static>(
         &mut self,
