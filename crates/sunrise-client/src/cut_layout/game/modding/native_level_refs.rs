@@ -2815,6 +2815,186 @@ pub(crate) mod environment_read_tests {
     #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
+    /// `Biome.getTemperature` and `Biome.getPrecipitationAt` across altitudes, remote sea levels, and unresolved slots.
+    fn biome_climate_reads_apply_the_height_adjustment_at_a_position() {
+        use crate::game::server_side::native_entity_refs::tests::with_game_role_client;
+        use mod_api::{Host, Precipitation};
+        use sunrise_gameplay::game::native_entity_refs::tests::with_game_at;
+        use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+        use sunrise_protocol::connection::Pipe;
+
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        with_game_at(root.clone(), |game| {
+            let overworld = game.level("minecraft:overworld").unwrap();
+            paint_biome(game, "minecraft:plains");
+            // Sea level is 63, so at or below y = 80 the biome keeps its base temperature.
+            assert_eq!(overworld.biome_temperature_at(game, [8, 64, 8]), Some(0.8));
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::Rain)
+            );
+            // The same reads through a `&dyn Host`, the handle route a mod calls.
+            {
+                let host: &dyn Host = game;
+                assert_eq!(overworld.biome_temperature_at(host, [8, 64, 8]), Some(0.8));
+                assert_eq!(
+                    overworld.biome_precipitation_at(host, [8, 64, 8]),
+                    Some(Precipitation::Rain)
+                );
+            }
+            // Near the top of the world, plains cool down while staying above the 0.15 snow line.
+            let high = overworld.biome_temperature_at(game, [8, 319, 8]).unwrap();
+            assert!(high < 0.8 && high > 0.15, "{high}");
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 319, 8]),
+                Some(Precipitation::Rain)
+            );
+            // A biome at 0.0 is below the snow line however the noise moves it.
+            paint_biome(game, "minecraft:snowy_plains");
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::Snow)
+            );
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 319, 8]),
+                Some(Precipitation::Snow)
+            );
+            paint_biome(game, "minecraft:desert");
+            assert_eq!(overworld.biome_temperature_at(game, [8, 64, 8]), Some(2.0));
+            assert_eq!(
+                overworld.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::None)
+            );
+            // Unloaded columns and stale handles return None without loading any chunk.
+            let loaded = game.world.chunks.len();
+            assert_eq!(overworld.biome_temperature_at(game, [31, 64, 31]), None);
+            assert_eq!(overworld.biome_precipitation_at(game, [31, 64, 31]), None);
+            assert_eq!(game.world.chunks.len(), loaded);
+            let stale = LevelRef::new(
+                WorldEpoch::new(overworld.epoch().get() + 1),
+                overworld.dimension(),
+            );
+            assert_eq!(stale.biome_temperature_at(game, [8, 64, 8]), None);
+            assert_eq!(stale.biome_precipitation_at(game, [8, 64, 8]), None);
+        });
+        with_game_role_client(root, ExecutionRole::Client, |game| {
+            use sunrise_protocol::packets::play::{self, Clientbound as C};
+
+            let spawn = |dimension: &str, sea_level: i32| play::SpawnInfo {
+                dimension_type: 0,
+                dimension: dimension.into(),
+                seed: 1,
+                game_type: 0,
+                previous_game_type: None,
+                debug: false,
+                flat: false,
+                last_death: None,
+                portal_cooldown: 0,
+                sea_level,
+            };
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "BiomeClimateTest").unwrap();
+            let overworld = LevelRef::new(
+                game.native_lifecycle.epoch().unwrap(),
+                mod_api::DimensionKey::OVERWORLD,
+            );
+            assert_eq!(
+                overworld.biome_temperature_at(game, [8, 64, 8]),
+                None,
+                "not logged in"
+            );
+            // Advertised remote sea level (200) takes precedence over the local Overworld default (63).
+            game.handle_packet(C::Login(play::Login {
+                player_id: 7,
+                hardcore: false,
+                levels: vec!["minecraft:overworld".into(), "minecraft:the_nether".into()],
+                max_players: 20,
+                chunk_radius: 8,
+                simulation_distance: 8,
+                reduced_debug_info: false,
+                show_death_screen: true,
+                limited_crafting: false,
+                spawn: spawn("minecraft:overworld", 200),
+                online_mode: false,
+                enforces_secure_chat: false,
+            }))
+            .unwrap();
+            game.client.remote.as_mut().unwrap().logged_in = true;
+            paint_biome(game, "minecraft:desert");
+            let client_level = game.level("minecraft:overworld").unwrap();
+            assert_eq!(
+                client_level.biome_temperature_at(game, [8, 64, 8]),
+                Some(2.0),
+                "the client reads its own copy of the biome"
+            );
+            assert_eq!(
+                client_level.biome_precipitation_at(game, [8, 64, 8]),
+                Some(Precipitation::None)
+            );
+            {
+                let host: &dyn Host = game;
+                assert_eq!(
+                    client_level.biome_temperature_at(host, [8, 64, 8]),
+                    Some(2.0),
+                    "the client host answers the same route"
+                );
+                assert_eq!(
+                    client_level.biome_precipitation_at(host, [8, 64, 8]),
+                    Some(Precipitation::None)
+                );
+            }
+            // At y = 180, windswept_hills (0.2) stays 0.2/Rain under advertised sea level 200 (default 63 would snow).
+            paint_biome(game, "minecraft:windswept_hills");
+            assert_eq!(
+                client_level.biome_temperature_at(game, [8, 180, 8]),
+                Some(0.2)
+            );
+            assert_eq!(
+                client_level.biome_precipitation_at(game, [8, 180, 8]),
+                Some(Precipitation::Rain)
+            );
+            // Changing levels to a lower advertised sea level (63) makes the same biome and position drop below 0.15/Snow.
+            game.handle_packet(C::Respawn(play::Respawn {
+                spawn: spawn("minecraft:the_nether", 63),
+                keep: 3,
+            }))
+            .unwrap();
+            game.client.remote.as_mut().unwrap().logged_in = true;
+            paint_biome(game, "minecraft:windswept_hills");
+            let nether_level = game.level("minecraft:the_nether").unwrap();
+            let cold = nether_level
+                .biome_temperature_at(game, [8, 180, 8])
+                .unwrap();
+            assert!(cold < 0.15, "{cold}");
+            assert_eq!(
+                nether_level.biome_precipitation_at(game, [8, 180, 8]),
+                Some(Precipitation::Snow)
+            );
+            // An unresolved remote biome slot keeps its name on client_biome but returns None for climate reads.
+            game.world_biomes = Some(Arc::new(
+                world_biomes!(game)
+                    .with_unresolved(["gone_mod:highland"])
+                    .unwrap(),
+            ));
+            paint_biome(game, "gone_mod:highland");
+            assert_eq!(
+                nether_level.client_biome(game, [8, 64, 8]).as_deref(),
+                Some("gone_mod:highland")
+            );
+            assert_eq!(nether_level.biome_temperature_at(game, [8, 64, 8]), None);
+            assert_eq!(nether_level.biome_precipitation_at(game, [8, 64, 8]), None);
+            // Unloaded columns return None separately from unresolved slots.
+            assert_eq!(nether_level.biome_temperature_at(game, [31, 64, 31]), None);
+            assert_eq!(
+                nether_level.biome_precipitation_at(game, [31, 64, 31]),
+                None
+            );
+        });
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
     fn floor_reads_real_collision_shapes_and_refuses_unloaded_positions() {
         run_floor_reads_real_collision_shapes_and_refuses_unloaded_positions();
     }

@@ -1554,6 +1554,7 @@ sunrise-gameplay game::server_side::native_level_notify_tests::crack_packets_wai
 sunrise-client cut_layout::game::server_side::native_level_players::tests::chunk_watchers_follow_sent_chunks_inside_the_view lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_players::tests::level_players_leave_out_fake_players lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_players::tests::level_players_name_host_and_guests_once_during_turns lib daily resources
+sunrise-client cut_layout::game::server_side::native_level_refs::environment_read_tests::biome_climate_reads_apply_the_height_adjustment_at_a_position lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::environment_read_tests::biome_reads_follow_live_cells_parked_levels_and_client_login_without_loading lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::environment_read_tests::closest_biome_uses_the_named_generator_without_loading_resident_chunks lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_refs::environment_read_tests::floor_reads_real_collision_shapes_and_refuses_unloaded_positions lib daily resources

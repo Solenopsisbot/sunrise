@@ -142,6 +142,17 @@ impl BiomeInfo {
         self.temperature_settings().height_adjusted(pos, sea_level)
     }
 
+    /// `Biome.getPrecipitationAt` directly from [`Self::temperature_at`] with no cache state or allocation.
+    pub fn precipitation_at(&self, pos: BlockPos, sea_level: i32) -> mod_api::Precipitation {
+        if !self.precipitation {
+            mod_api::Precipitation::None
+        } else if self.temperature_at(pos, sea_level) >= 0.15 {
+            mod_api::Precipitation::Rain
+        } else {
+            mod_api::Precipitation::Snow
+        }
+    }
+
     /// `Biome.getPrecipitationAt`: None without precipitation, otherwise whether it snows.
     /// `Biome.getTemperature` retains the temperature per biome, thread and packed position.
     pub fn snows_at(&self, pos: BlockPos, sea_level: i32) -> Option<bool> {
@@ -489,6 +500,11 @@ impl Biomes {
     /// Whether biome `name` is one a server's registry named without data this game has.
     pub fn is_unresolved(&self, name: &str) -> bool {
         self.unresolved.contains(name)
+    }
+    /// Biome `id` when this table holds resolved data for it, or `None` for an out-of-range or unresolved slot.
+    pub fn resolved(&self, id: u16) -> Option<&BiomeInfo> {
+        let info = self.list.get(usize::from(id))?;
+        (!self.is_unresolved(&info.name)).then_some(info)
     }
     /// The built-in biomes with a world's data packs' biome files (id →
     /// JSON) over them, as `RegistryDataLoader` builds the registry: a file
@@ -1044,6 +1060,83 @@ mod precipitation_tests {
         assert_eq!(
             biomes.get(0).snows_at(BlockPos::new(0, 64, 0), 63),
             Some(true)
+        );
+    }
+
+    /// `Biome.getPrecipitationAt` matches height-adjusted temperature across altitudes, frozen pockets, and sea levels.
+    #[test]
+    fn precipitation_at_a_position_follows_the_height_adjusted_temperature() {
+        let biomes = Biomes::from_jsons(&[
+            (
+                "minecraft:plains",
+                json!({"temperature": 0.8, "downfall": 0.4, "has_precipitation": true}),
+            ),
+            (
+                "minecraft:desert",
+                json!({"temperature": 2.0, "downfall": 0.0, "has_precipitation": false}),
+            ),
+            (
+                "minecraft:windswept_hills",
+                json!({"temperature": 0.2, "downfall": 0.3, "has_precipitation": true}),
+            ),
+            (
+                "minecraft:frozen_ocean",
+                json!({"temperature": 0.0, "downfall": 0.5, "has_precipitation": true,
+                    "temperature_modifier": "frozen"}),
+            ),
+        ]);
+        let at = |name: &str, y: i32| {
+            biomes
+                .get(biomes.id(name))
+                .precipitation_at(BlockPos::new(8, y, 8), 63)
+        };
+        use mod_api::Precipitation::{None as NoPrecipitation, Rain, Snow};
+        // 63 + 17 = 80: at or below it a position keeps the biome's own temperature.
+        for y in [0, 64, 80] {
+            assert_eq!(at("minecraft:plains", y), Rain, "plains at {y}");
+            assert_eq!(at("minecraft:windswept_hills", y), Rain, "hills at {y}");
+        }
+        assert_eq!(at("minecraft:desert", 64), NoPrecipitation);
+        assert_eq!(at("minecraft:desert", 319), NoPrecipitation);
+        // Above sea_level + 17, windswept hills drop below 0.15 near the top of the world while plains still rain.
+        assert_eq!(at("minecraft:windswept_hills", 319), Snow);
+        assert_eq!(at("minecraft:plains", 319), Rain);
+        // Frozen ocean keeps 0.0 (Snow) outside warm pockets and lifts to 0.2 (Rain) inside a warm pocket.
+        let frozen = biomes.get(biomes.id("minecraft:frozen_ocean"));
+        let warm_pocket = (-128..=128)
+            .map(|x| BlockPos::new(x, 64, 0))
+            .find(|&p| frozen.temperature_at(p, 63) == 0.2)
+            .expect("frozen ocean has a 0.2 warm pocket");
+        let cold_patch = (-128..=128)
+            .map(|x| BlockPos::new(x, 64, 0))
+            .find(|&p| frozen.temperature_at(p, 63) == 0.0)
+            .expect("frozen ocean has a 0.0 cold patch");
+        assert_eq!(frozen.precipitation_at(warm_pocket, 63), Rain);
+        assert_eq!(frozen.precipitation_at(cold_patch, 63), Snow);
+        // Shared biome across two sea levels on the same thread stays consistent between temperature and precipitation.
+        let mut taiga = Biomes::from_jsons(&[("test:taiga", json!({"temperature": 0.25}))]);
+        let shared_pos = BlockPos::new(0, 170, 0);
+        assert!(taiga.get(0).temperature_at(shared_pos, 63) < 0.15);
+        assert_eq!(taiga.get(0).precipitation_at(shared_pos, 63), Snow);
+        let mid_temp = taiga.clone().get(0).temperature_at(shared_pos, 120);
+        assert!((0.15..0.25).contains(&mid_temp), "{mid_temp}");
+        assert_eq!(taiga.clone().get(0).precipitation_at(shared_pos, 120), Rain);
+        assert_eq!(taiga.clone().get(0).temperature_at(shared_pos, 160), 0.25);
+        assert_eq!(taiga.clone().get(0).precipitation_at(shared_pos, 160), Rain);
+        taiga.list[0].temperature = f32::NAN;
+        assert_eq!(
+            taiga.get(0).precipitation_at(BlockPos::new(0, 64, 0), 63),
+            Snow
+        );
+        // Unresolved and out-of-range slots return None from Biomes::resolved instead of placeholder plains data.
+        let with_missing = biomes.with_unresolved(["gone_mod:highland"]).unwrap();
+        let unresolved_id = with_missing.id("gone_mod:highland");
+        assert!(with_missing.resolved(unresolved_id).is_none());
+        assert!(with_missing.resolved(u16::MAX).is_none());
+        assert!(
+            with_missing
+                .resolved(with_missing.id("minecraft:desert"))
+                .is_some()
         );
     }
 

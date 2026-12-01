@@ -89,6 +89,16 @@ pub trait LevelWorldgenBackend {
     /// included: temperature, downfall, whether it has precipitation and the frozen modifier
     /// (`Biome.ClimateSettings`). None for a stale handle or an unknown biome. Reads no chunks.
     fn level_biome_properties(&self, level: LevelRef, biome: &str) -> Option<BiomeProperties>;
+    /// Side: both.
+    /// `Biome.getTemperature(pos, seaLevel)` for the biome selected at `pos` (quart Y clamped like `ChunkAccess.getNoiseBiome`; height adjustment uses `pos[1]` directly), or `None` for a stale/unavailable level, unloaded column, or unresolved client biome.
+    fn level_biome_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32>;
+    /// Side: both.
+    /// `Biome.getPrecipitationAt(pos, seaLevel)` from the same height-adjusted temperature (`Some(Precipitation::None)` without precipitation, else `Rain` or `Snow` below 0.15; outer `None` as for [`LevelRef::biome_temperature_at`](crate::LevelRef::biome_temperature_at)).
+    fn level_biome_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<Precipitation>;
     /// Side: server.
     /// The world's seed (`WorldOptions.seed`), as `/seed` shows it.
     fn level_seed(&self, level: LevelRef) -> Option<i64>;

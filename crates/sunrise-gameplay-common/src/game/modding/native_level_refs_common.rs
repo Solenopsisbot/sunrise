@@ -1,7 +1,7 @@
 use core::ops::ControlFlow;
 use mod_api::{ChunkRef, LevelReadError, LevelRef, Vec3};
 use sunrise_core::position::BlockPos;
-use sunrise_level::{chunk_streamer::ChunkState, world::World};
+use sunrise_level::{biome::BiomeInfo, chunk_streamer::ChunkState, world::World};
 use sunrise_world::registry::BlockStateId;
 
 pub fn block_pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -27,8 +27,8 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
 
-    /// `LevelReader.getBiome` via this level's `BiomeZoom` (`None` when the selected column is absent).
-    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+    /// `LevelReader.getBiome` biome table slot via this level's `BiomeZoom` (`None` when the selected column is absent).
+    fn native_read_biome_id(&self, level: LevelRef, pos: [i32; 3]) -> Option<u16> {
         let world = self.native_level_read_world(level)?;
         let [qx, qy, qz] = self
             .native_level_biome_zoom(level)?
@@ -39,7 +39,12 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let min_qy = world.shape.min_y >> 2;
         let max_qy = (world.shape.max_y() - 1) >> 2;
         let y = qy.clamp(min_qy, max_qy) << 2;
-        let biome = chunk.biome(qx << 2, y, qz << 2);
+        Some(chunk.biome(qx << 2, y, qz << 2))
+    }
+
+    /// `LevelReader.getBiome` via this level's `BiomeZoom` (`None` when the selected column is absent).
+    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+        let biome = self.native_read_biome_id(level, pos)?;
         Some(world_biomes!(self).get(biome).name.clone())
     }
 
@@ -89,6 +94,41 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     ) -> Option<mod_api::BiomeProperties> {
         self.native_level_read_world(level)?;
         world_biomes!(self).properties(biome)
+    }
+
+    /// `Biome.getTemperature(pos, seaLevel)` with the frozen modifier and altitude drop applied at `pos`.
+    fn level_biome_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
+        let (biome, sea_level) = self.native_biome_climate(level, pos)?;
+        Some(biome.temperature_at(block_pos(pos), sea_level))
+    }
+
+    /// `Biome.getPrecipitationAt(pos, seaLevel)` from the same height-adjusted temperature.
+    fn level_biome_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<mod_api::Precipitation> {
+        let (biome, sea_level) = self.native_biome_climate(level, pos)?;
+        Some(biome.precipitation_at(block_pos(pos), sea_level))
+    }
+
+    /// Resolved biome climate at `pos` and `Level.getSeaLevel` (advertised client sea level first), or `None`.
+    fn native_biome_climate<'a>(
+        &'a self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<(&'a BiomeInfo, i32)>
+    where
+        '__sg: 'a,
+    {
+        let biome = self.native_read_biome_id(level, pos)?;
+        let info = world_biomes!(self).resolved(biome)?;
+        let sea_level =
+            <Self::State as crate::game::side_ops::world::SideOps>::side_remote_sea_level(
+                self.side_state(),
+            )
+            .unwrap_or_else(|| crate::game::Dim::sea_level_of_id(level.dimension_id()));
+        Some((info, sea_level))
     }
 
     /// `ServerLevel.getLogicalHeight`: the dimension's logical height, not its build height.
