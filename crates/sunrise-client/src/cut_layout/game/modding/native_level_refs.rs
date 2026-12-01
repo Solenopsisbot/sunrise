@@ -2003,13 +2003,15 @@ mod tests {
     #[cfg(feature = "client")]
     #[mod_api::__subscriptions]
     impl Hooks for Loads {
-        fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut mod_api::ChunkLoadEvent<'_>) {
-            let resident = host
-                .level(event.dimension)
-                .and_then(|level| host.chunk(level, event.chunk))
-                .is_some();
+        fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut mod_api::ChunkLoadEvent) {
+            let resident = host.chunk(event.chunk.level(), event.chunk.pos()).is_some();
             HEARD.with_borrow_mut(|heard| {
-                heard.push((event.dimension.to_owned(), event.chunk, event.new, resident))
+                heard.push((
+                    event.chunk.level().dimension_id().to_owned(),
+                    event.chunk.pos(),
+                    event.new,
+                    resident,
+                ))
             });
         }
     }

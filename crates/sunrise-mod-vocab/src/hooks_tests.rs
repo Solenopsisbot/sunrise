@@ -1584,3 +1584,52 @@ fn register_configuration_tasks_rolls_back_staged_tasks_on_panic() {
         },
     );
 }
+
+#[test]
+fn a_chunk_load_listener_gets_the_chunk_handle_and_can_save_on_it() {
+    use std::sync::{Arc, Mutex};
+    // Weighted so a write to the wrong holder, or through a read-only host, is visible.
+    let marker = testing::install_attachment_fixture(
+        "chunk_load_test",
+        AttachmentDescriptor::new("chunk_load_test:marker", || 0_i32),
+    );
+    let seen = Arc::new(Mutex::new(None));
+    let heard = Arc::clone(&seen);
+    struct Marker {
+        key: AttachmentKey<i32>,
+        seen: Arc<Mutex<Option<ChunkRef>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for Marker {
+        fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent) {
+            if event.new {
+                self.key
+                    .set(host, Holder::Chunk(event.chunk.pos()), 7)
+                    .unwrap();
+            }
+            *self.seen.lock().unwrap() = Some(event.chunk);
+        }
+    }
+    let mods: Mods = vec![ModEntry::new(
+        "chunk_load_test",
+        Box::new(Marker {
+            key: marker.clone(),
+            seen: heard,
+        }),
+    )]
+    .into();
+    testing::with_dispatch(mods, || {
+        let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::NETHER);
+        let chunk = ChunkRef::new(level, [3, -2]);
+        let mut host = FakeHost::new();
+        dispatch_chunk_load(&mut host, chunk, true);
+        assert_eq!(*seen.lock().unwrap(), Some(chunk), "the event's handle, as given");
+        assert_eq!(
+            marker
+                .get_existing(&mut host, Holder::Chunk([3, -2]), |value| value.copied())
+                .unwrap(),
+            Some(7),
+            "the listener's write is on the chunk's own saved data"
+        );
+    });
+}

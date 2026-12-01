@@ -234,6 +234,8 @@ pub mod adjacent_block_path_type;
 pub mod add_server_reload_listeners;
 
 pub mod anvil_update_server;
+#[cfg(test)]
+mod chunk_load_tests;
 pub mod dragon_fight;
 pub mod gaze_disguise;
 pub mod map_color;

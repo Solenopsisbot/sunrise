@@ -2537,7 +2537,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         for (x, z, new) in loaded {
-            self.native_chunk_load(id, [x, z], new);
+            self.native_chunk_load(mod_api::ChunkRef::new(level, [x, z]), new);
         }
     }
 }

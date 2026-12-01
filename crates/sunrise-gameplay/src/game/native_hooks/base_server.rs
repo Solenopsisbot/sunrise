@@ -242,24 +242,18 @@ impl crate::game::ServerGame<'_> {
     pub(crate) fn native_campfire_start(&mut self, pos: [i32; 3], item: &str) {
         self.fire_campfire_start(pos, item);
     }
-    /// Chunk `chunk` (`[x, z]`, in chunks) of `dimension` came into the world
-    /// (NeoForge's `ChunkEvent.Load`): `new` when it was just generated, false
-    /// when read from the save. A flat world's chunk that leaves before it's
-    /// first lit isn't saved, so it's generated, and new, again; one generated
-    /// as the players left is new when it next comes, unless the server
-    /// restarts first, or the level closes for being empty, which drops its
-    /// memory of what never saved. Its blocks and block entities are there,
-    /// but its saved entities join afterwards and its light may not be ready:
-    /// change the world from a later tick. The chunks around the spawn come
-    /// before `WorldOpenReady`. Not told of a chunk a client receives.
-    /// Server-side.
-    pub(in crate::game) fn native_chunk_load(
-        &mut self,
-        dimension: &str,
-        chunk: [i32; 2],
-        new: bool,
-    ) {
-        self.fire_chunk_load(dimension, chunk, new);
+    /// Chunk `chunk` of its level came into the world (NeoForge's
+    /// `ChunkEvent.Load`): `new` when it was just generated, false when read
+    /// from the save. A flat world's chunk that leaves before it's first lit
+    /// isn't saved, so it's generated, and new, again; one generated as the
+    /// players left is new when it next comes, unless the server restarts
+    /// first, or the level closes for being empty, which drops its memory of
+    /// what never saved. Its blocks and block entities are there, but its
+    /// saved entities join afterwards and its light may not be ready: change
+    /// the world from a later tick. The chunks around the spawn come before
+    /// `WorldOpenReady`. Not told of a chunk a client receives. Server-side.
+    pub(in crate::game) fn native_chunk_load(&mut self, chunk: ChunkRef, new: bool) {
+        self.fire_chunk_load(chunk, new);
     }
     /// A compostable item was added to the composter at `pos`.
     pub(crate) fn native_compost_item(&mut self, pos: [i32; 3], item: &str) {

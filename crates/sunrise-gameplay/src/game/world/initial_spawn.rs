@@ -390,8 +390,10 @@ mod tests {
                     _ => {}
                 }
             }
-            fn chunk_load(&self, _: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
-                if event.dimension == "minecraft:overworld" && event.chunk == [0, 0] {
+            fn chunk_load(&self, _: &mut dyn ServerHost, event: &mut ChunkLoadEvent) {
+                if event.chunk.level().dimension_id() == "minecraft:overworld"
+                    && event.chunk.pos() == [0, 0]
+                {
                     self.0.lock().unwrap().push("spawn column");
                 }
             }
