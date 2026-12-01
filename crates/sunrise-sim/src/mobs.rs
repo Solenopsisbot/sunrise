@@ -333,11 +333,19 @@ pub fn species_entries(
 ) -> Vec<(String, &'static species::Def, &Value)> {
     // A content mod's living type (its row names a vanilla `template`) is
     // its template's mob under its own id: the template's model, sounds
-    // and behaviour, with the attributes its row has.
+    // and behaviour, with the attributes its row has. A row with no template
+    // names its `base` instead: a code mod's template-less living type, whose
+    // only base is vanilla's `PathfinderMob`.
     let mod_types = types.iter().filter_map(|(id, row)| {
-        let template = row["template"].as_str()?.strip_prefix("minecraft:")?;
-        let def = species::ALL.iter().find(|d| d.name == template)?;
-        Some((id.clone(), def))
+        if let Some(template) = row["template"].as_str() {
+            let template = template.strip_prefix("minecraft:")?;
+            let def = species::ALL.iter().find(|d| d.name == template)?;
+            return Some((id.clone(), def));
+        }
+        match row["base"].as_str()? {
+            "pathfinder" => Some((id.clone(), &species::PATHFINDER)),
+            _ => None,
+        }
     });
     let vanilla = species::ALL
         .iter()
@@ -7539,6 +7547,54 @@ mod effect_refusal_tests {
         assert_eq!(aquatic::dark_ticks(&struck), 100);
     }
 }
+#[cfg(test)]
+#[test]
+fn a_template_less_living_row_is_a_pathfinder_mob() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("entity-types.json"),
+        json!({
+            "mymod:robit": {
+                "base": "pathfinder",
+                "category": "monster",
+                "width": 0.8, "height": 1.6, "eye_height": 1.36,
+                "attributes": {
+                    "minecraft:max_health": 40.0,
+                    "minecraft:movement_speed": 0.3,
+                },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let attributes = sunrise_world::attributes::entity::Catalog::from_json(&json!({
+        "data_version": sunrise_core::version::DATA_VERSION,
+        "attributes": [], "entities": {},
+    }))
+    .unwrap();
+    let types = MobTypes::load_for_server(root, &Arc::new(attributes)).unwrap();
+    let robit = &types.types["mymod:robit"];
+    // Vanilla's `PathfinderMob` itself, under the mod's own id: no template
+    // class to save or sync as.
+    assert_eq!(robit.species, Species::Pathfinder);
+    assert_eq!(robit.class_id(), "mymod:robit");
+    // Its declared box and spawn category.
+    assert_eq!(
+        (robit.width, robit.height, robit.eye_height),
+        (0.8, 1.6, 1.36)
+    );
+    assert_eq!(robit.category, "monster");
+    // Its declared attribute bases.
+    assert_eq!(robit.max_health, 40.0);
+    assert_eq!(robit.speed, 0.3);
+    // A bare `Mob` is no `Animal`, and it keeps `Mob.getAmbientSoundInterval`'s 80.
+    assert!(!robit.flags.animal);
+    assert_eq!(robit.ambient_interval, 80);
+}
+
 #[cfg(test)]
 #[test]
 fn content_mob_tag_slot_uses_the_entity_registry_index() {

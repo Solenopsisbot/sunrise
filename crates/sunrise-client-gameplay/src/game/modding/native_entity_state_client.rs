@@ -432,16 +432,7 @@ impl crate::game::ClientGame<'_> {
 }
 
 fn mob_category(name: &str) -> MobCategory {
-    match name {
-        "monster" => MobCategory::Monster,
-        "creature" => MobCategory::Creature,
-        "ambient" => MobCategory::Ambient,
-        "axolotls" => MobCategory::Axolotls,
-        "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-        "water_creature" => MobCategory::WaterCreature,
-        "water_ambient" => MobCategory::WaterAmbient,
-        _ => MobCategory::Misc,
-    }
+    MobCategory::from_name(name)
 }
 
 #[cfg(test)]

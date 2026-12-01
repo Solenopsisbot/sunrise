@@ -9,7 +9,7 @@ impl super::MobType {
     /// class saves and syncs of its own (`Zombie.addAdditionalSaveData`, its
     /// entity data) follows it; the saved and sent id stays [`Self::id`].
     pub fn class_id(&self) -> &str {
-        if self.id.starts_with("minecraft:") {
+        if self.id.starts_with("minecraft:") || self.species == Species::Pathfinder {
             &self.id
         } else {
             vanilla_id(self.species)
@@ -109,6 +109,10 @@ pub enum Species {
     ZombieNautilus,
     SulfurCube,
     Mannequin,
+    /// A mod's template-less living type: vanilla's `PathfinderMob` itself, with
+    /// no goals, sounds, saved class fields or model of its own. Its definition
+    /// is [`PATHFINDER`], not a row of [`ALL`].
+    Pathfinder,
 }
 /// Baby bounding boxes (each class's BABY_DIMENSIONS).
 #[derive(Clone, Copy, Debug)]
@@ -1336,8 +1340,26 @@ pub const ALL: &[Def] = &[
     ),
 ];
 pub fn def(s: Species) -> &'static Def {
+    if s == Species::Pathfinder {
+        return &PATHFINDER;
+    }
     ALL.iter().find(|d| d.species == s).unwrap_or(&ALL[0])
 }
+/// Vanilla's `PathfinderMob` itself: the definition a mod's template-less living
+/// type is built on. It is not in [`ALL`], which holds vanilla's own entity types.
+/// Its sounds are `Mob`'s (`getHurtSound` and `getDeathSound`) with no ambient
+/// sound, and its animation family is [`Anim::None`]: a client mod draws it with
+/// the renderer it registers for the type.
+pub const PATHFINDER: Def = Def {
+    species: Species::Pathfinder,
+    name: "pathfinder",
+    model: "",
+    texture: "",
+    anim: Anim::None,
+    sounds: ["", "entity.generic.hurt", "entity.generic.death"],
+    step_sound: None,
+    baby: Baby::None,
+};
 /// `AgeableMob.canBeABaby`: the species `Mob::is_baby` can ever answer `true`
 /// for, which is what lets `getAge() < 0` mean "a baby" rather than "an age".
 ///
@@ -1587,7 +1609,7 @@ impl Def {
             // takes LivingEntity.baseTick's air like a land mob.
             needs_water: (aquatic && s != S::Dolphin) || s == S::Nautilus,
             water_sensitive: matches!(s, S::Enderman | S::Blaze | S::SnowGolem | S::Strider),
-            animal: !matches!(s, S::Bat | S::SulfurCube | S::Mannequin)
+            animal: !matches!(s, S::Bat | S::SulfurCube | S::Mannequin | S::Pathfinder)
                 && !self.hostile_class()
                 && !aquatic
                 && !matches!(

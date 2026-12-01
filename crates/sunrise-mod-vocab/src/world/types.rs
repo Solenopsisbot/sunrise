@@ -1001,6 +1001,37 @@ pub enum MobCategory {
     Misc,
 }
 
+impl MobCategory {
+    /// The category's vanilla name, as `entity-types.json` and the spawn tables
+    /// spell it (`monster`, `water_ambient`, `misc`...).
+    pub fn name(self) -> &'static str {
+        match self {
+            MobCategory::Monster => "monster",
+            MobCategory::Creature => "creature",
+            MobCategory::Ambient => "ambient",
+            MobCategory::Axolotls => "axolotls",
+            MobCategory::UndergroundWaterCreature => "underground_water_creature",
+            MobCategory::WaterCreature => "water_creature",
+            MobCategory::WaterAmbient => "water_ambient",
+            MobCategory::Misc => "misc",
+        }
+    }
+    /// The category a vanilla name spells; any other name, and none at all, is
+    /// [`MobCategory::Misc`].
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "monster" => MobCategory::Monster,
+            "creature" => MobCategory::Creature,
+            "ambient" => MobCategory::Ambient,
+            "axolotls" => MobCategory::Axolotls,
+            "underground_water_creature" => MobCategory::UndergroundWaterCreature,
+            "water_creature" => MobCategory::WaterCreature,
+            "water_ambient" => MobCategory::WaterAmbient,
+            _ => MobCategory::Misc,
+        }
+    }
+}
+
 /// How many mobs of each spawning category a level's natural spawning allows
 /// (`MobCategory.getMaxInstancesPerChunk`), read and set through
 /// `LevelRef::spawn_limits` and `set_spawn_limits`. Each limit counts twice, as
@@ -2692,5 +2723,35 @@ mod level_host_dimension_tests {
         host: &mut dyn LevelRandomHost,
     ) -> Option<DimensionKey> {
         host.dimension()
+    }
+}
+
+#[cfg(test)]
+mod mob_category_tests {
+    use super::*;
+
+    /// The names are the table spelling `entity-types.json` and the spawn tables
+    /// use, and every one of vanilla's eight categories round-trips through them.
+    #[test]
+    fn every_category_name_round_trips() {
+        for (category, name) in [
+            (MobCategory::Monster, "monster"),
+            (MobCategory::Creature, "creature"),
+            (MobCategory::Ambient, "ambient"),
+            (MobCategory::Axolotls, "axolotls"),
+            (
+                MobCategory::UndergroundWaterCreature,
+                "underground_water_creature",
+            ),
+            (MobCategory::WaterCreature, "water_creature"),
+            (MobCategory::WaterAmbient, "water_ambient"),
+            (MobCategory::Misc, "misc"),
+        ] {
+            assert_eq!(category.name(), name);
+            assert_eq!(MobCategory::from_name(name), category);
+        }
+        // A name no category has is `Misc`, as `EntityType.getCategory` reports for
+        // a type that is not a mob.
+        assert_eq!(MobCategory::from_name("nonsense"), MobCategory::Misc);
     }
 }
