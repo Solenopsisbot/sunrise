@@ -30,6 +30,11 @@ impl SideOps for crate::game::server_side::ServerState {
                 .map(sunrise_level::datapack::DataPack::source),
         );
     }
+    fn side_server_data_packs(&self) -> Option<&sunrise_level::datapack::DataPacks> {
+        // Only once the first load published it: before then no pack is staged and the raw
+        // `data_source` layers are all there is.
+        self.fns.0.loaded.then_some(self.fns.0.data.as_ref())
+    }
     fn side_function_registry(
         &self,
         registry: FunctionRegistry,

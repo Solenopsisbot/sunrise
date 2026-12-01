@@ -22,13 +22,22 @@ pub trait NativeResourceReads<'g>: crate::game::SideGame<'g> {
                 };
                 self.pack.source.raw_pack_files().open_resource(path)
             }
-            PackType::ServerData => ModdingSideOps::side_open_server_data_resource(
-                self.side_state(),
-                self.options.execution_role.is_logical_server(),
-                &self.pack.data_changes,
-                (!self.side_vanilla_data_disabled()).then_some(&self.pack.data_source),
-                identifier,
-            ),
+            PackType::ServerData => {
+                // Read the server's own merged, filtered view (`DataPacks`) once it has one:
+                // a higher pack's `filter` hides lower copies there, and a native mod's
+                // `DataPackFiles` contribution is a layer of it. Before the first load, or on
+                // a client, fall back to the raw layers.
+                if let Some(data) = ModdingSideOps::side_server_data_packs(self.side_state()) {
+                    return data.open(identifier).map_err(ResourceOpenError::Io);
+                }
+                ModdingSideOps::side_open_server_data_resource(
+                    self.side_state(),
+                    self.options.execution_role.is_logical_server(),
+                    &self.pack.data_changes,
+                    (!self.side_vanilla_data_disabled()).then_some(&self.pack.data_source),
+                    identifier,
+                )
+            }
             _ => return Ok(None),
         }
         .map_err(ResourceOpenError::Io)
@@ -41,6 +50,10 @@ pub trait NativeResourceReads<'g>: crate::game::SideGame<'g> {
     /// game's own data unless `minecraft:vanilla` is disabled, then the mods'
     /// content root, then the selected world packs (later overrides earlier).
     /// None on a server for client resources: only a client selects asset packs.
+    ///
+    /// This is the fallback for a server-data read before the server has published its
+    /// merged `DataPacks` view (and the client's own read): [`Self::resource_stack`] and
+    /// [`Self::list_resources`] prefer that view.
     fn resource_stack_sources<'__loan>(
         &'__loan self,
         pack_type: PackType,
@@ -68,6 +81,15 @@ pub trait NativeResourceReads<'g>: crate::game::SideGame<'g> {
 
     /// `ResourceManager.getResourceStack`: every copy of `identifier`, lowest first.
     fn resource_stack(&self, pack_type: PackType, identifier: &Identifier) -> Vec<Vec<u8>> {
+        if pack_type == PackType::ServerData
+            && let Some(data) = ModdingSideOps::side_server_data_packs(self.side_state())
+        {
+            return data
+                .stack(identifier)
+                .into_iter()
+                .filter_map(|(_, copy)| copy.read().ok())
+                .collect();
+        }
         let Some((top, sources)) = self.resource_stack_sources(pack_type) else {
             return Vec::new();
         };
@@ -87,6 +109,17 @@ pub trait NativeResourceReads<'g>: crate::game::SideGame<'g> {
         directory: &str,
         suffix: &str,
     ) -> Vec<Identifier> {
+        if pack_type == PackType::ServerData
+            && let Some(data) = ModdingSideOps::side_server_data_packs(self.side_state())
+        {
+            // `DataPacks::list` is `listResources`'s merged view; metadata files are never
+            // listed, as `FallbackResourceManager.listResources` keeps them apart.
+            return data
+                .list(directory, suffix)
+                .into_iter()
+                .filter(|id| !id.path().ends_with(".mcmeta"))
+                .collect();
+        }
         let Some((top, sources)) = self.resource_stack_sources(pack_type) else {
             return Vec::new();
         };

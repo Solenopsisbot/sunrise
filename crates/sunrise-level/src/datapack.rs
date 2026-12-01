@@ -424,6 +424,15 @@ impl DataPacks {
     pub fn read(&self, id: &Identifier) -> io::Result<Vec<u8>> {
         self.source.read(&Self::name(id))
     }
+    /// `ResourceManager.getResource`: open the winning copy's original bytes, or `None` when no
+    /// layer supplies `id`. A higher layer's `filter` never uncovers a lower copy.
+    pub fn open(&self, id: &Identifier) -> io::Result<Option<Box<dyn Read + '_>>> {
+        let name = Self::name(id);
+        let Some(path) = ResourcePath::new(&name) else {
+            return Ok(None);
+        };
+        self.source.open_resource(path)
+    }
     /// `ResourceManager.getResourceStack`: every copy, lowest layer first, with its layer's id.
     pub fn stack(&self, id: &Identifier) -> Vec<(&str, crate::resource_source::Resource)> {
         let name = Self::name(id);
@@ -437,7 +446,8 @@ impl DataPacks {
             .collect()
     }
     /// `ResourceManager.listResources`: the ids `<namespace>:<folder>/<path><suffix>` of every
-    /// namespace, in `Identifier` order. A path no identifier can spell is reported and ignored.
+    /// namespace, in `Identifier` order. An empty `folder` lists the whole namespace. A path no
+    /// identifier can spell is reported and ignored.
     pub fn list(&self, folder: &str, suffix: &str) -> Vec<Identifier> {
         let mut ids = Vec::new();
         for name in self.owners.keys() {
@@ -447,11 +457,11 @@ impl DataPacks {
             else {
                 continue;
             };
-            if !path
-                .strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/'))
-                || !path.ends_with(suffix)
-            {
+            let under = folder.is_empty()
+                || path
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if !under || !path.ends_with(suffix) {
                 continue;
             }
             if sunrise_world::json_folder::valid_resource_path(namespace, path)
@@ -1811,6 +1821,83 @@ mod tests {
         assert_eq!(
             listed,
             ["test:function/x.mcfunction", "test:function/y.mcfunction"]
+        );
+    }
+
+    #[test]
+    fn the_merged_view_opens_the_winner_lists_a_folder_and_takes_a_mod_layer() {
+        use crate::resource_source::Resource;
+        use std::io::Read as _;
+        let low = memory_pack(
+            "file/low",
+            &[
+                ("data/demo/machines/a.json", "low a"),
+                ("data/demo/machines/a.json.mcmeta", "meta"),
+                ("data/demo/other/b.json", "low b"),
+            ],
+        );
+        let high = memory_pack(
+            "file/high",
+            &[
+                ("data/demo/machines/a.json", "high a"),
+                ("data/demo/machines/c.json", "high c"),
+            ],
+        );
+        let mod_files = DataPack::from_source(
+            "mod_files".into(),
+            ResourceSource::indexed(BTreeMap::from([(
+                "data/demo/machines/m.json".into(),
+                Resource::bytes(b"mod m".to_vec()),
+            )])),
+        );
+        let data = DataPacks::new(&[&low, &high, &mod_files]);
+        // `getResource` opens the highest layer's copy; a mod contribution opens too, and an
+        // absent name is `None` rather than an error.
+        assert_eq!(
+            data.read(&Identifier::parse("demo:machines/a.json").unwrap())
+                .unwrap(),
+            b"high a"
+        );
+        let mut bytes = Vec::new();
+        data.open(&Identifier::parse("demo:machines/m.json").unwrap())
+            .unwrap()
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"mod m");
+        assert!(
+            data.open(&Identifier::parse("demo:machines/none.json").unwrap())
+                .unwrap()
+                .is_none()
+        );
+        // An empty folder is the whole namespace; both orders are `Identifier`'s (path then
+        // namespace), and a suffix keeps the metadata file out.
+        let listed: Vec<String> = data
+            .list("", ".json")
+            .iter()
+            .map(Identifier::to_string)
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "demo:machines/a.json",
+                "demo:machines/c.json",
+                "demo:machines/m.json",
+                "demo:other/b.json"
+            ]
+        );
+        let machines: Vec<String> = data
+            .list("machines", ".json")
+            .iter()
+            .map(Identifier::to_string)
+            .collect();
+        assert_eq!(
+            machines,
+            [
+                "demo:machines/a.json",
+                "demo:machines/c.json",
+                "demo:machines/m.json"
+            ]
         );
     }
 

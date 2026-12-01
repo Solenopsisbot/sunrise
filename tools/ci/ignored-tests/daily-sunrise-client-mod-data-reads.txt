@@ -1,0 +1,5 @@
+# #7104: the mod API's server-data reads go through the server's merged, filtered `DataPacks`
+# view, which loads the game fixture. The contribution case publishes process-wide mod tables
+# through `with_mods`, so it runs in its own child process.
+sunrise-client cut_layout::game::native_resources::tests::server_data_reads_honor_a_higher_packs_filter lib daily resources
+sunrise-client cut_layout::game::native_resources::tests::server_data_reads_see_a_contributed_data_pack_file lib daily child-process

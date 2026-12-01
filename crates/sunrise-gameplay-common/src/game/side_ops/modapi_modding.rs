@@ -500,6 +500,12 @@ pub trait SideOps: Sized {
         id: &mod_api::Identifier,
     ) -> std::io::Result<Option<Box<dyn std::io::Read + 'a>>>;
     fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>);
+    /// The logical server's selected, merged, filtered data-pack view (`DataPacks`, what
+    /// vanilla's `ResourceManager` reads), once it has one; `None` on a client and before the
+    /// server's first data load. The mod API's server-data reads prefer this view, so a higher
+    /// pack's `filter`, a mod's `DataPackFiles` contribution and the staged selection are all
+    /// what the game itself sees. A `None` falls back to the raw `data_source` layers.
+    fn side_server_data_packs(&self) -> Option<&sunrise_level::datapack::DataPacks>;
     fn side_function_registry(
         &self,
         registry: FunctionRegistry,

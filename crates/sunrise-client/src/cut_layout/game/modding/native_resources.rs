@@ -10,7 +10,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io::Read as _;
     use sunrise_assets::resource_source::{Resource, ResourceSource};
-    #[cfg(feature = "client")]
     use sunrise_gameplay_common::game::native_resources::NativeResourceReads as _;
 
     fn read(host: &dyn Host, pack_type: PackType, name: &str) -> Option<Vec<u8>> {
@@ -22,9 +21,24 @@ mod tests {
         Some(bytes)
     }
 
-    #[cfg(feature = "client")]
     fn id(value: &str) -> Identifier {
         Identifier::parse(value).unwrap()
+    }
+
+    /// Contributes one pack file through the `data_pack_files` hook.
+    struct Contributor;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Contributor {
+        fn data_pack_files(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::DataPackFilesEvent<'_>,
+        ) {
+            event.files.push((
+                "machines/data_probe:widget".into(),
+                br#"{"from":"mod"}"#.to_vec(),
+            ));
+        }
     }
 
     #[test]
@@ -256,5 +270,134 @@ mod tests {
                 .is_none()
             );
         });
+    }
+
+    /// A higher world pack's `pack.mcmeta` `filter` hides a lower pack's file from
+    /// `open_resource`, `resource_stack` and `list_resources`, while the filtering pack's own
+    /// copy of a filtered path is the only one left.
+    #[test]
+    #[ignore = "daily"]
+    fn server_data_reads_honor_a_higher_packs_filter() {
+        sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+            let scratch = tempfile::tempdir().unwrap();
+            game.server.world_root = scratch.path().to_owned();
+            let low = scratch.path().join("datapacks/a_low");
+            let high = scratch.path().join("datapacks/b_high");
+            for (pack, files, meta) in [
+                (
+                    &low,
+                    [
+                        ("data/demo/value/hidden.json", "low hidden"),
+                        ("data/demo/value/kept.json", "low kept"),
+                        ("data/demo/value/shadow.json", "low shadow"),
+                    ]
+                    .as_slice(),
+                    r#"{"pack":{"description":"low","pack_format":121,"min_format":[121,0],"max_format":[121,0]}}"#,
+                ),
+                (
+                    &high,
+                    [
+                        ("data/demo/value/own.json", "high own"),
+                        ("data/demo/value/shadow.json", "high shadow"),
+                    ]
+                    .as_slice(),
+                    r#"{"pack":{"description":"high","pack_format":121,"min_format":[121,0],"max_format":[121,0]},"filter":{"block":[{"namespace":"^demo$","path":"^value/(hidden|shadow)[.]json$"}]}}"#,
+                ),
+            ] {
+                for (name, text) in files {
+                    let path = pack.join(name);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text).unwrap();
+                }
+                std::fs::write(pack.join("pack.mcmeta"), meta).unwrap();
+            }
+            game.build_registries();
+            game.set_allow_commands(true);
+            assert!(game.run_command("reload"));
+            // The filter hides the lower copy; the higher pack's own copy survives.
+            assert_eq!(
+                read(game, PackType::ServerData, "demo:value/hidden.json"),
+                None
+            );
+            assert_eq!(
+                read(game, PackType::ServerData, "demo:value/shadow.json").as_deref(),
+                Some(b"high shadow".as_slice())
+            );
+            assert_eq!(
+                read(game, PackType::ServerData, "demo:value/kept.json").as_deref(),
+                Some(b"low kept".as_slice())
+            );
+            assert_eq!(
+                read(game, PackType::ServerData, "demo:value/own.json").as_deref(),
+                Some(b"high own".as_slice())
+            );
+            assert!(
+                game.resource_stack(PackType::ServerData, &id("demo:value/hidden.json"))
+                    .is_empty()
+            );
+            assert_eq!(
+                game.resource_stack(PackType::ServerData, &id("demo:value/shadow.json")),
+                [b"high shadow".to_vec()]
+            );
+            assert_eq!(
+                game.resource_stack(PackType::ServerData, &id("demo:value/kept.json")),
+                [b"low kept".to_vec()]
+            );
+            assert_eq!(
+                game.list_resources(PackType::ServerData, "value", ".json"),
+                [
+                    id("demo:value/kept.json"),
+                    id("demo:value/own.json"),
+                    id("demo:value/shadow.json"),
+                ]
+            );
+        });
+    }
+
+    /// A native mod's `DataPackFiles` contribution is a layer of the server's merged view, so
+    /// `open_resource`, `resource_stack` and `list_resources` all see it.
+    #[test]
+    #[ignore = "daily"]
+    fn server_data_reads_see_a_contributed_data_pack_file() {
+        let name = "cut_layout::game::native_resources::tests::server_data_reads_see_a_contributed_data_pack_file";
+        let flag = "SUNRISE_DATA_PACK_CONTRIBUTION_CASE";
+        if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+            name,
+            flag,
+            &["contributed"],
+        ) {
+            return;
+        }
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new("data_probe", Box::new(Contributor))].into(),
+            || {
+                sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+                    let scratch = tempfile::tempdir().unwrap();
+                    game.server.world_root = scratch.path().to_owned();
+                    game.build_registries();
+                    game.reload_datapacks(false, &[]).unwrap();
+                    assert_eq!(
+                        read(
+                            game,
+                            PackType::ServerData,
+                            "data_probe:machines/widget.json"
+                        )
+                        .as_deref(),
+                        Some(br#"{"from":"mod"}"#.as_slice())
+                    );
+                    assert_eq!(
+                        game.resource_stack(
+                            PackType::ServerData,
+                            &id("data_probe:machines/widget.json")
+                        ),
+                        [br#"{"from":"mod"}"#.to_vec()]
+                    );
+                    assert_eq!(
+                        game.list_resources(PackType::ServerData, "machines", ".json"),
+                        [id("data_probe:machines/widget.json")]
+                    );
+                });
+            },
+        );
     }
 }

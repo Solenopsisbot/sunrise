@@ -18,6 +18,9 @@ impl SideOps for crate::game::client_side::ClientState {
         )
     }
     fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>) {}
+    fn side_server_data_packs(&self) -> Option<&sunrise_level::datapack::DataPacks> {
+        None
+    }
     fn side_function_registry(
         &self,
         registry: FunctionRegistry,
