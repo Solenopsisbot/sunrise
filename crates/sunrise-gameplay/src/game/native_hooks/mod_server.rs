@@ -422,9 +422,11 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn server_chunks_loaded(&mut self) {
         self.fire_pending_block_entity_data_loads();
         let loaded = std::mem::take(&mut self.common.world.loaded_chunks);
-        let dimension = self.common.dim.id();
+        let Some(level) = self.level(self.common.dim.id()) else {
+            return;
+        };
         for (x, z, new) in loaded {
-            self.native_chunk_load(dimension, [x, z], new);
+            self.native_chunk_load(ChunkRef::new(level, [x, z]), new);
         }
     }
     pub(in crate::game) fn server_chunks_unloaded(
