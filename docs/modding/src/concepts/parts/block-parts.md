@@ -270,6 +270,10 @@ event.run_after(InsideEffect::FireIgnite, |entity| {
 });
 ```
 
+For a block or fluid at or above lava temperature, queue the vanilla action with
+`entity.lava_hurt()`: fire immunity, `minecraft:lava` damage of 4.0, the burn sound and its
+random draw are vanilla's `Entity.lavaHurt`, the same action the built-in lava slot runs.
+
 When migrating a v2 `EntityWrite::Hurt`, use the same registered damage-type ID you used for
 `r.damage_type_key`. `hurt_with_source` can additionally take typed handles for the direct
 entity and the causing entity (for example, a projectile and its shooter). An absent damage

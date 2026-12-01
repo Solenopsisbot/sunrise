@@ -444,6 +444,30 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
             .hurt_lent_item_entity(self.item, amount, damage_type, direct, causing, from)
     }
 
+    /// `Entity.lavaHurt`: a fire-immune item is skipped, the hurt is
+    /// `minecraft:lava` at 4.0, and the burn sound follows in vanilla's order when
+    /// it lands (the entity dies or ten ticks passed).
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        if !item_can_burn(self.game, self.item)
+            || !self
+                .game
+                .hurt_lent_item_entity(self.item, 4.0, "minecraft:lava", None, None, None)
+        {
+            return false;
+        }
+        if self.item.health <= 0 || self.item.ticks.is_multiple_of(10) {
+            let pitch = 2.0 + self.item.random.next_float() * 0.4;
+            self.game.server_play_sound(
+                "minecraft:entity.generic.burn",
+                self.item.core.position.components(),
+                0.4,
+                pitch,
+            );
+        }
+        true
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -529,25 +553,7 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
                 );
             }
             Action::LavaHurt => {
-                if item_can_burn(self.game, self.item)
-                    && self.game.hurt_lent_item_entity(
-                        self.item,
-                        4.0,
-                        "minecraft:lava",
-                        None,
-                        None,
-                        None,
-                    )
-                    && (self.item.health <= 0 || self.item.ticks.is_multiple_of(10))
-                {
-                    let pitch = 2.0 + self.item.random.next_float() * 0.4;
-                    self.game.server_play_sound(
-                        "minecraft:entity.generic.burn",
-                        self.item.core.position.components(),
-                        0.4,
-                        pitch,
-                    );
-                }
+                self.lava_hurt();
             }
         }
     }
@@ -705,6 +711,30 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
             .hurt_lent_projectile(self.shot, damage_type, direct, causing, from)
     }
 
+    /// `Entity.lavaHurt` through the projectile's own hurt path: a fire-immune
+    /// projectile is skipped, the hurt is `minecraft:lava` at 4.0, and a non-silent
+    /// one plays the burn sound with its own random after a hurt that landed.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        // Entity.lavaHurt: the burn plays when `hurtServer` returned true, which
+        // only a shulker bullet's does (unless silent).
+        let hurt = self.builtin_hurt("minecraft:lava");
+        if hurt && !self.game.entity_silent(self.shot.core.id) {
+            let pitch = 2.0 + self.shot.random.0.next_float() * 0.4;
+            self.game.server_play_sound(
+                "minecraft:entity.generic.burn",
+                [
+                    self.shot.core.position.x,
+                    self.shot.core.position.y,
+                    self.shot.core.position.z,
+                ],
+                0.4,
+                pitch,
+            );
+        }
+        hurt
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -783,23 +813,7 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
                 self.builtin_hurt("minecraft:in_fire");
             }
             Action::LavaHurt => {
-                // Entity.lavaHurt: the burn plays when `hurtServer` returned true,
-                // which only a shulker bullet's does (unless silent).
-                if self.builtin_hurt("minecraft:lava")
-                    && !self.game.entity_silent(self.shot.core.id)
-                {
-                    let pitch = 2.0 + self.shot.random.0.next_float() * 0.4;
-                    self.game.server_play_sound(
-                        "minecraft:entity.generic.burn",
-                        [
-                            self.shot.core.position.x,
-                            self.shot.core.position.y,
-                            self.shot.core.position.z,
-                        ],
-                        0.4,
-                        pitch,
-                    );
-                }
+                self.lava_hurt();
             }
         }
     }

@@ -1021,6 +1021,22 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
         )
     }
 
+    /// `Entity.lavaHurt` on the server player: a fire-immune player is skipped and
+    /// an alive one takes `minecraft:lava` damage of 4.0.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        if !self
+            .game
+            .common
+            .player
+            .as_ref()
+            .is_some_and(|p| !p.mod_fire_immune)
+        {
+            return false;
+        }
+        self.hurt_with_source("minecraft:lava", 4.0, None, None)
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -1120,15 +1136,7 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
                 self.hurt_with_source("minecraft:in_fire", damage, None, None);
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if self
-                    .game
-                    .common
-                    .player
-                    .as_ref()
-                    .is_some_and(|p| !p.mod_fire_immune)
-                {
-                    self.hurt_with_source("minecraft:lava", 4.0, None, None);
-                }
+                self.lava_hurt();
             }
         }
     }
