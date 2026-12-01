@@ -641,7 +641,11 @@ mod tests {
         }
         struct PanickingCondition(PanickingGuard);
         impl crate::LoadCondition for PanickingCondition {
-            fn test(&self, _: &serde_json::Value) -> Result<bool, crate::ConditionError> {
+            fn test(
+                &self,
+                _: &serde_json::Value,
+                _: &dyn crate::LoadConditionContext,
+            ) -> Result<bool, crate::ConditionError> {
                 let _ = &self.0;
                 Ok(true)
             }

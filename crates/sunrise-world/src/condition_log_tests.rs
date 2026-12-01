@@ -10,7 +10,10 @@ fn isolated_file_returns_all_unknown_ids_without_poisoning_the_candidate() {
     ]}]});
     let good = json!({"neoforge:conditions":[{"type":"neoforge:always"}]});
     let vanilla = LoadConditions::vanilla();
-    let candidate = LoadConditions::new([]).with_lookup([("test:flag", |_: &Value| Ok(true))]);
+    let candidate = LoadConditions::new([]).with_lookup([(
+        "test:flag",
+        |_: &Value, _: &dyn mod_api::LoadConditionContext| Ok(true),
+    )]);
     for conditions in [vanilla, candidate] {
         assert_eq!(
             conditions.allows_file_isolated(&bad, "bad.json"),

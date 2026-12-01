@@ -166,7 +166,11 @@ impl DataMap for SecretMap {
 struct HasGas;
 
 impl LoadCondition for HasGas {
-    fn test(&self, args: &mod_api::serde_json::Value) -> Result<bool, ConditionError> {
+    fn test(
+        &self,
+        args: &mod_api::serde_json::Value,
+        _: &dyn mod_api::LoadConditionContext,
+    ) -> Result<bool, ConditionError> {
         let gas = args
             .get("gas")
             .and_then(|v| v.as_str())

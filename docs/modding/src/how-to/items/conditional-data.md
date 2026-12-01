@@ -132,9 +132,16 @@ its registrations; later mods can still register those IDs.
 ```rust,ignore
 struct Flag;
 impl mod_api::LoadCondition for Flag {
-    fn test(&self, args: &mod_api::serde_json::Value)
-        -> Result<bool, mod_api::ConditionError>
+    fn test(
+        &self,
+        args: &mod_api::serde_json::Value,
+        conditions: &dyn mod_api::LoadConditionContext,
+    ) -> Result<bool, mod_api::ConditionError>
     {
+        if let Some(nested) = args.get("when") {
+            // The load's own evaluator: the built-in conditions, other mods' and this one's.
+            return conditions.test(nested);
+        }
         args["value"].as_bool().ok_or_else(|| mod_api::ConditionError {
             message: "value must be a boolean".into(),
         })
@@ -157,6 +164,16 @@ The handler receives a borrowed raw JSON value: the condition's object without
 `type`. It reads and validates its own arguments, retaining JSON booleans,
 numbers, strings, lists and objects. Invalid mod input must return
 `ConditionError`; handlers must not panic while reading it.
+
+A handler whose arguments hold another condition object tests it through the
+`LoadConditionContext` it is given, as `ICondition.test(IContext)` does. That is the
+load's own evaluator: the built-in conditions, every other mod's and the handler's own,
+with the same enabled mods, registries and tags that test the file's own list. A nested
+unknown or malformed type is a `ConditionError`, reported with the rest of the file. A
+condition the load cannot answer at that point (a tag or registry it has not bound)
+answers false, and the file is omitted for that load just as if it stood in its own list.
+A handler's nested test cannot make a staged registry load wait for a registry.
+
 Startup data loaders and the server's candidate data reload both use registered
 handlers before entries become visible. Results are retained for each entry and
 condition payload in that load, so repeated readers do not call the handler
