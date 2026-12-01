@@ -601,19 +601,19 @@ fn bulk_moves_follow_sparse_source_order_through_wrappers() {
         };
         let to = &destination as &dyn ResourceHandler<Pebble>;
         assert_eq!(
-            move_first(&mut host, &from, to, |_| true, 4, None),
+            move_first(&mut host, &from, to, |_, _| true, 4, None),
             Ok(Some((Pebble::Quartz, 1)))
         );
         assert_eq!(
-            move_resources(&mut host, &from, to, |_| true, 4, None),
+            move_resources(&mut host, &from, to, |_, _| true, 4, None),
             Ok(3)
         );
         assert_eq!(
-            move_first(&mut host, &from, to, |_| true, 1, None),
+            move_first(&mut host, &from, to, |_, _| true, 1, None),
             Ok(None)
         );
         assert_eq!(
-            move_resources(&mut host, &from, to, |_| true, 1, None),
+            move_resources(&mut host, &from, to, |_, _| true, 1, None),
             Ok(0)
         );
         assert_eq!(destination.resource(&mut host, 0), Some(Pebble::Quartz));

@@ -411,7 +411,7 @@ fn moves_through_kept_handlers_conserve_every_item_when_some_abort() {
                         host,
                         source,
                         sink,
-                        |_| true,
+                        |_, _| true,
                         7,
                         Some(tx),
                     )
