@@ -562,7 +562,7 @@ mod tests {
                 let mut quad = mod_api::ParticleQuad::default();
                 quad.layer = ParticleBlend::Additive;
                 quad.center = [4.0, 0.0, 10.0];
-                quad.half_size = 0.5;
+                quad.half_extent = [0.5; 2];
                 output.add(quad);
             }
         }

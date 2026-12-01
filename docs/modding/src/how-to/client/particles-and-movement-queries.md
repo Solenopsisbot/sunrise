@@ -241,7 +241,7 @@ fn extract(&self, particle: &dyn ParticleView, view: &ParticleExtractView,
         quad.layer = ParticleBlend::Opaque;
         quad.center = [center[0] + offset, center[1], center[2]];
         quad.rotation = rotation;
-        quad.half_size = particle.size();
+        quad.half_extent = [particle.size(); 2];
         quad.frame = particle.sprite_index() as u32;
         quad.color = 0xffcceeff;
         quad.light_coords = view.light_coords;
@@ -251,7 +251,9 @@ fn extract(&self, particle: &dyn ParticleView, view: &ParticleExtractView,
 ```
 
 Centers are camera-relative and rotations are XYZW quaternions; the renderer does not normalize
-rotations. Each `frame` is an existing index into the bind-time sprite list. UVs are local to that
+rotations. `half_extent` holds a half-width and a half-height, each along the quad's own axis
+before the rotation turns it, so `[0.1, 4.0]` is a beam 0.2 blocks wide and 8 blocks long that keeps
+those proportions at any angle. Each `frame` is an existing index into the bind-time sprite list. UVs are local to that
 sprite: `[0.0, 0.0, 1.0, 1.0]` selects it whole. `color` is `0xAARRGGBB`; for packed light use the
 view's value or vanilla's `LightCoordsUtil.pack`/`smoothPack` layout. The explicit layer wins over
 the group's blend. Opaque quads replace covered pixels after the alpha cut; translucent quads
