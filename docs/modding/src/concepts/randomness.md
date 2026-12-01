@@ -54,6 +54,29 @@ trait to call them on the concrete type). Two sources with the same seed give th
 If your mod chooses the seed, it must own the generator: this stream is independent of the
 level's random. Its Wire form preserves the owned generator's state and cached Gaussian.
 
+## The world-generation stream
+
+`WorldgenRandom` is vanilla's `WorldgenRandom` over a `XoroshiroRandomSource`: the Xoroshiro128++
+stream the game's own generators, placements and structure starts draw from, so a mod that places
+a feature, samples a chunk's decoration or builds a structure piece reproduces generation draw for
+draw. Seeding a `LegacyRandomSource` with the same number gives a different sequence.
+
+```rust,ignore
+let level_seed = level.seed(host)?;
+let mut random = WorldgenRandom::new(0);
+let decoration_seed = random.set_decoration_seed(level_seed, chunk_x, chunk_z);
+random.set_feature_seed(decoration_seed, index, step);
+let roll = random.next_int_bound(16);
+```
+
+`set_decoration_seed` is vanilla's `setDecorationSeed`: it reseeds for one chunk of one level, as a
+decoration pass does before it places that chunk's features, and answers the decoration seed.
+`set_feature_seed` is `setFeatureSeed`: it reseeds for one feature of one decoration step, from the
+decoration seed, the feature's index in the step and the step's number. `WorldgenRandom::unique()`
+builds one from a seed no other call hands out. It draws through `RandomSource` like every other
+stream.
+
+
 ## Never panics
 
 Mod input never panics a draw. Where vanilla throws, `RandomSource` answers instead:
