@@ -1442,7 +1442,8 @@ mod mixin or use it replaces in its design or PR."#]
   melee hit or projectile's saved weapon), `causing_weapon` (the causing living entity's current main hand; None for absent,
   unknown, non-living or gone owners), and a live mutable borrow of the engine's `DamageContainer` before reductions
   (no snapshot conversion). Entity ids are 0 for none and for the untracked sources listed below. A mod may change the
-  container's new damage or the invulnerability ticks a fresh hit leaves (vanilla's 20), or set `canceled`: nothing of
+  container's new damage, the invulnerability ticks a fresh hit leaves (vanilla's 20), or whether fresh-hit side
+  effects run (`set_should_cause_side_effects`), or set `canceled`: nothing of
   `hurtServer` itself happens then (no damage, hurt sound, knockback, invulnerable time, statistics or criteria), and
   the caller acts as on a refused hit, so a blast still pushes a mob whose hit was canceled, as vanilla pushes one that
   refused it. A canceled hit on the ender dragon still counts as landed, as vanilla's `EnderDragon.hurt` returns true
@@ -1471,7 +1472,8 @@ mod mixin or use it replaces in its design or PR."#]
 
 - `living_damage_pre` (NeoForge's `LivingDamageEvent.Pre`) runs in `LivingEntity.actuallyHurt` after armor and magic
   reductions and before absorption, lending the same live mutable `DamageContainer` (no snapshot conversion). A listener
-  may read earlier reductions, edit `new_damage` or `post_attack_invulnerability_ticks`, or call
+  may read earlier reductions, edit `new_damage`, `post_attack_invulnerability_ticks` or `should_cause_side_effects`
+  (via `set_should_cause_side_effects`), or call
   `add_reduction_modifier` for subsequent stages (such as `Reduction::Absorption`, following the same unclamped
   recording, `max(damage - modified, 0)` remaining damage, `max(hearts - damage.min(modified), 0)` absorption pool
   deduction, and per-mod panic-disabling semantics as `living_incoming_damage`).
@@ -1483,10 +1485,12 @@ mod mixin or use it replaces in its design or PR."#]
   the next tick or turn exit. A bee's drowning hurt finishes before stinger expiry is checked,
   and an expiry hurt finishes before nectar and anger bookkeeping and the server AI controls.
   Post lends a read-only live `DamageContainerView` (no snapshot conversion). Its `container.should_cause_side_effects()` is `hurtServer`'s
-  fresh-hit decision (`shouldCauseSideEffects`), taken before the damage: true for a fresh hit, false for a stronger hit
-  inside the invulnerability window, and true for a source that bypasses the cooldown. The flag is not inferred from
-  final damage or invulnerability ticks, so a damage listener changing those leaves it. It accompanies the reductions
-  and damages and describes the decision to cause fresh-hit effects, not whether every effect occurred.
+  side-effects switch (`shouldCauseSideEffects`), controlling blocking effects (`onBlocked`) or the hurt-animation
+  broadcast (`broadcastDamageEvent`), motion sync (`markHurt`), knockback, and hurt/death sounds. It starts true for a
+  fresh hit (or a source bypassing the cooldown), is cleared to false for a stronger hit inside the invulnerability
+  window, and reflects any `set_should_cause_side_effects` write made in `living_incoming_damage` or
+  `living_damage_pre`. The flag is not inferred from final damage or invulnerability ticks, so a damage listener
+  changing those leaves it.
 
 A player's damage type is the source's own. A mob's and the dragon's come from the kind of damage Sunrise keeps for
 the hit, which doesn't tell every vanilla type apart yet:

@@ -84,7 +84,7 @@ pub(in crate::game) fn mob_render<'a>(m: &'a Mob, id: u32, partial: f32) -> MobR
         pitch: pose.x_rot,
         walk_position: pose.pos,
         walk_speed: pose.speed,
-        hurt_time: m.hurt_time,
+        hurt_time: m.hurt_animation_time,
         death_time: m.death_time,
         on_ground: m.ground.on_ground,
     }

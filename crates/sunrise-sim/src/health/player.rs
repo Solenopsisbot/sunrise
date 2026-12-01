@@ -406,6 +406,8 @@ pub(crate) struct Environment<'a> {
     /// What it blocked covers the whole hit, as difficulty scaled it.
     pub(crate) fully_blocked: bool,
     pub(crate) block_sound: bool,
+    /// `ServerLevel.broadcastDamageEvent` ran for this hit (drives client hurt animation).
+    pub(crate) damage_broadcast: bool,
     /// `dealDefaultKnockback` ran: a fresh hit, not fully blocked.
     pub(crate) knocked: bool,
     pub(crate) protection: Option<PlayerProtection>,
@@ -451,6 +453,7 @@ pub struct PausedHurt {
     pub(crate) blocking_item_used: bool,
     pub(crate) fully_blocked: bool,
     pub(crate) block_sound: bool,
+    pub(crate) damage_broadcast: bool,
     pub(crate) knocked: bool,
     pub(crate) canceled: bool,
     pub(crate) dealt: f32,

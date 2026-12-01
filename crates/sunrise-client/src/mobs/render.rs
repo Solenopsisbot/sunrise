@@ -1443,7 +1443,7 @@ fn body_overlay(m: &Mob, alpha: f32) -> u32 {
 /// LivingEntityRenderState.hasRedOverlay: hurt or dying (not a creaking
 /// tearing down).
 pub fn red_overlay(m: &Mob) -> bool {
-    m.hurt_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m))
+    m.hurt_animation_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m))
 }
 fn species_scale(m: &Mob, alpha: f32) -> glam::Mat4 {
     if avatar(m) {
@@ -4307,7 +4307,7 @@ mod tests {
         let types = super::super::MobTypes::load(&root).unwrap();
         let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
         let mut mob = Mob::new(1, kind.clone(), sunrise_core::geometry::Vec3::ZERO, 0.0);
-        mob.hurt_time = 5;
+        mob.hurt_animation_time = 5;
         let models = ClientMobModels::load(&root).unwrap();
         let client_data = ClientMobData::default();
         let data = ClientMobRender {
