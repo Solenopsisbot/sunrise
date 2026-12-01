@@ -1295,6 +1295,110 @@ fn mounting_lifecycle_focus_remove_resize_and_close_dispose() {
     });
 }
 
+/// A custom widget's own two screen moments: `Screen.tick` once per client tick while it is
+/// mounted and visible (no frame drawn, paused or not), and `Screen.removed` with a working host
+/// when its screen closes, before the widget is disposed and while its siblings are alive.
+#[test]
+#[ignore = "daily"]
+fn custom_widget_tick_and_removed_lifecycle() {
+    if run_fresh_cases(
+        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::custom_widget_tick_and_removed_lifecycle",
+        "SUNRISE_WIDGETS_TICK_REMOVED_CHILD",
+        &["window"],
+    ) {
+        return;
+    }
+
+    struct LifecycleWidget {
+        log: Arc<Mutex<Vec<String>>>,
+        visible: bool,
+    }
+    impl ScreenWidget for LifecycleWidget {
+        fn bounds(&self) -> [f32; 4] {
+            [10.0, 10.0, 40.0, 20.0]
+        }
+        fn visible(&self) -> bool {
+            self.visible
+        }
+        fn tick(&mut self, host: &mut dyn ClientHost) {
+            // The host answers mid-tick with the screen the widget is mounted on.
+            let screen = host.mod_screen().map(str::to_owned);
+            self.log.lock().unwrap().push(format!("tick:{screen:?}"));
+        }
+        fn removed(&mut self, host: &mut dyn ClientHost) {
+            // A host write's read side: the widget can act on the client while it is torn down.
+            let focused = host.window_focused();
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("removed:focused={focused}"));
+        }
+    }
+    impl Drop for LifecycleWidget {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push("drop".to_owned());
+        }
+    }
+
+    struct LifecycleMod {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for LifecycleMod {
+        fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            if host.mod_screen() != Some("lifecycle_mod") {
+                return;
+            }
+            for visible in [true, false] {
+                event.widgets.add_widget(Box::new(LifecycleWidget {
+                    log: self.log.clone(),
+                    visible,
+                }));
+            }
+        }
+    }
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods: Arc<[ModEntry]> = vec![ModEntry::new(
+        "lifecycle_mod",
+        Box::new(LifecycleMod { log: log.clone() }),
+    )]
+    .into();
+
+    with_mods(mods, || {
+        with_client_game(|game| {
+            let (_event_loop, _win_id) = attach_offscreen_window(game);
+            assert!(game.mod_screen_open("lifecycle_mod"));
+            assert_eq!(game.client.screen_state.0.widgets.len(), 2);
+            assert_eq!(take_log(&log), Vec::<String>::new());
+
+            // Three client ticks draw no frame; the visible widget hears each one with the host
+            // answering, and the invisible widget hears none.
+            game.client_tick_steps(3, None).unwrap();
+            assert_eq!(
+                take_log(&log),
+                vec!["tick:Some(\"lifecycle_mod\")".to_owned(); 3]
+            );
+
+            // Closing the screen tells every mounted widget `removed`, visible or not, and no
+            // widget is disposed before the last of them has heard it.
+            assert!(game.close_screen());
+            assert_eq!(game.client.screen, Screen::Playing);
+            let closed = take_log(&log);
+            assert_eq!(
+                &closed[..2],
+                [
+                    "removed:focused=true".to_owned(),
+                    "removed:focused=true".to_owned()
+                ]
+            );
+            assert_eq!(&closed[2..], ["drop".to_owned(), "drop".to_owned()]);
+            assert!(closed.iter().filter(|line| line == &"drop").count() == 2);
+            assert!(game.client.screen_state.0.widgets.is_empty());
+        });
+    });
+}
+
 /// Separate input Post & Pre parity + receiving screen:
 /// - `MouseButtonPressed.Pre` & `.Post` receive `double_click: bool`.
 /// - Button Posts expose the immutable receiver answer and a `TriState` override.
