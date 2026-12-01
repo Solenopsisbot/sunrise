@@ -49,6 +49,16 @@
     "category": "immutable cache",
     "reason": "Immutable vanilla reload-boundary identifier, allocated once and shared by anchor declarations."
   },
+  "client/widgets_label.rs::LAYOUT_CACHE": {
+    "type": "RefCell<Vec<LayoutEntry>>",
+    "category": "bounded layout cache",
+    "reason": "Per-thread cache of the last split label layouts keyed by message, width and row budget, so a steady frame reuses the styled lines and their measured widths instead of re-splitting; it holds no live registration or world state."
+  },
+  "client/widgets_label.rs::default_font::FONT": {
+    "type": "OnceLock<Option<Identifier>>",
+    "category": "immutable lookup cache",
+    "reason": "The default GUI font identifier parsed once on first use; it never changes after initialization."
+  },
   "content/arm_pose.rs::TEST_POSES": {
     "type": "std::cell::Cell<Option<&'static[PoseInfo]>>",
     "category": "Parts lookup table",
@@ -99,10 +109,10 @@
     "category": "set-once socket",
     "reason": "Set-once platform callback registration; mutable platform storage lives above the engine."
   },
-  "item/item_stack.rs::INSTANCE_IDENTITY_COMPONENTS": {
-    "type": "std::sync::OnceLock<Vec<String>>",
+  "item/item_stack.rs::COMPONENT_TYPES": {
+    "type": "std::sync::OnceLock<Vec<crate::ComponentType>>",
     "category": "set-once socket",
-    "reason": "Frozen sorted list of custom component IDs registered with per_stack_instance_identity, installed once during register_components so mod_api::ItemStack::split strips them on a partial split."
+    "reason": "Frozen ID-ordered registry of the custom component types mods registered, installed once during register_components so stack merging, mod_api::ItemStack::split and the hand's swap decision read each type's flags (per_stack_instance_identity, ignore_swap_animation) without asking a mod."
   },
   "parts/attachment_types.rs::attachment_sync_projection::COMPONENTS": {
     "type": "std::cell::RefCell<[String;2]>",
@@ -268,15 +278,5 @@
     "type": "OnceLock<()>",
     "category": "set-once socket",
     "reason": "One-shot latch ensuring installed TicketActivation startup authority can only be claimed once before native mods load."
-  },
-  "client/widgets_label.rs::LAYOUT_CACHE": {
-    "type": "RefCell<Vec<LayoutEntry>>",
-    "category": "bounded layout cache",
-    "reason": "Per-thread cache of the last split label layouts keyed by message, width and row budget, so a steady frame reuses the styled lines and their measured widths instead of re-splitting; it holds no live registration or world state."
-  },
-  "client/widgets_label.rs::default_font::FONT": {
-    "type": "OnceLock<Option<Identifier>>",
-    "category": "immutable lookup cache",
-    "reason": "The default GUI font identifier parsed once on first use; it never changes after initialization."
   }
 }

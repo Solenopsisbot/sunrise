@@ -41,8 +41,8 @@ pub(in crate::game::client_side) fn reach_pick(
 /// `ItemStack.matchesIgnoringComponents(visible, held,
 /// DataComponentType::ignoreSwapAnimation)` for one hand (every item plays
 /// the swap animation, `ItemModelResolver.shouldPlaySwapAnimation`): the same
-/// stack object, or an equal one, whose damage (the one component built
-/// with `ignoreSwapAnimation`) may differ.
+/// stack object, or an equal one, whose damage may differ, and whose components a mod
+/// registered with `ignore_swap_animation` may differ.
 ///
 /// A stack that stays in its slot with the same item is the same object,
 /// whatever its count or damage (vanilla shrinks, grows and damages it in
@@ -61,13 +61,14 @@ pub(in crate::game::client_side) fn shows_held_stack(
     }
 }
 
-/// `ItemStack.matchesIgnoringComponents(a, b,
-/// DataComponentType::ignoreSwapAnimation)`: the same count, item and
-/// components but damage.
+/// `ItemStack.matchesIgnoringComponents(a, b, DataComponentType::ignoreSwapAnimation)`:
+/// the same count, item and components but damage, and components a mod registered with
+/// [`mod_api::ComponentType::ignore_swap_animation`](mod_api::ComponentType) which a change to
+/// leaves the held item in place.
 pub(in crate::game) fn matches_for_swap(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.count == b.count && a.item == b.item && a.extra == b.extra,
+        (Some(a), Some(b)) => a.matches_ignoring_swap_animation(b),
         _ => false,
     }
 }
@@ -717,6 +718,43 @@ pub(in crate::game) mod tests {
             damage,
             extra: None,
         })
+    }
+
+    #[test]
+    fn a_component_that_ignores_the_swap_animation_leaves_the_hand_in_place() {
+        use sunrise_core::nbt::Tag;
+        const CHARGE: &str = "example:charge";
+        // A component type a mod registered with `ignore_swap_animation` (NeoForge's
+        // `DataComponentType.Builder.ignoreSwapAnimation`): a stack whose value for it changed is
+        // replaced in place, as a damage change already is.
+        let mut charged = stack("minecraft:stick", 1, 0).unwrap();
+        charged.data_mut().set_other(CHARGE, Some(Tag::Int(1)));
+        let mut more_charge = charged.clone();
+        more_charge.data_mut().set_other(CHARGE, Some(Tag::Int(2)));
+        let visible = (0, Some(charged));
+        let held = (0, Some(more_charge));
+        sunrise_items::item_data::with_swap_animation_ignoring_components_for_tests(
+            &[CHARGE],
+            || {
+                assert!(shows_held_stack(&visible, &held, true));
+                // Damage is not the only component that may differ: so may this one.
+                let mut worn = visible.1.clone();
+                worn.as_mut().unwrap().damage = 3;
+                assert!(shows_held_stack(&visible, &(0, worn), true));
+                // A count change still plays the swap animation.
+                let mut longer = visible.1.clone();
+                longer.as_mut().unwrap().count = 2;
+                assert!(!shows_held_stack(&visible, &(0, longer), true));
+                // So does a component that did not opt out.
+                let mut marked = visible.1.clone();
+                marked
+                    .as_mut()
+                    .unwrap()
+                    .data_mut()
+                    .set_other("example:mark", Some(Tag::Int(1)));
+                assert!(!shows_held_stack(&visible, &(0, marked), true));
+            },
+        );
     }
 
     #[test]
