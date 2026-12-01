@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use sunrise_core::identifier::Identifier;
 
+use crate::Text;
 use crate::wire::{Reader, Wire, WireError, WireSchema, Writer};
 use crate::world::custom_registries::{FrozenCustomRegistries, RegistryKey};
 

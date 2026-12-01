@@ -487,6 +487,7 @@ fn datapack_value_heap_bytes(value: &DatapackValue) -> usize {
                 DatapackVanillaValue::HolderSet { registry, json, .. } => {
                     registry.capacity().saturating_add(json.capacity())
                 }
+                DatapackVanillaValue::TextComponent { text } => text.heap_bytes(),
             };
             size_of::<DatapackVanillaValue>().saturating_add(inner)
         }
@@ -507,7 +508,7 @@ fn pairs_heap_bytes(pairs: &Vec<(String, DatapackValue)>) -> usize {
 }
 
 /// Whether any declared registry schema contains a vanilla value kind (`IntProvider`,
-/// `BlockStateProvider`, `BlockPredicate`, or `HolderSet`).
+/// `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
 pub fn declarations_use_vanilla_values(declarations: &[DatapackRegistryDeclaration]) -> bool {
     declarations
         .iter()

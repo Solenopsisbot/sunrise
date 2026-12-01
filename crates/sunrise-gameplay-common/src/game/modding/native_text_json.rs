@@ -26,8 +26,12 @@ impl crate::game::api_values::TryIntoApi for Read {
 }
 
 /// One JSON or SNBT component (`ComponentSerialization.CODEC`'s string, list or object
-/// forms), with nothing but whitespace after it.
-fn component_from_json(json: &str, registries: &Registries) -> Result<Option<Text>, TextFormError> {
+/// forms), with nothing but whitespace after it. A datapack registry's `TextComponent` field
+/// decodes through it too, so the grammar has one walk.
+pub(super) fn component_from_json(
+    json: &str,
+    registries: &Registries,
+) -> Result<Option<Text>, TextFormError> {
     // JSON first: it decodes escapes and has a real `null`. SNBT is the fallback (and takes
     // the nesting beyond serde_json's own limit to the parser's 512).
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(json) {

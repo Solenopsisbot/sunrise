@@ -107,6 +107,7 @@ impl crate::game::CommonGame<'_> {
         let mut decoder = super::native_datapack_values::VanillaValueTableBuilder::new(
             self.pack.assets.registry,
             self.res.behaviours(),
+            &self.ui.registries,
             &inputs.items.block_tags,
             &inputs.items.fluid_tags,
             &biome_names,
