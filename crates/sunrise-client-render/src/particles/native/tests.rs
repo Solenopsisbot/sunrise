@@ -446,10 +446,10 @@ fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
         },
     ));
     let mut particle = provided(&mut engine, provider);
-    particle.position = [10.0, 0.0, 0.0];
-    particle.previous = [10.0, 0.0, 0.0];
+    particle.position = [0.0, 0.0, -10.0];
+    particle.previous = [0.0, 0.0, -10.0];
     engine.particles.push(particle);
-    let cull = ParticleCullView::new(DVec3::ZERO, [0.0, 0.0], [512, 512], 70.0, 70.0, 512.0);
+    let cull = ParticleCullView::new(DVec3::ZERO, [0.0, 0.0], [512, 512], 70.0, 70.0, 128.0);
     let mut quads = ParticleQuads::default();
     engine.render_world(
         DVec3::ZERO,
