@@ -9,7 +9,9 @@ a static slice. Call `dispatch_<hook>(&mut host, args…)` inside the closure to
 the game: `registries` (item reports, items with slots of their own, the loaded mods), `players` (who is online,
 their inventories by slot, what you give to them and show on their action bar), `level` (blocks, block entities
 with item slots, fluid tanks and energy storage as the game answers them, and entities), `commands` and
-`messages` (what ran and what was said), and `journal`, which keeps the players and the level on each transaction
+`messages` (what ran and what was said), `data_maps` (a registry's published data maps: `set(registry, map,
+&[(entry, Tag)])` seeds one, and a key's `data`, `data_map_value` and `data_map_entries` answer from it, an entry
+the seeded map leaves out answering none), and `journal`, which keeps the players and the level on each transaction
 and puts them back when it aborts. The fake has no client backend, so client handle writes refuse.
 
 Set up the world through those fields, run your code with `&mut host`, then inspect
