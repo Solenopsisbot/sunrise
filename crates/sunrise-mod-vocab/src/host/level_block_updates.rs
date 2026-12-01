@@ -110,4 +110,28 @@ pub trait LevelBlockUpdatesBackendMut {
         pos: [i32; 3],
         source: BlockState,
     ) -> Result<bool, LevelWriteError>;
+    /// Side: server.
+    /// Vanilla's tile-only change notification at `pos`, for a block entity that changed with
+    /// no block change: what a NeoForge block entity's `setChanged` plus
+    /// `WorldUtils.notifyLoadedNeighborsOfTileChange` does. Each of the six neighbours hear
+    /// `BlockPart::on_neighbor_change` (NeoForge's `IBlockExtension.onNeighborChange`, with
+    /// `neighbor` the changed cell) and then `neighbor_changed` (`Level.neighborChanged`, with
+    /// the block at `pos` as the one that changed), in `Direction::ALL` order. A neighbour
+    /// that is a redstone conductor passes `neighbor_changed` one cell farther in the same
+    /// direction, to a block whose `BlockPart::weak_changes` answered true (NeoForge's
+    /// `IBlockExtension.getWeakChanges`).
+    ///
+    /// Nothing is written and no chunk is loaded: an unloaded neighbour, and a farther cell
+    /// behind it, hear nothing. This is not [`Self::level_update_neighbors`] (a block write's
+    /// neighbour broadcast) and not [`Self::block_entity_set_changed`] (the save mark and the
+    /// comparators); call `set_changed` for those and this once per change, not per neighbour.
+    /// Clients hear nothing: [`Self::level_send_block_updated`] is the client half.
+    ///
+    /// Typed errors refuse stale/unavailable levels or a closed world without notifying
+    /// anything; `Ok(false)` means the position is unloaded or outside build height.
+    fn level_notify_tile_change(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<bool, LevelWriteError>;
 }

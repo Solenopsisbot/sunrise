@@ -155,6 +155,18 @@ pub trait LevelChunksBackendMut {
     /// unloaded level), `Client` and `NotLoaded`.
     fn chunk_resend(&mut self, chunk: ChunkRef) -> Result<(), ChunkRefusal>;
     /// Side: server.
+    /// `ChunkAccess.setUnsaved(true)` for a chunk of any open server level (active or parked):
+    /// the chunk is written at its next save although nothing in it changed. For state a mod
+    /// keeps in a chunk's own storage rather than in a block entity or an entity, such as a
+    /// network buffer written back as it disbands, which has no handle whose own call marks it.
+    /// [`BlockEntityRef::set_changed`] is the block entity's: it marks that entity's chunk and
+    /// notifies comparators, which a chunk with nothing to notify does not need.
+    ///
+    /// Marks nothing else and sends nothing to clients. Each refusal is named by
+    /// `ChunkRefusal`: `Stale` (stale handle or unloaded level), `Client`, and `NotLoaded` for
+    /// a chunk that is not resident, which lights nothing.
+    fn chunk_mark_unsaved(&mut self, chunk: ChunkRef) -> Result<(), ChunkRefusal>;
+    /// Side: server.
     /// Load chunk `pos` (`[x, z]`, in chunks) of the level from its save, or generate it, to
     /// FULL, as vanilla's `Level.getChunk(x, z)` does (`ServerChunkCache.getChunk(x, z,
     /// ChunkStatus.FULL, true)`), then read or write it with the level's other calls.

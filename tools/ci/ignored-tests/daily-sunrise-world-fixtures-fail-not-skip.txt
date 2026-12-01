@@ -1,6 +1,7 @@
 # #7208: the level fixtures fail as dailies when the prepared resources are missing instead of skipping.
 sunrise-world level::block_entity_neighbor_tests::block_entity_neighbor_default_is_vanilla lib daily resources
 sunrise-world level::block_entity_neighbor_tests::block_entity_neighbor_notices_and_weak_changes lib daily resources
+sunrise-world level::block_entity_neighbor_tests::notify_tile_change_tells_six_neighbours_then_forwards_weak_changes lib daily resources
 sunrise-world level::connection_tests::the_target_answers_a_connection_before_the_connectors_last_word lib daily resources
 sunrise-world level::fertile_tests::a_farmlands_hydrated_answer_picks_the_fluids_that_water_it lib daily resources
 sunrise-world level::fertile_tests::a_soils_fertile_answer_sets_the_crops_growth_speed lib daily resources

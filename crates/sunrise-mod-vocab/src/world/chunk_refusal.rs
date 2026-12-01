@@ -1,6 +1,7 @@
 //! Refusals when a mod relights or resends chunks of a server level.
 
-/// Why `level.relight_chunks` or `chunk.resend` did nothing: no chunk was queued.
+/// Why `level.relight_chunks`, `chunk.resend` or `chunk.mark_unsaved` did nothing: no chunk was
+/// queued and none was marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
