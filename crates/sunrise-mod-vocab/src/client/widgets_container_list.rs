@@ -7,11 +7,7 @@
 
 use super::scroll_panel::ScrollCore;
 use super::{ScreenWidget, WidgetTooltip};
-use crate::{
-    ClientHost, DrawContext, Gui3dError, Gui3dSubject, Gui3dView, GuiCanvas, GuiClipRefusal,
-    GuiDrawError, GuiEntity, GuiEntityError, GuiEntityView, Identifier, ItemKey, ItemStack, Scene,
-    SceneError, SceneView, Text, TextFormError, TooltipFont,
-};
+use crate::{ClientHost, DrawContext, Text};
 
 /// Vanilla `OptionsList` row height in GUI pixels (`25` px for a `20` px widget plus `5` px gap).
 pub const DEFAULT_OPTIONS_ROW_HEIGHT: f32 = 25.0;
