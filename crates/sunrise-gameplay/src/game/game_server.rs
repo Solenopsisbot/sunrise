@@ -1339,9 +1339,10 @@ impl crate::game::ServerGame<'_> {
         }
     }
     /// `ServerLevel.startTickingChunk`: a loaded chunk's saved ticks are
-    /// scheduled from the game time at which it becomes a ticking chunk
-    /// (block ticking, with its neighbours loaded). Chunks become ticking
-    /// between ticks in vanilla: before this tick's clock advanced.
+    /// scheduled from the game time at which it becomes a ticking chunk. The
+    /// ticket update that promotes it runs after this tick's scheduled block
+    /// and fluid phases, so `unpackTicks(getGameTime())` reads this tick's
+    /// game time and its ticks first run on the next tick.
     pub fn start_ticking_chunks(&mut self) {
         let levels = self.server.chunk_ticking.tickets.levels();
         let world = &self.common.world;
@@ -1349,7 +1350,7 @@ impl crate::game::ServerGame<'_> {
             .server
             .tick_chunks
             .start_ticking(|(x, z)| levels.loaded_ticking(x, z) && ticking_chunk(world, x, z));
-        let time = self.common.world.game_time - 1;
+        let time = self.common.world.game_time;
         for (x, z) in started {
             let pos = sunrise_core::position::ChunkPos::new(x, z);
             self.common.block_ticks.blocks.unpack_chunk(pos, time);

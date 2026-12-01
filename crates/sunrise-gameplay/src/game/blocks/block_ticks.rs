@@ -26,7 +26,6 @@ impl crate::game::ServerGame<'_> {
             .tickets
             .tick_portal(|ticket| portal_ticket_can_expire(world, ticket));
         self.sync_tick_chunks();
-        self.start_ticking_chunks();
         laps.lap("tb_tickets");
         // Entity.checkInsideBlocks for the plates, tripwires, detector rails and
         // buttons under the players (the host and the LAN guests), the minecarts
@@ -234,7 +233,10 @@ impl crate::game::ServerGame<'_> {
             self.tick_scheduled()?;
         }
         // ServerLevel.tick runs DistanceManager.runAllUpdates after scheduled ticks and before random ticks and entities.
+        // `ChunkHolder.updateFutures` promotes the chunks whose tickets now tick, and `ServerLevel.startTickingChunk`
+        // unpacks their saved ticks at this game time: this tick's scheduled phase has run, so they run from the next.
         self.update_chunk_tickets();
+        self.start_ticking_chunks();
         self.random_tick_chunks(&mut scratch.ticking);
         sunrise_threads::work::clear_work();
         self.with_level(|b, level, ticks| {

@@ -1,0 +1,86 @@
+{
+  "name": "stray-reloaded-water-motion",
+  "family": "persist",
+  "origin_seed": 147989857,
+  "signature": null,
+  "scenario": {
+    "family": "persist",
+    "seed": 147989857,
+    "steps": [
+      {
+        "k": "block",
+        "block": "water",
+        "at": [
+          8,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "summon",
+        "type": "stray",
+        "at": [
+          7.5,
+          0,
+          7.5
+        ],
+        "n": 0,
+        "nbt": {
+          "NoAI": "1b",
+          "PersistenceRequired": "1b"
+        }
+      },
+      {
+        "k": "reload"
+      },
+      {
+        "k": "tick",
+        "n": 1
+      },
+      {
+        "k": "read_entity",
+        "n": 0
+      }
+    ]
+  },
+  "original": {
+    "family": "persist",
+    "seed": 147989857,
+    "steps": [
+      {
+        "k": "block",
+        "block": "water",
+        "at": [
+          8,
+          0,
+          7
+        ]
+      },
+      {
+        "k": "summon",
+        "type": "stray",
+        "at": [
+          7.5,
+          0,
+          7.5
+        ],
+        "n": 0,
+        "nbt": {
+          "NoAI": "1b",
+          "PersistenceRequired": "1b"
+        }
+      },
+      {
+        "k": "reload"
+      },
+      {
+        "k": "tick",
+        "n": 1
+      },
+      {
+        "k": "read_entity",
+        "n": 0
+      }
+    ]
+  }
+}

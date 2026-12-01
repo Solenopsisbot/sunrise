@@ -155,11 +155,11 @@ fn early_registration_keeps_saved_ticks_and_ticks_nothing() {
 }
 
 /// `ServerLevel.startTickingChunk` unpacks a chunk's saved ticks at the
-/// game time it starts ticking (`unpackTicks(getGameTime())`; Sunrise reads
-/// it as `game_time - 1` inside the world tick). Registering the chunk
-/// earlier, in `update_world`, leaves that unpack where it was: a saved block
-/// tick with delay 2 and a saved fluid tick with delay 3, registered at game
-/// time T, trigger at T - 1 + 2 and T - 1 + 3 once the chunk starts ticking.
+/// game time it starts ticking (`unpackTicks(getGameTime())`). The ticket
+/// update that promotes the chunk runs after this tick's scheduled block and
+/// fluid phases, so that time is this tick's: a saved block tick with delay 2
+/// and a saved fluid tick with delay 3, registered at game time T, trigger at
+/// T + 2 and T + 3 and first run on the next tick.
 #[test]
 #[ignore = "daily"]
 fn saved_block_and_fluid_ticks_unpack_when_the_chunk_starts_ticking() {
@@ -232,11 +232,11 @@ fn saved_block_and_fluid_ticks_unpack_when_the_chunk_starts_ticking() {
     };
     assert_eq!(
         triggers(game.block_ticks.blocks.chunk(pos).unwrap()),
-        vec![(at(100), 501)]
+        vec![(at(100), 502)]
     );
     assert_eq!(
         triggers(game.block_ticks.fluids.chunk(pos).unwrap()),
-        vec![(at(101), 502)]
+        vec![(at(101), 503)]
     );
 }
 
