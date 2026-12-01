@@ -1640,6 +1640,99 @@ fn an_orb_saves_its_live_portal_cooldown() {
     });
 }
 
+/// #7095/#7097 (vanilla 26.3): a spectral arrow's live `PortalCooldown` reads
+/// back as summoned (a `/data get` with no tick between), counts down by one a
+/// tick, survives the chunk save and reload, and `/data merge` reads the
+/// compound's value onto the resident arrow as `Entity.load` does.
+#[test]
+#[ignore = "daily"]
+fn a_spectral_arrow_saves_its_live_portal_cooldown() {
+    if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+        "cut_layout::game::server_side::persist::tests::a_spectral_arrow_saves_its_live_portal_cooldown",
+        "SUNRISE_SPECTRAL_ARROW_PERSISTENCE_CHILD",
+        &["spectral-arrow"],
+    ) {
+        return;
+    }
+    use sunrise_gameplay_common::game::commands_common::Target;
+    sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+        game.world
+            .chunks
+            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+        game.block_ticks
+            .add_empty_chunk(sunrise_core::position::ChunkPos::new(0, 0))
+            .unwrap();
+        let uuid = [7095, 0, 0, 1];
+        game.load_arrow(
+            sunrise_core::nbt::parse_snbt(
+                "{id:\"minecraft:spectral_arrow\",UUID:[I;7095,0,0,1],\
+                 Pos:[4.5d,100d,4.5d],NoGravity:1b,PortalCooldown:24000}",
+            )
+            .unwrap()
+            .0,
+            Some(uuid),
+            None,
+        );
+        let cooldown = |game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32| {
+            game.command_target_nbt(Target::Projectile(id))
+                .unwrap()
+                .get("PortalCooldown")
+                .cloned()
+        };
+        // #7095: the live read is the summoned value, with no tick between.
+        let id = game.entities.projectiles.last().unwrap().core.id;
+        assert_eq!(cooldown(game, id), Some(Tag::Int(24_000)));
+        // One tick: `Entity.processPortalCooldown` counts it down by one.
+        game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
+        game.server.chunk_ticking.tickets.update(None);
+        game.begin_ordered_ticks();
+        game.run_ordered_ticks(sunrise_sim::join_seq::JoinSeq::MAX, false)
+            .unwrap();
+        // A projectile applies block effects before `Entity.tick`, so its
+        // cooldown is decremented in the after-move portal pass.
+        game.handle_portals(false, true);
+        assert_eq!(cooldown(game, id), Some(Tag::Int(23_999)));
+        // #7097: the chunk save writes the live cooldown and the reload reads it
+        // back. The saved compound is also what `Entity.load` gets on the way in.
+        let written: Vec<Tag> = game
+            .entity_chunks(&HashSet::from([(0, 0)]), true)
+            .into_iter()
+            .flat_map(|(_, tags)| tags)
+            .collect();
+        assert_eq!(written.len(), 1, "the spectral arrow leaves with its chunk");
+        assert_eq!(
+            written[0].get("PortalCooldown"),
+            Some(&Tag::Int(23_999)),
+            "the chunk save keeps the live cooldown"
+        );
+        game.world.queue_entity_nbt((0, 0), written);
+        game.spawn_loaded_entities();
+        let id = game.entities.projectiles.last().unwrap().core.id;
+        assert_eq!(
+            cooldown(game, id),
+            Some(Tag::Int(23_999)),
+            "the reload keeps it"
+        );
+        // `/data merge` is `Entity.load` on the resident arrow: a value is read,
+        // a negative one stays (no clamp), and a non-numeric one is `getIntOr`'s
+        // default 0.
+        game.build_registries();
+        for (value, expected) in [
+            (Tag::Int(7), 7),
+            (Tag::Int(-3), -3),
+            (Tag::String("bad".into()), 0),
+        ] {
+            let mut merged = game.command_target_nbt(Target::Projectile(id)).unwrap();
+            if let Tag::Compound(fields) = &mut merged {
+                fields.insert("PortalCooldown".into(), value);
+            }
+            game.apply_entity_nbt(Target::Projectile(id), merged)
+                .unwrap();
+            assert_eq!(cooldown(game, id), Some(Tag::Int(expected)));
+        }
+    });
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 
 #[cfg(test)]

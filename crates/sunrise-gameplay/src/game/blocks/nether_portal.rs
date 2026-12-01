@@ -946,24 +946,23 @@ impl crate::game::ServerGame<'_> {
             sunrise_sim::nether_portal::portal_cooldown(&self.server.portals.level.entities, id),
         );
     }
-    /// `Entity.saveWithoutId`: the modeled non-arrow projectile codecs
-    /// share the live cooldown between command reads and chunk writes.
+    /// `Entity.saveWithoutId`: every projectile codec shares the live cooldown
+    /// between command reads and chunk writes, so an arrow writes the countdown
+    /// the portal state ticks down, not the compound it was loaded with. An
+    /// entity the portal state does not know is not on a cooldown, and writes 0.
     pub(in crate::game::server_side) fn save_projectile_portal_cooldown(
         &self,
         projectile: &sunrise_sim::projectiles::Projectile,
         tag: &mut Tag,
     ) {
-        if projectile.arrow.is_none()
-            && let Tag::Compound(fields) = tag
-        {
-            let cooldown = self
-                .server
-                .portals
-                .level
-                .entities
-                .get(&projectile.core.id)
-                .map_or(0, |portal| portal.cooldown);
-            fields.insert("PortalCooldown".into(), Tag::Int(cooldown));
+        if let Tag::Compound(fields) = tag {
+            fields.insert(
+                "PortalCooldown".into(),
+                Tag::Int(sunrise_sim::nether_portal::portal_cooldown(
+                    &self.server.portals.level.entities,
+                    projectile.core.id,
+                )),
+            );
         }
     }
     /// `Entity.getDimensionChangingDelay`, by class: boats and minecarts

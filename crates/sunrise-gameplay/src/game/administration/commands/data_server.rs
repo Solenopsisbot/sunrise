@@ -634,6 +634,9 @@ impl crate::game::ServerGame<'_> {
                         }
                     });
                 }
+                // `Entity.load` reads the compound's live `portalCooldown`
+                // onto the resident arrow, leaving the portal process as it is.
+                self.merge_portal_cooldown(id, &tag);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
             Target::Cloud(id) => {
