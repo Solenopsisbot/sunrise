@@ -522,3 +522,155 @@ fn a_block_tinted_by_a_mod_resolver_meshes_with_its_colour_and_follows_its_input
     assert!(colours(&biomes, &failing).contains(&packed(0xFF_FFFF)));
     assert!(colours(&biomes, &tables).contains(&packed(0x12_3456)));
 }
+
+/// Colours a block from its per-position tint data, falling back to `default` when none is set,
+/// and records one extra probe position when asked so neighbour/out-of-region reads are checked.
+struct FromTintData {
+    default: u32,
+}
+impl BlockTintSource for FromTintData {
+    fn color(&self, _: &ModState, _: &dyn BlockMetadata) -> u32 {
+        self.default
+    }
+    fn color_in_world(
+        &self,
+        _: &ModState,
+        _: &dyn BlockMetadata,
+        level: &dyn BlockAndTintGetter,
+        pos @ [x, y, z]: [i32; 3],
+    ) -> u32 {
+        // Out-of-region and out-of-height reads return empty without panicking.
+        assert!(level.block_tint_data([x + 64, y, z]).is_empty());
+        assert!(level.block_tint_data([x, 9999, z]).is_empty());
+        let data = level.block_tint_data(pos);
+        if let Some(&color) = data.first() {
+            return color;
+        }
+        // Neighbouring chunk reads work across the 3x3 chunk region.
+        if let Some(&neighbor) = level.block_tint_data([x + 1, y, z]).first() {
+            return neighbor;
+        }
+        self.default
+    }
+}
+
+/// A block tint source reads per-position client tint data (`BlockAndTintGetter::block_tint_data`)
+/// across meshing, `block_tints` (`ClientHost::block_tint_color`), and terrain particles,
+/// including across chunk boundaries, and falls back to its default when cleared.
+#[test]
+#[ignore = "daily"]
+fn a_block_tint_source_reads_per_position_tint_data() {
+    if !crate::test_process::isolated(concat!(
+        "mesher::mod_tint_tests::",
+        stringify!(a_block_tint_source_reads_per_position_tint_data)
+    )) {
+        return;
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let assets = Assets::load(&root).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let biomes = Biomes::load(&ResourceRoot::directory(root.clone())).unwrap();
+    let render =
+        crate::assets::RenderAssets::load(&ResourceRoot::directory(root.clone()), &assets).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let mut tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
+    const DEFAULT: u32 = 0xEE_1122;
+    let layers = BTreeMap::from([(
+        "minecraft:oak_leaves".to_string(),
+        Arc::from([TintLayer::Source(Arc::new(FromTintData {
+            default: DEFAULT,
+        }))]),
+    )]);
+    tables
+        .apply_tint_layers(assets.registry, &layers, Some(tint_values(assets.registry)))
+        .unwrap();
+    let oak = assets
+        .registry
+        .default_state("minecraft:oak_leaves")
+        .unwrap();
+    let y = MIN_Y + 5;
+    let mut center = Chunk::empty(0, 0);
+    center.set(2, y, 2, oak.0);
+    center.set(8, y, 8, oak.0);
+    center.set(15, y, 4, oak.0);
+    let mut east = Chunk::empty(1, 0);
+    let east_cell = east.dynamic_cell(0, y, 4).unwrap();
+    east.tint_data.insert(east_cell, Arc::from([0x33_6699]));
+
+    let mesh_colors = |center: &Chunk, east: &Chunk| {
+        let mut region = [[None; 3]; 3];
+        region[1][1] = Some(center);
+        region[1][2] = Some(east);
+        let mut mesher = Mesher {
+            nether_shading: false,
+            shader_pack_lighting: false,
+            separate_ao: false,
+            shader_pack: false,
+            assets: &assets,
+            render: &render,
+            tables: &tables,
+            biomes: &biomes,
+            visibility: visibility.clone(),
+            zoom: BiomeZoom::new(0),
+            blend_radius: 2,
+            smooth_lighting: false,
+            cutout_leaves: true,
+            opaque_ice: false,
+            translucent_layers: &[],
+            layer_overrides: &[],
+            leaf_culling: LeafCullingMode::Off,
+            hidden_states: &[],
+            part_tables: Default::default(),
+        };
+        let mesh = mesher.mesh(&region, 0);
+        mesh.solid
+            .iter()
+            .chain(&mesh.translucent)
+            .map(|v| v.color)
+            .collect::<Vec<u32>>()
+    };
+    let packed = |tint: u32| pack_rgb([tint >> 16 & 255, tint >> 8 & 255, tint & 255]);
+
+    // Before setting tint data on center, interior blocks use DEFAULT and (15, y, 4) reads east.
+    let before = mesh_colors(&center, &east);
+    assert!(before.contains(&packed(DEFAULT)));
+    assert!(before.contains(&packed(0x33_6699)));
+
+    // Set distinct per-position colours on two identical blocks.
+    let cell_a = center.dynamic_cell(2, y, 2).unwrap();
+    let cell_b = center.dynamic_cell(8, y, 8).unwrap();
+    center.tint_data.insert(cell_a, Arc::from([0x12_3456, 7]));
+    center.tint_data.insert(cell_b, Arc::from([0xAB_CDEF]));
+    let after = mesh_colors(&center, &east);
+    assert!(after.contains(&packed(0x12_3456)));
+    assert!(after.contains(&packed(0xAB_CDEF)));
+    assert!(after.contains(&packed(0x33_6699)));
+    assert!(!after.contains(&packed(DEFAULT)));
+
+    // `block_tints` (ClientHost::block_tint_color) and `terrain_particle_tint` read the same data.
+    let mut region = [[None; 3]; 3];
+    region[1][1] = Some(&center);
+    region[1][2] = Some(&east);
+    let (zoom, blend) = (BiomeZoom::new(0), 2);
+    assert_eq!(
+        tables.block_tints(oak, [2, y, 2], &region, &biomes, zoom, blend, false)(0),
+        Some(0x12_3456)
+    );
+    assert_eq!(
+        tables.block_tints(oak, [8, y, 8], &region, &biomes, zoom, blend, false)(0),
+        Some(0xAB_CDEF)
+    );
+    assert_eq!(
+        tables.terrain_particle_tint(oak, [2, y, 2], &region, &biomes, zoom, blend, false),
+        Some(0x12_3456)
+    );
+
+    // Clearing one position returns it to DEFAULT while leaving the other intact.
+    center.tint_data.remove(&cell_a);
+    let cleared = mesh_colors(&center, &east);
+    assert!(cleared.contains(&packed(DEFAULT)));
+    assert!(cleared.contains(&packed(0xAB_CDEF)));
+    assert!(!cleared.contains(&packed(0x12_3456)));
+}

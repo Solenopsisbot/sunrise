@@ -1298,7 +1298,7 @@ impl ChunkState {
             return self.insert_remote(world, chunk);
         };
         if !self.lit.contains(&key) {
-            keep_resent_extra_models(&old, &mut chunk);
+            keep_resent_client_attachments(&old, &mut chunk);
             return self.insert_remote(world, chunk);
         }
         take_resent_column(world, &old, chunk, self.relight_resent);
@@ -4132,15 +4132,23 @@ fn keep_unchanged_sections(
     }
     out
 }
-/// A resend keeps the client-owned models of cells that still hold the same block.
-fn keep_resent_extra_models(old: &Chunk, chunk: &mut Chunk) {
-    for (&old_cell, models) in &old.extra_models {
+/// A resend keeps the client-owned per-cell attachments (`extra_models`, `tint_data`) of cells
+/// that still hold the same block.
+fn keep_resent_client_attachments(old: &Chunk, chunk: &mut Chunk) {
+    fn unchanged_cell(old: &Chunk, chunk: &Chunk, old_cell: u32) -> Option<u32> {
         let (x, y, z) = old.dynamic_cell_coords(old_cell);
         let (x, z) = (i32::from(x), i32::from(z));
-        if let Some(cell) = chunk.dynamic_cell(x, y, z)
-            && old.get(x, y, z) == chunk.get(x, y, z)
-        {
+        let cell = chunk.dynamic_cell(x, y, z)?;
+        (old.get(x, y, z) == chunk.get(x, y, z)).then_some(cell)
+    }
+    for (&old_cell, models) in &old.extra_models {
+        if let Some(cell) = unchanged_cell(old, chunk, old_cell) {
             chunk.extra_models.insert(cell, models.clone());
+        }
+    }
+    for (&old_cell, data) in &old.tint_data {
+        if let Some(cell) = unchanged_cell(old, chunk, old_cell) {
+            chunk.tint_data.insert(cell, data.clone());
         }
     }
 }
@@ -4173,7 +4181,7 @@ pub fn take_resent_column(world: &mut World, old: &Chunk, mut chunk: Chunk, reli
             }
         }
     }
-    keep_resent_extra_models(old, &mut chunk);
+    keep_resent_client_attachments(old, &mut chunk);
     let kept = keep_unchanged_sections(old, &mut chunk, &mut cells);
     chunk.light_loaded = old.light_loaded;
     chunk.lit = true;

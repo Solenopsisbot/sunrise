@@ -137,7 +137,9 @@ impl ColorResolverRegistry {
 /// What a tint source reads of the world around the block it colours: vanilla's
 /// `BlockAndTintGetter`, over the region a section is meshed from (`RenderSectionRegion`: the
 /// section's chunk and its eight neighbours). A position outside that region reads as air, no
-/// fluid and the light of an unloaded chunk. Block entities are not part of the region.
+/// fluid, the light of an unloaded chunk, and empty tint data. Block entities are not part of
+/// the region; a client mod passes per-position values such as a block entity's colour through
+/// `ClientHost::set_block_tint_data` and reads them here with [`Self::block_tint_data`].
 pub trait BlockAndTintGetter {
     /// `BlockGetter.getBlockState`: the state at `pos`.
     fn block_state(&self, pos: [i32; 3]) -> BlockState;
@@ -157,6 +159,9 @@ pub trait BlockAndTintGetter {
     /// `getBlockTint(pos, resolver)`: the resolver's colour at `pos` blended over the biome blend
     /// radius, as opaque ARGB. A mod's resolver blends as vanilla's do.
     fn block_tint(&self, pos: [i32; 3], resolver: ColorResolver) -> u32;
+    /// The values a client mod set for `pos` with `ClientHost::set_block_tint_data`; empty when
+    /// none was set or `pos` is outside the region.
+    fn block_tint_data(&self, pos: [i32; 3]) -> &[u32];
     /// `LevelHeightAccessor.getMinY`: the lowest block Y.
     fn min_y(&self) -> i32;
     /// `LevelHeightAccessor.getHeight`: the build height.
