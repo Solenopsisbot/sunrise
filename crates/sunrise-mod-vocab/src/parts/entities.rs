@@ -18,6 +18,55 @@ where
 /// An entity capability provider, as the registrar keeps it.
 pub type EntityProvider<T, C = ()> = dyn EntityCapabilityProvider<T, C>;
 
+/// The entity types one registration answers for, named by a reserved family id in place of one
+/// entity type id: what NeoForge 26.3 reaches by registering the same provider for every type in
+/// `BuiltInRegistries.ENTITY_TYPE`.
+// hidden: the registrar's reading of a reserved id; mods name a family by its id const
+// exhaustive: the closed set of families the game classifies entity types into
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityCapabilityFamily {
+    /// Every living entity type (`LivingEntity`), vanilla's and the mods' alike: the
+    /// classification is the entity-type table's, the one `LevelHost::entity_type_is_living`
+    /// reads.
+    Living,
+    /// Every entity type, living or not.
+    All,
+}
+
+impl EntityCapabilityFamily {
+    /// Every family, in the order a lookup asks their rows.
+    pub const ALL: [Self; 2] = [Self::Living, Self::All];
+
+    /// The family `id` names, or none for an id that names one entity type.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|family| family.id() == id)
+    }
+
+    /// The reserved id that names this family, and the row it keeps on the entity-type table.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Living => crate::LIVING_ENTITY_FAMILY,
+            Self::All => crate::ALL_ENTITY_FAMILY,
+        }
+    }
+
+    /// Whether the entity type `kind` (`minecraft:zombie`) is in this family. Never holds for a
+    /// living family before the game resolves its entity types: the classification is a read of
+    /// that table.
+    pub fn contains(self, kind: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Living => {
+                crate::content::registry_keys::resolved_entity_types()
+                    .get()
+                    .and_then(|types| types.is_living(kind))
+                    == Some(true)
+            }
+        }
+    }
+}
+
 impl HookParts {
     pub(crate) fn entity_key(
         &self,
@@ -57,12 +106,19 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
     let kind = entity
         .kind(host)
         .and_then(crate::content::registry_keys::entity_type_name)?;
-    let parts = by_kind
-        .get(kind)
-        .map(Vec::as_slice)
-        .filter(|parts| !parts.is_empty())?;
+    let parts = by_kind.get(kind).map_or(&[][..], Vec::as_slice);
+    // The family rows `kind` falls back to: a family keeps its row under its reserved id on the
+    // same table, and is read for a lookup only where the type is in the family.
+    let families = EntityCapabilityFamily::ALL.map(|family| match by_kind.get(family.id()) {
+        Some(row) if family.contains(kind) => row.as_slice(),
+        _ => &[],
+    });
+    if parts.is_empty() && families.iter().all(|row| row.is_empty()) {
+        return None;
+    }
     Some(EntityProviders {
         parts,
+        families,
         entity,
         context,
         handler: PhantomData,
@@ -74,6 +130,9 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct EntityProviders<T: ?Sized + 'static, C: 'static> {
     pub(crate) parts: &'static [CapabilityPart<NativeCapabilityProvider>],
+    /// The rows of the families the entity's type is in, beside its own type's row.
+    pub(crate) families:
+        [&'static [CapabilityPart<NativeCapabilityProvider>]; EntityCapabilityFamily::ALL.len()],
     pub(crate) entity: EntityRef,
     pub(crate) context: C,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
@@ -86,9 +145,12 @@ impl<T: ?Sized + 'static, C: Copy + 'static> EntityProviders<T, C> {
         game: impl FnOnce(&mut (dyn ServerHost + 'host)) -> bool,
     ) -> Answer<Box<T>> {
         let (entity, context) = (self.entity, self.context);
+        // The families are a closed set: a new one breaks this destructuring, which is where
+        // its row joins the merge.
+        let [living, all] = self.families;
         ask_providers(
             host,
-            self.parts.iter(),
+            MergedProviders::new([self.parts, living, all]),
             ("capability provider", "capability_provider"),
             |provider, host| {
                 provider
@@ -142,6 +204,14 @@ impl dyn Registrar + '_ {
     /// fully qualified resource identifiers. The entity type can be declared later in
     /// registration; an unknown type refuses load. A key with a different handler type `T` or
     /// context type `C` from the canonical binding refuses registration.
+    ///
+    /// `kind` may also be a family's reserved id, answering for every type in it in one
+    /// registration: [`LIVING_ENTITY_FAMILY`](crate::LIVING_ENTITY_FAMILY) (`minecraft:living_entity`)
+    /// for every living entity type and [`ALL_ENTITY_FAMILY`](crate::ALL_ENTITY_FAMILY)
+    /// (`minecraft:entity`) for every entity type, living or not. A family is no entity type, so
+    /// it is asked for no registry key and cannot be refused for an unknown one; a type's own
+    /// providers and the family's are one list in registration order, so a provider registered
+    /// `before_game` comes first in either.
     pub fn entity_capability<T: ?Sized + 'static, C: 'static>(
         &mut self,
         key: &EntityCapabilityKey<T, C>,
@@ -156,8 +226,28 @@ impl dyn Registrar + '_ {
             NativeCapabilityProvider::of::<T, _>(provider),
         );
     }
+    /// `entity_capability` for every entity type the game has, living or not: one registration
+    /// where NeoForge 26.3 registers the same provider for every entry of
+    /// `BuiltInRegistries.ENTITY_TYPE`.
+    /// `r.entity_capability_all(&RADIATION, |_, entity, ()| Some(Box::new(Exposure(entity))))`.
+    /// To answer ahead of the game's own provider, register `ALL_ENTITY_FAMILY`
+    /// (`minecraft:entity`) with `entity_capability_before_game`.
+    pub fn entity_capability_all<T: ?Sized + 'static, C: 'static>(
+        &mut self,
+        key: &EntityCapabilityKey<T, C>,
+        provider: impl Fn(&mut dyn ServerHost, EntityRef, C) -> Option<Box<T>> + Send + Sync + 'static,
+    ) {
+        let provider: Arc<EntityProvider<T, C>> = Arc::new(provider);
+        self.provide_entity_capability(
+            key.name,
+            crate::ALL_ENTITY_FAMILY,
+            false,
+            NativeCapabilityProvider::of::<T, _>(provider),
+        );
+    }
     /// `entity_capability`, asked ahead of the game's own provider,
-    /// as a mod that replaces how a player's inventory is reached.
+    /// as a mod that replaces how a player's inventory is reached. Takes a family's reserved id
+    /// as `entity_capability` does.
     pub fn entity_capability_before_game<T: ?Sized + 'static, C: 'static>(
         &mut self,
         key: &EntityCapabilityKey<T, C>,
