@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "native_entity_refs/level_network_id_tests.rs"]
+pub(crate) mod level_network_id_tests;
+#[cfg(test)]
 #[path = "native_entity_refs/level_uuid_tests.rs"]
 pub(crate) mod level_uuid_tests;
 #[cfg(test)]
