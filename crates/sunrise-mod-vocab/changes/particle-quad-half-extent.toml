@@ -1,0 +1,3 @@
+ids = ["type:ParticleQuad", "type:ParticleQuad.half_size", "type:ParticleQuad.half_extent"]
+why = "A ParticleQuad carries a half-width and a half-height (`half_extent: [f32; 2]`) instead of one half-size, so a provider can draw a beam, a ribbon or any stretched sprite quad, and the quad keeps those two proportions when `rotation` turns it (#7791)."
+migrate = "Replace `quad.half_size = n` with `quad.half_extent = [n; 2]`; `[n, n]` draws the square quad one half-size drew."

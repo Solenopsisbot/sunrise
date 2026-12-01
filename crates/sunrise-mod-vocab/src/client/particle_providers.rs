@@ -85,8 +85,10 @@ pub struct ParticleQuad {
     pub center: [f32; 3],
     /// XYZW quaternion applied to the XY corners, without normalization.
     pub rotation: [f32; 4],
-    /// Half-width and half-height in blocks.
-    pub half_size: f32,
+    /// Half-width and half-height in blocks, each along the quad's own axis before `rotation`
+    /// turns it, so a rotated quad keeps its proportions. `[n, n]` is the square quad of the
+    /// single half-size this replaced; a beam is wide in one axis and long in the other.
+    pub half_extent: [f32; 2],
     /// Index of an existing frame in the particle's sprite set.
     pub frame: u32,
     /// Sprite-local UV rectangle `[u0, v0, u1, v1]`.
@@ -105,7 +107,7 @@ impl Default for ParticleQuad {
             layer: ParticleBlend::Translucent,
             center: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
-            half_size: 0.0,
+            half_extent: [0.0; 2],
             frame: 0,
             uv: [0.0, 0.0, 1.0, 1.0],
             color: 0xffffffff,
