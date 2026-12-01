@@ -1,5 +1,5 @@
 use super::{
-    BlockStateDefinition, BlockStateFile, Variant, VariantSet,
+    BlockStateDefinition, BlockStateFile, MAX_CONDITION_DEPTH, Variant, VariantSet,
     bind::{PropertySchema, PropertyValues, SelectedModels},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,4 +123,19 @@ fn vanilla_variants_and_multipart_bind_as_before() {
             Some(SelectedModels::Multipart(vec![0, 1]))
         ]
     );
+}
+
+/// A `when` nesting `OR` deeper than `MAX_CONDITION_DEPTH` is refused rather than recursed into
+/// until the stack runs out, and the depth at the cap still reads.
+#[test]
+fn conditions_nested_past_the_depth_cap_are_refused() {
+    let nested = |depth: u8| {
+        let mut when = String::from(r#"{"lit":"true"}"#);
+        for _ in 0..depth {
+            when = format!(r#"{{"OR":[{when}]}}"#);
+        }
+        format!(r#"{{"multipart":[{{"when":{when},"apply":{{"model":"minecraft:a"}}}}]}}"#)
+    };
+    assert!(BlockStateFile::from_json(&nested(MAX_CONDITION_DEPTH)).is_ok());
+    assert!(BlockStateFile::from_json(&nested(MAX_CONDITION_DEPTH + 1)).is_err());
 }
