@@ -137,6 +137,8 @@ pub mod is_possible_to_respawn_in;
 
 pub mod is_pathfindable;
 
+pub mod is_valid_spawn;
+
 pub mod is_not_replaceable_by_pick_action;
 
 pub mod grindstone_take;
