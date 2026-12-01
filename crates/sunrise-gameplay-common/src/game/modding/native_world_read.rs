@@ -194,6 +194,40 @@ pub trait NativeWorldReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             height
         }))
     }
+
+    /// `FluidType.canBePlacedInLevel`: whether `fluid` would go into `pos`, the test
+    /// `level_place_fluid` runs before it writes. True where the block there is air or can be
+    /// replaced by `fluid` (`BlockState.canBeReplaced(Fluid)`), and where it is a liquid
+    /// container that takes it (`LiquidBlockContainer.canPlaceLiquid`, a Part's answer first).
+    /// The empty fluid answers whether the cell is replaceable at all. None for a stale handle,
+    /// a level the side doesn't have, an unloaded position, a fluid with no world form, or a
+    /// query this one is asked from.
+    fn level_fluid_placeable(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        fluid: FluidKey,
+    ) -> Option<bool> {
+        let kind = engine_fluid_kind(fluid)?;
+        let state = self.level_block_state(level, pos)?;
+        let (query, _, pos, _guard) =
+            crate::game::native_level_signals::native_survive::SurvivalReadLevel::open(
+                self, level, pos, state,
+            )
+            .ok()?;
+        Some(
+            self.res
+                .behaviours()
+                .fluid_trial(
+                    &query,
+                    pos,
+                    state,
+                    kind,
+                    sunrise_world::level::LiquidUser::default(),
+                )
+                .accepts(false),
+        )
+    }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> NativeWorldReadGameExt1<'__sg> for G {}
 

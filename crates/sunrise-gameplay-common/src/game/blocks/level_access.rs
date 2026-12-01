@@ -217,20 +217,15 @@ impl LevelAccess for GameLevel<'_> {
         fluid: sunrise_world::fluid::FluidKind,
         user: sunrise_world::level::LiquidUser,
     ) -> Option<bool> {
-        if !self.has_liquid_container_part(state) {
-            return None;
-        }
-        let fluid = crate::game::native_world_read_common::api_fluid_state(
-            sunrise_world::fluid::FluidState::new(fluid, 8, false),
-        )?
-        .fluid;
-        let user = self
-            .api_level
-            .zip(user.entity_id)
-            .map(|(level, id)| mod_api::LivingRef::new(mod_api::EntityRef::new(level.epoch(), id)));
-        let mut answer = None;
-        self.native_can_place_liquid(pos, state, fluid, user, &mut answer);
-        answer
+        crate::game::native_hooks::place_liquid::part_can_place_liquid(
+            self,
+            &*self.world,
+            self.api_level,
+            pos,
+            state,
+            fluid,
+            user,
+        )
     }
     #[inline]
     fn has_place_liquid_part(&self, state: BlockStateId) -> bool {
