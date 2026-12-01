@@ -758,6 +758,39 @@ A negative or non-finite final answer counts as zero. Zero and absent listeners 
 
 The answer is queried at most once per frame and screen and reused by every layout consumer that frame. A recursive layout query during dispatch sees zero, avoiding recursive dispatch. The next frame queries again. A geometry-changing answer rebuilds the layout that frame; unchanged geometry reuses the existing build, even if the numerical answer changed without affecting the resulting layout.
 
+## An element's own frame
+
+`DrawContext::translated(by, &mut |element| { ... })` moves what the callback draws by `[dx, dy]`
+GUI pixels, like `PoseStack.pushPose`, `translate` and `popPose` around it. A screen that lays a
+tree of elements out from a panel origin translates once and draws each element at its own
+coordinates; nested calls compose, so a row inside a panel translates relative to the panel.
+The frame is closed on return or unwind, and a `by` that is not finite refuses: the callback is
+not called.
+
+```rust,ignore
+fn render_gui_post(&self, _: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+    let [ox, oy] = self.panel;
+    event.draw.translated([ox, oy], &mut |panel| {
+        panel.fill([0.0, 0.0, 176.0, 166.0], 0x8000_0000);
+        panel.text(self.title, [8.0, 6.0], 0xFFFF_FFFF, false);
+    });
+}
+```
+
+- **Under a clip.** A clip opened inside a moved frame takes its rectangle in that frame and moves
+  with the pose; one opened before the frame keeps its rectangle in window pixels.
+- **Hit tests.** `DrawContext::contains_point(at)` is `GuiGraphics.containsPointInScissor`: whether
+  `at` is inside the clip in force, so a row scrolled out of a list does not hover. It is true
+  with no clip open, and false for a coordinate that is not finite. `at` is in the same pixels the
+  context draws with, so inside a translated frame subtract that frame's origin from the cursor.
+- **Sprites.** `DrawContext::sprite_size(name)` answers a sprite's width and height in its own
+  pixels (`TextureAtlasSprite.contents()`), so a gauge tiles or slices a sprite without hardcoding
+  its size. `DrawContext::tiled_sprite` takes its tile as `[width, height]`: two tiles of one
+  sprite may be different shapes, and `[n, n]` is a square tile.
+- **Direction.** `DrawContext::is_right_to_left()` is `Font.isBidirectional`, the active language's
+  direction, for laying a row of pieces out from the right; `TooltipFont::is_right_to_left` is the
+  same answer for a tooltip component.
+
 ## Clipping what a screen draws
 
 A scrolling list or a viewport into a larger page shows only the part inside a box.

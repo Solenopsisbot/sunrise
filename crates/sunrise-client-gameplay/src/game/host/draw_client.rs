@@ -289,6 +289,9 @@ impl TooltipFont for EngineTooltipFont<'_> {
             .map(|line| line.try_into_api())
             .collect()
     }
+    fn is_right_to_left(&self) -> bool {
+        sunrise_client::lang::bidirectional()
+    }
 }
 
 impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
@@ -451,6 +454,7 @@ impl<'a, 'g> GameDrawContext<'a, 'g> {
             game,
             surface,
             clip: None,
+            frame: Default::default(),
             tooltip_font: None,
         }
     }

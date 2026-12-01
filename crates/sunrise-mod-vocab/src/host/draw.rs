@@ -62,6 +62,14 @@ pub trait DrawContext {
     fn sprite(&mut self, name: &str, src: [f32; 4], dst: [f32; 4], tint: Option<u32>) -> bool {
         unimplemented!("DrawContext::sprite")
     }
+    /// The size of sprite `name` in its own pixels, width then height
+    /// (`TextureAtlasSprite.contents().width()` and `.height()`): the bounds of the region
+    /// [`Self::sprite`] takes as `src`, and of the tile [`Self::tiled_sprite`] repeats. A
+    /// `gui.scaling` a resource pack gives the sprite does not change it. None when the atlas
+    /// has no such GUI sprite.
+    fn sprite_size(&self, name: &str) -> Option<[i32; 2]> {
+        unimplemented!("DrawContext::sprite_size")
+    }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,
     /// `size` GUI pixels square (16 in a slot); false for an unknown item.
     fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
@@ -133,6 +141,14 @@ pub trait DrawContext {
     fn text_width(&self, text: &str) -> f32 {
         unimplemented!("DrawContext::text_width")
     }
+    /// `Font.isBidirectional`: whether the active language reads right to left, so a row of
+    /// pieces (a scrolling line, a right-aligned label, a gauge's tick labels) is laid out
+    /// from the right. `minecraft:default` and every translation of the default language answer
+    /// false. Unaffected by the pose; also readable outside drawing through
+    /// `ClientTextClientHost::language_right_to_left`.
+    fn is_right_to_left(&self) -> bool {
+        unimplemented!("DrawContext::is_right_to_left")
+    }
     /// Fluid `fluid` (`minecraft:water`, `mymod:oil`) drawn as a square with its top left at `at`, `size`
     /// GUI pixels wide (16 in a slot): the sprite its look names (`data/<mod>/sunrise/fluid/<name>.json`)
     /// tinted with its colour, else a flat square of the colour, which vanilla water and lava have. What a
@@ -185,6 +201,30 @@ pub trait DrawContext {
         draw: &mut dyn FnMut(&mut dyn DrawContext),
     ) -> Result<(), GuiClipRefusal> {
         Err(GuiClipRefusal::Unavailable)
+    }
+    /// Run `draw` with the full drawing context moved by `by` (`[dx, dy]` in GUI pixels), like
+    /// `PoseStack.pushPose`, `translate` and `popPose` around the callback: a screen's element
+    /// tree draws in the frame of its panel origin once, instead of adding that origin to every
+    /// coordinate. Draws through the context passed to the callback; the enclosing context is
+    /// where it was when the callback returns or unwinds, and what it drew stays as drawn.
+    /// Nested calls compose, so a row inside a panel translates relative to the panel. A clip
+    /// opened with [`with_scissor`](Self::with_scissor) inside takes its rectangle in the moved
+    /// frame and follows the pose; the point [`contains_point`](Self::contains_point) tests is in
+    /// the same frame. A `by` that is not finite refuses: the callback is not called and nothing
+    /// is drawn.
+    fn translated(&mut self, by: [f32; 2], draw: &mut dyn FnMut(&mut dyn DrawContext)) {
+        let _ = (by, draw);
+        unimplemented!("DrawContext::translated")
+    }
+    /// `GuiGraphics.containsPointInScissor`: whether `at` is inside the clip in force, so a row
+    /// scrolled out of a list does not hover: compare the cursor with the clip before drawing a
+    /// highlight. `at` is in the same GUI pixels this context draws with, so inside an enclosing
+    /// [`translated`](Self::translated) pass the cursor with that frame's origin subtracted.
+    /// True when no clip is open, and false for a coordinate that is not finite. Bounds are
+    /// half-open, `x0 <= x < x1` and `y0 <= y < y1`, as vanilla's `Rectangle2D.contains`.
+    fn contains_point(&self, at: [f32; 2]) -> bool {
+        let _ = at;
+        unimplemented!("DrawContext::contains_point")
     }
     /// Draws living entity `entity` standing in `view.rect`, `view.size` GUI
     /// pixels a block, turned as `view.look` says: vanilla's
@@ -319,10 +359,14 @@ pub trait DrawContext {
         let _ = (name, src, dst, tint);
         unimplemented!("DrawContext::sprite_region")
     }
-    /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) with each tile
-    /// sized `size` GUI pixels square, tinted by `argb`. False when the sprite is not in the HUD atlas.
+    /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) in tiles of `size`
+    /// GUI pixels, width then height (`[n, n]` for a square tile), tinted by `argb`. The sprite
+    /// is scaled into each tile whole, so a tile of its own size
+    /// ([`Self::sprite_size`]) draws it unscaled and repeats a non-square sprite without
+    /// stretching it. A rectangle edge a tile does not fill is left empty. False when the sprite
+    /// is not in the HUD atlas.
     /// API @API:screen_transparent_background@.
-    fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
+    fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: [f32; 2], argb: u32) -> bool {
         unimplemented!("DrawContext::tiled_sprite")
     }
     /// Draw an item stack with custom count/decoration text (or None) at `at` in GUI units.
