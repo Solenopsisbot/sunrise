@@ -94,4 +94,122 @@ mod tests {
             assert_eq!(game.living_is_blocking(zombie), Some(false));
         });
     }
+
+    /// A raised shield, raised once for a player at the origin facing +z.
+    fn raised_shield(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> mod_api::LivingRef {
+        use sunrise_core::geometry::Vec3;
+        use sunrise_gameplay::game::native_entity_refs::tests::{bind_local_player, resolve_parts};
+        use sunrise_items::items::ItemStack;
+        use sunrise_sim::motion::PlayerMotion;
+
+        resolve_parts(game).unwrap();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
+        bind_local_player(game, 20, 123);
+        game.server_set_acting_use(true);
+        let player = game.living(game.entity(20).unwrap()).unwrap();
+        game.selected = 0;
+        game.inventory[0] = None;
+        game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+        assert!(game.living_start_using_item(player, Hand::Off));
+        for _ in 0..5 {
+            game.tick_using_server();
+        }
+        assert_eq!(game.living_is_blocking(player), Some(true));
+        player
+    }
+
+    /// `BlocksAttacks.resolveBlockedDamage` ahead of the hit: a 10-damage melee hit from +z
+    /// (yaw 0 faces +z) is stopped whole and wears `ItemDamageFunction`'s 1 + 1 × 10 off the
+    /// shield; 2 damage is stopped whole but stays below its threshold of 3; a hit from behind
+    /// or with no source position is stopped not at all, as is a lowered shield's.
+    #[test]
+    #[ignore = "daily"]
+    fn resolve_blocked_damage_is_the_hit_s_own_resolution() {
+        use mod_api::BlockedHit;
+        with_resident_game(|game| {
+            let player = raised_shield(game);
+            let front = Some([0.0, 0.0, 3.0]);
+            assert_eq!(
+                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front),
+                Some(BlockedHit {
+                    blocked: 10.0,
+                    damage: 0.0,
+                    shield_damage: 11,
+                })
+            );
+            assert_eq!(
+                player.resolve_blocked_damage(game, "minecraft:mob_attack", 2.0, None, front),
+                Some(BlockedHit {
+                    blocked: 2.0,
+                    damage: 0.0,
+                    shield_damage: 0,
+                })
+            );
+            let behind = Some([0.0, 0.0, -3.0]);
+            let nothing = Some(BlockedHit {
+                blocked: 0.0,
+                damage: 10.0,
+                shield_damage: 0,
+            });
+            assert_eq!(
+                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, behind),
+                nothing,
+                "a hit from behind"
+            );
+            assert_eq!(
+                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, None),
+                nothing,
+                "a source with no position"
+            );
+            assert_eq!(game.offhand.as_ref().unwrap().damage, 0, "a read only");
+            assert!(game.living_release_using_item(player));
+            assert_eq!(
+                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front),
+                None,
+                "a lowered shield"
+            );
+        });
+    }
+
+    /// `BlocksAttacks.hurtBlockingItem`: the cost `resolve_blocked_damage` predicted is the one
+    /// the item pays, once, and the same one the hit itself wears off it — the player lost no
+    /// health to the 10 it stopped.
+    #[test]
+    #[ignore = "daily"]
+    fn hurt_blocking_item_charges_the_predicted_wear_once() {
+        use sunrise_core::geometry::Vec3;
+        use sunrise_sim::mobs::Mob;
+        with_resident_game(|game| {
+            let player = raised_shield(game);
+            let front = Some([0.0, 0.0, 3.0]);
+            let predicted = player
+                .resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front)
+                .unwrap();
+            assert_eq!(predicted.shield_damage, 11);
+            let health = player.health(game).unwrap();
+            assert!(player.hurt_blocking_item(game, predicted.blocked, predicted.shield_damage));
+            assert_eq!(game.offhand.as_ref().unwrap().damage, 11);
+            assert_eq!(player.health(game), Some(health), "a wear deals no damage");
+
+            // The hit's own `applyItemBlocking` wears the same amount.
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.entities
+                .mobs
+                .push(Mob::new(12, kind, Vec3::new(0.0, 0.0, 3.0), 0.0));
+            let zombie = game.entity(12).unwrap();
+            assert_eq!(
+                player
+                    .entity()
+                    .hurt(game, "minecraft:mob_attack", 10.0, Some(zombie), None),
+                Some(true)
+            );
+            assert_eq!(game.offhand.as_ref().unwrap().damage, 22);
+            assert_eq!(player.health(game), Some(health), "the shield took it all");
+        });
+    }
 }

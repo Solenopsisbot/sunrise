@@ -5,13 +5,11 @@
 //! the shield (`Player.blockUsingItem`, `BlocksAttacks.disable`).
 use crate::game::ServerGame;
 use sunrise_core::random::RandomSource;
-use sunrise_gameplay_common::game::held_items::block_delay_passed;
 #[allow(unused_imports)]
 use sunrise_items::items::ItemStack;
 use sunrise_sim::health::Attack;
 #[allow(unused_imports)]
 use sunrise_sim::health::{BlockOutcome, Blocking, HurtSource};
-use sunrise_world::blocking_rules::{BlockingRules, DamageReduction, ItemDamageFunction};
 
 /// `Inventory.SLOT_OFFHAND`: the `using` slot of an off-hand item.
 pub use super::held_items::OFFHAND_SLOT;
@@ -52,8 +50,7 @@ impl ServerGame<'_> {
         &self,
     ) -> Option<std::borrow::Cow<'_, sunrise_items::items::BlocksAttacks>> {
         let (slot, ticks) = self.common.using?;
-        let component = self.blocks_attacks(self.common.stack_in(slot)?)?;
-        block_delay_passed(&component, ticks).then_some(component)
+        self.raised_blocking_component(self.common.stack_in(slot)?, ticks)
     }
     /// `LivingEntity.getItemBlockingWith` and the inputs of `applyItemBlocking`
     /// for an attack from `from` (`DamageSource.getSourcePosition`).
@@ -64,47 +61,15 @@ impl ServerGame<'_> {
         pierce: bool,
     ) -> Option<Blocking> {
         let component = self.player_blocking_component()?;
-        let tags = &self.stations().enchantments.damage_tags;
-        let matches = |spec: &str| match spec.strip_prefix('#') {
-            Some(tag) => tags.get(tag).is_some_and(|t| t.contains(damage_type)),
-            None => spec == damage_type,
-        };
         let p = self.common.player.as_ref()?;
-        // LivingEntity.applyItemBlocking: Math.acos of the flattened direction against
-        // calculateViewVector(0, yHeadRot), or (float)Math.PI with no source position.
-        let angle = match from {
-            Some(src) => sunrise_world::view_direction::blocking_angle(
-                sunrise_core::geometry::Vec3::new(src[0], src[1], src[2]),
-                p.position,
-                self.common.yaw,
-            ),
-            None => sunrise_world::view_direction::BLOCKING_FALLBACK_ANGLE,
-        };
-        let (threshold, base, factor) = component.item_damage;
-        Some(Blocking {
-            rules: BlockingRules {
-                delay_seconds: component.delay_seconds,
-                disable_scale: component.disable_scale,
-                reductions: component
-                    .reductions
-                    .iter()
-                    .map(|r| DamageReduction {
-                        horizontal_angle: r.horizontal_angle,
-                        types: r.types.as_ref().map(|t| t.iter().any(|s| matches(s))),
-                        base: r.base,
-                        factor: r.factor,
-                    })
-                    .collect(),
-                item_damage: ItemDamageFunction {
-                    threshold,
-                    base,
-                    factor,
-                },
-            },
-            bypassed: component.bypassed_by.as_deref().is_some_and(matches),
+        Some(self.blocking_inputs(
+            &component,
+            damage_type,
+            p.position,
+            self.common.yaw,
+            from,
             pierce,
-            angle,
-        })
+        ))
     }
     /// After a hurt with the shield raised: `hurtBlockingItem`, `onBlocked`
     /// and, for melee from a mob, `blockUsingItem`. `source` is the hit's.
@@ -144,32 +109,11 @@ impl ServerGame<'_> {
         if !outcome.blocking_item_used {
             return;
         }
-        // `ItemStack.hurtAndBreak` does nothing for `hasInfiniteMaterials`, its
-        // `ITEM_USED` award included: a creative player's shield counts no use.
-        if self.common.is_logical_server() && !self.common.creative {
-            self.award_stat("used", &stack.item, 1);
-        }
-        // Component wear can apply even when no damage was blocked. A mod's wear
-        // override applies only when the hook leaves the hit blocked.
-        let item_damage = outcome.shield_damage;
-        if item_damage > 0 && !self.common.creative {
-            let (updated, broken) = self.damage_stack(&stack, item_damage, true);
-            if self.common.stack_in(slot) == Some(&stack) {
-                *self.common.stack_in_mut(slot) = updated;
-                if let Some(broken) = broken {
-                    self.common.using = None;
-                    // ItemStack.hurtAndBreak: onEquippedItemBroken for the hand it was used from.
-                    let hand = if slot == OFFHAND_SLOT {
-                        sunrise_core::equipment_slot::EquipmentSlot::OffHand
-                    } else {
-                        sunrise_core::equipment_slot::EquipmentSlot::MainHand
-                    };
-                    self.player_equipment_broke(hand, &broken);
-                    self.player_item_destroyed(&stack, self.common.item_slot_hand(slot));
-                    self.award_stat("broken", &broken.item, 1);
-                    return;
-                }
-            }
+        if self
+            .hurt_blocking_item(slot, outcome.shield_damage)
+            .is_some()
+        {
+            return;
         }
         // LivingEntity.blockUsingItem: only once something was stopped.
         if outcome.blocked <= 0.0 || projectile {
@@ -244,6 +188,43 @@ impl ServerGame<'_> {
             attack,
             outcome.blocked,
         );
+    }
+
+    /// `BlocksAttacks.hurtBlockingItem` for the item used from inventory `slot`: the use counts
+    /// (`Player.awardStat`, `ITEM_USED`), and the stack loses `item_damage` durability, a break
+    /// ending the use, breaking the equipment it was used from and destroying the item. The
+    /// broken stack. A creative player's wear does nothing, `hurtAndBreak`'s
+    /// `hasInfiniteMaterials` check, its award included.
+    pub(in crate::game) fn hurt_blocking_item(
+        &mut self,
+        slot: usize,
+        item_damage: i32,
+    ) -> Option<ItemStack> {
+        let stack = self.common.stack_in(slot)?.clone();
+        if self.common.is_logical_server() && !self.common.creative {
+            self.award_stat("used", &stack.item, 1);
+        }
+        // Component wear can apply even when no damage was blocked.
+        if item_damage <= 0 || self.common.creative {
+            return None;
+        }
+        let (updated, broken) = self.damage_stack(&stack, item_damage, true);
+        if self.common.stack_in(slot) != Some(&stack) {
+            return None;
+        }
+        *self.common.stack_in_mut(slot) = updated;
+        let broken = broken?;
+        self.common.using = None;
+        // ItemStack.hurtAndBreak: onEquippedItemBroken for the hand it was used from.
+        let hand = if slot == OFFHAND_SLOT {
+            sunrise_core::equipment_slot::EquipmentSlot::OffHand
+        } else {
+            sunrise_core::equipment_slot::EquipmentSlot::MainHand
+        };
+        self.player_equipment_broke(hand, &broken);
+        self.player_item_destroyed(&stack, self.common.item_slot_hand(slot));
+        self.award_stat("broken", &broken.item, 1);
+        Some(broken)
     }
 
     /// What a blocked melee hit does to the defender once the shield took
