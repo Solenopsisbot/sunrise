@@ -413,6 +413,8 @@ pub mod launch_api;
 pub mod launch_options;
 #[path = "game/blocks/level_access.rs"]
 pub mod level_access;
+#[path = "game/modding/level_attachments.rs"]
+pub mod level_attachments;
 #[path = "game/world/light_emission.rs"]
 pub mod light_emission;
 #[path = "game/modding/load_conditions.rs"]

@@ -66,6 +66,15 @@ retain a world-scoped identity, use `AttachmentHolder`, which carries the typed 
 not keep the object loaded. Mutable level hosts can reach their level,
 loaded chunks and block entities. Read-only level hosts cannot access attachments.
 
+A level handle addresses its own map from wherever the call runs, so a mod that ticks one level
+can keep per-level data in the levels themselves instead of a copy beside them (NeoForge's
+`ServerLevel#getData` on the level it names). `level.get_attachment`, `has_attachment`,
+`get_existing_attachment`, `set_attachment`, `remove_attachment` and `sync_attachment` answer
+from the named level's map, the one `Holder::Level` names while that level is in place. The
+server answers for a level it has open, active or parked; a client for the level it shows, and
+not for one it only views. Anything else refuses with `AttachmentError::MissingHolder`. Saving,
+syncing, copy-on-death and the type's policy are that map's own.
+
 Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,
 &CodecContext) -> Result<Option<Compound>, AttachmentError>` runs on the owning server thread when
 the holder is snapshotted for saving (never on `set`, inside a transaction, or on a region-writer

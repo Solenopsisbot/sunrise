@@ -20,7 +20,7 @@
 //! let from = level.capability(server, &ITEMS, [0, 64, 0], None).unwrap();
 //! let into = level.capability(server, &ITEMS, [1, 64, 0], None).unwrap();
 //! let moved = server.transaction(|host, tx| {
-//!     move_resources(host, &from, &into, |_, _: &ItemResource| true, 3, Some(tx))
+//!     move_resources(host, &from, &into, |_: &ItemResource| true, 3, Some(tx))
 //! });
 //! assert_eq!(moved, Ok(3));
 //! let into = host.level.block_entity_at([1, 64, 0]).unwrap().items.as_ref().unwrap();
@@ -46,8 +46,6 @@ pub fn fresh_case_command(name: &str, flag: &str, case: &str) -> std::process::C
 #[doc(hidden)]
 #[path = "testing/engine_platform.rs"]
 pub mod engine_platform;
-#[path = "testing/data_maps.rs"]
-mod data_maps;
 #[path = "testing/journal.rs"]
 mod journal;
 #[path = "testing/level.rs"]
@@ -63,7 +61,6 @@ mod services;
 
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
-pub use data_maps::FakeDataMaps;
 pub use journal::FakeJournal;
 pub use level::{
     FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
@@ -243,10 +240,9 @@ impl Drop for RestoreControllers {
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// A server and client host for tests, composed of one fake per service: the registries and
-/// their data maps, the players, one level, the commands and messages services, and the
-/// transaction journal, which keeps the players and the level on each transaction and puts
-/// them back when it aborts.
+/// A server and client host for tests, composed of one fake per service: the registries, the
+/// players, one level, the commands and messages services, and the transaction journal, which
+/// keeps the players and the level on each transaction and puts them back when it aborts.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -258,8 +254,6 @@ impl Drop for RestoreControllers {
 pub struct FakeHost {
     /// The registries.
     pub registries: FakeRegistries,
-    /// The registries' data maps.
-    pub data_maps: FakeDataMaps,
     /// The players online.
     pub players: FakePlayers,
     /// The one level.
@@ -279,8 +273,13 @@ pub struct FakeHost {
     pub sounds: Vec<FakeSound>,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
-    /// The holders' attachments: a lone map answers for any holder.
+    /// The holders' attachments: a lone map answers for any holder, and is the map of the level
+    /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
+    /// from these, so a test can tell one level's data from another's.
+    pub level_attachments:
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
     pub client_side: bool,
     scratch: scratch::FakeScratch,
@@ -672,8 +671,22 @@ impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
     }
-    fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
-        &self.attachments
+}
+impl crate::prelude::ModStateBackendMut for FakeHost {
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        // The level in place is the host's own map, as it is in the game; every other level
+        // keeps its own.
+        let map = if level == self.level.level() {
+            &mut self.attachments
+        } else {
+            self.level_attachments.entry(level).or_default()
+        };
+        visit(map);
+        Ok(())
     }
 }
 impl crate::prelude::ModStateServerHost for FakeHost {
@@ -936,13 +949,11 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         let standing = self.level.standing(at.level, at.pos)?;
         standing.tanks.get(tank)?.held.clone()
     }
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u64 {
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u32 {
         let standing = self.level.standing(at.level, at.pos);
-        u64::from(
-            standing
-                .and_then(|standing| standing.tanks.get(tank))
-                .map_or(0, |tank| tank.capacity),
-        )
+        standing
+            .and_then(|standing| standing.tanks.get(tank))
+            .map_or(0, |tank| tank.capacity)
     }
     fn energy_amount(&self, at: BlockSide) -> Option<u32> {
         let energy = self.level.standing(at.level, at.pos)?.energy.as_ref()?;
@@ -953,23 +964,6 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         standing
             .and_then(|standing| standing.energy.as_ref())
             .map_or(0, |energy| energy.capacity)
-    }
-}
-impl crate::prelude::DataMapsBackend for FakeHost {
-    fn data_map_value(
-        &self,
-        registry: &str,
-        entry: &str,
-        map: &str,
-    ) -> Result<Option<&Tag>, crate::DataMapError> {
-        self.data_maps.value(registry, entry, map)
-    }
-    fn data_map_entries(
-        &self,
-        registry: &str,
-        map: &str,
-    ) -> Result<&[(String, Tag)], crate::DataMapError> {
-        self.data_maps.entries(registry, map)
     }
 }
 impl crate::prelude::EntityIdentityBackend for FakeHost {
@@ -1088,7 +1082,6 @@ crate::impl_backend_areas!(
     except(
         block_entities,
         block_states,
-        data_maps,
         entity_identity,
         fluids_energy,
         items,
@@ -1475,6 +1468,7 @@ crate::impl_backend_mut_areas!(
         items,
         level_effects,
         level_ticking,
+        mod_state,
         player_messages
     )
 );
@@ -1578,17 +1572,9 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
-#[path = "testing/data_maps_tests.rs"]
-mod data_maps_tests;
-
-#[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
 mod handle_level_tests;
 
 #[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]
 mod player_authority_tests;
-
-#[cfg(test)]
-#[path = "testing/host_side_tests.rs"]
-mod host_side_tests;
