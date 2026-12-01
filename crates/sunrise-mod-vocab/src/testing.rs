@@ -936,11 +936,13 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         let standing = self.level.standing(at.level, at.pos)?;
         standing.tanks.get(tank)?.held.clone()
     }
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u32 {
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u64 {
         let standing = self.level.standing(at.level, at.pos);
-        standing
-            .and_then(|standing| standing.tanks.get(tank))
-            .map_or(0, |tank| tank.capacity)
+        u64::from(
+            standing
+                .and_then(|standing| standing.tanks.get(tank))
+                .map_or(0, |tank| tank.capacity),
+        )
     }
     fn energy_amount(&self, at: BlockSide) -> Option<u32> {
         let energy = self.level.standing(at.level, at.pos)?.energy.as_ref()?;

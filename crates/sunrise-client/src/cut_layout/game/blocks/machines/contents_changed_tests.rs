@@ -17,7 +17,7 @@ const DEPOT: &str = "contents_changed:depot";
 struct Notice {
     level: LevelRef,
     pos: [i32; 3],
-    amount: u32,
+    amount: u64,
     version: Option<i32>,
 }
 
@@ -665,7 +665,7 @@ fn notices_come_in_first_write_order_once_each_whatever_the_journal_keeps() {
                 Ok::<_, ()>(())
             });
             assert_eq!(committed, Ok(()));
-            let told: Vec<([i32; 3], u32)> = changes
+            let told: Vec<([i32; 3], u64)> = changes
                 .0
                 .lock()
                 .unwrap()
@@ -1016,7 +1016,7 @@ fn bookshelf_abort_restores_items_flags_and_last_slot_but_keeps_issued_effects()
                 let expected = Notice {
                     level,
                     pos,
-                    amount: u32::from(!extracting),
+                    amount: u64::from(!extracting),
                     version: None,
                 };
                 changes.0.lock().unwrap().clear();

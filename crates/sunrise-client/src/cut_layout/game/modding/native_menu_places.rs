@@ -500,7 +500,7 @@ mod tests {
                     .unwrap(),
                 ))
             }
-            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
                 1
             }
             fn capacity(
@@ -508,8 +508,8 @@ mod tests {
                 _: &mut dyn ServerHost,
                 slot: usize,
                 _: Option<&ItemResource>,
-            ) -> u32 {
-                if slot == 0 { 7 } else { u32::MAX }
+            ) -> u64 {
+                if slot == 0 { 7 } else { u64::MAX }
             }
             fn is_valid(&self, _: &mut dyn ServerHost, _: usize, stack: &ItemResource) -> bool {
                 mod_api::__private::item_key_id(stack.as_stack().item()) == Some("minecraft:stone")
@@ -620,10 +620,10 @@ mod tests {
                     )
                 })
             }
-            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-                self.0.load(Ordering::Relaxed)
+            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
+                u64::from(self.0.load(Ordering::Relaxed))
             }
-            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
                 64
             }
             fn is_valid(&self, _: &mut dyn ServerHost, _: usize, _: &ItemResource) -> bool {

@@ -531,7 +531,7 @@ impl crate::game::ServerGame<'_> {
                     Err(took)
                 });
             let amount = match handler.as_ref() {
-                Some((handler, index)) => handler.amount(self, *index),
+                Some((handler, index)) => handler.amount(self, *index).min(u64::from(u32::MAX)) as u32,
                 None => place_item.amount(self),
             };
             let rules = self.backed_slot_rules(conn, slot, &resource, amount);

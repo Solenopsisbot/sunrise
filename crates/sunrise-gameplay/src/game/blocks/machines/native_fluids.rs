@@ -333,19 +333,19 @@ impl ServerGame<'_> {
         at: BlockSide,
         tank: usize,
         fluid: Option<&FluidStack>,
-    ) -> u32 {
+    ) -> u64 {
         match self.capability_tanks(at) {
             Some(at) if fluid.is_some_and(|fluid| !game_holds(fluid, &at)) => 0,
             Some(FluidAt::Mod(tanks)) => side_tanks(&tanks, at.side)
                 .nth(tank)
                 .filter(|real| tanks.inputs.contains(real))
-                .map_or(0, |real| tanks.tanks[real].max(0).unsigned_abs()),
-            Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid.map_or(u32::MAX, |fluid| {
+                .map_or(0, |real| u64::from(tanks.tanks[real].max(0).unsigned_abs())),
+            Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid.map_or(u64::MAX, |fluid| {
                 fluid
                     .key()
                     .and_then(mod_api::__private::fluid_id)
                     .and_then(|id| cauldron.contents.of_fluid(id))
-                    .map_or(0, |(_, content)| content.total)
+                    .map_or(0, |(_, content)| u64::from(content.total))
             }),
             _ => 0,
         }
@@ -525,17 +525,19 @@ mod tests {
                 ))
             })
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-            self.reached
-                .get(index)
-                .map_or(0, |&real| self.state(host)[real].1.max(0).unsigned_abs())
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+            u64::from(
+                self.reached
+                    .get(index)
+                    .map_or(0, |&real| self.state(host)[real].1.max(0).unsigned_abs()),
+            )
         }
         fn capacity(
             &self,
             _: &mut dyn ServerHost,
             index: usize,
             _: Option<&mod_api::FluidResource>,
-        ) -> u32 {
+        ) -> u64 {
             if index < self.reached.len() { 4000 } else { 0 }
         }
         fn is_valid(

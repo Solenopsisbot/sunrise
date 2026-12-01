@@ -1256,7 +1256,7 @@ pub mod tests {
                 for (index, stack) in offer {
                     let offered = ItemResource::of(&stack.try_into_api().unwrap());
                     let still = from.resource(host, *index).as_ref() == Some(&offered)
-                        && from.amount(host, *index) == stack.count;
+                        && from.amount(host, *index) == u64::from(stack.count);
                     if !still
                         || from.extract_at(host, tx, *index, &offered, stack.count)
                             != Ok(stack.count)
