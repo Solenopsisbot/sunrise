@@ -8,6 +8,9 @@ pub struct StagedWorldTables {
     pub datapack_registries: Option<mod_api::DatapackRegistrySet>,
     pub datapack_vanilla_values: Option<DatapackVanillaValues>,
     pub data: Arc<sunrise_level::datapack::DataPacks>,
+    /// The incoming load's registries and tags for reload listeners, built only
+    /// while a mod listens. Shared by every listener of the reload.
+    pub reload_snapshot: Option<Arc<mod_api::ServerReloadSnapshot>>,
 }
 
 pub struct PreparedWorldReload {

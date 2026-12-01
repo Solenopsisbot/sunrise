@@ -10,6 +10,7 @@ impl ServerGame<'_> {
         &mut self,
         stack: &sunrise_gameplay_common::game::function_pack_stack::PackStack,
         resources: &std::path::Path,
+        snapshot: Option<Arc<mod_api::ServerReloadSnapshot>>,
     ) -> Result<
         crate::game::server_side::server_reload::PreparedServerReload,
         mod_api::__private::reload::ReloadStageError,
@@ -25,18 +26,38 @@ impl ServerGame<'_> {
                 ),
             );
         }
-        self.prepare_server_reload(stack)
+        self.prepare_server_reload(stack, snapshot)
     }
 
     pub fn prepare_pack_condition_reload(
         &mut self,
         stack: &sunrise_gameplay_common::game::function_pack_stack::PackStack,
+        snapshot: Option<Arc<mod_api::ServerReloadSnapshot>>,
     ) -> Result<
         crate::game::server_side::server_reload::PreparedServerReload,
         mod_api::__private::reload::ReloadStageError,
     > {
         self.common.mods.load_condition_candidate = None;
-        self.begin_condition_reload(stack, &self.common.options.resources.clone())
+        self.begin_condition_reload(stack, &self.common.options.resources.clone(), snapshot)
+    }
+
+    /// Recompute the pack-condition candidate for `resources` without preparing any
+    /// listener, so staged world tables and the reload listeners share one candidate.
+    pub(in crate::game) fn reset_pack_condition_candidate(
+        &mut self,
+        resources: &std::path::Path,
+    ) -> Result<(), mod_api::__private::reload::ReloadStageError> {
+        use mod_api::__private::reload::ReloadStageError;
+        self.common.mods.load_condition_candidate = None;
+        let inventory = sunrise_mod_package::enabled::EnabledMods::read(resources)
+            .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+        self.common.mods.load_condition_candidate = Some(
+            sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
+                &self.common.mods,
+                &inventory,
+            ),
+        );
+        Ok(())
     }
 
     pub(in crate::game) fn server_set_audio_loop_context(

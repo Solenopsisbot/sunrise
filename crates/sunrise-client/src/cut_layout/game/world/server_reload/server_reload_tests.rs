@@ -452,6 +452,190 @@ fn request(root: &Path) -> WorldRequest {
     request
 }
 
+/// The incoming reload's registries and bound tags are readable from a listener's
+/// `prepare`, and a tag the world did not have at open reaches the snapshot before
+/// the live tables change.
+#[test]
+#[ignore = "daily"]
+fn server_reload_snapshot_reports_incoming_registries_and_tags() {
+    struct SnapshotListener {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+    impl ServerReloadListener for SnapshotListener {
+        fn prepare(
+            &self,
+            context: &ServerReloadContext,
+        ) -> Result<Box<dyn FnOnce() + Send + 'static>, ReloadResourceError> {
+            let snapshot = context.snapshot();
+            let item = Identifier::parse("minecraft:item").unwrap();
+            let block = Identifier::parse("minecraft:block").unwrap();
+            let damage = Identifier::parse("minecraft:damage_type").unwrap();
+            assert!(snapshot.registries().any(|registry| registry == &item));
+            assert!(
+                snapshot
+                    .registry_entries(&item)
+                    .any(|entry| entry == &Identifier::parse("minecraft:stone").unwrap()),
+                "the incoming item registry lists minecraft:stone"
+            );
+            assert!(snapshot.registry_entries(&block).count() > 0);
+            assert!(snapshot.registry_entries(&damage).count() > 0);
+            *self.seen.lock().unwrap() = snapshot
+                .tag_entries(&block, &Identifier::parse("test:snapshot").unwrap())
+                .map(ToString::to_string)
+                .collect();
+            Ok(Box::new(|| {}))
+        }
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for SnapshotListener {
+        fn add_server_reload_listeners(
+            &self,
+            _: &dyn mod_api::ReloadContext,
+            event: &mut AddServerReloadListenersEvent<'_>,
+        ) {
+            event
+                .listeners
+                .add_listener(
+                    Identifier::parse("snapshot:listener").unwrap(),
+                    FileToIdConverter::json("snapshot").unwrap(),
+                    Arc::new(SnapshotListener {
+                        seen: self.seen.clone(),
+                    }),
+                )
+                .unwrap();
+        }
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    write(
+        &root.join("datapacks/snapshot/pack.mcmeta"),
+        r#"{"pack":{"description":"snapshot"}}"#,
+    );
+    let tag = root.join("datapacks/snapshot/data/test/tags/block/snapshot.json");
+    write(&tag, r#"{"values":["minecraft:stone"]}"#);
+    write(
+        &root.join("datapacks.json"),
+        r#"{"enabled":["file/snapshot"],"disabled":[]}"#,
+    );
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new(
+            "snapshot",
+            Box::new(SnapshotListener { seen: seen.clone() }),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                game.load_world(request(root)).unwrap();
+                assert!(
+                    game.items().block_tags["test:snapshot"].contains("minecraft:stone"),
+                    "the world opened with the first tag member"
+                );
+                write(&tag, r#"{"values":["minecraft:diamond_block"]}"#);
+                seen.lock().unwrap().clear();
+                assert!(game.run_command("reload"));
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    ["minecraft:diamond_block"],
+                    "prepare reads the incoming tag, not the live one"
+                );
+                assert!(
+                    game.items().block_tags["test:snapshot"].contains("minecraft:diamond_block")
+                );
+            });
+        },
+    );
+}
+
+/// A listener whose `prepare` refuses aborts the reload before any live table changes.
+#[test]
+#[ignore = "daily"]
+fn aborted_server_reload_keeps_the_live_tables_and_tags() {
+    struct AbortListener {
+        reject: Arc<AtomicBool>,
+    }
+    impl ServerReloadListener for AbortListener {
+        fn prepare(
+            &self,
+            _: &ServerReloadContext,
+        ) -> Result<Box<dyn FnOnce() + Send + 'static>, ReloadResourceError> {
+            if self.reject.load(Ordering::Relaxed) {
+                return Err(ReloadResourceError::new(
+                    Identifier::parse("snapshot:abort").unwrap(),
+                    std::io::Error::other("refused by the reload listener"),
+                ));
+            }
+            Ok(Box::new(|| {}))
+        }
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for AbortListener {
+        fn add_server_reload_listeners(
+            &self,
+            _: &dyn mod_api::ReloadContext,
+            event: &mut AddServerReloadListenersEvent<'_>,
+        ) {
+            event
+                .listeners
+                .add_listener(
+                    Identifier::parse("snapshot:abort").unwrap(),
+                    FileToIdConverter::json("snapshot").unwrap(),
+                    Arc::new(AbortListener {
+                        reject: self.reject.clone(),
+                    }),
+                )
+                .unwrap();
+        }
+    }
+    let reject = Arc::new(AtomicBool::new(false));
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    write(
+        &root.join("datapacks/snapshot/pack.mcmeta"),
+        r#"{"pack":{"description":"snapshot"}}"#,
+    );
+    let tag = root.join("datapacks/snapshot/data/test/tags/block/snapshot.json");
+    write(&tag, r#"{"values":["minecraft:stone"]}"#);
+    write(
+        &root.join("datapacks.json"),
+        r#"{"enabled":["file/snapshot"],"disabled":[]}"#,
+    );
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new(
+            "snapshot",
+            Box::new(AbortListener {
+                reject: reject.clone(),
+            }),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                game.load_world(request(root)).unwrap();
+                let live_tables = game
+                    .server
+                    .world_tables
+                    .0
+                    .as_ref()
+                    .map(|tables| tables as *const _);
+                let live_tag = game.items().block_tags["test:snapshot"].clone();
+                // A successful reload would bind this member; the refusal must keep the old one.
+                reject.store(true, Ordering::Relaxed);
+                write(&tag, r#"{"values":["minecraft:diamond_block"]}"#);
+                assert!(!game.run_command("reload"));
+                assert_eq!(
+                    live_tables,
+                    game.server
+                        .world_tables
+                        .0
+                        .as_ref()
+                        .map(|tables| tables as *const _)
+                );
+                assert_eq!(game.items().block_tags["test:snapshot"], live_tag);
+            });
+        },
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn dedicated_world_open_publishes_crafting_item_tags() {

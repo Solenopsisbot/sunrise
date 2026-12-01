@@ -271,3 +271,120 @@ fn retained_registration_follows_the_same_rules_as_plain_listeners() {
     assert_eq!(ordered.retained.len(), 1);
     drop(key);
 }
+
+fn snapshot(
+    registries: &[(&str, &[&str])],
+    tags: &[(&str, &[(&str, &[&str])])],
+) -> Arc<ServerReloadSnapshot> {
+    let registries = registries
+        .iter()
+        .map(|(registry, entries)| {
+            (
+                id(registry),
+                entries.iter().map(|entry| id(entry)).collect(),
+            )
+        })
+        .collect();
+    let tags = tags
+        .iter()
+        .map(|(registry, tags)| {
+            (
+                id(registry),
+                tags.iter()
+                    .map(|(tag, members)| {
+                        (id(tag), members.iter().map(|member| id(member)).collect())
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    Arc::new(ServerReloadSnapshot::new(registries, tags))
+}
+
+#[test]
+fn snapshot_queries_are_in_identifier_order_and_deduplicated() {
+    let snapshot = snapshot(
+        &[
+            (
+                "minecraft:item",
+                &["minecraft:stone", "minecraft:apple", "minecraft:stone"],
+            ),
+            ("example:spell", &["example:fire", "example:ice"]),
+        ],
+        &[(
+            "minecraft:item",
+            &[(
+                "minecraft:planks",
+                &[
+                    "minecraft:oak_planks",
+                    "minecraft:birch_planks",
+                    "minecraft:oak_planks",
+                ],
+            )],
+        )],
+    );
+    assert_eq!(
+        snapshot
+            .registries()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["minecraft:item", "example:spell"]
+    );
+    // Identifier order is path first, then namespace; duplicates collapse.
+    assert_eq!(
+        snapshot
+            .registry_entries(&id("minecraft:item"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["minecraft:apple", "minecraft:stone"]
+    );
+    assert_eq!(
+        snapshot
+            .tags(&id("minecraft:item"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["minecraft:planks"]
+    );
+    assert_eq!(
+        snapshot
+            .tag_entries(&id("minecraft:item"), &id("minecraft:planks"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["minecraft:birch_planks", "minecraft:oak_planks"]
+    );
+}
+
+#[test]
+fn snapshot_queries_for_missing_registries_and_tags_are_empty() {
+    let snapshot = snapshot(&[], &[]);
+    assert!(snapshot.registries().next().is_none());
+    assert!(
+        snapshot
+            .registry_entries(&id("minecraft:item"))
+            .next()
+            .is_none()
+    );
+    assert!(snapshot.tags(&id("minecraft:item")).next().is_none());
+    assert!(
+        snapshot
+            .tag_entries(&id("minecraft:item"), &id("minecraft:planks"))
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn reload_context_lends_the_reload_snapshot_it_was_built_with() {
+    let context = ServerReloadContext::new(
+        ReloadFiles::new(BTreeMap::new()),
+        snapshot(&[("minecraft:block", &["minecraft:stone"])], &[]),
+    );
+    assert_eq!(
+        context
+            .snapshot()
+            .registry_entries(&id("minecraft:block"))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["minecraft:stone"]
+    );
+}

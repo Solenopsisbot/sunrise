@@ -272,26 +272,47 @@ impl crate::game::ServerGame<'_> {
             enabled_features,
             &additional,
         );
-        let prepared = self.begin_condition_reload(&stack, &resources)?;
-        let context = self
-            .common
-            .prepare_loop_context(&resources)
-            .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
-        let world = if run_load {
-            Some(
-                self.prepare_world_reload(&stack, &resources)
-                    .map_err(|error| ReloadStageError::DataSource(error.to_string()))?,
-            )
-        } else {
-            None
-        };
-        let mut terrain = None;
-        let initial = if opening_world {
+        // Stage the incoming world tables first: a reload listener's `prepare`
+        // reads their registry and tag snapshot, and no world table publishes
+        // before every listener prepares, so an aborted reload writes no live table.
+        if opening_world {
             // This load warns again about saved attribute bases clamped to their bounds (#3728).
             sunrise_sim::living_attributes::LOAD_CLAMPS.begin_load();
-            let tables = self
-                .stage_world_tables(&stack, false, &resources)
-                .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+        }
+        let staged = self
+            .stage_world_tables(&stack, run_load, &resources)
+            .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+        let snapshot = staged.reload_snapshot.clone();
+        let prepared = match self.begin_condition_reload(&stack, &resources, snapshot) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if run_load {
+                    self.restore_live_enchantment_registry();
+                }
+                return Err(error);
+            }
+        };
+        let context = match self.common.prepare_loop_context(&resources) {
+            Ok(context) => context,
+            Err(error) => {
+                if run_load {
+                    self.restore_live_enchantment_registry();
+                }
+                return Err(ReloadStageError::DataSource(error.to_string()));
+            }
+        };
+        let mut terrain = None;
+        let mut initial = None;
+        let world = if run_load {
+            match self.finish_world_reload(staged, &resources) {
+                Ok(world) => Some(world),
+                Err(error) => {
+                    self.restore_live_enchantment_registry();
+                    return Err(ReloadStageError::DataSource(error.to_string()));
+                }
+            }
+        } else {
+            let tables = staged;
             let biomes = tables.tables.as_ref().map(|tables| &tables.biomes);
             if let Some(opening) = opening {
                 let mut options = self.common.options.clone();
@@ -329,8 +350,7 @@ impl crate::game::ServerGame<'_> {
                 tables.advancements.clone(),
             )
             .map_err(|error| ReloadStageError::DataSource(format!("world registries: {error}")))?;
-            Some((tables, wire))
-        } else {
+            initial = Some((tables, wire));
             None
         };
         if let Some(world) = &world {
@@ -1583,16 +1603,52 @@ impl crate::game::ServerGame<'_> {
             &additional,
         );
         stack.enabled = datapack::selected_ids(stack.packs.iter().map(Arc::as_ref), enabled);
-        let prepared = self
-            .prepare_pack_condition_reload(&stack)
-            .map_err(Self::reload_failure)?;
+        // The staged tables and the listeners share the selected packs' conditions,
+        // recomputed before staging so both read the same candidate.
         let root = self.common.options.resources.clone();
-        let context = self.common.prepare_loop_context(&root).map_err(|error| {
-            Self::reload_failure(ReloadStageError::DataSource(error.to_string()))
+        sunrise_sim::mod_content::check_jars(
+            &root,
+            &sunrise_level::logging::game_home().join("jars"),
+        )
+        .map_err(|error| {
+            Self::reload_failure(ReloadStageError::OriginalJars(
+                sunrise_gameplay_common::game::api_values::TryIntoApi::try_into_api(&error)
+                    .unwrap(),
+            ))
         })?;
-        let world = self.prepare_world_reload(&stack, &root).map_err(|error| {
-            Self::reload_failure(ReloadStageError::DataSource(error.to_string()))
-        })?;
+        self.reset_pack_condition_candidate(&root)
+            .map_err(Self::reload_failure)?;
+        let staged = self
+            .stage_world_tables(&stack, true, &root)
+            .map_err(|error| {
+                Self::reload_failure(ReloadStageError::DataSource(error.to_string()))
+            })?;
+        let snapshot = staged.reload_snapshot.clone();
+        let prepared = match self.begin_condition_reload(&stack, &root, snapshot) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.restore_live_enchantment_registry();
+                return Err(Self::reload_failure(error));
+            }
+        };
+        let context = match self.common.prepare_loop_context(&root) {
+            Ok(context) => context,
+            Err(error) => {
+                self.restore_live_enchantment_registry();
+                return Err(Self::reload_failure(ReloadStageError::DataSource(
+                    error.to_string(),
+                )));
+            }
+        };
+        let world = match self.finish_world_reload(staged, &root) {
+            Ok(world) => world,
+            Err(error) => {
+                self.restore_live_enchantment_registry();
+                return Err(Self::reload_failure(ReloadStageError::DataSource(
+                    error.to_string(),
+                )));
+            }
+        };
         prepared.bind_loot(&world);
         // `MinecraftServer.reloadResources`: publish the selection only after preparation succeeds.
         self.install_loop_context(context);
@@ -1606,6 +1662,12 @@ impl crate::game::ServerGame<'_> {
         self.apply_server_reload(prepared, &self.common.level.enabled_features.clone());
         self.run_native_advancement_grants();
         Ok(())
+    }
+
+    /// Restore the live enchantment key order when a staged reload aborts before publishing.
+    fn restore_live_enchantment_registry(&self) {
+        let _ =
+            sunrise_gameplay_common::game::api_values::resolve_enchantment_registry(self.items());
     }
 
     fn reload_failure(error: ReloadStageError) -> sunrise_command::CommandError {
@@ -2757,3 +2819,5 @@ use sunrise_gameplay_common::game::command_registries::CommandRegistriesGameExt1
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
 use sunrise_gameplay_common::game::mods::ModGameExt1 as _;
+
+use sunrise_gameplay_common::game::tables::GameItems as _;

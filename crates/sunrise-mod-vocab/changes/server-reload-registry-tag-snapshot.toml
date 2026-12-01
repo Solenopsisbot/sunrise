@@ -1,0 +1,11 @@
+ids = [
+    "type:ServerReloadContext",
+    "type:ServerReloadSnapshot",
+    "handle:ServerReloadContext::snapshot",
+    "handle:ServerReloadSnapshot::registries",
+    "handle:ServerReloadSnapshot::registry_entries",
+    "handle:ServerReloadSnapshot::tags",
+    "handle:ServerReloadSnapshot::tag_entries",
+]
+why = "A reload listener's prepare context now carries the incoming reload's registries and bound tags, as vanilla's ReloadableServerResources holds them: ServerReloadContext::snapshot returns a shared, read-only ServerReloadSnapshot whose registries()/registry_entries()/tags()/tag_entries() read the load in progress (static built-in and mod-registered entries, reloadable datapack registries, and pack tags with overrides and includes resolved), each in deterministic identifier order. One snapshot is shared by every listener of a reload and is built only while a mod listens, so the unmodded reload pays nothing. Building a ServerReloadContext now takes that snapshot, so the engine-side ReloadContextNew constructor is replaced by ServerReloadContextNew."
+migrate = "Additive for mods. An engine caller that built a ServerReloadContext through mod_api::__private::game::ReloadContextNew must use ServerReloadContextNew::new(files, snapshot) and pass the reload's shared Arc<ServerReloadSnapshot>."

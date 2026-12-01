@@ -1,6 +1,7 @@
 pub use world::server_reload::{
     ListenerKey, ServerReloadContext, ServerReloadGraphView, ServerReloadListener,
-    ServerReloadListeners, ServerReloadRegistryView, ServerReloadResources, VanillaServerListeners,
+    ServerReloadListeners, ServerReloadRegistryView, ServerReloadResources, ServerReloadSnapshot,
+    VanillaServerListeners,
 };
 // hidden: the game's registries and store, not part of the mod surface
 #[doc(hidden)]

@@ -898,14 +898,46 @@ pub mod game {
     pub trait ReloadContextNew {
         fn new(files: crate::world::reload::ReloadFiles) -> Self;
     }
-    impl ReloadContextNew for ServerReloadContext {
-        fn new(files: crate::world::reload::ReloadFiles) -> Self {
-            ServerReloadContext::new(files)
+    /// The server-only construction: a listener's context carries the reload's
+    /// shared registry and tag snapshot as well as its own file view.
+    pub trait ServerReloadContextNew {
+        fn new(
+            files: crate::world::reload::ReloadFiles,
+            snapshot: std::sync::Arc<ServerReloadSnapshot>,
+        ) -> Self;
+    }
+    impl ServerReloadContextNew for ServerReloadContext {
+        fn new(
+            files: crate::world::reload::ReloadFiles,
+            snapshot: std::sync::Arc<ServerReloadSnapshot>,
+        ) -> Self {
+            ServerReloadContext::new(files, snapshot)
         }
     }
     impl ReloadContextNew for ClientReloadContext {
         fn new(files: crate::world::reload::ReloadFiles) -> Self {
             ClientReloadContext::new(files)
+        }
+    }
+    /// Engine-only construction of the incoming reload's registry and tag snapshot.
+    pub trait ServerReloadSnapshotNew {
+        fn new(
+            registries: std::collections::BTreeMap<Identifier, Vec<Identifier>>,
+            tags: std::collections::BTreeMap<
+                Identifier,
+                std::collections::BTreeMap<Identifier, Vec<Identifier>>,
+            >,
+        ) -> Self;
+    }
+    impl ServerReloadSnapshotNew for ServerReloadSnapshot {
+        fn new(
+            registries: std::collections::BTreeMap<Identifier, Vec<Identifier>>,
+            tags: std::collections::BTreeMap<
+                Identifier,
+                std::collections::BTreeMap<Identifier, Vec<Identifier>>,
+            >,
+        ) -> Self {
+            ServerReloadSnapshot::new(registries, tags)
         }
     }
 

@@ -6,6 +6,7 @@ use mod_api::{
     FileToIdConverter, HookId, Identifier, ServerReloadContext, ServerReloadListener,
     ServerReloadResources,
 };
+use std::sync::Arc;
 use sunrise_gameplay_common::game::function_pack_stack::PackStack;
 use sunrise_gameplay_common::game::packs_common::reload_files;
 use sunrise_level::datapack::{DataPacks, DataStore};
@@ -13,6 +14,22 @@ use sunrise_level::datapack::{DataPacks, DataStore};
 pub(in crate::game) type PreparedReload = PreparedStep<Box<DataStore>>;
 
 use mod_api::__private::reload::PreparedStep;
+
+/// The shared empty snapshot for a reload no mod listens to, so the unmodded path
+/// allocates nothing per listener.
+fn empty_server_reload_snapshot() -> Arc<mod_api::ServerReloadSnapshot> {
+    static EMPTY: std::sync::LazyLock<Arc<mod_api::ServerReloadSnapshot>> =
+        std::sync::LazyLock::new(|| {
+            use mod_api::__private::game::ServerReloadSnapshotNew;
+            Arc::new(
+                <mod_api::ServerReloadSnapshot as ServerReloadSnapshotNew>::new(
+                    std::collections::BTreeMap::new(),
+                    std::collections::BTreeMap::new(),
+                ),
+            )
+        });
+    EMPTY.clone()
+}
 
 /// Everything one successful reload publishes: its apply steps, then the
 /// retained listeners' store.
@@ -44,6 +61,7 @@ pub(in crate::game) trait PackStackServerExt: Sized {
         &self,
         listener: &Identifier,
         converter: &FileToIdConverter,
+        snapshot: Arc<mod_api::ServerReloadSnapshot>,
     ) -> ServerReloadContext;
 }
 impl PackStackServerExt for PackStack {
@@ -51,9 +69,10 @@ impl PackStackServerExt for PackStack {
         &self,
         listener: &Identifier,
         converter: &FileToIdConverter,
+        snapshot: Arc<mod_api::ServerReloadSnapshot>,
     ) -> ServerReloadContext {
         let packs: Vec<_> = self.builtin.iter().chain(self.enabled_packs()).collect();
-        ServerReloadContext::new(reload_files("data", &packs, listener, converter))
+        ServerReloadContext::new(reload_files("data", &packs, listener, converter), snapshot)
     }
 }
 
@@ -61,6 +80,7 @@ impl ServerGame<'_> {
     pub(in crate::game::server_side) fn prepare_server_reload(
         &self,
         stack: &PackStack,
+        snapshot: Option<std::sync::Arc<mod_api::ServerReloadSnapshot>>,
     ) -> Result<PreparedServerReload, ReloadStageError> {
         sunrise_sim::mod_content::check_jars(
             &self.common.options.resources,
@@ -72,6 +92,7 @@ impl ServerGame<'_> {
                     .unwrap(),
             )
         })?;
+        let snapshot = snapshot.unwrap_or_else(empty_server_reload_snapshot);
         let mut listeners = <mod_api::ServerListenerRegistry as mod_api::__private::game::ServerReloadListenersOrder>::new();
         let loot = super::global_loot_modifiers::register_anchor(&mut listeners)
             .map_err(ReloadStageError::Order)?;
@@ -82,7 +103,7 @@ impl ServerGame<'_> {
             HookId::AddServerReloadListeners,
             "server_reload_prepare",
             || functions_store(stack).map(Box::new),
-            |id, converter| stack.reload_context(id, converter),
+            |id, converter| stack.reload_context(id, converter, snapshot.clone()),
             ServerReloadListener::prepare,
         )?;
         Ok(PreparedServerReload {

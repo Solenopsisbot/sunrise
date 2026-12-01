@@ -184,12 +184,14 @@ sunrise-client cut_layout::game::remote::tests::predicted_block_notice_tests::un
 sunrise-client cut_layout::game::server_side::runtime_levels_tests::a_level_the_player_left_in_single_player_still_unloads_and_deletes lib daily resources
 sunrise-client cut_layout::game::client_side::screen_render_phase_tests::chest_render_phases_cover_panel_but_preserve_items_tooltips_and_carried_stack lib daily resources # SUNRISE_TEST_RESOURCES and software Vulkan required.
 sunrise-gameplay game::server_side::server_lifecycle::interrupted_turn_tests::a_crash_save_keeps_the_files_of_players_whose_turn_a_panic_interrupted lib daily resources
+sunrise-client cut_layout::game::server_side::server_reload::tests::aborted_server_reload_keeps_the_live_tables_and_tags lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::data_map_first_open_uses_staged_membership lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::data_map_later_enabled_layer_uses_staged_membership lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::data_map_reload_add_uses_staged_membership lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::data_map_reload_remove_uses_staged_membership lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::datapack_game_open_reload_and_exhaustion_are_atomic lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_reload::tests::datapack_publication_tests::refused_reload_names_the_pack_and_keeps_the_old_generation lib daily game-boot
+sunrise-client cut_layout::game::server_side::server_reload::tests::server_reload_snapshot_reports_incoming_registries_and_tags lib daily game-boot
 sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::a_command_teleport_into_the_nether_is_heard_once_on_every_server lib daily resources
 sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::a_nether_portal_trip_is_heard_once_on_every_server lib daily resources
 sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::an_end_gateway_jump_within_the_level_is_not_heard_on_any_server lib daily resources

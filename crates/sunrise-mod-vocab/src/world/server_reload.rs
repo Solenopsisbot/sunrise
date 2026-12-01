@@ -33,6 +33,74 @@ impl VanillaServerListeners {
     }
 }
 
+/// The incoming server reload's registries and bound tags, as
+/// `ReloadableServerResources` holds them once it loads. A reload listener reads it
+/// while it prepares, so it describes the load in progress, never the live tables.
+/// One snapshot is shared by every listener of a reload. Every identifier list is
+/// in deterministic identifier order.
+// exhaustive: its fields are private, so mods cannot build or destructure it
+// no wire: a process-local read of the load in progress; no bytes cross.
+pub struct ServerReloadSnapshot {
+    registries: BTreeMap<Identifier, Vec<Identifier>>,
+    tags: BTreeMap<Identifier, BTreeMap<Identifier, Vec<Identifier>>>,
+}
+impl ServerReloadSnapshot {
+    pub(crate) fn new(
+        mut registries: BTreeMap<Identifier, Vec<Identifier>>,
+        mut tags: BTreeMap<Identifier, BTreeMap<Identifier, Vec<Identifier>>>,
+    ) -> Self {
+        // Every list is stored in identifier order and deduplicated, so the
+        // snapshot a listener reads is deterministic whatever order the load bound it.
+        for entries in registries.values_mut() {
+            entries.sort();
+            entries.dedup();
+        }
+        for registry in tags.values_mut() {
+            for members in registry.values_mut() {
+                members.sort();
+                members.dedup();
+            }
+        }
+        Self { registries, tags }
+    }
+    /// Every registry the load defines, in deterministic identifier order.
+    pub fn registries(&self) -> impl Iterator<Item = &Identifier> {
+        self.registries.keys()
+    }
+    /// The entries of `registry` in deterministic identifier order; empty when the
+    /// load defines no such registry.
+    pub fn registry_entries<'a>(
+        &'a self,
+        registry: &Identifier,
+    ) -> impl Iterator<Item = &'a Identifier> + use<'a> {
+        self.registries.get(registry).into_iter().flatten()
+    }
+    /// The tag names of `registry` in deterministic identifier order; empty when the
+    /// load defines no such registry or binds no tag for it.
+    pub fn tags<'a>(
+        &'a self,
+        registry: &Identifier,
+    ) -> impl Iterator<Item = &'a Identifier> + use<'a> {
+        self.tags
+            .get(registry)
+            .into_iter()
+            .flat_map(|tags| tags.keys())
+    }
+    /// The members of `tag` in `registry` in deterministic identifier order; empty
+    /// when the load binds no such registry or tag.
+    pub fn tag_entries<'a>(
+        &'a self,
+        registry: &Identifier,
+        tag: &Identifier,
+    ) -> impl Iterator<Item = &'a Identifier> + use<'a> {
+        self.tags
+            .get(registry)
+            .and_then(|tags| tags.get(tag))
+            .into_iter()
+            .flatten()
+    }
+}
+
 /// Selected server data files for one converter, with pack overrides resolved.
 /// Keys have their directory and extension removed. This cannot read assets or
 /// filesystem paths. IDs and bytes are borrowed from this view.
@@ -40,10 +108,11 @@ impl VanillaServerListeners {
 // no wire: a local prepare view of the winning server data files.
 pub struct ServerReloadContext {
     files: ReloadFiles,
+    snapshot: Arc<ServerReloadSnapshot>,
 }
 impl ServerReloadContext {
-    pub(crate) fn new(files: ReloadFiles) -> Self {
-        Self { files }
+    pub(crate) fn new(files: ReloadFiles, snapshot: Arc<ServerReloadSnapshot>) -> Self {
+        Self { files, snapshot }
     }
     /// Converted IDs, across all namespaces, in deterministic resource-ID order.
     pub fn list(&self) -> impl Iterator<Item = &Identifier> {
@@ -52,6 +121,11 @@ impl ServerReloadContext {
     /// The winning bytes for a converted ID, or None outside this directory.
     pub fn read(&self, id: &Identifier) -> Option<&[u8]> {
         self.files.read(id)
+    }
+    /// This reload's registries and bound tags, shared by every listener of the
+    /// reload. The snapshot describes the load in progress, not the live tables.
+    pub fn snapshot(&self) -> &ServerReloadSnapshot {
+        &self.snapshot
     }
 }
 

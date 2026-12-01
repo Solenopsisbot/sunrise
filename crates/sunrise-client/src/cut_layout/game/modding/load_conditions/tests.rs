@@ -195,7 +195,7 @@ fn load_conditions_recipe_reload_counts_and_failed_candidates_keep_old_recipes()
                     let conditional_recipe =
                         json!({"neoforge:conditions":[{"type":"testmod:flag","value":"content"}]});
                     mode.store(4, Ordering::SeqCst);
-                    game.prepare_pack_condition_reload(&stack).unwrap();
+                    game.prepare_pack_condition_reload(&stack, None).unwrap();
                     let attempt = game.mods.load_condition_candidate.as_ref().unwrap();
                     assert!(
                         !attempt
@@ -207,7 +207,7 @@ fn load_conditions_recipe_reload_counts_and_failed_candidates_keep_old_recipes()
                     ));
                     assert!(attempt.check_errors().is_err());
                     mode.store(0, Ordering::SeqCst);
-                    game.prepare_pack_condition_reload(&stack).unwrap();
+                    game.prepare_pack_condition_reload(&stack, None).unwrap();
                     let recovered = game.mods.load_condition_candidate.as_ref().unwrap();
                     assert_eq!(recovered.check_errors(), Ok(()));
                     assert!(
