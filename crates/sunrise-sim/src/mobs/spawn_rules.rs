@@ -62,6 +62,19 @@ pub trait SpawnLevel {
     ) -> bool {
         default_result
     }
+    /// `BlockState.isValidSpawn` of the block `state` at `pos` for the entity type `entity`
+    /// (`minecraft:zombie`): `declared`, the block's own rule as the exported per-state flags
+    /// hold it, or what the block's parts answer (`is_valid_spawn`). Only the game's level tells
+    /// mods.
+    fn spawnable_at(
+        &self,
+        _entity: &str,
+        _pos: [i32; 3],
+        _state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        declared
+    }
 }
 
 fn name<L: SpawnLevel>(l: &L, x: i32, y: i32, z: i32) -> &str {
@@ -138,17 +151,20 @@ fn immune_tag(s: Species) -> Option<&'static str> {
         _ => None,
     }
 }
-/// `BlockState.isValidSpawn(level, pos, type)` for the block at a position.
-pub fn is_valid_spawn<L: SpawnLevel>(s: Species, l: &L, x: i32, y: i32, z: i32) -> bool {
-    let bit = match s {
+/// The per-state flag `BlockState.isValidSpawn` reads for species `s`: leaves admit ocelots and
+/// parrots, ice polar bears, and every other species the default surface.
+fn spawn_bit(s: Species) -> u16 {
+    match s {
         Species::Ocelot | Species::Parrot => data::VALID_SPAWN_LEAVES,
         Species::PolarBear => data::VALID_SPAWN_ICE,
         _ => data::VALID_SPAWN,
-    };
-    valid_spawn_surface(l, x, y, z, bit, fire_immune(s))
+    }
 }
-
-fn valid_spawn_surface<L: SpawnLevel>(
+/// `BlockState.isValidSpawn` of the block at `(x, y, z)` for the entity type `entity`, whose
+/// per-state flag is `bit` and whose answer for magma is `fire_immune`: the block's own rule, or
+/// what the block's parts answer.
+fn valid_spawn_at<L: SpawnLevel>(
+    entity: &str,
     l: &L,
     x: i32,
     y: i32,
@@ -156,7 +172,21 @@ fn valid_spawn_surface<L: SpawnLevel>(
     bit: u16,
     fire_immune: bool,
 ) -> bool {
-    spawn_state_valid(l.facts(), l.mob_data(), l.state(x, y, z), bit, fire_immune)
+    let state = l.state(x, y, z);
+    let declared = spawn_state_valid(l.facts(), l.mob_data(), state, bit, fire_immune);
+    l.spawnable_at(entity, [x, y, z], state, declared)
+}
+/// `BlockState.isValidSpawn(level, pos, type)` for the entity type `entity`, of species `s`:
+/// the block at a position, as natural spawning and the nether portal ask it.
+pub fn is_valid_spawn<L: SpawnLevel>(
+    entity: &str,
+    s: Species,
+    l: &L,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    valid_spawn_at(entity, l, x, y, z, spawn_bit(s), fire_immune(s))
 }
 
 /// `BlockState.isValidSpawn(level, pos, type)` for `state` alone, as natural spawning reads it
@@ -168,12 +198,7 @@ pub fn is_valid_spawn_on(
     data: &data::MobData,
     state: BlockStateId,
 ) -> bool {
-    let bit = match s {
-        Species::Ocelot | Species::Parrot => data::VALID_SPAWN_LEAVES,
-        Species::PolarBear => data::VALID_SPAWN_ICE,
-        _ => data::VALID_SPAWN,
-    };
-    spawn_state_valid(facts, data, state, bit, fire_immune(s))
+    spawn_state_valid(facts, data, state, spawn_bit(s), fire_immune(s))
 }
 
 fn spawn_state_valid(
@@ -233,7 +258,7 @@ pub fn is_spawn_position_ok<L: SpawnLevel>(
     }
     match placement {
         data::Placement::OnGround => {
-            is_valid_spawn(s, l, x, y - 1, z)
+            is_valid_spawn(entity, s, l, x, y - 1, z)
                 && is_valid_empty_spawn(s, l, x, y, z)
                 && is_valid_empty_spawn(s, l, x, y + 1, z)
         }
@@ -269,12 +294,21 @@ pub fn is_dark_enough<L: SpawnLevel>(
 fn bright<L: SpawnLevel>(l: &L, x: i32, y: i32, z: i32) -> bool {
     raw_brightness(l, x, y, z, 0) > 8
 }
-/// `Mob.checkMobSpawnRules`.
-fn mob_rules<L: SpawnLevel>(s: Species, l: &L, reason: Reason, x: i32, y: i32, z: i32) -> bool {
-    is_spawner(reason) || is_valid_spawn(s, l, x, y - 1, z)
+/// `Mob.checkMobSpawnRules` for the entity type `entity`, of species `s`.
+fn mob_rules<L: SpawnLevel>(
+    entity: &str,
+    s: Species,
+    l: &L,
+    reason: Reason,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    is_spawner(reason) || is_valid_spawn(entity, s, l, x, y - 1, z)
 }
 /// `Monster.checkMonsterSpawnRules`, independent of registered spawn placements.
 pub fn monster_rules<L: SpawnLevel>(
+    entity: &str,
     s: Species,
     l: &L,
     reason: Reason,
@@ -284,10 +318,11 @@ pub fn monster_rules<L: SpawnLevel>(
     z: i32,
 ) -> bool {
     (ignores_light(reason) || is_dark_enough(l, random, x, y, z))
-        && mob_rules(s, l, reason, x, y, z)
+        && mob_rules(entity, s, l, reason, x, y, z)
 }
 /// `PatrollingMonster.checkPatrollingMonsterSpawnRules`, independent of registered placements.
 pub(crate) fn patrolling_monster_rules<L: SpawnLevel>(
+    entity: &str,
     s: Species,
     l: &L,
     reason: Reason,
@@ -295,7 +330,7 @@ pub(crate) fn patrolling_monster_rules<L: SpawnLevel>(
     y: i32,
     z: i32,
 ) -> bool {
-    l.block_light(x, y, z) <= 8 && mob_rules(s, l, reason, x, y, z)
+    l.block_light(x, y, z) <= 8 && mob_rules(entity, s, l, reason, x, y, z)
 }
 /// `Animal.checkAnimalSpawnRules` with the given spawnable-on tag.
 fn animal_rules<L: SpawnLevel>(l: &L, reason: Reason, on: &str, x: i32, y: i32, z: i32) -> bool {
@@ -343,11 +378,11 @@ pub fn check_spawn_rules<L: SpawnLevel, R: RandomSource + Clone>(
     }
     let [x, y, z] = at;
     let vanilla = |random: &mut R| match kind.species {
-        Some(s) => placement_predicate(s, l, reason, random, x, y, z),
+        Some(s) => placement_predicate(kind.id, s, l, reason, random, x, y, z),
         // The dragon has no Species row, but SpawnPlacements registers it with
         // Mob.checkMobSpawnRules, including access to magma (it is fire immune).
         None if kind.id == "minecraft:ender_dragon" => {
-            is_spawner(reason) || valid_spawn_surface(l, x, y - 1, z, data::VALID_SPAWN, true)
+            is_spawner(reason) || valid_spawn_at(kind.id, l, x, y - 1, z, data::VALID_SPAWN, true)
         }
         // SpawnPlacements.checkSpawnRules accepts types without an entry.
         None => true,
@@ -462,6 +497,15 @@ impl<L: SpawnLevel> SpawnLevel for FixedLight<'_, L> {
         self.0
             .placement_check(entity, reason, at, default_result, random)
     }
+    fn spawnable_at(
+        &self,
+        entity: &str,
+        pos: [i32; 3],
+        state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        self.0.spawnable_at(entity, pos, state, declared)
+    }
 }
 
 struct SpawnLevelView<'a, L>(&'a L);
@@ -545,6 +589,7 @@ impl<R: RandomSource> mod_api::RandomSource for SpawnRandom<'_, R> {
 
 /// The type's spawn predicate (`SpawnPlacements.Data.predicate`).
 fn placement_predicate<L: SpawnLevel>(
+    entity: &str,
     s: Species,
     l: &L,
     reason: Reason,
@@ -604,12 +649,13 @@ fn placement_predicate<L: SpawnLevel>(
             if raw_brightness(l, x, y, z, l.sky_darken()) > random.next_int_bound(4).unwrap_or(0) {
                 return false;
             }
-            tag(l, "minecraft:bats_spawnable_on", x, y - 1, z) && mob_rules(s, l, reason, x, y, z)
+            tag(l, "minecraft:bats_spawnable_on", x, y - 1, z)
+                && mob_rules(entity, s, l, reason, x, y, z)
         }
-        S::Blaze | S::Breeze | S::Zoglin => mob_rules(s, l, reason, x, y, z),
+        S::Blaze | S::Breeze | S::Zoglin => mob_rules(entity, s, l, reason, x, y, z),
         S::Camel => tag(l, "minecraft:camels_spawnable_on", x, y - 1, z) && bright(l, x, y, z),
         S::CamelHusk | S::Husk | S::Parched => {
-            monster_rules(s, l, reason, random, x, y, z)
+            monster_rules(entity, s, l, reason, random, x, y, z)
                 && (is_spawner(reason) || can_see_sky(l, x, y, z))
         }
         S::Chicken
@@ -625,7 +671,7 @@ fn placement_predicate<L: SpawnLevel>(
         | S::Panda
         | S::TraderLlama => animal_rules(l, reason, "minecraft:animals_spawnable_on", x, y, z),
         S::Endermite | S::Silverfish => {
-            if !mob_rules(s, l, reason, x, y, z) {
+            if !mob_rules(entity, s, l, reason, x, y, z) {
                 return false;
             }
             is_spawner(reason)
@@ -641,12 +687,12 @@ fn placement_predicate<L: SpawnLevel>(
         | S::Villager
         | S::Phantom
         | S::Shulker
-        | S::WanderingTrader => mob_rules(s, l, reason, x, y, z),
+        | S::WanderingTrader => mob_rules(entity, s, l, reason, x, y, z),
         S::Frog => tag(l, "minecraft:frogs_spawnable_on", x, y - 1, z) && bright(l, x, y, z),
         S::Ghast => {
             !l.peaceful()
                 && random.next_int_bound(20).unwrap_or(1) == 0
-                && mob_rules(s, l, reason, x, y, z)
+                && mob_rules(entity, s, l, reason, x, y, z)
         }
         S::GlowSquid => {
             y <= l.sea_level() - 33
@@ -669,7 +715,7 @@ fn placement_predicate<L: SpawnLevel>(
         S::Ocelot => random.next_int_bound(3).unwrap_or(0) != 0,
         S::Parrot => tag(l, "minecraft:parrots_spawnable_on", x, y - 1, z) && bright(l, x, y, z),
         S::Hoglin | S::Piglin => name(l, x, y - 1, z) != "minecraft:nether_wart_block",
-        S::Pillager => patrolling_monster_rules(s, l, reason, x, y, z),
+        S::Pillager => patrolling_monster_rules(entity, s, l, reason, x, y, z),
         S::PolarBear => {
             if l.biome_tag("minecraft:polar_bears_spawn_on_alternate_blocks", x, y, z) {
                 bright(l, x, y, z)
@@ -692,13 +738,13 @@ fn placement_predicate<L: SpawnLevel>(
                 animal_rules(l, reason, "minecraft:animals_spawnable_on", x, y, z)
             }
         }
-        S::Slime => slime_rules(s, l, reason, random, x, y, z),
+        S::Slime => slime_rules(entity, s, l, reason, random, x, y, z),
         S::Stray => {
             let mut sky = y + 1;
             while name(l, x, sky, z) == "minecraft:powder_snow" {
                 sky += 1;
             }
-            monster_rules(s, l, reason, random, x, y, z)
+            monster_rules(entity, s, l, reason, random, x, y, z)
                 && (is_spawner(reason) || can_see_sky(l, x, sky - 1, z))
         }
         S::Strider => {
@@ -735,13 +781,14 @@ fn placement_predicate<L: SpawnLevel>(
         | S::Ravager
         | S::Vex
         | S::Vindicator
-        | S::Warden => monster_rules(s, l, reason, random, x, y, z),
+        | S::Warden => monster_rules(entity, s, l, reason, random, x, y, z),
         // Types without a SpawnPlacements registration.
         _ => true,
     }
 }
 /// `Slime.checkSlimeSpawnRules`.
 fn slime_rules<L: SpawnLevel>(
+    entity: &str,
     s: Species,
     l: &L,
     reason: Reason,
@@ -754,14 +801,14 @@ fn slime_rules<L: SpawnLevel>(
         return false;
     }
     if is_spawner(reason) {
-        return mob_rules(s, l, reason, x, y, z);
+        return mob_rules(entity, s, l, reason, x, y, z);
     }
     if l.biome_tag("minecraft:allows_surface_slime_spawns", x, y, z) && y > 50 && y < 70 {
         let chance = l.surface_slime_chance(x, y, z);
         if random.next_float() < chance
             && raw_brightness(l, x, y, z, l.sky_darken()) <= random.next_int_bound(8).unwrap_or(0)
         {
-            return mob_rules(s, l, reason, x, y, z);
+            return mob_rules(entity, s, l, reason, x, y, z);
         }
     }
     let slime_chunk = slime_chunk_random(x >> 4, z >> 4, l.world_seed(), 987_234_911)
@@ -769,7 +816,7 @@ fn slime_rules<L: SpawnLevel>(
         .unwrap_or(1)
         == 0;
     if random.next_int_bound(10).unwrap_or(1) == 0 && slime_chunk && y < 40 {
-        return mob_rules(s, l, reason, x, y, z);
+        return mob_rules(entity, s, l, reason, x, y, z);
     }
     false
 }
@@ -870,6 +917,18 @@ impl SpawnLevel for super::MobWorld<'_> {
                 + (p.position.z - z).powi(2);
             p.alive && !p.creative && !p.spectator && d < distance * distance
         })
+    }
+    fn spawnable_at(
+        &self,
+        entity: &str,
+        pos: [i32; 3],
+        state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        match self.mob_hooks {
+            Some(hooks) => hooks.block_spawnable(entity, pos, state, declared),
+            None => declared,
+        }
     }
 }
 

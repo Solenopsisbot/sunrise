@@ -61,6 +61,21 @@ pub trait MobHooks {
     fn can_entity_destroy(&self, _mob: u32, _pos: [i32; 3], vanilla: bool) -> bool {
         vanilla
     }
+    /// `BlockState.isValidSpawn` of the block `state` at `pos` for the entity
+    /// type `entity`: `declared` (the block's own spawn rule) unless the
+    /// block's parts answer otherwise. Asked where a spawn would rest on the
+    /// block, for the nether portal's zombified piglin and by the custom
+    /// spawners (wandering traders, cats) through the mob world's own spawn
+    /// checks.
+    fn block_spawnable(
+        &self,
+        _entity: &str,
+        _pos: [i32; 3],
+        _state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        declared
+    }
 }
 impl MobWorld<'_> {
     /// `IBlockExtension.canEntityDestroy` of the block at `pos` for mob `mob`:
