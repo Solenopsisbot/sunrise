@@ -4605,6 +4605,163 @@ pub(crate) mod tests {
             None
         );
     }
+    /// `LevelRef::collect_block_drops` (#7684) returns what `drop_resources` would spawn, as the
+    /// stacks and the experience: a stone gives its cobblestone and no experience, a sculk block
+    /// its one experience, the level random ends where `drop_resources` leaves it, nothing is
+    /// spawned or awarded, `doTileDrops` false empties it, and `ignore_do_tile_drops` answers as
+    /// if the rule were on.
+    #[test]
+    #[ignore = "daily"]
+    fn collect_block_drops_keeps_the_drops_and_experience() {
+        use crate::game::load_resources;
+        use crate::settings::Settings;
+        use mod_api::{Authority, BlockUpdateFlags};
+        use std::{sync::Arc, time::Instant};
+        use sunrise_core::random::{LegacyRandom, LevelRandom, RandomSource};
+        use sunrise_gameplay_common::game::{Options, Progress};
+        use sunrise_level::chunk::Chunk;
+
+        let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+        let settings = Settings::default();
+        let loaded = load_resources(
+            sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            Instant::now(),
+            false,
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.clone();
+        options.execution_role =
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer;
+        options.dedicated = Some(Vec::new());
+        let mut game = sunrise_gameplay::game::ServerGame::new(
+            &loaded.resources,
+            loaded.pack,
+            options,
+            settings.sim_settings(),
+            None,
+            crate::game::profile_resolver,
+        )
+        .unwrap();
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        game.native_lifecycle
+            .begin_open(Some(Authority::IntegratedServer));
+
+        let level = game.level("minecraft:overworld").unwrap();
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        let sculk = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:sculk")
+            .unwrap();
+        let air = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:air")
+            .unwrap();
+        let flags = BlockUpdateFlags::NEIGHBORS;
+
+        assert_eq!(
+            game.level_set_block(level, [0, 64, 0], stone, flags),
+            Ok(true)
+        );
+        // Vanilla: stone drops one cobblestone and samples no experience.
+        let (kept, experience) = game
+            .level_collect_block_drops(level, [0, 64, 0], None, None, false)
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].item.as_ref(), "minecraft:cobblestone");
+        assert_eq!(kept[0].count, 1);
+        assert_eq!(experience, 0);
+        assert!(game.entities.dropped.is_empty(), "collected, not spawned");
+        assert!(game.entities.orbs.is_empty(), "no orb drawn or awarded");
+        assert_eq!(game.world.block(0, 64, 0), stone, "the block stays");
+
+        // One roll: the same stacks and the same level random where `drop_resources` leaves it.
+        game.world.random = LevelRandom::for_level(LegacyRandom::new(7));
+        let spawned = game
+            .level_drop_resources(level, [0, 64, 0], None, None, false)
+            .unwrap();
+        let after_spawn = game.world.random.next_int();
+        assert_eq!(spawned.len(), 1);
+        game.entities.dropped.clear();
+        game.world.random = LevelRandom::for_level(LegacyRandom::new(7));
+        let (rolled, _) = game
+            .level_collect_block_drops(level, [0, 64, 0], None, None, false)
+            .unwrap();
+        assert_eq!(game.world.random.next_int(), after_spawn);
+        assert_eq!(rolled.len(), 1);
+        game.entities.dropped.clear();
+
+        // Vanilla: sculk samples exactly one experience, which a collect keeps instead of
+        // awarding it at the block.
+        assert_eq!(
+            game.level_set_block(level, [0, 64, 0], sculk, flags),
+            Ok(true)
+        );
+        let (kept, experience) = game
+            .level_collect_block_drops(level, [0, 64, 0], None, None, false)
+            .unwrap();
+        assert_eq!(
+            kept.iter()
+                .map(|stack| stack.item.as_ref())
+                .collect::<Vec<_>>(),
+            ["minecraft:sculk"]
+        );
+        assert_eq!(experience, 1);
+        assert!(game.entities.orbs.is_empty());
+
+        // `doTileDrops` false empties both, and ignoring the rule answers as if it were on.
+        assert!(game.ui.rules.set(
+            "block_drops",
+            sunrise_game_data::gamerules::Value::Bool(false)
+        ));
+        assert_eq!(
+            game.level_collect_block_drops(level, [0, 64, 0], None, None, false)
+                .map(|(items, experience)| (items.len(), experience)),
+            Some((0, 0))
+        );
+        let (kept, experience) = game
+            .level_collect_block_drops(level, [0, 64, 0], None, None, true)
+            .unwrap();
+        assert_eq!(
+            kept.iter()
+                .map(|stack| stack.item.as_ref())
+                .collect::<Vec<_>>(),
+            ["minecraft:sculk"]
+        );
+        assert_eq!(experience, 1);
+        assert!(game.entities.dropped.is_empty() && game.entities.orbs.is_empty());
+        assert!(game.ui.rules.set(
+            "block_drops",
+            sunrise_game_data::gamerules::Value::Bool(true)
+        ));
+
+        assert_eq!(
+            game.level_set_block(level, [0, 64, 0], air, flags),
+            Ok(true)
+        );
+        assert_eq!(
+            game.level_collect_block_drops(level, [0, 64, 0], None, None, true),
+            None
+        );
+    }
     #[test]
     #[ignore = "daily"]
     fn level_block_writes_validate_and_change_world() {

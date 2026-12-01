@@ -1843,6 +1843,23 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).drop_resources(state, pos);
     }
+    /// The state whose resources dropping at `pos` drops
+    /// (`Block.dropResources`): `state`, or, for a moving piston, the block it
+    /// carries. `None` when a moving piston's carried block is gone, and when
+    /// the `doTileDrops` rule stops them unless `ignore_do_tile_drops`.
+    /// [`drop_resources`](Self::drop_resources) drops the resources of the
+    /// state this answers with.
+    pub fn dropped_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+        ignore_do_tile_drops: bool,
+    ) -> Option<BlockStateId> {
+        self.sim(level, ticks)
+            .dropped_state(state, pos, ignore_do_tile_drops)
+    }
     /// A player breaking a block (`playerWillDestroy` + `Level.destroyBlock`
     /// without drops; the caller handles the player's loot/tool). Double
     /// blocks (doors, tall plants, beds) remove their other half as vanilla.

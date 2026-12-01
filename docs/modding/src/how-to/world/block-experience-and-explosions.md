@@ -43,6 +43,14 @@ With the `block_drops` rule off, the level still draws the drop positions, but
 no item entities are constructed, so the hook starts with an empty list. No
 items or experience spawn after the event.
 
+`level.collect_block_drops(host, pos, tool, breaker, ignore_do_tile_drops)` keeps a block's
+resources instead of spawning them: the stacks `block_drops` would see and the experience
+`spawnAfterBreak` would sample, rolled once with that level random's own draws. A machine that
+dismantles itself puts the stacks in the player's inventory and the amount where the player is
+with `level.award_experience`; nothing pops and no orb is drawn. `doTileDrops` empties both, as
+it does for a break, unless `ignore_do_tile_drops` asks for them anyway: a caller that never pops
+them into the level is not the popping the rule gates.
+
 ## Explosions
 
 `on_block_exploded(host, event)` runs before the engine removes each destroyed

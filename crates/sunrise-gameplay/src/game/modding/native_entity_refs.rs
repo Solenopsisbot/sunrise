@@ -731,6 +731,54 @@ impl crate::game::ServerGame<'_> {
         Some(drops)
     }
 
+    /// `Block.dropResources` of the block at `pos` rolled and kept: the loot, the block entity's
+    /// contribution, the `block_drops` hook and the experience, with `doTileDrops` answered as if
+    /// it were on when `ignore_do_tile_drops`. The level random draws are `level_drop_resources`'s.
+    /// None where that refuses; air is refused there and drops nothing here.
+    pub fn level_collect_block_drops(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        tool: Option<&ItemStack>,
+        breaker: Option<EntityRef>,
+        ignore_do_tile_drops: bool,
+    ) -> Option<(Vec<ItemStack>, u32)> {
+        if !self.native_level_write_position(level, pos).ok()? {
+            return None;
+        }
+        if let Some(entity) = breaker
+            && (self.native_entity_target(entity).is_none() || !self.native_entity_here(entity))
+        {
+            return None;
+        }
+        let [x, y, z] = pos;
+        let state = self.common.world.block(x, y, z);
+        if self.common.res.behaviours().is_air(state) {
+            return None;
+        }
+        if let Some(mut write) = super::journal_level_write::JournalLevelWrite::new(self, level) {
+            return Some(write.collect_block_drops(
+                pos,
+                state,
+                tool,
+                breaker,
+                ignore_do_tile_drops,
+            ));
+        }
+        let at = sunrise_core::position::BlockPos::new(x, y, z);
+        let collected = self.with_level(|b, level, ticks| {
+            level.drop_tool = Some(((x, y, z), tool.cloned()));
+            level.drop_entity = breaker;
+            level.drop_breaker_at = breaker.map(|_| at);
+            let Some(state) = b.dropped_state(level, ticks, at, state, ignore_do_tile_drops) else {
+                return (Vec::new(), 0);
+            };
+            level.collect_drop_resources(at, state, ignore_do_tile_drops)
+        });
+        let _ = self.server_process_level_events();
+        Some(collected)
+    }
+
     pub(in crate::game) fn post_destroy_block_game_event(
         &mut self,
         pos: [i32; 3],
