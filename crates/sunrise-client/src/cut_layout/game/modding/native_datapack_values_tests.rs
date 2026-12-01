@@ -871,6 +871,12 @@ fn datapack_vanilla_values_agree_with_worldgen_and_invalidate_on_reload() {
                     ) -> Result<HolderSetValue, String> {
                         Ok(HolderSetValue::from_raw(99, 0))
                     }
+                    fn decode_text_component(
+                        &mut self,
+                        json: &str,
+                    ) -> Result<mod_api::Text, String> {
+                        Ok(mod_api::Text::literal(json))
+                    }
                 }
                 let bad_candidate = mod_api::DatapackCandidate::build(
                     declarations,
