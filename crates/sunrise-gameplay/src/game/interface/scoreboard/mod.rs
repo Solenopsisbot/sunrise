@@ -182,7 +182,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// [`holder_name`](Self::holder_name) without giving a UUID to an entity that has none: its
     /// name on the board, if it could have a score yet.
-    pub(in crate::game::server_side) fn existing_holder_name(&self, t: Target) -> Option<String> {
+    pub(in crate::game) fn existing_holder_name(&self, t: Target) -> Option<String> {
         match t {
             Target::Player => Some(self.acting_player_name().to_owned()),
             Target::Guest(conn) => self.command_guest(conn).map(|g| g.name.clone()),
@@ -204,6 +204,35 @@ impl crate::game::ServerGame<'_> {
                     .map(uuid_text)
             }
         }
+    }
+    /// The scoreboard name a raw entity id already has
+    /// (`ScoreHolder.getScoreboardName`), without giving it a UUID: the resident
+    /// entity's name, else the UUID it was already given. None when it has
+    /// neither, so a removed or never-named entity stays nameless.
+    pub(in crate::game) fn existing_holder_name_for_id(&self, id: u32) -> Option<String> {
+        // A player's scoreboard name is their name, not a UUID: check both the
+        // player in place and any connected LAN guest before entity residency.
+        if self
+            .common
+            .player
+            .as_ref()
+            .is_some_and(|player| player.entity_id as u32 == id)
+        {
+            return Some(self.acting_player_name().to_owned());
+        }
+        if let Some(guest) = self
+            .command_players()
+            .find(|guest| guest.entity_id as u32 == id)
+        {
+            return Some(guest.name.clone());
+        }
+        if let sunrise_sim::join_seq::residency::table::EntityLookup::Found { value, .. } =
+            self.server_resident_entity(id)
+            && let Some(name) = self.existing_holder_name(value)
+        {
+            return Some(name);
+        }
+        self.common.persist.uuids.get(&id).copied().map(uuid_text)
     }
     pub(in crate::game::server_side) fn holder_for(&mut self, t: Target) -> Option<Holder> {
         let name = self.holder_name(t)?;

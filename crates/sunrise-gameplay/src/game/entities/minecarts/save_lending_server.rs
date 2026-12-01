@@ -42,6 +42,9 @@ impl crate::game::ServerGame<'_> {
         // The cart is the explosion's source: it is gone before the blast
         // looks for entities, so it can't hit itself.
         let silent = explodes && self.entity_silent(c.core.id);
+        // `ServerExplosion.getDirectSourceEntity` still names the cart after its
+        // removal: keep the holder it already had.
+        let direct_holder = self.existing_holder_name_for_id(c.core.id);
         if self
             .with_destroying_vehicle(target, |game| {
                 if game
@@ -86,6 +89,7 @@ impl crate::game::ServerGame<'_> {
         self.server.combat.0.rail_proof_blast = c.fuse >= 0;
         self.server.combat.0.explosion_in_water = self.bounds_in_water(c.bounds());
         self.server.combat.0.explosion_direct = Some((c.core.id, "minecraft:tnt_minecart"));
+        self.server.combat.0.explosion_direct_holder = direct_holder;
         let _ = self.with_hive_emptying_blast(|g| {
             g.server_explode_from(
                 at,
@@ -102,6 +106,7 @@ impl crate::game::ServerGame<'_> {
             )
         });
         self.server.combat.0.explosion_direct = None;
+        self.server.combat.0.explosion_direct_holder = None;
         self.server.combat.0.explosion_in_water = false;
         self.server.combat.0.rail_proof_blast = false;
         true

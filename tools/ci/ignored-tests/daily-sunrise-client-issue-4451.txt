@@ -386,6 +386,7 @@ sunrise-client cut_layout::game::creatures::conversion_tag_tests::converted_mobs
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_change_preserves_block_tool lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_killer_is_not_the_acting_guest lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_nested_death_keeps_outer_context lib daily resources
+sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_reads_the_direct_damagers_score lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_uses_call_scoped_source_and_hand lib daily child-process
 sunrise-client cut_layout::game::creatures::death_weapon::review_tests::death_weapon_different_killing_source_discards_projectile lib daily resources
 sunrise-client cut_layout::game::creatures::death_weapon::review_tests::death_weapon_dispenser_arrow_without_recorded_weapon_is_none lib daily resources

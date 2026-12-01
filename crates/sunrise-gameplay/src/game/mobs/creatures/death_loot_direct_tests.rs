@@ -24,7 +24,12 @@ fn indirect_only_drops(damage: Damage, attacker: Option<LootEntity>) -> Vec<Stri
     )];
     let loot = LootData::load(root.path(), &PackOverlay::new(&files), &defaults).unwrap();
     let params = EntityLootParams {
-        damage: Some(super::loot_damage(damage, attacker)),
+        damage: Some(super::loot_damage(
+            damage,
+            attacker,
+            damage.direct.map(str::to_owned),
+            None,
+        )),
         ..EntityLootParams::default()
     };
     let mut random = sunrise_core::random::LegacyRandom::new(1);
@@ -64,7 +69,7 @@ fn a_kill_through_a_thrown_trident_potion_or_tnt_is_not_direct() {
 /// What the damage source says to a death's loot: its causing entity's type, its direct entity's
 /// type and `isDirect`.
 fn seen(damage: Damage, attacker: Option<LootEntity>) -> (Option<String>, Option<String>, bool) {
-    let d = super::loot_damage(damage, attacker);
+    let d = super::loot_damage(damage, attacker, damage.direct.map(str::to_owned), None);
     (
         d.source.map(|e| e.kind.to_string()),
         d.direct.map(|e| e.kind.to_string()),
@@ -170,4 +175,128 @@ fn a_blast_records_the_entity_that_went_off() {
             (None, Some("minecraft:end_crystal".into()), false)
         );
     });
+}
+
+/// A `minecraft:score` provider on `direct_attacker` reads the direct entity's
+/// holder from the board the roll carries, never the causing entity's, and the
+/// provider's fallback when the direct entity has no holder. The holder is the
+/// provenance an ordinary death keeps from its hit; #6965 evaluates the score.
+#[test]
+fn a_score_provider_reads_the_direct_damagers_holder() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("items.json"),
+        r#"{"minecraft:diamond":{}}"#,
+    )
+    .unwrap();
+    let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+    let table = serde_json::json!({"pools": [{"rolls": 1, "entries": [{
+        "type": "minecraft:item", "name": "minecraft:diamond",
+        "modifier": {"type": "minecraft:set_count", "count":
+            {"type": "minecraft:score", "target": "direct_attacker",
+             "score": "points", "fallback": 64}}}]}]});
+    let files = vec![(
+        "loot_table/test:score".to_owned(),
+        vec![serde_json::to_vec(&table).unwrap()],
+    )];
+    let loot = LootData::load(root.path(), &PackOverlay::new(&files), &defaults).unwrap();
+    let scores = std::sync::Arc::new(sunrise_world::loot::LootScores::from([
+        (
+            "direct-uuid".to_owned(),
+            std::collections::BTreeMap::from([("points".to_owned(), 3)]),
+        ),
+        (
+            "cause-uuid".to_owned(),
+            std::collections::BTreeMap::from([("points".to_owned(), 5)]),
+        ),
+    ]));
+    let params = |holder: Option<&str>| EntityLootParams {
+        damage: Some(sunrise_world::loot::LootDamage {
+            kind: "minecraft:arrow".into(),
+            source: Some(LootEntity {
+                kind: "minecraft:skeleton".into(),
+                holder: Some("cause-uuid".into()),
+                ..Default::default()
+            }),
+            direct: Some(LootEntity {
+                kind: "minecraft:trident".into(),
+                holder: holder.map(str::to_owned),
+                ..Default::default()
+            }),
+            is_direct: false,
+        }),
+        ..EntityLootParams::default()
+    };
+    let count = |holder: Option<&str>| {
+        let place = sunrise_world::loot::LootPlace {
+            scores: Some(scores.clone()),
+            ..Default::default()
+        };
+        sunrise_world::loot::with_native_loot_place(place, || {
+            loot.roll_entity(
+                "test:score",
+                &mut sunrise_core::random::LegacyRandom::new(1),
+                &params(holder),
+            )
+        })[0]
+            .count
+    };
+    assert_eq!(
+        count(Some("direct-uuid")),
+        3,
+        "the direct damager's score, not the causing entity's"
+    );
+    assert_eq!(count(None), 64, "no direct holder uses the fallback");
+
+    // `loot_damage` provenance: a distinct direct entity keeps its own holder
+    // and never borrows the causing entity's when its holder is absent; a
+    // removed direct exploder (no live source, no projectile kind) still keeps
+    // its captured direct holder.
+    let mut shot = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
+    shot.attacker = Some(Who::Mob(41));
+    let cause = LootEntity {
+        kind: "minecraft:skeleton".into(),
+        holder: Some("cause-uuid".into()),
+        ..Default::default()
+    };
+    let with_direct = super::loot_damage(
+        shot,
+        Some(cause.clone()),
+        Some("minecraft:arrow".to_owned()),
+        Some("direct-uuid".to_owned()),
+    );
+    assert_eq!(
+        with_direct
+            .direct
+            .as_ref()
+            .and_then(|e| e.holder.as_deref()),
+        Some("direct-uuid")
+    );
+    assert_eq!(
+        with_direct
+            .source
+            .as_ref()
+            .and_then(|e| e.holder.as_deref()),
+        Some("cause-uuid")
+    );
+    let without_direct_holder =
+        super::loot_damage(shot, Some(cause), Some("minecraft:arrow".to_owned()), None);
+    assert_eq!(
+        without_direct_holder
+            .direct
+            .as_ref()
+            .and_then(|e| e.holder.as_deref()),
+        None,
+        "missing direct holder must not substitute the causing entity's holder"
+    );
+    let mut blast = Damage::of(DamageKind::Explosion);
+    blast.attacker = Some(Who::Mob(55));
+    let removed_exploder = super::loot_damage(blast, None, None, Some("creeper-uuid".to_owned()));
+    assert_eq!(
+        removed_exploder
+            .direct
+            .as_ref()
+            .and_then(|e| e.holder.as_deref()),
+        Some("creeper-uuid")
+    );
 }

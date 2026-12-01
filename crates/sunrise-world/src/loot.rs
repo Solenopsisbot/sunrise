@@ -339,6 +339,10 @@ pub struct LootEntity {
     pub components: Compound,
     /// The canonical entity tag used by NBT predicates, when the caller has its live state.
     pub nbt: Option<Arc<Tag>>,
+    /// `ScoreHolder.getScoreboardName` of this entity, when the caller already
+    /// knows it: a `minecraft:score` provider on this target reads it even after
+    /// the entity is removed. None when the entity had no name yet.
+    pub holder: Option<String>,
 }
 impl LootEntity {
     pub fn new(kind: &str) -> Self {
@@ -601,7 +605,9 @@ mod loot_conditions;
 use loot_conditions::overlay_map;
 #[path = "loot_copy.rs"]
 pub mod copy;
-pub use copy::{LootLevel, LootPlace, current_native_loot_place, with_native_loot_place};
+pub use copy::{
+    LootLevel, LootPlace, LootScores, current_native_loot_place, with_native_loot_place,
+};
 #[path = "loot_item_predicates.rs"]
 pub mod item_predicates;
 mod predicates;
@@ -1581,6 +1587,7 @@ impl<R: RandomSource> Context<'_, R> {
             Value::Number(_) => int_value(v).unwrap_or(0) as i32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
                 "minecraft:constant" => self.int(&v["value"]),
+                "minecraft:score" => self.score_number(v),
                 "minecraft:uniform" => {
                     let min = self.int(&v["min"]);
                     let max = self.int(&v["max"]);
@@ -1601,6 +1608,7 @@ impl<R: RandomSource> Context<'_, R> {
             Value::Number(n) => n.as_f64().unwrap_or(0.) as f32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
                 "minecraft:constant" => self.float(&v["value"]),
+                "minecraft:score" => self.score_number(v) as f32,
                 "minecraft:uniform" => {
                     let min = self.float(&v["min"]);
                     let max = self.float(&v["max"]);
@@ -1613,6 +1621,74 @@ impl<R: RandomSource> Context<'_, R> {
                 _ => 0.,
             },
             _ => 0.,
+        }
+    }
+    /// `minecraft:score` (`ContextScoreboardNameProvider` / `ScoreboardNameProvider`):
+    /// the score of the holder the target names, in the objective the provider
+    /// names, read from the board the roll's place carries. The holder is the
+    /// entity's known name, kept even after the entity is gone, or the place's
+    /// for `this`. A roll with no holder, an unknown objective or a missing
+    /// score uses the provider's fallback.
+    fn score_number(&mut self, v: &Value) -> i32 {
+        let found = match (self.score_holder(&v["target"]), v["score"].as_str()) {
+            (Some(holder), Some(objective)) => self
+                .place
+                .as_deref()
+                .and_then(|place| place.scores.as_deref())
+                .and_then(|scores| scores.get(holder))
+                .and_then(|objectives| objectives.get(objective))
+                .copied(),
+            _ => None,
+        };
+        match (found, v.get("fallback")) {
+            (Some(value), _) => value,
+            (None, Some(fallback)) => self.int(fallback),
+            (None, None) => 0,
+        }
+    }
+    /// The holder a `minecraft:score` provider's target names, when the roll can
+    /// reach it: `this` is `THIS_ENTITY` (or the place's kept holder), a `fixed`
+    /// target keeps its name, and a `context` target names another
+    /// `LootContext.EntityTarget`.
+    fn score_holder<'s>(&'s self, target: &'s Value) -> Option<&'s str> {
+        match target {
+            Value::String(name) => self.entity_holder(name),
+            Value::Object(o) => match o
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("minecraft:context")
+                .trim_start_matches("minecraft:")
+            {
+                "fixed" => o.get("name").and_then(Value::as_str),
+                _ => o
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .and_then(|name| self.entity_holder(name)),
+            },
+            _ => None,
+        }
+    }
+    /// The `ScoreHolder.getScoreboardName` of one `LootContext.EntityTarget`: the
+    /// entity's known holder, or the place's for `this` when no entity names one.
+    fn entity_holder(&self, name: &str) -> Option<&str> {
+        let facts = self.entity?;
+        match name {
+            "this" => facts
+                .this
+                .holder
+                .as_deref()
+                .or_else(|| self.place.as_deref()?.this_holder.as_deref()),
+            "attacker" => facts
+                .damage
+                .and_then(|d| d.source.as_ref())
+                .or(facts.attacker)
+                .and_then(|e| e.holder.as_deref()),
+            "direct_attacker" => facts
+                .damage
+                .and_then(|d| d.direct.as_ref())
+                .and_then(|e| e.holder.as_deref()),
+            "attacking_player" => facts.player.and_then(|e| e.holder.as_deref()),
+            _ => None,
         }
     }
     /// `IntRangePredicate.test`: a bare provider is a point, an object with no `type` a line
@@ -1724,6 +1800,35 @@ impl<R: RandomSource> Context<'_, R> {
                         && p["is_direct"]
                             .as_bool()
                             .is_none_or(|want| damage.is_direct == want)
+                }
+                // EntityHasScoreCondition: every named objective must hold for
+                // the target entity's own holder, read from the board the roll's
+                // place carries. A missing holder or score fails.
+                "minecraft:entity_scores" => {
+                    let Some(holder) = self
+                        .entity_holder(c["entity"].as_str().unwrap_or("this"))
+                        .map(str::to_owned)
+                    else {
+                        return false;
+                    };
+                    let objectives = self
+                        .place
+                        .as_deref()
+                        .and_then(|place| place.scores.as_ref())
+                        .and_then(|scores| scores.get(&holder))
+                        .cloned();
+                    let Some(objectives) = objectives else {
+                        return false;
+                    };
+                    let tests: Vec<(String, Value)> = c["scores"]
+                        .as_object()
+                        .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        .unwrap_or_default();
+                    tests.into_iter().all(|(objective, range)| {
+                        objectives
+                            .get(&objective)
+                            .is_some_and(|value| self.int_in_range(&range, *value))
+                    })
                 }
                 // WeatherCheck: the level's rain and thunder (false without a level).
                 "minecraft:weather_check" => {

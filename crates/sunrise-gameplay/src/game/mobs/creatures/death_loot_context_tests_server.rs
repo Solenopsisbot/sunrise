@@ -426,3 +426,133 @@ fn death_loot_change_preserves_block_tool() {
         });
     });
 }
+
+/// A `minecraft:score` provider on `direct_attacking_entity` reads the actual
+/// direct damager's holder through an ordinary death: the holder the hit kept
+/// across the projectile's removal, never the causing entity's, even when death
+/// resolution follows the captured accepted hit. A blow with no direct entity
+/// uses the provider's fallback.
+#[test]
+#[ignore = "daily"]
+fn death_loot_reads_the_direct_damagers_score() {
+    use crate::game::native_entity_refs::tests::with_game;
+    use sunrise_sim::mobs::{Damage, DamageKind, Who};
+    const TABLE: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+         "modifier":{"type":"minecraft:set_count","count":
+            {"type":"minecraft:score","target":"direct_attacker","score":"points","fallback":64}}}]}]}"#;
+    with_game(|game| {
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.server.next_entity = 1000;
+        let files = vec![(
+            "minecraft/test_death_direct_score".to_owned(),
+            vec![TABLE.as_bytes().to_vec()],
+        )];
+        let loot = sunrise_world::loot::LootData::load(
+            &game.options.resources,
+            &sunrise_world::loot::PackOverlay::new(&files),
+            game.res.item_defaults(),
+        )
+        .unwrap();
+        game.server.server_loot.0.set(Some(Arc::new(loot)));
+        assert!(game.run_command("scoreboard objectives add points dummy"));
+        // The causing entity and the actual direct damager carry different
+        // scores: the table must read the direct damager's.
+        let causing = sunrise_sim::save::uuid_text([0, 0, 0, 0x0a]);
+        let direct = sunrise_sim::save::uuid_text([0, 0, 0, 0xd1]);
+        assert!(game.run_command(&format!("scoreboard players set {causing} points 5")));
+        assert!(game.run_command(&format!("scoreboard players set {direct} points 3")));
+        let ty = game
+            .res
+            .mob_types()
+            .get("minecraft:zombie")
+            .unwrap()
+            .clone();
+        // The causing entity is a live mob whose holder is its persisted UUID.
+        game.common.persist.uuids.insert(41, [0, 0, 0, 0x0a]);
+        game.entities
+            .mobs
+            .push(Mob::new(41, ty.clone(), Vec3::ZERO, 0.0));
+        let diamonds = |game: &crate::game::ServerGame<'_>| -> i32 {
+            game.entities
+                .dropped
+                .iter()
+                .filter(|drop| &*drop.stack.item == "minecraft:diamond")
+                .map(|drop| drop.stack.count as i32)
+                .sum()
+        };
+        // Drive a real arrow hit through `damage_projectile_with_weapon` so the
+        // direct holder is captured at hit time, then remove the arrow before
+        // death loot runs with `accepted_hit` present.
+        game.entities.dropped.clear();
+        let mut arrow = sunrise_sim::projectiles::Projectile::new(
+            sunrise_sim::projectiles::ProjectileKind::Arrow {
+                base_damage: 2.0,
+                critical: false,
+                effect: None,
+            },
+            Vec3::ZERO,
+            Some(Who::Mob(41)),
+        );
+        arrow.uuid = Some([0, 0, 0, 0xd1]);
+        let arrow_id = game.add_projectile(arrow);
+        let arrow = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|shot| shot.core.id == arrow_id)
+            .unwrap()
+            .clone();
+        let mut victim = Mob::new(900, ty.clone(), Vec3::ZERO, 0.0);
+        victim.extra.death_loot_table = Some("minecraft:test_death_direct_score".into());
+        game.entities.mobs.push(victim);
+        let mut shot_damage = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
+        shot_damage.attacker = Some(Who::Mob(41));
+        assert!(game.damage_projectile_with_weapon(&arrow, 900, 2.0, shot_damage, None));
+        // Remove the arrow from the level before death loot runs.
+        game.entities
+            .projectiles
+            .retain(|shot| shot.core.id != arrow_id);
+        let mut victim = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == 900)
+            .unwrap()
+            .clone();
+        assert_eq!(victim.last_direct_holder.as_deref(), Some(direct.as_str()));
+        // Death resolution follows the accepted hit: its source names no
+        // direct entity, so only the retained holder can identify one.
+        let accepted = sunrise_sim::health::HurtSource {
+            damage_type: "minecraft:arrow",
+            causing: 41,
+            direct: 0,
+            direct_type: None,
+            position: None,
+        };
+        victim.accepted_hit = Some(Arc::new(sunrise_sim::health::AcceptedHit::capture(
+            accepted,
+            &sunrise_sim::health::NO_ATTACK,
+            victim.last_damage,
+        )));
+        game.mob_die(&victim);
+        assert_eq!(
+            diamonds(game),
+            3,
+            "the death's loot reads the direct damager's score, not the causing entity's"
+        );
+        // A blow with no direct entity uses the provider's fallback.
+        game.entities.dropped.clear();
+        let mut fallen = Mob::new(901, ty, Vec3::ZERO, 0.0);
+        fallen.extra.death_loot_table = Some("minecraft:test_death_direct_score".into());
+        fallen.last_damage = Some((Damage::fall(), 0));
+        fallen.last_direct_holder = None;
+        game.mob_die(&fallen);
+        assert_eq!(
+            diamonds(game),
+            64,
+            "a blow with no direct entity uses the provider's fallback"
+        );
+    });
+}

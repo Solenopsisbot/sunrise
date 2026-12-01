@@ -26,6 +26,8 @@ impl crate::game::ServerGame<'_> {
                 let attack = sunrise_sim::health::Attack {
                     attacker: block.core.id as i32,
                     direct: Some(block.core.id as i32),
+                    direct_type: Some("minecraft:falling_block".to_owned()),
+                    direct_holder: self.existing_holder_name_for_id(block.core.id),
                     position: Some([
                         block.core.position.x,
                         block.core.position.y,

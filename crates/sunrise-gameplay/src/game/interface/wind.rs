@@ -918,9 +918,16 @@ impl ServerGame<'_> {
         } else {
             "minecraft:player"
         };
+        let direct_holder = cause
+            .source
+            .and_then(|id| self.existing_holder_name_for_id(id));
         let outer_direct = std::mem::replace(
             &mut self.server.combat.0.explosion_direct,
             cause.source.map(|id| (id, direct_kind)),
+        );
+        let outer_direct_holder = std::mem::replace(
+            &mut self.server.combat.0.explosion_direct_holder,
+            direct_holder,
         );
         if self.common.is_logical_server() {
             self.explosion_detonate(center, radius, &mut targets);
@@ -930,6 +937,7 @@ impl ServerGame<'_> {
         self.server.combat.0.blast_hit_list = outer;
         self.server.combat.0.blast_hit_ids = outer_ids;
         self.server.combat.0.explosion_direct = outer_direct;
+        self.server.combat.0.explosion_direct_holder = outer_direct_holder;
         let block_count = targets.len();
         // Explosion.canTriggerBlocks: a breeze's charge needs mob griefing.
         if !src.breeze

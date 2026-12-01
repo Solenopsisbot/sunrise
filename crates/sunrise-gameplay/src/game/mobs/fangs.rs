@@ -221,7 +221,12 @@ impl ServerGame<'_> {
                 continue;
             }
             // So `living_knockback` sees who the fangs' owner is and what they hold.
-            let attack = self.attack_of_who(attacker);
+            let mut attack = self.attack_of_who(attacker);
+            if owner.is_some() {
+                attack.direct = Some(f.id as i32);
+                attack.direct_type = Some("minecraft:evoker_fangs".to_owned());
+                attack.direct_holder = self.existing_holder_name_for_id(f.id);
+            }
             let plan = self.prepare_knockback_credit(id as i32, attacker, &attack);
             // The hit's causing entity, lent to its listeners beside the victim.
             let causing = self.causer_id(attacker);

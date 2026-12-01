@@ -11,6 +11,11 @@ use std::borrow::Cow;
 use std::{cell::RefCell, sync::Arc};
 use sunrise_core::nbt::{Compound, Tag};
 
+/// A holder's scores by objective, as a [`LootPlace`] carries the board: the
+/// facts a `minecraft:score` number provider and a `minecraft:entity_scores`
+/// condition read of `LootContext.getLevel().getScoreboard()`.
+pub type LootScores = std::collections::BTreeMap<String, std::collections::BTreeMap<String, i32>>;
+
 /// Where a loot roll happens, as a mod's own loot kinds see it:
 /// `LootContextParams.ORIGIN`, `LootContextParams.BLOCK_ENTITY`, and what
 /// vanilla's own conditions read of `LootContext.getLevel` (`TimeCheck`:
@@ -28,6 +33,14 @@ pub struct LootPlace {
     pub block_components: Option<Compound>,
     /// Server command storage, shared without cloning its compounds on a roll.
     pub storage: Option<Arc<StorageData>>,
+    /// The scoreboard holder `LootContextParams.THIS_ENTITY` has
+    /// (`ScoreHolder.getScoreboardName`), which the caller keeps even after the
+    /// entity is gone. None when the roll names no holder.
+    pub this_holder: Option<String>,
+    /// The board's scores (holder, then objective), for the `minecraft:score`
+    /// provider and the `minecraft:entity_scores` condition. None when the roll
+    /// can reach no board.
+    pub scores: Option<Arc<LootScores>>,
     /// The level the roll is in.
     pub level: Option<LootLevel>,
 }

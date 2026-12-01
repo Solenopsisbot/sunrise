@@ -301,6 +301,7 @@ impl ServerGame<'_> {
         {
             entity.nbt = self.command_target_nbt(target).map(std::sync::Arc::new);
         }
+        entity.holder = self.existing_holder_name(target);
         entity
     }
 

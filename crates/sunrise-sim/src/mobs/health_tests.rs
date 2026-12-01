@@ -46,6 +46,41 @@ fn the_weapon_is_the_attackers_main_hand_only_for_its_own_hit() {
     assert_eq!(attack.weapon_of(0), None);
     assert_eq!(NO_ATTACK.weapon_of(0), None);
 }
+
+/// The committed blow keeps the direct entity's scoreboard holder, captured by
+/// the producer while it was still resident, so a death's loot can name it after
+/// the projectile or TNT is gone. A later hit without one clears it.
+#[test]
+fn a_committed_blow_keeps_its_direct_entitys_scoreboard_holder() {
+    use crate::mobs::{Damage, DamageKind, Mob};
+    let holder = "00000000-0000-0000-0000-0000000000d1";
+    let attack = Attack {
+        direct_holder: Some(holder.into()),
+        ..Default::default()
+    };
+    let mut test_level = TestLevel::with_hooks(0, DamageHooks::NONE);
+    let mut mob = Mob::new(
+        9202,
+        crate::mobs::sensor_scan_tests::kind(),
+        Default::default(),
+        0.0,
+    );
+    assert!(mob.damage(
+        &mut test_level.level().attacked_by(&attack),
+        2.0,
+        Damage::of(DamageKind::Arrow)
+    ));
+    assert_eq!(mob.last_direct_holder.as_deref(), Some(holder));
+    // A later hit whose attack names no direct entity leaves none behind.
+    let mut bare = Mob::new(
+        9203,
+        crate::mobs::sensor_scan_tests::kind(),
+        Default::default(),
+        0.0,
+    );
+    assert!(bare.damage(&mut test_level.level(), 2.0, Damage::of(DamageKind::Fall)));
+    assert_eq!(bare.last_direct_holder, None);
+}
 #[test]
 fn magic_during_a_projectile_impact_names_no_direct_entity() {
     // DamageSources.magic() is entity-free. An ownerless wither skull and a

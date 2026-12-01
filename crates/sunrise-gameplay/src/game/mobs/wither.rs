@@ -401,6 +401,9 @@ impl ServerGame<'_> {
             self.server.combat.0.blast_resistance_cap = Some(0.8);
         }
         self.server.combat.0.explosion_direct = Some((p.core.id, p.entity_type()));
+        self.server.combat.0.explosion_direct_holder = self
+            .existing_holder_name_for_id(p.core.id)
+            .or_else(|| p.uuid.map(sunrise_sim::save::uuid_text));
         let result = self.with_impacting_projectile(p, |g| {
             g.with_hive_emptying_blast(|g| {
                 g.explode(
@@ -418,6 +421,7 @@ impl ServerGame<'_> {
             })
         });
         self.server.combat.0.explosion_direct = None;
+        self.server.combat.0.explosion_direct_holder = None;
         self.server.combat.0.blast_resistance_cap = None;
         self.set_blast_by_player(false);
         self.server.combat.0.explosion_owner = None;

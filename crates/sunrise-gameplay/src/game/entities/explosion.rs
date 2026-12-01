@@ -327,11 +327,14 @@ impl crate::game::ServerGame<'_> {
             self.server.combat.0.exploded.push(cause.entity.clone());
         }
         let source = self.server.combat.0.explosion_source.take();
+        let source_holder = self.server.combat.0.explosion_source_holder.take();
         let owner = self.server.combat.0.explosion_owner.take();
         let player = self.server.combat.0.blast_owner.take();
         let guest = self.server.combat.0.blast_guest.take();
         let direct = self.server.combat.0.explosion_cause.take();
         self.server.combat.0.explosion_source = Some(direct_source.0);
+        self.server.combat.0.explosion_source_holder =
+            self.existing_holder_name_for_id(direct_source.0);
         let outer_direct = self
             .server
             .combat
@@ -350,6 +353,7 @@ impl crate::game::ServerGame<'_> {
         let result = run(self);
         self.server.combat.0.explicit_explosion_cause = outer;
         self.server.combat.0.explosion_source = source;
+        self.server.combat.0.explosion_source_holder = source_holder;
         self.server.combat.0.explosion_owner = owner;
         self.server.combat.0.blast_owner = player;
         self.server.combat.0.blast_guest = guest;
@@ -1148,6 +1152,26 @@ impl crate::game::ServerGame<'_> {
         let mut blast_attack = self.server.combat.0.attack().clone();
         blast_attack.direct = Some(blast_direct_id);
         blast_attack.direct_kind = Some(blast_direct_kind);
+        // The direct entity's scoreboard holder: kept by its producer before it
+        // was removed (a primed TNT, a cart, a crystal, an exploding mob), else
+        // named here while it is still resident.
+        blast_attack.direct_holder = if blast_direct_id == 0 {
+            None
+        } else {
+            self.server
+                .combat
+                .0
+                .explosion_direct
+                .filter(|&(id, _)| id == blast_direct_id as u32)
+                .and_then(|_| self.server.combat.0.explosion_direct_holder.clone())
+                .or_else(|| {
+                    if Some(blast_direct_id as u32) == self.server.combat.0.explosion_source {
+                        self.server.combat.0.explosion_source_holder.clone()
+                    } else {
+                        self.existing_holder_name_for_id(blast_direct_id as u32)
+                    }
+                })
+        };
         blast_attack.position = Some(center);
         if let Some(actor) = self.enchantment_actor(blast_direct_id) {
             blast_attack.enchantment_direct = Some(actor);

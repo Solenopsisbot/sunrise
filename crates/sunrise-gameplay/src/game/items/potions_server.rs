@@ -1472,6 +1472,7 @@ impl crate::game::ServerGame<'_> {
             attack.direct = Some(id as i32);
             attack.direct_kind = Some(kind);
             attack.direct_type = Some(entity_type.to_owned());
+            attack.direct_holder = self.existing_holder_name_for_id(id);
         }
         attack
     }
@@ -1618,7 +1619,7 @@ impl crate::game::ServerGame<'_> {
             };
             self.potion_hit_block(stack, cell, face, who);
         }
-        self.affect_entities_around(stack, at, owner.player);
+        self.affect_entities_around_from(stack, at, owner.player, Some(potion_id));
         let lingering = &*stack.item == "minecraft:lingering_potion";
         // AbstractThrownPotion.onHit: level event 2007 and sound 1054 for a
         // potion with instant effects, 2002 and 1053 otherwise.

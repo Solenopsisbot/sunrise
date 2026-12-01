@@ -1405,6 +1405,10 @@ impl crate::game::ServerGame<'_> {
         {
             return;
         }
+        // `ServerExplosion.getDirectSourceEntity` still names the crystal after
+        // `EndCrystal.hurtServer` removes it: keep the holder it already had.
+        let direct_holder =
+            self.existing_holder_name_for_id(self.common.entities.crystals[index].id);
         let c = self.common.entities.crystals.remove(index);
         crate::game::record_departure!(
             self.common.dim,
@@ -1435,6 +1439,7 @@ impl crate::game::ServerGame<'_> {
                 Vec3::new(x + 1.0, y + 2.0, z + 1.0),
             ));
             self.server.combat.0.explosion_direct = Some((c.id, "minecraft:end_crystal"));
+            self.server.combat.0.explosion_direct_holder = direct_holder;
             let _ = self.server_explode_from(
                 at,
                 6.0,
@@ -1447,6 +1452,7 @@ impl crate::game::ServerGame<'_> {
                 ),
             );
             self.server.combat.0.explosion_direct = None;
+            self.server.combat.0.explosion_direct_holder = None;
             self.server.combat.0.explosion_in_water = false;
             self.server.fight.blast_by = None;
         }
@@ -4332,6 +4338,8 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .position(|c| c.position.distance_squared(p) < 0.01)
             {
+                let direct_holder =
+                    self.existing_holder_name_for_id(self.common.entities.crystals[i].id);
                 let c = self.common.entities.crystals.remove(i);
                 crate::game::record_departure!(
                     self.common.dim,
@@ -4343,6 +4351,8 @@ impl crate::game::ServerGame<'_> {
                     c.position.x.floor() as i32 >> 4,
                     c.position.z.floor() as i32 >> 4,
                 ));
+                self.server.combat.0.explosion_direct = Some((c.id, "minecraft:end_crystal"));
+                self.server.combat.0.explosion_direct_holder = direct_holder;
                 let _ = self.server_explode_from(
                     [c.position.x, c.position.y, c.position.z],
                     6.0,
@@ -4356,6 +4366,8 @@ impl crate::game::ServerGame<'_> {
                             sunrise_sim::health::DirectEntity::Other,
                         ),
                 );
+                self.server.combat.0.explosion_direct = None;
+                self.server.combat.0.explosion_direct_holder = None;
             }
         }
         self.server.fight.killed = false;

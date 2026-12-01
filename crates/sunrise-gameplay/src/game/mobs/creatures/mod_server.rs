@@ -2117,6 +2117,8 @@ impl crate::game::ServerGame<'_> {
                     kind,
                 } => {
                     self.server.combat.0.explosion_source = Some(mob);
+                    self.server.combat.0.explosion_source_holder =
+                        self.existing_holder_name_for_id(mob);
                     self.server.combat.0.explosion_in_water = in_water;
                     // The creeper causes the blast's damage, but it is out of
                     // the mob list already: its name comes with the event.
@@ -2146,6 +2148,10 @@ impl crate::game::ServerGame<'_> {
                             .next()
                     });
                     self.server.combat.0.explosion_source = source_mob;
+                    if self.server.combat.0.explosion_source_holder.is_none() {
+                        self.server.combat.0.explosion_source_holder =
+                            source_mob.and_then(|id| self.existing_holder_name_for_id(id));
+                    }
                     self.server.combat.0.explosion_source_named = noted;
                     let portal_proof = species == Species::SulfurCube
                         && source_mob.is_some_and(|id| {
@@ -2202,6 +2208,7 @@ impl crate::game::ServerGame<'_> {
                         _ => self.explode(source_mob, at, radius, source),
                     };
                     self.server.combat.0.explosion_source = None;
+                    self.server.combat.0.explosion_source_holder = None;
                     self.server.combat.0.explosion_source_named = false;
                     self.server.combat.0.explosion_in_water = false;
                     self.server.combat.0.explosion_cause = None;
@@ -3459,6 +3466,7 @@ impl crate::game::ServerGame<'_> {
         };
         attack.direct_kind = current.direct_kind;
         attack.direct_type.clone_from(&current.direct_type);
+        attack.direct_holder.clone_from(&current.direct_holder);
         attack.position = from;
         attack.projectile_weapon = current.projectile_weapon.clone();
         if let Some(a) = attacker.or(owner) {
@@ -5963,6 +5971,9 @@ impl crate::game::ServerGame<'_> {
                 self.set_blast_by_player(p.owner == Some(Who::Player));
                 let fire = self.large_fireball_fire(p.owner, p.guest);
                 self.server.combat.0.explosion_direct = Some((p.core.id, p.entity_type()));
+                self.server.combat.0.explosion_direct_holder = self
+                    .existing_holder_name_for_id(p.core.id)
+                    .or_else(|| p.uuid.map(sunrise_sim::save::uuid_text));
                 let result = self.explode_mob(
                     atp,
                     *power as f32,
@@ -5976,6 +5987,7 @@ impl crate::game::ServerGame<'_> {
                         ),
                 );
                 self.server.combat.0.explosion_direct = None;
+                self.server.combat.0.explosion_direct_holder = None;
                 self.set_blast_by_player(false);
                 self.server.combat.0.explosion_owner = None;
                 self.server.combat.0.explosion_in_water = false;

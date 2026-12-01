@@ -759,6 +759,7 @@ impl crate::game::ServerGame<'_> {
                         attack.projectile = Some(t.core.id as i32);
                         attack.projectile_kind = sunrise_sim::health::DirectEntity::Arrow;
                         attack.projectile_type = Some("minecraft:trident");
+                        attack.direct_holder = self.existing_holder_name_for_id(t.core.id);
                         attack.enchantment_direct = Some(sunrise_sim::health::EnchantmentActor {
                             id: t.core.id as i32,
                             kind: "minecraft:trident".into(),

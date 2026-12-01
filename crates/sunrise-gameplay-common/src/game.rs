@@ -2278,6 +2278,8 @@ impl crate::game::CommonGame<'_> {
             block_entity,
             block_components,
             storage: Some(self.score.storage.snapshot()),
+            this_holder: None,
+            scores: None,
             level: Some(sunrise_world::loot::LootLevel {
                 dimension: self.dim.id().to_owned(),
                 game_time: self.world.game_time,

@@ -518,6 +518,7 @@ impl crate::game::ServerGame<'_> {
         });
         attack.projectile_kind = sunrise_sim::health::DirectEntity::Projectile;
         attack.projectile_type = Some("minecraft:firework_rocket");
+        attack.direct_holder = self.existing_holder_name_for_id(rocket_id);
         for &(id, amount) in hits {
             let plan = self.prepare_knockback_credit(id as i32, attacker, &attack);
             // The hit's causing entity, lent to its listeners beside the victim.

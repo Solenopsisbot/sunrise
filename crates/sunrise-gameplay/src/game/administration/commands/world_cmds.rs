@@ -217,6 +217,10 @@ impl crate::game::ServerGame<'_> {
                 .unwrap_or(0),
         );
         attack.direct_type = direct.map(|target| self.target_type(target));
+        attack.direct_holder = direct
+            .and_then(|target| self.network_entity_id(target))
+            .and_then(|id| u32::try_from(id).ok())
+            .and_then(|id| self.existing_holder_name_for_id(id));
         attack.enchantment_direct =
             direct
                 .zip(attack.direct)

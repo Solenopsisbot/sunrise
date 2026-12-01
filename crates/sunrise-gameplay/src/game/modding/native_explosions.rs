@@ -261,6 +261,7 @@ impl crate::game::ServerGame<'_> {
     /// source and kill credit follow the cause.
     pub(in crate::game::server_side) fn attribute_native_blast(&mut self, id: u32, target: Target) {
         self.server.combat.0.explosion_source = Some(id);
+        self.server.combat.0.explosion_source_holder = self.existing_holder_name_for_id(id);
         // `getEntities(this.source, ...)`: the source is no victim of its own blast.
         self.server.combat.0.explosion_source_named = true;
         let owner = match target {
@@ -337,6 +338,7 @@ impl crate::game::ServerGame<'_> {
             {
                 self.server.combat.0.blast_resistance_cap = Some(0.8);
                 self.server.combat.0.explosion_direct = Some((id, "minecraft:wither_skull"));
+                self.server.combat.0.explosion_direct_holder = self.existing_holder_name_for_id(id);
             }
             // MinecartTNT.isPrimed (fuse > -1).
             Target::Cart(_)
@@ -349,6 +351,7 @@ impl crate::game::ServerGame<'_> {
             {
                 self.server.combat.0.rail_proof_blast = true;
                 self.server.combat.0.explosion_direct = Some((id, "minecraft:tnt_minecart"));
+                self.server.combat.0.explosion_direct_holder = self.existing_holder_name_for_id(id);
             }
             _ => {}
         }
@@ -401,6 +404,8 @@ impl crate::game::ServerGame<'_> {
             explicit_direct: c.explicit_explosion_direct.take(),
             source: c.explosion_source.take(),
             direct: c.explosion_direct.take(),
+            source_holder: c.explosion_source_holder.take(),
+            direct_holder: c.explosion_direct_holder.take(),
             cause: c.explosion_cause.take(),
             source_named: std::mem::take(&mut c.explosion_source_named),
             in_water: std::mem::take(&mut c.explosion_in_water),
@@ -423,6 +428,8 @@ impl crate::game::ServerGame<'_> {
         c.explosion_source = s.source;
         c.explosion_direct = s.direct;
         c.explosion_cause = s.cause;
+        c.explosion_source_holder = s.source_holder;
+        c.explosion_direct_holder = s.direct_holder;
         c.explosion_source_named = s.source_named;
         c.explosion_in_water = s.in_water;
         c.hive_emptying_blast = s.hive_emptying;
@@ -442,6 +449,8 @@ pub(in crate::game) struct BlastState {
     explicit_direct: Option<sunrise_game_data::text::Text>,
     source: Option<u32>,
     direct: Option<(u32, &'static str)>,
+    source_holder: Option<String>,
+    direct_holder: Option<String>,
     cause: Option<sunrise_sim::advancements::EntityView>,
     source_named: bool,
     in_water: bool,

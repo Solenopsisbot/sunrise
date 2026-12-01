@@ -332,6 +332,12 @@ pub struct Attack {
     pub direct_kind: Option<DirectEntity>,
     /// The entity type of an explicitly supplied direct entity.
     pub direct_type: Option<String>,
+    /// The scoreboard holder (`Entity.getScoreboardName`) of the resolved direct
+    /// entity, captured by the hit's producer while it was still resident. A
+    /// death's loot keeps it across the damager's removal, so a score provider
+    /// on `direct_attacking_entity` reads the right holder. None when the blow
+    /// has no direct entity, or it had no name yet.
+    pub direct_holder: Option<String>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
     /// An arrow's fired-from weapon or a thrown trident's complete stack.
@@ -365,6 +371,7 @@ pub static NO_ATTACK: Attack = Attack {
     direct: None,
     direct_kind: None,
     direct_type: None,
+    direct_holder: None,
     position: None,
     projectile_weapon: None,
     player_uuid: None,

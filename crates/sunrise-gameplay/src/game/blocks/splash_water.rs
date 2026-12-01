@@ -119,6 +119,16 @@ impl ServerGame<'_> {
     /// those that burn; one in `#rehydrates_axolotls` refills the air of
     /// the axolotls in the box.
     pub fn affect_entities_around(&mut self, stack: &ItemStack, at: Vec3, by_player: bool) {
+        self.affect_entities_around_from(stack, at, by_player, None);
+    }
+
+    pub(in crate::game::server_side) fn affect_entities_around_from(
+        &mut self,
+        stack: &ItemStack,
+        at: Vec3,
+        by_player: bool,
+        potion_id: Option<u32>,
+    ) {
         let hurts = self.potion_in_tag(stack, "minecraft:hurts_water_sensitive_entities");
         let extinguishes = self.potion_in_tag(stack, "minecraft:extinguishes_entities");
         // The potion's box is 0.25 wide and high.
@@ -143,7 +153,12 @@ impl ServerGame<'_> {
                 [at.x, at.y, at.z],
             );
             let attacker = by_player.then_some(Who::Player);
-            let attack = self.attack_of_who(attacker);
+            let mut attack = self.attack_of_who(attacker);
+            if let Some(id) = potion_id {
+                attack.direct = Some(id as i32);
+                attack.direct_type = Some(potion.to_owned());
+                attack.direct_holder = self.existing_holder_name_for_id(id);
+            }
             for index in 0..self.common.entities.mobs.len() {
                 let m = &self.common.entities.mobs[index];
                 // WATER_SENSITIVE_OR_ON_FIRE.

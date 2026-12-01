@@ -108,10 +108,13 @@ impl crate::game::ServerGame<'_> {
             e
         };
         if let Some(conn) = guest.filter(|_| self.server.lan_acting.is_none())
-            && let Some(entity) = self.as_guest(conn, |g| own(g))
+            && let Some(mut entity) = self.as_guest(conn, |g| own(g))
         {
+            entity.holder = self.existing_holder_name(crate::game::commands::Target::Guest(conn));
             return entity;
         }
-        own(self)
+        let mut entity = own(self);
+        entity.holder = self.existing_holder_name(crate::game::commands::Target::Player);
+        entity
     }
 }

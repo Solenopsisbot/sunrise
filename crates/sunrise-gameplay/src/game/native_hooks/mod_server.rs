@@ -191,6 +191,7 @@ impl crate::game::ServerGame<'_> {
             direct: None,
             direct_kind: None,
             direct_type: None,
+            direct_holder: None,
             position: None,
             projectile_weapon: None,
             attacker_uuid: (player_uuid.is_none() && attacker != 0)
