@@ -1,5 +1,7 @@
 use super::*;
 use mod_api::BlockEntityDataView;
+use mod_api::client::hud_layout::Blend;
+use sunrise_client::hud_layout::{paint_fill_blended, paint_sprite_region};
 
 #[inline(always)]
 pub(in crate::game) fn native_client_resources_reloaded(context: &dyn mod_api::ClientReloadHost) {
@@ -478,9 +480,18 @@ impl crate::game::ClientGame<'_> {
     }
     /// A rectangle in GUI pixels, `argb` (0x78000000 is the extras' box).
     pub(in crate::game) fn native_fill(&self, batch: &mut HudBatch, rect: [f32; 4], argb: u32) {
-        let [x, y, w, h] = rect;
-        let [a, r, g, b] = argb.to_be_bytes();
-        batch.fill(&self.client.gui.atlas, x, y, w, h, rgba(r, g, b, a));
+        self.native_fill_blended(batch, rect, argb, Blend::Textured);
+    }
+    /// [`Self::native_fill`] through pipeline `blend`: `Blend::DstColor` multiplies `argb` into
+    /// what is already drawn.
+    pub(in crate::game) fn native_fill_blended(
+        &self,
+        batch: &mut HudBatch,
+        rect: [f32; 4],
+        argb: u32,
+        blend: Blend,
+    ) {
+        paint_fill_blended(batch, &self.client.gui.atlas, rect, argb, blend);
     }
     /// The frame rate this window is about to be held to: Max Framerate after the
     /// inactivity throttle and Battery Mode (260 is unlimited). `focused` is whether the
@@ -1060,19 +1071,16 @@ impl crate::game::ClientGame<'_> {
         dst: [f32; 4],
         tint: Option<u32>,
     ) -> bool {
-        let Some(mut r) = self.client.gui.atlas.gui_rect(name).copied() else {
-            return false;
-        };
-        let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-        r.u0 += src[0] * du;
-        r.v0 += src[1] * dv;
-        r.u1 = r.u0 + src[2] * du;
-        r.v1 = r.v0 + src[3] * dv;
-        let [a, red, green, blue] = tint.unwrap_or(u32::MAX).to_be_bytes();
-        let start = batch.vertices.len();
-        batch.rect_uv(dst[0], dst[1], dst[2], dst[3], r, rgba(red, green, blue, a));
-        batch.bind_gui_atlas(start, &self.client.gui.atlas, name);
-        true
+        let color = tint.unwrap_or(u32::MAX);
+        paint_sprite_region(
+            batch,
+            &self.client.gui.atlas,
+            name,
+            src,
+            dst,
+            [color; 4],
+            Blend::Textured,
+        )
     }
     /// A line of text at `(x, y)` in GUI pixels, in `argb` as vanilla's `GuiGraphics` takes it
     /// (`0xFFFFFFFF` is opaque white). Fully transparent text draws nothing, as vanilla's.

@@ -199,6 +199,9 @@ pub enum Blend {
     Invert,
     /// `BlendFunction.ADDITIVE` (`RenderPipelines.GUI_TEXT_HIGHLIGHT`).
     Additive,
+    /// `RenderPipelines.GUI_DST_COLOR`: the source multiplied by the destination
+    /// (`DST_COLOR, ZERO`), so a draw darkens what is under it.
+    DstColor,
     /// Alpha blending with an isolated depth buffer and a pixel scissor.
     Depth([u32; 4]),
     /// The glint over the `Depth` run before it with the same scissor, in its
@@ -234,6 +237,8 @@ pub enum AtlasBlend {
     Invert,
     Additive,
     Vignette,
+    /// [`Blend::DstColor`] on the page.
+    DstColor,
     /// [`Blend::Tiled`] on the page.
     Tiled,
 }
@@ -585,11 +590,25 @@ impl HudBatch {
         }
     }
     pub fn rect_uv(&mut self, x: f32, y: f32, w: f32, h: f32, r: Rect, color: u32) {
-        self.quad(
-            [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-            [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
-            color,
-        );
+        self.rect_uv_colors(x, y, w, h, r, [color; 4]);
+    }
+    /// [`Self::rect_uv`] with a colour at each corner, in the order the quad's corners take
+    /// them: top left, top right, bottom right, bottom left. The shader interpolates the four
+    /// across the face, so a texture ramps between them without more geometry.
+    pub fn rect_uv_colors(&mut self, x: f32, y: f32, w: f32, h: f32, r: Rect, colors: [u32; 4]) {
+        let p = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        let uv = [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]];
+        for i in [0, 1, 2, 0, 2, 3] {
+            self.vertices.push(HudVertex {
+                pos: p[i],
+                uv: uv[i],
+                color: colors[i],
+                depth: 0.0,
+                glint_uv: [0.0, 0.0],
+                light: 0,
+                text: 0,
+            });
+        }
     }
     pub fn sprite(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32) {
         if let Some(r) = atlas.gui_draw_rect(name).copied() {

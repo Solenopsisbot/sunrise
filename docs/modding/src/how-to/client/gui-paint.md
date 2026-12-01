@@ -155,6 +155,21 @@ the drawing: scale `h` yourself for a gauge.
   same `GuiBlitRegion`. A missing image draws the missing texture instead of refusing
   ([Standalone textures](hud-drawing.md#standalone-textures)).
 
+## Multiplying onto what is beneath
+
+`DrawContext::fill_blended` and `DrawContext::sprite_region_blended` take a `Blend` instead of
+always drawing source-over. `Blend::Textured` draws exactly what `fill` and `sprite_region` draw;
+`Blend::DstColor` is vanilla's `GUI_DST_COLOR` pipeline, which multiplies the draw into what is
+already there (`dst = src * dst`), so a shade darkens the sprite beneath it without redrawing it,
+as vanilla's flame bar does column by column. On a canvas, `canvas.blit` and `canvas.blit_sprite`
+take the same `Blend`.
+
+`DrawContext::sprite_region_gradient` draws a sprite whose colour runs across the quad: `from` at
+the top edge and `to` at the bottom, or with `vertical` false `from` at the left and `to` at the
+right. The shader interpolates the four corner colours, so a progress arrow ramps from one colour
+to the last at one draw, not a column at a time. It is what a `ColoredBlitRenderState` with a
+colour per vertex draws through NeoForge's `submitGuiElementRenderState`.
+
 ## Refusals
 
 `GuiDrawError` belongs to the call that returned it. Geometry or pose arithmetic that isn't finite
