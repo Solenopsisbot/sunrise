@@ -156,6 +156,71 @@ mod tests {
         );
     }
 
+    /// `createPath` as a mod asks it (#7779): the engine's search answers
+    /// whether this mob could walk to a spot, and keeps nothing of the
+    /// question — no path, no searched target, no speed.
+    #[test]
+    #[ignore = "daily"]
+    fn can_path_to_answers_the_search_and_keeps_none_of_it() {
+        with_resident_game(|game| {
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for x in 0..16 {
+                for z in 0..16 {
+                    game.world.set(x, 64, z, stone).unwrap();
+                }
+            }
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            let mut zombie = Mob::new(99, kind, Vec3::new(3.5, 65.0, 3.5), 0.0);
+            zombie.ground.on_ground = true;
+            game.entities.mobs.push(zombie);
+            let entity = game.entity(99).unwrap();
+            let mob = game.mob(entity).unwrap();
+            let kept = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+                (
+                    game.entities.mobs[0].ai.nav.path.is_none(),
+                    game.entities.mobs[0].ai.nav.target_pos,
+                    game.entities.mobs[0].ai.nav.speed_modifier,
+                )
+            };
+            let before = kept(game);
+            assert_eq!(
+                mob.can_path_to(game, [8.5, 65.0, 3.5], 1),
+                Some(true),
+                "a spot on the same floor is walkable"
+            );
+            assert_eq!(kept(game), before, "nothing of the probe is kept");
+
+            assert_eq!(
+                mob.can_path_to(game, [100.5, 65.0, 3.5], 1),
+                Some(false),
+                "a target in an unloaded column has no path"
+            );
+            // `GroundPathNavigation.canUpdatePath`: a ground mob off the
+            // ground, in no liquid and riding nothing makes no path.
+            game.entities.mobs[0].ground.on_ground = false;
+            assert_eq!(mob.can_path_to(game, [8.5, 65.0, 3.5], 1), Some(false));
+            game.entities.mobs[0].ground.on_ground = true;
+
+            assert_eq!(mob.can_path_to(game, [8.5, 65.0, 3.5], -1), None);
+            assert_eq!(mob.can_path_to(game, [f64::NAN, 65.0, 3.5], 1), None);
+            let stale = MobRef::new(EntityRef::new(
+                WorldEpoch::new(entity.epoch().get() + 1),
+                99,
+            ));
+            assert_eq!(stale.can_path_to(game, [8.5, 65.0, 3.5], 1), None);
+        });
+    }
+
     /// A refusal names its cause, so a mod tells an invalid number from a mob
     /// that is not there and from a path with nothing left to follow (#4443).
     #[test]

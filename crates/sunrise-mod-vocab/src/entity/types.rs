@@ -512,11 +512,12 @@ pub enum MobFilter {
     Species(Vec<String>),
 }
 
-/// A vanilla AI goal, as a mob's `add_goal` and `add_target_goal` give one:
-/// only the kinds Sunrise's own species code runs, with the vanilla
-/// constructor's parameters (`MeleeAttackGoal(speed, followUnseen)`). Goals
-/// with behavior of their own (a `MoveToBlockGoal` subclass's block test)
-/// stay out: they take code, not parameters.
+/// A vanilla AI goal, as a mob handle's `add_goal` and `add_target_goal` and a
+/// part's `GoalRegistrar::vanilla_goal` give one: only the kinds Sunrise's own
+/// species code runs, with the vanilla constructor's parameters
+/// (`MeleeAttackGoal(speed, followUnseen)`). Goals with behavior of their own
+/// (a `MoveToBlockGoal` subclass's block test) stay out: they take code, not
+/// parameters.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]

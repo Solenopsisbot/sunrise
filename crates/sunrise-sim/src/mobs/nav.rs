@@ -321,13 +321,28 @@ impl Mob {
         reach: i32,
         max_len: f32,
     ) -> Option<Path> {
+        self.create_path_raw_with(w, targets, reach, max_len, true)
+    }
+    /// [`create_path_raw`](Self::create_path_raw) with `keep` false for a
+    /// mod's dry run ([`can_create_path_to`](Self::can_create_path_to)): the
+    /// search runs, and none of its target, reach or stuck-check state is
+    /// stored.
+    fn create_path_raw_with(
+        &mut self,
+        w: &MobWorld,
+        targets: &[[i32; 3]],
+        reach: i32,
+        max_len: f32,
+        keep: bool,
+    ) -> Option<Path> {
         if targets.is_empty()
             || self.navigation_position().y < f64::from(w.world.bottom_y())
             || !self.can_update_path()
         {
             return None;
         }
-        if let (Some(path), Some(tp)) = (&self.ai.nav.path, self.ai.nav.target_pos)
+        if keep
+            && let (Some(path), Some(tp)) = (&self.ai.nav.path, self.ai.nav.target_pos)
             && !path.is_done()
             && targets.contains(&tp)
         {
@@ -338,7 +353,7 @@ impl Mob {
             (self.ai.nav.max_visited_nodes as f32 * self.ai.nav.max_visited_multiplier) as i32;
         let finder = Finder::new(w, &pm, self.ai.nav.evaluator());
         let path = finder.find(targets, max_len, reach, max_visited);
-        if let Some(p) = &path {
+        if keep && let Some(p) = &path {
             self.ai.nav.target_pos = Some(p.target);
             self.ai.nav.reach_range = reach;
             self.ai.nav.reset_stuck_timeout();
@@ -346,7 +361,26 @@ impl Mob {
         path
     }
     /// PathNavigation.createPath(BlockPos, reach) with the ground surface search.
-    pub fn create_path_to(&mut self, w: &MobWorld, mut p: [i32; 3], reach: i32) -> Option<Path> {
+    pub fn create_path_to(&mut self, w: &MobWorld, p: [i32; 3], reach: i32) -> Option<Path> {
+        self.create_path_to_with(w, p, reach, true)
+    }
+    /// `PathNavigation.createPath(target, accuracy) != null`, as a mod asks it
+    /// before it commits: the engine's own search, nothing of it kept. The
+    /// wall-climber's climb target is recorded as vanilla's `createPath`
+    /// records it; the current path and the navigation's recompute target
+    /// stay as they were.
+    pub fn can_create_path_to(&mut self, w: &MobWorld, p: [i32; 3], accuracy: i32) -> bool {
+        self.create_path_to_with(w, p, accuracy, false).is_some()
+    }
+    /// [`create_path_to`](Self::create_path_to), with `keep` false leaving
+    /// nothing of the search behind.
+    fn create_path_to_with(
+        &mut self,
+        w: &MobWorld,
+        mut p: [i32; 3],
+        reach: i32,
+        keep: bool,
+    ) -> Option<Path> {
         match self.ai.nav.kind {
             NavKind::Ground | NavKind::WallClimber => {
                 if !w.world.loaded(p[0], p[2]) {
@@ -362,7 +396,7 @@ impl Mob {
             _ => {}
         }
         let max = self.max_path_length();
-        self.create_path_raw(w, &[p], reach, max)
+        self.create_path_raw_with(w, &[p], reach, max, keep)
     }
     /// PathNavigation.createPath(Set<BlockPos>, reach): the nearest of
     /// several targets, without the ground surface search.

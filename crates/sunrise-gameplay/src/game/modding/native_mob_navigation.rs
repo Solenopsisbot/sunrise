@@ -2,15 +2,19 @@
 use super::commands::Target;
 use mod_api::{MobRef, MoveToPathError, PathType};
 
-/// The numbers a mod hands a mob's navigation (`moveTo(x, y, z, speed)`): a
-/// finite speed, and finite coordinates small enough for the pathfinder's
-/// block arithmetic. The mob handles' boundary, shared with a goal tick's own
+/// The coordinates a mod hands a mob's navigation (`moveTo(x, y, z, speed)`,
+/// `createPath`): finite ones small enough for the pathfinder's block
+/// arithmetic. The mob handles' boundary, shared with a goal tick's own
 /// `move_to` (#1077) — one check, not a copy per caller.
+pub(in crate::game) fn navigation_point_accepts(at: [f64; 3]) -> bool {
+    at.iter()
+        .all(|v| v.is_finite() && v.abs() <= 2_000_000_000.0)
+}
+
+/// The numbers a mod hands a mob's navigation (`moveTo(x, y, z, speed)`): a
+/// finite speed and a point [`navigation_point_accepts`] takes.
 pub(in crate::game) fn navigation_move_accepts(at: [f64; 3], speed: f64) -> bool {
-    speed.is_finite()
-        && at
-            .iter()
-            .all(|v| v.is_finite() && v.abs() <= 2_000_000_000.0)
+    speed.is_finite() && navigation_point_accepts(at)
 }
 
 /// The coordinates a mod hands a mob's look control (`setLookAt(x, y, z)`):
@@ -344,6 +348,50 @@ impl crate::game::ServerGame<'_> {
             .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.set_malus(kind, malus))
             .is_some()
+    }
+
+    /// `PathNavigation.createPath(target, accuracy) != null`: whether the
+    /// mob's own pathfinder finds a path to the block of `at`, without
+    /// starting it, moving the mob or replacing the path it follows. The
+    /// engine's own search, with the rules a `moveTo` follows, and nothing
+    /// kept of it but a wall climber's climb target, as vanilla's
+    /// `createPath` records that. None for a coordinate outside the block
+    /// range, a negative accuracy, a stale or unavailable mob, a client, and
+    /// the dragon (no navigation).
+    pub(in crate::game) fn mob_can_path_to(
+        &mut self,
+        mob: MobRef,
+        at: [f64; 3],
+        accuracy: i32,
+    ) -> Option<bool> {
+        if !navigation_point_accepts(at) || accuracy < 0 {
+            return None;
+        }
+        let Target::Mob(id) = self.native_entity_target(mob.entity())? else {
+            return None;
+        };
+        let index = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)?;
+        let target = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        // The pathfinder reads terrain only. Take the mob list so its selected
+        // mob can be borrowed alongside the shared MobWorld, as the mob tick
+        // does. No mod hook fires during the search.
+        Some(self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                mobs[index].can_create_path_to(&game.mob_world_base(&[]), target, accuracy)
+            },
+        ))
     }
 
     /// `PathNavigation.setSpeedModifier`: sets the multiplier the current
