@@ -18,7 +18,7 @@ pub use movement::{
     try_resolve_step_movement_colliders_into, try_resolve_step_movement_oriented,
     try_resolve_step_movement_oriented_into,
 };
-pub use shape::{ShapeError, ShapeOp, VoxelShape};
+pub use shape::{ShapeError, ShapeOp, ShapeRotation, VoxelShape};
 pub use sweep::{SweepCursor, sweep_intersected_blocks};
 pub use traversal::{TraversalError, traverse_blocks, traverse_blocks_window};
 

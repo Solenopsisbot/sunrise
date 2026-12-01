@@ -7,7 +7,9 @@ use std::sync::{Arc, OnceLock};
 mod create;
 mod face;
 mod join;
+mod rotate;
 pub use join::ShapeOp;
+pub use rotate::ShapeRotation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShapeError {
