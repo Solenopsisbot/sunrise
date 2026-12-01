@@ -406,6 +406,66 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// Borrowed equivalent of [`Self::with_resident_slot`] for checking physical lifetime slot availability without mutating it.
+    pub fn check_resident_slot(
+        &self,
+        dimension: &mod_api::DimensionKey,
+        id: std::num::NonZeroU32,
+    ) -> super::entity_residency::SlotAccess<()> {
+        use super::entity_residency::SlotAccess;
+        let resolved = {
+            self.common
+                .resident_entities
+                .table
+                .borrow_mut()
+                .entity_lookup(dimension, id.get(), |at| {
+                    self.locate_server_resident_owner(at)
+                })
+        };
+        let location = match resolved {
+            EntityLookup::Found { location, .. } => location,
+            EntityLookup::Taken => return SlotAccess::Taken,
+            EntityLookup::Missing => return SlotAccess::Missing,
+        };
+        debug_assert!(self.resident_entities.table.try_borrow_mut().is_ok());
+        if matches!(
+            location.owner.kind,
+            sunrise_sim::join_seq::residency::Kind::Player
+                | sunrise_sim::join_seq::residency::Kind::Hook
+        ) {
+            if *dimension != self.common.dim.key() {
+                let dim = match *dimension {
+                    DimensionKey::OVERWORLD => Dim::Overworld,
+                    DimensionKey::NETHER => Dim::Nether,
+                    DimensionKey::END => Dim::End,
+                    key => Dim::Extra(key),
+                };
+                if !self.server.levels.0.parked.contains_key(&dim) {
+                    return SlotAccess::Missing;
+                }
+            }
+            return self.check_specialized_resident_slot(location);
+        }
+        if *dimension == self.common.dim.key() {
+            self.check_resident_owner_slot(location)
+        } else {
+            let dim = match *dimension {
+                mod_api::DimensionKey::OVERWORLD => Dim::Overworld,
+                mod_api::DimensionKey::NETHER => Dim::Nether,
+                mod_api::DimensionKey::END => Dim::End,
+                key => Dim::Extra(key),
+            };
+            self.server
+                .levels
+                .0
+                .parked
+                .get(&dim)
+                .map_or(SlotAccess::Missing, |parked| {
+                    parked.check_resident_owner_slot(location)
+                })
+        }
+    }
+
     /// Whether the living entity `id` resident in a parked level is alive (`Entity.isAlive`):
     /// a remembered target stays remembered while its holder is in another level.
     pub(in crate::game::server_side) fn parked_living_alive(&self, id: u32) -> bool {

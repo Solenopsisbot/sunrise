@@ -129,6 +129,8 @@ pub enum AttachmentError {
     /// the type's callbacks run and write nothing. A `remove` of an absent value and a
     /// `sync_data` of an unsynced type stay the no-ops they are on any holder.
     ReadOnlyHolder,
+    /// The entity's first attachment access must run `entity_constructing` on a mutable host (`has` or `get_existing` run it without inserting a default).
+    NeedsMutableHost,
     /// This physical holder family has no attachment lifetime storage; retrying cannot help.
     /// Stable lowercase family names: mob, item, orb, projectile, armorstand,
     /// itemframe, painting, boat, minecart, other, fangs, crystal, dragon, tnt,
@@ -295,6 +297,10 @@ pub trait AttachmentHost {
     ) -> Result<Option<&Attachments>, AttachmentError> {
         self.attachments(holder, AttachmentAccess::Existing)
             .map(|map| Some(&*map))
+    }
+    /// Inspect an existing holder for a borrowed read (`Ok(None)` when unallocated); defaults to `Err(AttachmentError::MissingHolder)` for hosts that lend no maps.
+    fn lent_attachments(&self, _holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Err(AttachmentError::MissingHolder)
     }
     /// Record side effects of an accepted write or sync, after the map loan ends.
     fn attachment_changed(&mut self, _holder: Holder, _persist: bool, _sync: bool) {}
@@ -520,6 +526,18 @@ pub trait AttachmentStore {
     ) -> Result<(), AttachmentError>;
 }
 
+fn with_attachment_map<H: AttachmentHost + ?Sized, R>(
+    host: &mut H,
+    holder: Holder,
+    read: impl FnOnce(Option<&Attachments>) -> Result<R, AttachmentError>,
+) -> Result<R, AttachmentError> {
+    let map = match host.read_only_attachments(holder) {
+        Some(map) => map?,
+        None => host.read_attachments(holder)?,
+    };
+    read(map)
+}
+
 impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     fn read_only(&mut self, holder: Holder) -> Result<bool, AttachmentError> {
         match self.read_only_attachments(holder) {
@@ -537,12 +555,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<bool, AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        if let Some(map) = self.read_only_attachments(holder) {
-            return Ok(map?.is_some_and(|map| map.holds(namespace, name)));
-        }
-        Ok(self
-            .read_attachments(holder)?
-            .is_some_and(|map| Attachments::holds(map, namespace, name)))
+        with_attachment_map(self, holder, |map| {
+            Ok(map.is_some_and(|map| map.holds(namespace, name)))
+        })
     }
     fn lend_decoded(
         &mut self,
@@ -552,16 +567,16 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<(), AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        let map = match self.read_only_attachments(holder) {
-            Some(map) => map?,
-            None => self.read_attachments(holder)?,
-        };
-        let value = match map {
-            Some(map) => Attachments::decoded(map, namespace, name)?.map(|value| value.as_ref()),
-            None => None,
-        };
-        read(value);
-        Ok(())
+        with_attachment_map(self, holder, |map| {
+            let value = match map {
+                Some(map) => {
+                    Attachments::decoded(map, namespace, name)?.map(|value| value.as_ref())
+                }
+                None => None,
+            };
+            read(value);
+            Ok(())
+        })
     }
     fn binding(
         &mut self,
@@ -570,13 +585,11 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<Option<AttachmentBinding>, AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        let map = match self.read_only_attachments(holder) {
-            Some(map) => map?,
-            None => self.read_attachments(holder)?,
-        };
-        Ok(match map {
-            Some(map) => map.entry(namespace, name)?.cloned().map(AttachmentBinding),
-            None => None,
+        with_attachment_map(self, holder, |map| {
+            Ok(match map {
+                Some(map) => map.entry(namespace, name)?.cloned().map(AttachmentBinding),
+                None => None,
+            })
         })
     }
     fn store(
@@ -669,6 +682,27 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             .record_sync(holder, (namespace.into(), name.into()), key.sync_release);
         self.attachment_changed(holder, false, true);
         Ok(())
+    }
+}
+
+/// Read-only view of a host's attachment maps and entry read cache for borrowed reads; never allocates a holder or inserts a default.
+#[doc(hidden)]
+pub trait AttachmentStoreRead {
+    /// Read-only registry lookups for decoding saved or synced values on this host.
+    fn decode_context(&self) -> SharedCodecContext;
+    /// `holder`'s map as this host lends it for reading: `Ok(None)` when it keeps none.
+    fn attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError>;
+}
+
+impl<H: AttachmentHost + ?Sized> AttachmentStoreRead for H {
+    fn decode_context(&self) -> SharedCodecContext {
+        self.attachment_decode_context()
+    }
+    fn attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        match self.read_only_attachments(holder) {
+            Some(map) => map,
+            None => self.lent_attachments(holder),
+        }
     }
 }
 
@@ -975,7 +1009,18 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         holder: Holder,
         read: impl FnOnce(&T) -> R,
     ) -> Result<R, AttachmentError> {
-        AttachmentOps::Checked(self).get(store, holder, read)
+        AttachmentOps::Checked(self, None).get(store, holder, read)
+    }
+    /// Lend a value in installation `epoch`, inserting its default if absent and sharing raw read cache entries with borrowed reads and queries.
+    #[doc(hidden)]
+    pub fn get_in_installation<S: AttachmentStore + ?Sized, R>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        epoch: u64,
+        read: impl FnOnce(&T) -> R,
+    ) -> Result<R, AttachmentError> {
+        AttachmentOps::Checked(self, Some(epoch)).get(store, holder, read)
     }
     /// Whether a holder carries a value; never inserts the default.
     pub fn has<S: AttachmentStore + ?Sized>(
@@ -983,7 +1028,7 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<bool, AttachmentError> {
-        AttachmentOps::Checked(self).has(store, holder)
+        AttachmentOps::Checked(self, None).has(store, holder)
     }
     /// Lend an existing value; a saved or synced value decodes once. Inserts no default.
     pub fn get_existing<S: AttachmentStore + ?Sized, R>(
@@ -992,7 +1037,18 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         holder: Holder,
         read: impl FnOnce(Option<&T>) -> R,
     ) -> Result<R, AttachmentError> {
-        AttachmentOps::Checked(self).get_existing(store, holder, read)
+        AttachmentOps::Checked(self, None).get_existing(store, holder, read)
+    }
+    /// Lend an existing value in installation `epoch`, sharing raw read cache entries with borrowed reads and queries.
+    #[doc(hidden)]
+    pub fn get_existing_in_installation<S: AttachmentStore + ?Sized, R>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        epoch: u64,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        AttachmentOps::Checked(self, Some(epoch)).get_existing(store, holder, read)
     }
     /// Compare storage revisions without exposing the erased value.
     #[doc(hidden)]
@@ -1001,7 +1057,7 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<Option<AttachmentBinding>, AttachmentError> {
-        store.binding(holder, &AttachmentOps::Checked(self).key())
+        store.binding(holder, &AttachmentOps::Checked(self, None).key())
     }
     /// Read the decoded value through `read` without cloning it.
     pub fn with_decoded<S: AttachmentStore + ?Sized, R>(
@@ -1010,7 +1066,7 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         holder: Holder,
         read: impl FnOnce(Option<&T>) -> R,
     ) -> Result<R, AttachmentError> {
-        AttachmentOps::Checked(self).with_decoded(store, holder, read)
+        AttachmentOps::Checked(self, None).with_decoded(store, holder, read)
     }
     /// Replace a value on an existing holder.
     pub fn set<S: AttachmentStore + ?Sized>(
@@ -1019,7 +1075,7 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         holder: Holder,
         value: T,
     ) -> Result<(), AttachmentError> {
-        AttachmentOps::Checked(self).set(store, holder, value)
+        AttachmentOps::Checked(self, None).set(store, holder, value)
     }
     /// Remove a value from an existing holder.
     pub fn remove<S: AttachmentStore + ?Sized>(
@@ -1030,7 +1086,20 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
     where
         T: Clone,
     {
-        AttachmentOps::Checked(self).remove(store, holder)
+        AttachmentOps::Checked(self, None).remove(store, holder)
+    }
+    /// Remove a value from an existing holder in installation `epoch`, reusing any cached raw decode for that epoch.
+    #[doc(hidden)]
+    pub fn remove_in_installation<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        epoch: u64,
+    ) -> Result<Option<T>, AttachmentError>
+    where
+        T: Clone,
+    {
+        AttachmentOps::Checked(self, Some(epoch)).remove(store, holder)
     }
     /// Send the current value to the clients that see the holder.
     pub fn sync_data<S: AttachmentStore + ?Sized>(
@@ -1038,44 +1107,50 @@ impl<T: Send + Sync + 'static> CheckedAttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<(), AttachmentError> {
-        AttachmentOps::Checked(self).sync_data(store, holder)
+        AttachmentOps::Checked(self, None).sync_data(store, holder)
     }
 }
 
 enum AttachmentOps<'a, T: 'static> {
     Raw(&'a AttachmentType<T>),
-    Checked(&'a CheckedAttachmentType<T>),
+    Checked(&'a CheckedAttachmentType<T>, Option<u64>),
 }
 
 impl<T: 'static> AttachmentOps<'_, T> {
+    fn epoch(&self) -> Option<u64> {
+        match self {
+            Self::Raw(_) => None,
+            Self::Checked(_, epoch) => *epoch,
+        }
+    }
     fn id(&self) -> (&'static str, &'static str) {
         match self {
             Self::Raw(raw) => (raw.namespace, raw.name),
-            Self::Checked(checked) => (checked.namespace, checked.name),
+            Self::Checked(checked, _) => (checked.namespace, checked.name),
         }
     }
     fn owner(&self) -> &'static str {
         match self {
             Self::Raw(_) => "engine",
-            Self::Checked(checked) => checked.owner,
+            Self::Checked(checked, _) => checked.owner,
         }
     }
     fn default_value(&self) -> T {
         match self {
             Self::Raw(raw) => (raw.default)(),
-            Self::Checked(checked) => checked.default_value(),
+            Self::Checked(checked, _) => checked.default_value(),
         }
     }
     fn policy(&self) -> AttachmentPolicy {
         match self {
             Self::Raw(raw) => raw.policy(),
-            Self::Checked(checked) => checked.policy,
+            Self::Checked(checked, _) => checked.policy,
         }
     }
     fn decode_saved(&self, saved: &Compound, ctx: CodecContext<'_>) -> Result<T, AttachmentError> {
         match self {
             Self::Raw(raw) => raw.decode_saved(saved, ctx),
-            Self::Checked(checked) => checked.decode_saved(saved, ctx),
+            Self::Checked(checked, _) => checked.decode_saved(saved, ctx),
         }
     }
     fn decode_synced(
@@ -1085,19 +1160,19 @@ impl<T: 'static> AttachmentOps<'_, T> {
     ) -> Result<T, AttachmentError> {
         match self {
             Self::Raw(raw) => raw.decode_synced(synced, ctx),
-            Self::Checked(checked) => checked.decode_synced(synced, ctx),
+            Self::Checked(checked, _) => checked.decode_synced(synced, ctx),
         }
     }
     fn persistence(&self) -> Option<PersistenceEncoder> {
         match self {
             Self::Raw(raw) => raw.codec.map(persistence_encoder),
-            Self::Checked(checked) => checked.persistence.clone(),
+            Self::Checked(checked, _) => checked.persistence.clone(),
         }
     }
     fn validate(&self) -> Result<(), AttachmentError> {
         match self {
             Self::Raw(raw) => raw.validate_policy(),
-            Self::Checked(_) => Ok(()),
+            Self::Checked(_, _) => Ok(()),
         }
     }
 }
@@ -1106,7 +1181,7 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
     fn key(&self) -> AttachmentStoreKey<'_> {
         let descriptor: &(dyn Any + Send + Sync) = match self {
             Self::Raw(raw) => *raw,
-            Self::Checked(checked) => *checked,
+            Self::Checked(checked, _) => *checked,
         };
         AttachmentStoreKey {
             id: self.id(),
@@ -1116,7 +1191,7 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
             policy: self.policy(),
             sync_release: match self {
                 Self::Raw(_) => None,
-                Self::Checked(checked) => checked.sync_release.as_ref(),
+                Self::Checked(checked, _) => checked.sync_release.as_ref(),
             },
         }
     }
@@ -1192,22 +1267,26 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
             return Err(AttachmentError::Decode);
         };
         let payload = raw_value(saved).ok_or(AttachmentError::Decode)?;
-        let decode_ctx = store.decode_context();
-        let (value, synced) = match kind {
-            AttachmentRawKind::Saved => (self.decode_saved(payload, decode_ctx.as_ref())?, None),
-            AttachmentRawKind::Synced => (
-                self.decode_synced(payload, decode_ctx.as_ref())?,
-                Some(payload.clone()),
-            ),
-        };
+        let synced = (*kind == AttachmentRawKind::Synced).then(|| payload.clone());
+        let mut decode_ctx: Option<SharedCodecContext> = None;
+        let value = Arc::clone(
+            binding
+                .0
+                .read_value_with::<T>(self.epoch(), |payload, kind| {
+                    let ctx = decode_ctx.get_or_insert_with(|| store.decode_context());
+                    match kind {
+                        AttachmentRawKind::Saved => self.decode_saved(payload, ctx.as_ref()),
+                        AttachmentRawKind::Synced => self.decode_synced(payload, ctx.as_ref()),
+                    }
+                })?,
+        );
         let key = self.key();
         let form = AttachmentForm {
             synced,
             policy: key.policy,
             write: AttachmentWrite::Decoded,
         };
-        let value = Arc::new(value);
-        // A read-only holder's saved value decodes for this read alone, never stored.
+        // A read-only holder's saved value stays raw in the map (cached in its ReadCache) and is never promoted.
         if !store.read_only(holder)? {
             store.store(
                 holder,
@@ -1224,7 +1303,10 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
                 },
             )?;
         }
-        Ok(Some(read.unwrap()(&value)))
+        let typed = value
+            .downcast_ref::<T>()
+            .expect("read_value_with verified decoded type");
+        Ok(Some(read.unwrap()(typed)))
     }
     fn get_existing<S: AttachmentStore + ?Sized, R>(
         &self,
@@ -1638,17 +1720,56 @@ impl AttachmentEntry {
         self.read_in_installation(AttachmentDescriptorRef::Checked(key), None, ctx)
     }
 
+    /// Borrow a value in installation `epoch`, building the decode context lazily only on a cold raw decode.
+    #[doc(hidden)]
+    pub fn read_checked_in_installation_lazy<T: Send + Sync + 'static>(
+        &self,
+        key: &CheckedAttachmentType<T>,
+        epoch: u64,
+        decode_context: impl FnOnce() -> SharedCodecContext,
+    ) -> Result<&T, AttachmentError> {
+        let mut build = Some(decode_context);
+        let mut ctx: Option<SharedCodecContext> = None;
+        let value = self.read_value_with::<T>(Some(epoch), |payload, kind| {
+            let ctx = ctx.get_or_insert_with(|| build.take().expect("decode context builder")());
+            match kind {
+                AttachmentRawKind::Saved => key.decode_saved(payload, ctx.as_ref()),
+                AttachmentRawKind::Synced => key.decode_synced(payload, ctx.as_ref()),
+            }
+        })?;
+        Ok(value
+            .downcast_ref::<T>()
+            .expect("read_value_with verified decoded type"))
+    }
+
     pub(super) fn read_in_installation<T: Send + Sync + 'static>(
         &self,
         key: AttachmentDescriptorRef<'_, T>,
         epoch: Option<u64>,
         ctx: CodecContext<'_>,
     ) -> Result<&T, AttachmentError> {
+        let value = self.read_value_with::<T>(epoch, |payload, kind| match kind {
+            AttachmentRawKind::Saved => key.decode_saved(payload, ctx),
+            AttachmentRawKind::Synced => key.decode_synced(payload, ctx),
+        })?;
+        Ok(value
+            .downcast_ref::<T>()
+            .expect("read_value_with verified decoded type"))
+    }
+
+    fn read_value_with<T: Send + Sync + 'static>(
+        &self,
+        epoch: Option<u64>,
+        mut decode: impl FnMut(&Compound, AttachmentRawKind) -> Result<T, AttachmentError>,
+    ) -> Result<&AttachmentValue, AttachmentError> {
         match &self.state {
-            Entry::Decoded(value) => value
-                .value
-                .downcast_ref()
-                .ok_or(AttachmentError::TypeMismatch),
+            Entry::Decoded(value) => {
+                if value.value.is::<T>() {
+                    Ok(&value.value)
+                } else {
+                    Err(AttachmentError::TypeMismatch)
+                }
+            }
             Entry::Raw { saved, kind, reads } => {
                 let mut cache = reads;
                 loop {
@@ -1656,20 +1777,15 @@ impl AttachmentEntry {
                         Some(value) => value,
                         None => {
                             let payload = raw_value(saved).ok_or(AttachmentError::Decode)?;
-                            let decoded = match kind {
-                                AttachmentRawKind::Saved => key.decode_saved(payload, ctx)?,
-                                AttachmentRawKind::Synced => key.decode_synced(payload, ctx)?,
-                            };
+                            let decoded = decode(payload, *kind)?;
                             let value = Arc::new(decoded);
                             // Another reader may have initialized this slot with its type.
                             let _ = cache.value.set((epoch, value));
                             cache.value.get().expect("cache initialized")
                         }
                     };
-                    if value.0 == epoch
-                        && let Some(value) = value.1.downcast_ref()
-                    {
-                        return Ok(value);
+                    if value.0 == epoch && value.1.is::<T>() {
+                        return Ok(&value.1);
                     }
                     cache = cache.next.get_or_init(Default::default);
                 }
@@ -1878,6 +1994,9 @@ impl AttachmentHost for Attachments {
     ) -> Result<(), AttachmentError> {
         let _ = (namespace, name, sync);
         Ok(())
+    }
+    fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(Some(self))
     }
     fn attachments(
         &mut self,
@@ -2525,6 +2644,7 @@ mod tests {
     /// A host that lends entity 1's map and entity 2 (which keeps none) only for reading.
     struct ReadOnlyHost {
         map: Attachments,
+        read_only_lookups: std::sync::atomic::AtomicUsize,
     }
     impl AttachmentHost for ReadOnlyHost {
         fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
@@ -2537,10 +2657,15 @@ mod tests {
         ) -> Result<&mut Attachments, AttachmentError> {
             Err(AttachmentError::MissingHolder)
         }
+        fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+            Ok(None)
+        }
         fn read_only_attachments(
             &self,
             holder: Holder,
         ) -> Option<Result<Option<&Attachments>, AttachmentError>> {
+            self.read_only_lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match holder {
                 Holder::Entity(1) => Some(Ok(Some(&self.map))),
                 Holder::Entity(2) => Some(Ok(None)),
@@ -2577,13 +2702,24 @@ mod tests {
         COUNTED.set(&mut source, Holder::Level, 6).unwrap();
         let mut map = Attachments::from_nbt(source.try_to_nbt(CodecContext::empty()).unwrap());
         MEMORY.set(&mut map, Holder::Level, 8).unwrap();
-        let mut host = ReadOnlyHost { map };
+        let mut host = ReadOnlyHost {
+            map,
+            read_only_lookups: std::sync::atomic::AtomicUsize::new(0),
+        };
         let (one, two) = (Holder::Entity(1), Holder::Entity(2));
         COUNTED_CALLS.store(0, Ordering::SeqCst);
 
         assert_eq!(host.read_only(one), Ok(true));
         assert_eq!(host.read_only(Holder::Level), Ok(false));
+        host.read_only_lookups.store(0, Ordering::SeqCst);
         assert_eq!(COUNTER.has(&mut host, one), Ok(true));
+        assert_eq!(host.read_only_lookups.load(Ordering::SeqCst), 1);
+        host.read_only_lookups.store(0, Ordering::SeqCst);
+        assert_eq!(
+            MEMORY.with_decoded(&mut host, one, |v| v.copied()),
+            Ok(Some(8))
+        );
+        assert_eq!(host.read_only_lookups.load(Ordering::SeqCst), 1);
         assert_eq!(COUNTER.get_existing(&mut host, one), Ok(Some(5)));
         assert_eq!(MEMORY.get_existing(&mut host, one), Ok(Some(8)));
         // The saved value decoded for that read alone, without its encoder: the lent map still
@@ -3812,6 +3948,9 @@ mod tests {
                 _: AttachmentAccess,
             ) -> Result<&mut Attachments, AttachmentError> {
                 Ok(&mut self.0)
+            }
+            fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+                Ok(Some(&self.0))
             }
         }
         let mut host = One(Attachments::default());

@@ -651,12 +651,33 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         holder: Holder,
         read: impl FnOnce(&T) -> R,
     ) -> Result<R, AttachmentError> {
-        self.live()?.get(host.attachments(), holder, read)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.get_in_installation(host.attachments(), holder, epoch, read)
     }
 
     /// Whether `holder` currently carries a value; never inserts the default.
     pub fn has(&self, host: &mut dyn Host, holder: Holder) -> Result<bool, AttachmentError> {
         self.live()?.has(host.attachments(), holder)
+    }
+
+    /// Lend the existing value through a borrowed host without inserting a default; decodes a saved or synced binding once into the installation's shared read cache, and allocates no decode context on warm hits (hoist out of repeated per-holder loops).
+    pub fn read<R>(
+        &self,
+        host: &dyn Host,
+        holder: Holder,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        let (checked, epoch) = self.live_with_epoch()?;
+        let store = host.attachments_read();
+        let Some(map) = store.attachments(holder)? else {
+            return Ok(read(None));
+        };
+        let Some(entry) = map.entry(checked.namespace(), checked.name())? else {
+            return Ok(read(None));
+        };
+        let value =
+            entry.read_checked_in_installation_lazy(checked, epoch, || store.decode_context())?;
+        Ok(read(Some(value)))
     }
 
     /// Lend the existing value or `None`. Decodes a saved or synced value once,
@@ -667,7 +688,8 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         holder: Holder,
         read: impl FnOnce(Option<&T>) -> R,
     ) -> Result<R, AttachmentError> {
-        self.live()?.get_existing(host.attachments(), holder, read)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.get_existing_in_installation(host.attachments(), holder, epoch, read)
     }
 
     /// Borrow an already-decoded value without inserting or decoding it.
@@ -697,7 +719,8 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
     where
         T: Clone,
     {
-        self.live()?.remove(host.attachments(), holder)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.remove_in_installation(host.attachments(), holder, epoch)
     }
 
     /// Queue the current value on `holder` for synchronization to clients that see it, or a
@@ -726,7 +749,8 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         holder: Holder,
         read: impl FnOnce(&T) -> R,
     ) -> Result<R, AttachmentError> {
-        self.live()?.get(level.attachments(), holder, read)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.get_in_installation(level.attachments(), holder, epoch, read)
     }
 
     /// Whether `holder` currently carries a value in `level`; never inserts the default.
@@ -745,7 +769,8 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         holder: Holder,
         read: impl FnOnce(Option<&T>) -> R,
     ) -> Result<R, AttachmentError> {
-        self.live()?.get_existing(level.attachments(), holder, read)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.get_existing_in_installation(level.attachments(), holder, epoch, read)
     }
 
     /// Replace a value on `holder` in `level`.
@@ -767,7 +792,8 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
     where
         T: Clone,
     {
-        self.live()?.remove(level.attachments(), holder)
+        let (checked, epoch) = self.live_with_epoch()?;
+        checked.remove_in_installation(level.attachments(), holder, epoch)
     }
 
     /// [`Self::sync_data`] through a [`LevelRandomHost`].
@@ -1105,6 +1131,85 @@ mod tests {
         .unwrap();
         assert!(valid.has_codec());
         assert!(valid.policy().copy_on_death);
+    }
+
+    #[test]
+    fn borrowed_read_lends_the_stored_value_and_never_inserts_a_default() {
+        use crate::testing::FakeHost;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static DECODES: AtomicUsize = AtomicUsize::new(0);
+        static DEFAULTS: AtomicUsize = AtomicUsize::new(0);
+        let key = install_attachment_fixture(
+            "readonly",
+            AttachmentDescriptor::new("readonly:saved", || {
+                DEFAULTS.fetch_add(1, Ordering::SeqCst);
+                0i32
+            })
+            .serialize(AttachmentCodec {
+                encode: |n, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+                decode: |tag, _| {
+                    DECODES.fetch_add(1, Ordering::SeqCst);
+                    match tag.get(&"v".into()) {
+                        Some(Tag::Int(n)) => Ok(*n),
+                        _ => Err(AttachmentError::Decode),
+                    }
+                },
+            }),
+        );
+        // A saved value as `Attachments::from_nbt` reads one: an envelope holding the payload.
+        let mut host = FakeHost::new();
+        host.attachments = Attachments::from_nbt(
+            [(
+                "readonly".into(),
+                Tag::Compound(
+                    [(
+                        "saved".into(),
+                        Tag::Compound(
+                            [(
+                                "value".into(),
+                                Tag::Compound([("v".into(), Tag::Int(41))].into()),
+                            )]
+                            .into(),
+                        ),
+                    )]
+                    .into(),
+                ),
+            )]
+            .into(),
+        );
+
+        // A mod's own read-only API holds the host borrowed, never mutably.
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        // Two borrowed reads decode the saved envelope once, into the entry's cache.
+        assert_eq!(DECODES.load(Ordering::SeqCst), 1);
+        assert_eq!(key.has(&mut host, Holder::Level), Ok(true));
+        // Mutable promotion reuses the installation read cache, and a borrowed read after it still decodes nothing.
+        assert_eq!(
+            key.get_existing(&mut host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        assert_eq!(DECODES.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(Some(41))
+        );
+        assert_eq!(DECODES.load(Ordering::SeqCst), 1);
+
+        // A holder without the key reads absent, and no descriptor default is made or stored.
+        host.attachments = Attachments::default();
+        assert_eq!(
+            key.read(&host, Holder::Level, |value| value.copied()),
+            Ok(None)
+        );
+        assert_eq!(key.has(&mut host, Holder::Level), Ok(false));
+        assert_eq!(DEFAULTS.load(Ordering::SeqCst), 0);
     }
 
     #[test]

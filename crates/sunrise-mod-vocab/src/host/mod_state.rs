@@ -21,6 +21,9 @@ pub trait ModStateHost {
     /// one through an issued [`AttachmentKey`]. On a client it is the copy of
     /// what the server synced: `set` and `remove` change only the copy.
     fn attachments(&mut self) -> &mut dyn AttachmentStore;
+    /// Side: both.
+    /// Read-only attachment view for [`AttachmentKey::read`]: uses the same maps and decoded-value cache without inserting defaults or allocating holder maps.
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead;
 }
 /// The server host's methods of the `mod_state` area, implemented by the game and reached through [`ServerHost`].
 #[sunrise_mod_api_macros::host_area]

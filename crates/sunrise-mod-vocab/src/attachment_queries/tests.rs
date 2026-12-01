@@ -11,6 +11,7 @@ struct Store {
     index: Arc<Mutex<AttachmentIndex<AttachmentHolder>>>,
     maps: HashMap<Holder, Attachments>,
     read_from: Option<Holder>,
+    decode_context_calls: std::sync::atomic::AtomicUsize,
 }
 impl Host for Store {}
 crate::impl_host_areas!(Store, except(mod_state));
@@ -26,6 +27,9 @@ impl ModStateHost for Store {
         .into())
     }
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
+        self
+    }
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead {
         self
     }
 }
@@ -68,6 +72,14 @@ impl AttachmentHost for Store {
         self.maps
             .get_mut(&holder)
             .ok_or(AttachmentError::MissingHolder)
+    }
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(self.maps.get(&self.read_from.unwrap_or(holder)))
+    }
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.decode_context_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sunrise_mod_runtime::attachments::SharedCodecContext::empty()
     }
 }
 
@@ -671,4 +683,136 @@ fn assert_single_drop_after_attachment_refusals() {
             .unwrap(),
         malformed
     );
+}
+
+#[test]
+fn borrowed_read_query_and_mutable_get_share_epoch_cache_and_defer_decode_context() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    static DECODES: AtomicUsize = AtomicUsize::new(0);
+    let saved_nbt = |n: i32| -> Compound {
+        [(
+            "shared".into(),
+            Tag::Compound(
+                [(
+                    "cached".into(),
+                    Tag::Compound(
+                        [(
+                            "value".into(),
+                            Tag::Compound([("v".into(), Tag::Int(n))].into()),
+                        )]
+                        .into(),
+                    ),
+                )]
+                .into(),
+            ),
+        )]
+        .into()
+    };
+    let install = |offset: i32| {
+        let decode: fn(&Compound, &crate::CodecContext) -> Result<i32, AttachmentError> =
+            if offset == 0 {
+                |tag, _| {
+                    DECODES.fetch_add(1, SeqCst);
+                    match tag.get(&"v".into()) {
+                        Some(Tag::Int(n)) => Ok(*n),
+                        _ => Err(AttachmentError::Decode),
+                    }
+                }
+            } else {
+                |tag, _| {
+                    DECODES.fetch_add(1, SeqCst);
+                    match tag.get(&"v".into()) {
+                        Some(Tag::Int(n)) => Ok(*n + 100),
+                        _ => Err(AttachmentError::Decode),
+                    }
+                }
+            };
+        crate::parts::install_attachment_fixture(
+            "shared",
+            AttachmentDescriptor::new("shared:cached", || 0i32).serialize(AttachmentCodec {
+                encode: |n, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+                decode,
+            }),
+        )
+    };
+    let epoch = WorldEpoch::new(19);
+    let level = LevelRef::new(epoch, DimensionKey::OVERWORLD);
+    let scoped = AttachmentHolder::Level(level);
+    let make_host = |n: i32| {
+        let mut host = Store::default();
+        let mut map = Attachments::from_nbt(saved_nbt(n));
+        map.bind_index(&host.index, scoped);
+        host.maps.insert(Holder::Level, map);
+        host
+    };
+
+    // Order 1: borrowed read -> query -> mutable get_existing -> borrowed read.
+    let key = install(0);
+    DECODES.store(0, SeqCst);
+    let mut host = make_host(41);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(41)));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 1);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(41)));
+    assert_eq!(host.decode_context_calls.load(SeqCst), 1);
+    let query = host.query(&key).unwrap();
+    let row = query.iter().try_next().unwrap().unwrap();
+    assert_eq!(row.with_value(Default::default(), |v| *v), Ok(41));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(
+        key.get_existing(&mut host, Holder::Level, |v| v.copied()),
+        Ok(Some(41))
+    );
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 1);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(41)));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 1);
+
+    // Order 2: query -> borrowed read -> mutable get -> borrowed read.
+    DECODES.store(0, SeqCst);
+    let mut host = make_host(42);
+    let query = host.query(&key).unwrap();
+    let row = query.iter().try_next().unwrap().unwrap();
+    assert_eq!(row.with_value(Default::default(), |v| *v), Ok(42));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(42)));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 0);
+    assert_eq!(key.get(&mut host, Holder::Level, |v| *v), Ok(42));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 0);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(42)));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 0);
+
+    // Order 3: capture query -> mutable get_existing promotes -> captured query reads cached raw binding.
+    DECODES.store(0, SeqCst);
+    let mut host = make_host(43);
+    let captured = host.query(&key).unwrap();
+    assert_eq!(
+        key.get_existing(&mut host, Holder::Level, |v| v.copied()),
+        Ok(Some(43))
+    );
+    assert_eq!(DECODES.load(SeqCst), 1);
+    assert_eq!(host.decode_context_calls.load(SeqCst), 1);
+    let row = captured.iter().try_next().unwrap().unwrap();
+    assert_eq!(row.with_value(Default::default(), |v| *v), Ok(43));
+    assert_eq!(DECODES.load(SeqCst), 1);
+
+    // Epoch isolation: a cached raw entry from installation 1 is never reused by installation 2.
+    DECODES.store(0, SeqCst);
+    let host = make_host(41);
+    assert_eq!(key.read(&host, Holder::Level, |v| v.copied()), Ok(Some(41)));
+    assert_eq!(DECODES.load(SeqCst), 1);
+    let key2 = install(100);
+    assert_eq!(
+        key.read(&host, Holder::Level, |v| v.copied()),
+        Err(AttachmentError::StaleKey)
+    );
+    assert_eq!(
+        key2.read(&host, Holder::Level, |v| v.copied()),
+        Ok(Some(141))
+    );
+    assert_eq!(DECODES.load(SeqCst), 2);
 }

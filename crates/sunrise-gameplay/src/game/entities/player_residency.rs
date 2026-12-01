@@ -238,6 +238,45 @@ impl crate::game::ServerGame<'_> {
             Source::DragonPart(_) | Source::Ordinary => SlotAccess::Missing,
         }
     }
+
+    pub(in crate::game::server_side) fn check_specialized_resident_slot(
+        &self,
+        at: Location,
+    ) -> super::entity_residency::SlotAccess<()> {
+        use super::entity_residency::SlotAccess;
+        match at.source {
+            Source::LocalPlayer => SlotAccess::Done(()),
+            Source::Guest(conn) => {
+                if self.server.lan_acting == Some(conn) {
+                    return SlotAccess::Done(());
+                }
+                if self
+                    .server
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guests.connection_index(conn))
+                    .is_some()
+                {
+                    SlotAccess::Done(())
+                } else {
+                    SlotAccess::Missing
+                }
+            }
+            Source::Hook { caster } => {
+                let hook = if caster == self.server.lan_acting {
+                    self.common.hook.as_ref()
+                } else {
+                    caster.and_then(|conn| self.server.lan.as_ref()?.play.get(&conn)?.hook.as_ref())
+                };
+                if hook.is_some() {
+                    SlotAccess::Done(())
+                } else {
+                    SlotAccess::Missing
+                }
+            }
+            Source::DragonPart(_) | Source::Ordinary => SlotAccess::Missing,
+        }
+    }
 }
 
 impl crate::game::ServerGame<'_> {

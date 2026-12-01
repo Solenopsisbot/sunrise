@@ -34,6 +34,12 @@ holder dirty without running the persistence codec; persistence encoding runs wh
 saved or copied, not inside `set` or a mod transaction. The same ID cannot be decoded as two
 different Rust types.
 
+`get`, `get_existing` and `has` need a mutable host. A host you only hold borrowed
+(`&dyn Host`) reads through `read`: it lends the existing value, decodes a saved or synced one
+into the installation's shared read cache, and never inserts a default, so a mod's own read-only
+API can answer from an attachment (a disconnected client returns `MissingHolder`, matching
+mutable reads).
+
 ```rust,ignore
 use mod_api::{AttachmentKey, Holder};
 
@@ -41,6 +47,15 @@ use mod_api::{AttachmentKey, Holder};
 let chunk = Holder::Chunk([0, 0]);
 let next = counter.get_existing(host, chunk, |value| value.copied())?.unwrap_or_default() + 1;
 counter.set(host, chunk, next)?;
+
+// From a method that only has the host borrowed, and stores nothing:
+fn stored(host: &dyn mod_api::Host, counter: &AttachmentKey<u32>, chunk: Holder) -> u32 {
+    counter
+        .read(host, chunk, |value| value.copied())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
 ```
 
 A missing server holder does not create storage. Distinguish a missing or temporarily busy

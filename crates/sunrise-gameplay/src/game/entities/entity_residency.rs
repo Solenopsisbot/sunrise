@@ -228,6 +228,28 @@ macro_rules! define_resident_access {
                 Kind::Player | Kind::Hook => SlotAccess::UnsupportedKind(at.owner.kind),
             }
         }
+        pub(in crate::game::server_side) fn check_resident_owner_slot(
+            &$this,
+            at: Location,
+        ) -> $crate::game::entity_residency::SlotAccess<()> {
+            use $crate::game::entity_residency::SlotAccess;
+            match at.owner.kind {
+                $(Kind::$kind => if $this$(.$field)+.locate(at.join).is_some() { SlotAccess::Done(()) } else { SlotAccess::Missing },)*
+                Kind::Projectile => if $this.entities.projectiles.locate(at.join).is_some() { SlotAccess::Done(()) } else { SlotAccess::Missing },
+                Kind::Dragon => if $this.entities.dragon.locate(at.join).is_some() { SlotAccess::Done(()) } else { SlotAccess::Missing },
+                Kind::DragonPart => {
+                    use sunrise_sim::join_seq::residency::Source;
+                    let Source::DragonPart(offset) = at.source else { return SlotAccess::Missing; };
+                    if $this.entities.dragon.locate(at.join).is_none() { return SlotAccess::Missing; }
+                    if $this.entities.dragon.as_ref().and_then(|dragon| dragon.parts.get(usize::from(offset))).is_some() {
+                        SlotAccess::Done(())
+                    } else {
+                        SlotAccess::Missing
+                    }
+                },
+                Kind::Player | Kind::Hook => SlotAccess::UnsupportedKind(at.owner.kind),
+            }
+        }
         pub(in crate::game::server_side) fn locate_resident_attachment_owner(&$this, at: Location) -> Option<SourceEntity<(Target, bool)>> {
             let source = match at.owner.kind {
                 $(Kind::$kind => {

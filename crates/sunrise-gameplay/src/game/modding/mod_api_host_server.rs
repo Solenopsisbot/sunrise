@@ -110,7 +110,29 @@ impl ServerGame<'_> {
         if !self.native_authoritative() {
             return Err(mod_api::AttachmentError::MissingHolder);
         }
-        match self.resolve_attachment_slot(holder)? {
+        let slot = self.resolve_attachment_slot(holder)?;
+        self.attachment_map_for_slot(holder, slot)
+    }
+
+    /// Borrowed equivalent of [`Self::attachment_map_read`]: runs no `entity_constructing` hook and binds no player map, refusing uninitialized entities with `NeedsMutableHost`.
+    pub(in crate::game) fn attachment_map_lent(
+        &self,
+        holder: mod_api::Holder,
+    ) -> Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        if !self.native_authoritative() {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        }
+        let slot = self.lent_attachment_slot(holder)?;
+        self.attachment_map_for_slot(holder, slot)
+    }
+
+    fn attachment_map_for_slot(
+        &self,
+        holder: mod_api::Holder,
+        slot: LocalAttachmentSlot,
+    ) -> Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        match slot {
             LocalAttachmentSlot::Entity(id) => Ok(self.common.entity_attachments.get(&id)),
             LocalAttachmentSlot::ActingPlayer => Ok(Some(&self.common.player_state.attachments)),
             LocalAttachmentSlot::Guest(conn) => {
@@ -118,18 +140,57 @@ impl ServerGame<'_> {
                     .server
                     .lan
                     .as_ref()
-                    .ok_or(mod_api::AttachmentError::MissingHolder)?
+                    .ok_or(AttachmentError::MissingHolder)?
                     .hub
                     .guests;
                 let index = guests
                     .connection_index(conn)
-                    .ok_or(mod_api::AttachmentError::MissingHolder)?;
+                    .ok_or(AttachmentError::MissingHolder)?;
                 Ok(Some(&guests[index].attachments))
             }
             LocalAttachmentSlot::World => {
                 super::mod_api_host::world_attachment_ref(&self.common.world, holder)
             }
         }
+    }
+
+    fn lent_attachment_slot(
+        &self,
+        holder: mod_api::Holder,
+    ) -> Result<LocalAttachmentSlot, mod_api::AttachmentError> {
+        match holder {
+            mod_api::Holder::Entity(id) => {
+                self.validate_entity_attachment_residency(id)?;
+                self.validate_entity_attachment_compound(id)?;
+                if self.owes_entity_construction(id) {
+                    return Err(mod_api::AttachmentError::NeedsMutableHost);
+                }
+                Ok(LocalAttachmentSlot::Entity(id))
+            }
+            mod_api::Holder::Player(uuid) => self.resolve_player_attachment_slot(uuid),
+            _ => Ok(LocalAttachmentSlot::World),
+        }
+    }
+
+    /// Whether [`Self::resolve_attachment_slot`] would fire `entity_constructing` for entity `id` on access.
+    fn owes_entity_construction(&self, id: u32) -> bool {
+        let holder = mod_api::Holder::Entity(id);
+        mod_api::__private::listened(mod_api::HookId::EntityConstructing)
+            && !self.common.entity_initialization.is_constructing(holder)
+            && !self
+                .common
+                .entity_initialization
+                .initialized
+                .contains(&holder)
+            && self
+                .entity(id)
+                .and_then(|entity| self.entity_kind(entity)?.id(self))
+                .is_some()
+    }
+
+    /// Read-only attachment view (`AttachmentKey::read`) over [`mod_api::AttachmentStoreRead`].
+    pub fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        self
     }
 
     /// `attachment_map` without recording the holder for the sync. Inside a transaction, the
@@ -272,81 +333,112 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    fn validate_entity_attachment_residency(
+        &self,
+        id: u32,
+    ) -> Result<(), mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if self
+            .common
+            .entity_initialization
+            .is_constructing(mod_api::Holder::Entity(id))
+        {
+            return Ok(());
+        }
+        let nz = std::num::NonZeroU32::new(id).ok_or(AttachmentError::MissingHolder)?;
+        check_slot_access(self.check_resident_slot(&self.common.dim.key(), nz))?;
+        if !self.attachment_entity_exists(id) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        Ok(())
+    }
+
+    fn validate_entity_attachment_compound(&self, id: u32) -> Result<(), mod_api::AttachmentError> {
+        attachment_compound(
+            self.common
+                .persist
+                .raw
+                .get(&id)
+                .and_then(|tag| tag.get(ATTACHMENTS_KEY)),
+        )?;
+        Ok(())
+    }
+
+    fn resolve_player_attachment_slot(
+        &self,
+        uuid: u128,
+    ) -> Result<LocalAttachmentSlot, mod_api::AttachmentError> {
+        use mod_api::AttachmentError;
+        if self.server.lan_acting_uuid == Some(uuid) {
+            return Ok(LocalAttachmentSlot::ActingPlayer);
+        }
+        let conn = self
+            .attachment_player_connection(uuid)
+            .ok_or(AttachmentError::MissingHolder)?;
+        if self.server.lan_guest_swaps.contains(&conn) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        Ok(LocalAttachmentSlot::Guest(conn))
+    }
+
     fn resolve_attachment_slot(
         &mut self,
         holder: mod_api::Holder,
     ) -> Result<LocalAttachmentSlot, mod_api::AttachmentError> {
-        use mod_api::AttachmentError;
-        if let mod_api::Holder::Entity(id) = holder {
-            if !self.common.entity_initialization.is_constructing(holder) {
-                use super::entity_residency::SlotAccess;
-                use sunrise_sim::join_seq::residency::Kind;
-                let id = std::num::NonZeroU32::new(id).ok_or(AttachmentError::MissingHolder)?;
-                match self.with_resident_slot(&self.common.dim.key(), id, |_| ()) {
-                    SlotAccess::Done(()) => {}
-                    SlotAccess::Taken => return Err(AttachmentError::HolderBusy),
-                    SlotAccess::Missing => return Err(AttachmentError::MissingHolder),
-                    SlotAccess::UnsupportedKind(kind) => {
-                        let name = match kind {
-                            Kind::Mob => "mob",
-                            Kind::Item => "item",
-                            Kind::Orb => "orb",
-                            Kind::Projectile => "projectile",
-                            Kind::Stand => "armorstand",
-                            Kind::Frame => "itemframe",
-                            Kind::Painting => "painting",
-                            Kind::Boat => "boat",
-                            Kind::Cart => "minecart",
-                            Kind::Other => "other",
-                            Kind::Fangs => "fangs",
-                            Kind::Crystal => "crystal",
-                            Kind::Dragon => "dragon",
-                            Kind::Tnt => "tnt",
-                            Kind::Falling => "falling",
-                            Kind::Rocket => "rocket",
-                            Kind::Trident => "trident",
-                            Kind::Spawner => "spawner",
-                            Kind::Cloud => "cloud",
-                            Kind::Bolt => "bolt",
-                            Kind::Cushion => "cushion",
-                            Kind::Knot => "knot",
-                            Kind::Player => "player",
-                            Kind::Hook => "hook",
-                            Kind::General => "general",
-                            Kind::DragonPart => "dragonpart",
-                        };
-                        return Err(AttachmentError::UnsupportedHolder(name));
-                    }
-                }
+        match holder {
+            mod_api::Holder::Entity(id) => {
+                self.validate_entity_attachment_residency(id)?;
+                self.initialize_entity_on_access(holder);
+                self.validate_entity_attachment_compound(id)?;
+                Ok(LocalAttachmentSlot::Entity(id))
             }
-            if !self.common.entity_initialization.is_constructing(holder)
-                && !self.attachment_entity_exists(id)
-            {
-                return Err(AttachmentError::MissingHolder);
-            }
-            self.initialize_entity_on_access(holder);
-            attachment_compound(
-                self.common
-                    .persist
-                    .raw
-                    .get(&id)
-                    .and_then(|tag| tag.get(ATTACHMENTS_KEY)),
-            )?;
-            return Ok(LocalAttachmentSlot::Entity(id));
+            mod_api::Holder::Player(uuid) => self.resolve_player_attachment_slot(uuid),
+            _ => Ok(LocalAttachmentSlot::World),
         }
-        if let mod_api::Holder::Player(uuid) = holder {
-            if self.server.lan_acting_uuid == Some(uuid) {
-                return Ok(LocalAttachmentSlot::ActingPlayer);
-            }
-            let conn = self
-                .attachment_player_connection(uuid)
-                .ok_or(AttachmentError::MissingHolder)?;
-            if self.server.lan_guest_swaps.contains(&conn) {
-                return Err(AttachmentError::MissingHolder);
-            }
-            return Ok(LocalAttachmentSlot::Guest(conn));
+    }
+}
+
+fn check_slot_access(
+    access: super::entity_residency::SlotAccess<()>,
+) -> Result<(), mod_api::AttachmentError> {
+    use super::entity_residency::SlotAccess;
+    use mod_api::AttachmentError;
+    use sunrise_sim::join_seq::residency::Kind;
+    match access {
+        SlotAccess::Done(()) => Ok(()),
+        SlotAccess::Taken => Err(AttachmentError::HolderBusy),
+        SlotAccess::Missing => Err(AttachmentError::MissingHolder),
+        SlotAccess::UnsupportedKind(kind) => {
+            let name = match kind {
+                Kind::Mob => "mob",
+                Kind::Item => "item",
+                Kind::Orb => "orb",
+                Kind::Projectile => "projectile",
+                Kind::Stand => "armorstand",
+                Kind::Frame => "itemframe",
+                Kind::Painting => "painting",
+                Kind::Boat => "boat",
+                Kind::Cart => "minecart",
+                Kind::Other => "other",
+                Kind::Fangs => "fangs",
+                Kind::Crystal => "crystal",
+                Kind::Dragon => "dragon",
+                Kind::Tnt => "tnt",
+                Kind::Falling => "falling",
+                Kind::Rocket => "rocket",
+                Kind::Trident => "trident",
+                Kind::Spawner => "spawner",
+                Kind::Cloud => "cloud",
+                Kind::Bolt => "bolt",
+                Kind::Cushion => "cushion",
+                Kind::Knot => "knot",
+                Kind::Player => "player",
+                Kind::Hook => "hook",
+                Kind::General => "general",
+                Kind::DragonPart => "dragonpart",
+            };
+            Err(AttachmentError::UnsupportedHolder(name))
         }
-        Ok(LocalAttachmentSlot::World)
     }
 }
 
@@ -355,3 +447,180 @@ use sunrise_gameplay_common::game::side_ops::modapi::ModapiSideGameExt as _;
 use sunrise_gameplay_common::game::entity_initialization_common::EntityInitializationCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::{
+        AttachmentDescriptor, AttachmentError, AttachmentKey, EntityConstructingEvent, Holder,
+        Hooks, HostSide,
+    };
+    use sunrise_core::{
+        geometry::Vec3,
+        nbt::{Compound, Tag},
+    };
+    use sunrise_sim::{join_seq::Joined, mobs::Mob};
+
+    struct ConstructionListener;
+    #[mod_api::__subscriptions]
+    impl Hooks for ConstructionListener {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.register_attachment_type(AttachmentDescriptor::new("borrowed_test:mark", || 0i32))
+                .unwrap();
+        }
+        fn entity_constructing(&self, host: HostSide<'_>, event: &mut EntityConstructingEvent) {
+            if let (HostSide::Server(host), Holder::Entity(_)) = (host, event.holder) {
+                let key: AttachmentKey<i32> =
+                    mod_api::testing::attachment_key("borrowed_test", "mark");
+                key.set(host, event.holder, 77).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn check_slot_access_maps_every_residency_outcome() {
+        use crate::game::entity_residency::SlotAccess;
+        use sunrise_sim::join_seq::residency::Kind;
+        assert_eq!(check_slot_access(SlotAccess::Done(())), Ok(()));
+        assert_eq!(
+            check_slot_access(SlotAccess::Taken),
+            Err(AttachmentError::HolderBusy)
+        );
+        assert_eq!(
+            check_slot_access(SlotAccess::Missing),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            check_slot_access(SlotAccess::UnsupportedKind(Kind::Player)),
+            Err(AttachmentError::UnsupportedHolder("player"))
+        );
+        assert_eq!(
+            check_slot_access(SlotAccess::UnsupportedKind(Kind::Hook)),
+            Err(AttachmentError::UnsupportedHolder("hook"))
+        );
+        assert_eq!(
+            check_slot_access(SlotAccess::UnsupportedKind(Kind::Mob)),
+            Err(AttachmentError::UnsupportedHolder("mob"))
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn borrowed_read_preserves_authoritative_holder_validation() {
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "borrowed_test",
+            Box::new(ConstructionListener),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let key: AttachmentKey<i32> =
+                    mod_api::testing::attachment_key("borrowed_test", "mark");
+                game.reset_entity_residency();
+                let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                game.entities
+                    .mobs
+                    .push(Mob::new(410, kind, Vec3::ZERO, 0.0));
+                let entity = Holder::Entity(410);
+
+                // Unknown player UUID refuses with MissingHolder even when EntityConstructing is listened.
+                assert_eq!(
+                    key.read(&*game, Holder::Player(0xdead_beef), |v| v.copied()),
+                    Err(AttachmentError::MissingHolder)
+                );
+                assert_eq!(
+                    key.get_existing(game, Holder::Player(0xdead_beef), |v| v.copied()),
+                    Err(AttachmentError::MissingHolder)
+                );
+
+                // Taken entity refuses with HolderBusy on both borrowed and mutable routes.
+                let join = game.entities.mobs[0].join_seq();
+                let taken = game.entities.mobs.extract(join).unwrap();
+                assert_eq!(
+                    key.read(&*game, entity, |v| v.copied()),
+                    Err(AttachmentError::HolderBusy)
+                );
+                assert_eq!(
+                    key.get_existing(game, entity, |v| v.copied()),
+                    Err(AttachmentError::HolderBusy)
+                );
+                game.entities.mobs.put_back(0, taken);
+
+                // Malformed compound refuses with Decode even before initialization and while constructing.
+                game.common.persist.raw.insert(
+                    410,
+                    Tag::Compound(Compound::from([(ATTACHMENTS_KEY.into(), Tag::Int(9))])),
+                );
+                assert_eq!(
+                    key.read(&*game, entity, |v| v.copied()),
+                    Err(AttachmentError::Decode)
+                );
+                game.common.entity_initialization.active = Some(
+                    sunrise_gameplay_common::game::entity_initialization_common::Construction::Holder(
+                        entity,
+                    ),
+                );
+                assert_eq!(
+                    key.read(&*game, entity, |v| v.copied()),
+                    Err(AttachmentError::Decode)
+                );
+                assert_eq!(
+                    key.get_existing(game, entity, |v| v.copied()),
+                    Err(AttachmentError::Decode)
+                );
+                game.common.entity_initialization.active = None;
+                game.common.persist.raw.remove(&410);
+
+                // Uninitialized entity refuses borrowed read with NeedsMutableHost until mutable access constructs it.
+                assert_eq!(
+                    key.read(&*game, entity, |v| v.copied()),
+                    Err(AttachmentError::NeedsMutableHost)
+                );
+                assert_eq!(key.get_existing(game, entity, |v| v.copied()), Ok(Some(77)));
+                assert_eq!(key.read(&*game, entity, |v| v.copied()), Ok(Some(77)));
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn borrowed_player_read_refuses_swapped_out_guest_during_nested_turn() {
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "borrowed_test",
+            Box::new(ConstructionListener),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let key: AttachmentKey<i32> =
+                    mod_api::testing::attachment_key("borrowed_test", "mark");
+                let outer = Holder::Player(12);
+                let inner = Holder::Player(13);
+                key.set(game, outer, 10).unwrap();
+                key.set(game, inner, 20).unwrap();
+                game.as_guest(12, |game| {
+                    // Mutate outer guest's active state so it diverges from any inactive backing copy.
+                    key.set(game, outer, 15).unwrap();
+                    assert_eq!(key.read(&*game, outer, |v| v.copied()), Ok(Some(15)));
+                    game.as_guest(13, |game| {
+                        assert_eq!(game.server.lan_guest_swaps, [12, 13]);
+                        // Outer guest is swapped out: borrowed read refuses MissingHolder just like mutable read.
+                        assert_eq!(
+                            key.read(&*game, outer, |v| v.copied()),
+                            Err(AttachmentError::MissingHolder)
+                        );
+                        assert_eq!(
+                            key.get_existing(game, outer, |v| v.copied()),
+                            Err(AttachmentError::MissingHolder)
+                        );
+                        // Active inner guest reads normally.
+                        assert_eq!(key.read(&*game, inner, |v| v.copied()), Ok(Some(20)));
+                    })
+                    .unwrap();
+                    assert_eq!(key.read(&*game, outer, |v| v.copied()), Ok(Some(15)));
+                })
+                .unwrap();
+            });
+        });
+    }
+}

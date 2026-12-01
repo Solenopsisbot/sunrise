@@ -154,6 +154,12 @@ mod tests {
         ) -> Result<&mut crate::Attachments, crate::AttachmentError> {
             Ok(&mut self.0)
         }
+        fn lent_attachments(
+            &self,
+            _: crate::Holder,
+        ) -> Result<Option<&crate::Attachments>, crate::AttachmentError> {
+            Ok(Some(&self.0))
+        }
     }
 
     #[test]

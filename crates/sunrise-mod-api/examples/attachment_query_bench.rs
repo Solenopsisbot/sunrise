@@ -127,6 +127,9 @@ impl ModStateHost for BenchHost {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         self
     }
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead {
+        self
+    }
 }
 impl ServerHost for BenchHost {}
 mod_api::impl_server_host_areas!(BenchHost, except(mod_state));
@@ -159,6 +162,15 @@ impl AttachmentHost for BenchHost {
         self.maps
             .get_mut(id as usize)
             .ok_or(AttachmentError::MissingHolder)
+    }
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        let Holder::Entity(id) = holder else {
+            return Ok(None);
+        };
+        Ok(self.maps.get(id as usize))
+    }
+    fn attachment_decode_context(&self) -> runtime::SharedCodecContext {
+        runtime::SharedCodecContext::new(Arc::new(()))
     }
 }
 fn contribution(holder: AttachmentHolder, value: &u32) -> u64 {
@@ -380,6 +392,65 @@ fn map_probes(keys: &BenchKeys) {
     });
     println!(
         "map vec8 read-modify-write: {:.2} ns/op; {counts:?}",
+        start.elapsed().as_nanos() as f64 / 100_000.0
+    );
+    let (_, warm_decoded_counts) = measured(|| {
+        for _ in 0..100_000 {
+            black_box(
+                keys.value
+                    .read(&host, Holder::Entity(0), |v| v.copied())
+                    .unwrap(),
+            );
+        }
+    });
+    assert_eq!(warm_decoded_counts.allocations, 0);
+    let start = Instant::now();
+    for _ in 0..100_000 {
+        black_box(
+            keys.value
+                .read(&host, Holder::Entity(0), |v| v.copied())
+                .unwrap(),
+        );
+    }
+    println!(
+        "map read (warm decoded): {:.2} ns/op; {warm_decoded_counts:?}",
+        start.elapsed().as_nanos() as f64 / 100_000.0
+    );
+    let cold_host = BenchHost::new(true, false, &keys.value);
+    let start = Instant::now();
+    let (_, cold_counts) = measured(|| {
+        for id in 0..HOLDERS {
+            black_box(
+                keys.value
+                    .read(&cold_host, Holder::Entity(id), |v| v.copied())
+                    .unwrap(),
+            );
+        }
+    });
+    println!(
+        "map read (cold raw, {HOLDERS} holders): {:.2} ns/op; {cold_counts:?}",
+        start.elapsed().as_nanos() as f64 / f64::from(HOLDERS)
+    );
+    let (_, warm_raw_counts) = measured(|| {
+        for _ in 0..100_000 {
+            black_box(
+                keys.value
+                    .read(&cold_host, Holder::Entity(0), |v| v.copied())
+                    .unwrap(),
+            );
+        }
+    });
+    assert_eq!(warm_raw_counts.allocations, 0);
+    let start = Instant::now();
+    for _ in 0..100_000 {
+        black_box(
+            keys.value
+                .read(&cold_host, Holder::Entity(0), |v| v.copied())
+                .unwrap(),
+        );
+    }
+    println!(
+        "map read (warm raw-cached): {:.2} ns/op; {warm_raw_counts:?}",
         start.elapsed().as_nanos() as f64 / 100_000.0
     );
 }

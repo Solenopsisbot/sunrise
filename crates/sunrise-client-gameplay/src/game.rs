@@ -1500,6 +1500,16 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
         )
     }
 
+    fn lent_attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        let Some(remote) = self.client.remote.as_ref() else {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        };
+        Ok(remote.attachments.get(&holder).map(|map| &**map))
+    }
+
     fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
             self,
@@ -1507,5 +1517,36 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
     }
 }
 
+impl ClientGame<'_> {
+    /// Read-only attachment view (`AttachmentKey::read`) over the copies the server synced; returns `MissingHolder` while disconnected.
+    pub fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        self
+    }
+}
+
 #[cfg(all(feature = "client", any(test, feature = "test-support")))]
 pub use client_side::native_entity_refs;
+
+#[cfg(all(feature = "client", test))]
+mod borrowed_attachment_tests {
+    #[test]
+    #[ignore = "daily"]
+    fn disconnected_client_borrowed_read_refuses_missing_holder() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            assert!(game.client.remote.is_none());
+            assert_eq!(
+                mod_api::AttachmentHost::lent_attachments(&*game, mod_api::Holder::Level)
+                    .map(|map| map.is_some()),
+                Err(mod_api::AttachmentError::MissingHolder)
+            );
+            assert_eq!(
+                game.client_attachment_map(
+                    mod_api::Holder::Level,
+                    mod_api::AttachmentAccess::Existing
+                )
+                .map(|_| ()),
+                Err(mod_api::AttachmentError::MissingHolder)
+            );
+        });
+    }
+}
