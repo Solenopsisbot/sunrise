@@ -29,6 +29,24 @@ beside the bed with the normal wake animation, teleport and pose sync; the usual
 occupying a bed or playing a wake animation. The next entity sync publishes the changed pose and bed to clients.
 Villagers use `start_sleeping`/`stop_sleeping`, not the raw player position setters.
 
+## What a raised item would stop
+
+`is_blocking` says whether an item is up; `resolve_blocked_damage(host, damage_type, damage,
+direct, from)` says what it would stop of a hit that has not landed yet. It is the hit's own
+`LivingEntity.applyItemBlocking`: `BlockedHit` holds the `blocked` damage that
+`BlocksAttacks.resolveBlockedDamage` gives for `damage_type` (nothing for a type the component
+bypasses or a piercing `direct` arrow), the `damage` still landing, and the `shield_damage` its
+`ItemDamageFunction` wears. `from` is the source's position; `None` names none, and nothing
+blocks a source with no position, as in vanilla. The read fires no `living_shield_block`, keeps
+the item's durability and hurts nobody.
+
+`hurt_blocking_item(host, blocked, shield_damage)` applies that cost, the wear the hit itself
+runs (`BlocksAttacks.hurtBlockingItem`): the used item counts a use (`ITEM_USED` for a player)
+and loses `shield_damage` durability (below 0, the item damage of `blocked`), a break ending the
+use and breaking it. A mod whose own resource pays for the damage it deals resolves the hit
+first, charges for what `damage` says it delivers, and calls this once for the item; a hit it
+applies with `EntityRef::hurt` needs no call, the hit wears the item itself.
+
 ## Sprinting
 
 `EntityRef::is_sprinting` reads `Entity.isSprinting` and `EntityRef::set_sprinting(host, sprinting)` sets it
