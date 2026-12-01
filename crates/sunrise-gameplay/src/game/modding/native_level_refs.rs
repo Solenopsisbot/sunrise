@@ -11,6 +11,7 @@ use mod_api::{
     PlayerRef, RespawnData, TicketController, TicketOwner,
 };
 use sunrise_core::{geometry::Direction, position::BlockPos};
+use sunrise_gameplay_common::game::level_attachments::{LevelAttachmentTarget, LevelAttachments};
 use sunrise_gameplay_common::game::native_level_refs_common::{block_pos, horizontal_in_bounds};
 use sunrise_gameplay_common::game::native_level_signals::ReadLevel;
 use sunrise_gameplay_common::game::native_state_shapes::NativeStateShapesGameExt1 as _;
@@ -146,6 +147,42 @@ impl<'g> ServerGame<'g> {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),
         }
+    }
+
+    /// The named level's own attachment map, for `LevelRef`'s attachment methods. Reads and
+    /// writes reach a parked level without moving it into place, and mutable access journals into
+    /// the open transaction under the addressed dimension; a level of an earlier open, a
+    /// dimension the server never opened and a call on a client refuse with `MissingHolder`.
+    pub fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        use mod_api::{AttachmentError, DimensionKey};
+        if !self.common.is_logical_server() {
+            return Err(AttachmentError::MissingHolder);
+        }
+        if !self.server_level_handle_current(level) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        let dim = if level.dimension() == self.common.dim.key() {
+            self.common.dim
+        } else {
+            let candidate = match level.dimension() {
+                DimensionKey::OVERWORLD => super::Dim::Overworld,
+                DimensionKey::NETHER => super::Dim::Nether,
+                DimensionKey::END => super::Dim::End,
+                other => super::Dim::Extra(other),
+            };
+            if !self.server.levels.0.parked.contains_key(&candidate) {
+                return Err(AttachmentError::MissingHolder);
+            }
+            candidate
+        };
+        let mut target = ServerLevelAttachmentTarget { game: self, dim };
+        let mut store = LevelAttachments::new(&mut target);
+        visit(&mut store);
+        Ok(())
     }
 
     pub(in crate::game) fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool {
@@ -1061,3 +1098,228 @@ use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1 as _;
+
+struct ServerLevelAttachmentTarget<'a, 'g> {
+    game: &'a mut ServerGame<'g>,
+    dim: super::Dim,
+}
+
+impl LevelAttachmentTarget for ServerLevelAttachmentTarget<'_, '_> {
+    fn read_level_attachments(
+        &self,
+    ) -> Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        let world = self
+            .game
+            .server_level_world(self.dim)
+            .ok_or(mod_api::AttachmentError::MissingHolder)?;
+        Ok(Some(&world.attachments))
+    }
+
+    fn level_attachments_mut(
+        &mut self,
+        _access: mod_api::AttachmentAccess,
+    ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
+        self.game.journal_level_attachments(self.dim);
+        let world = self
+            .game
+            .server_level_world_mut(self.dim)
+            .ok_or(mod_api::AttachmentError::MissingHolder)?;
+        Ok(&mut world.attachments)
+    }
+
+    fn level_attachment_changed(&mut self, persist: bool, sync: bool) {
+        if let Some(world) = self.game.server_level_world_mut(self.dim) {
+            sunrise_gameplay_common::game::mod_api_host::world_attachment_changed(
+                world,
+                mod_api::Holder::Level,
+                persist,
+                sync,
+            );
+        }
+    }
+
+    fn level_attachment_decode_context(
+        &self,
+    ) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.game.server_attachment_codec_context()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::game::native_entity_refs::tests::with_game;
+    use mod_api::{
+        AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
+        Holder, HostTransaction as _, ServerHost, Tag, TransactionError,
+    };
+    use std::sync::{Arc, Mutex};
+    use sunrise_gameplay_common::game::{
+        Dim, native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _,
+    };
+
+    const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
+            Some(Tag::Int(n)) => Ok(*n),
+            _ => Err(AttachmentError::Decode),
+        },
+    };
+
+    const VALUE_SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+        encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |c, _| match c.get(&"n".into()) {
+            Some(Tag::Int(n)) => Ok(*n),
+            _ => Err(AttachmentError::Decode),
+        },
+    };
+
+    struct LevelAttachmentMod(Arc<Mutex<Option<AttachmentKey<i32>>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for LevelAttachmentMod {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            let key = r
+                .register_attachment_type(
+                    AttachmentDescriptor::new("level_att:radiation", || 11i32)
+                        .serialize(VALUE_CODEC)
+                        .sync(VALUE_SYNC_CODEC),
+                )
+                .unwrap();
+            *self.0.lock().unwrap() = Some(key);
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn level_handle_attachments_roll_back_active_parked_and_nested_transactions() {
+        let key_slot = Arc::new(Mutex::new(None));
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "level_att",
+            Box::new(LevelAttachmentMod(key_slot.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let key = key_slot.lock().unwrap().clone().expect("mod registered");
+                let overworld = game.level(Dim::Overworld.id()).unwrap();
+                game.enter_level(Dim::Nether).unwrap();
+                let nether = game.level(Dim::Nether.id()).unwrap();
+                assert_eq!(game.common.dim, Dim::Nether);
+
+                // Aborted writes and default insertions roll back on active and parked levels.
+                let host: &mut dyn ServerHost = game;
+                let aborted: Result<(), TransactionError<()>> = host.transaction(|tx_host, _| {
+                    assert_eq!(nether.get_attachment(tx_host, &key, Clone::clone), Ok(11));
+                    assert_eq!(
+                        overworld.get_attachment(tx_host, &key, Clone::clone),
+                        Ok(11)
+                    );
+                    nether.set_attachment(tx_host, &key, 42).unwrap();
+                    overworld.set_attachment(tx_host, &key, 99).unwrap();
+                    Err(())
+                });
+                assert_eq!(aborted, Err(TransactionError::Aborted(())));
+                assert_eq!(game.common.dim, Dim::Nether);
+                assert_eq!(nether.has_attachment(game, &key), Ok(false));
+                assert_eq!(overworld.has_attachment(game, &key), Ok(false));
+                assert!(!game.common.world.attachments.has_pending_sync());
+                assert!(game.common.world.attachment_syncs.is_empty());
+                let parked = game.server_level_world(Dim::Overworld).unwrap();
+                assert!(!parked.attachments.has_pending_sync());
+                assert!(parked.attachment_syncs.is_empty());
+
+                // Seed both levels and clear pending syncs, then abort removal and explicit sync.
+                nether.set_attachment(game, &key, 5).unwrap();
+                overworld.set_attachment(game, &key, 8).unwrap();
+                game.common.world.attachments.discard_sync_changes();
+                game.common.world.attachment_syncs.clear();
+                let parked = game.server_level_world_mut(Dim::Overworld).unwrap();
+                parked.attachments.discard_sync_changes();
+                parked.attachment_syncs.clear();
+
+                let host: &mut dyn ServerHost = game;
+                let aborted_rm: Result<(), TransactionError<()>> =
+                    host.transaction(|tx_host, _| {
+                        assert_eq!(nether.remove_attachment(tx_host, &key), Ok(Some(5)));
+                        assert_eq!(overworld.sync_attachment(tx_host, &key), Ok(()));
+                        Err(())
+                    });
+                assert_eq!(aborted_rm, Err(TransactionError::Aborted(())));
+                assert_eq!(
+                    nether.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(5))
+                );
+                assert_eq!(
+                    overworld.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(8))
+                );
+                assert!(!game.common.world.attachments.has_pending_sync());
+                assert!(game.common.world.attachment_syncs.is_empty());
+                let parked = game.server_level_world(Dim::Overworld).unwrap();
+                assert!(!parked.attachments.has_pending_sync());
+                assert!(parked.attachment_syncs.is_empty());
+
+                // Nested: outer commits while inner aborts.
+                let host: &mut dyn ServerHost = game;
+                let outer_ok: Result<(), TransactionError<()>> = host.transaction(|outer, _| {
+                    nether.set_attachment(outer, &key, 10).unwrap();
+                    overworld.set_attachment(outer, &key, 20).unwrap();
+                    let inner_err: Result<(), TransactionError<()>> =
+                        outer.transaction(|inner, _| {
+                            nether.set_attachment(inner, &key, 11).unwrap();
+                            overworld.set_attachment(inner, &key, 21).unwrap();
+                            Err(())
+                        });
+                    assert_eq!(inner_err, Err(TransactionError::Aborted(())));
+                    Ok(())
+                });
+                assert_eq!(outer_ok, Ok(()));
+                assert_eq!(
+                    nether.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(10))
+                );
+                assert_eq!(
+                    overworld.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(20))
+                );
+                assert!(game.common.world.attachments.has_pending_sync());
+                assert!(game.common.world.attachment_syncs.contains(&Holder::Level));
+                let parked = game.server_level_world(Dim::Overworld).unwrap();
+                assert!(parked.attachments.has_pending_sync());
+                assert!(parked.attachment_syncs.contains(&Holder::Level));
+
+                // Nested: inner commits while outer aborts (both levels roll back cleanly).
+                game.common.world.attachments.discard_sync_changes();
+                game.common.world.attachment_syncs.clear();
+                let parked = game.server_level_world_mut(Dim::Overworld).unwrap();
+                parked.attachments.discard_sync_changes();
+                parked.attachment_syncs.clear();
+                let host: &mut dyn ServerHost = game;
+                let outer_err: Result<(), TransactionError<()>> = host.transaction(|outer, _| {
+                    let inner_ok: Result<(), TransactionError<()>> =
+                        outer.transaction(|inner, _| {
+                            nether.set_attachment(inner, &key, 30).unwrap();
+                            overworld.set_attachment(inner, &key, 40).unwrap();
+                            Ok(())
+                        });
+                    assert_eq!(inner_ok, Ok(()));
+                    Err(())
+                });
+                assert_eq!(outer_err, Err(TransactionError::Aborted(())));
+                assert_eq!(game.common.dim, Dim::Nether);
+                assert_eq!(
+                    nether.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(10))
+                );
+                assert_eq!(
+                    overworld.get_existing_attachment(game, &key, |v| v.copied()),
+                    Ok(Some(20))
+                );
+                assert!(!game.common.world.attachments.has_pending_sync());
+                assert!(game.common.world.attachment_syncs.is_empty());
+                let parked = game.server_level_world(Dim::Overworld).unwrap();
+                assert!(!parked.attachments.has_pending_sync());
+                assert!(parked.attachment_syncs.is_empty());
+            });
+        });
+    }
+}

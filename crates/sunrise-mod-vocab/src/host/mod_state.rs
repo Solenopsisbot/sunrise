@@ -22,6 +22,49 @@ pub trait ModStateHost {
     /// what the server synced: `set` and `remove` change only the copy.
     fn attachments(&mut self) -> &mut dyn AttachmentStore;
 }
+
+/// The handles' writes of the `mod_state` area, implemented by the game and reached through [`BackendMut`].
+// hidden: a handle's backend, reached through [`BackendMut`]; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait ModStateBackendMut {
+    /// Side: server.
+    /// The server's answer for [`LevelRef`]'s attachment methods: run `visit` with the map
+    /// `level` keeps for itself (the one `Holder::Level` names while that level is in place),
+    /// whichever level is in place now, or refuse with
+    /// [`AttachmentError::MissingHolder`] for a level the server has not opened (a handle of an
+    /// earlier open, or a dimension it never opened). Reads and writes reach a parked level
+    /// without moving it into place.
+    #[manual_handle]
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn AttachmentStore),
+    ) -> Result<(), AttachmentError> {
+        Err(AttachmentError::MissingHolder)
+    }
+}
+
+/// The handles' client writes of the `mod_state` area, implemented by the game and reached through [`ClientBackendMut`].
+// hidden: a handle's backend, reached through [`ClientBackendMut`]; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait ModStateClientBackendMut {
+    /// Side: client.
+    /// The client's answer for [`LevelRef`]'s attachment methods: run `visit` with the map the
+    /// level `level` keeps for itself, which is the level this client shows, or refuse with
+    /// [`AttachmentError::MissingHolder`] before login, for a level it does not show and for one
+    /// it only views.
+    #[manual_handle]
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn AttachmentStore),
+    ) -> Result<(), AttachmentError> {
+        Err(AttachmentError::MissingHolder)
+    }
+}
+
 /// The server host's methods of the `mod_state` area, implemented by the game and reached through [`ServerHost`].
 #[sunrise_mod_api_macros::host_area]
 pub trait ModStateServerHost {

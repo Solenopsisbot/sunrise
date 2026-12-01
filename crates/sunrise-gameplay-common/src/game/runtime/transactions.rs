@@ -308,14 +308,17 @@ impl OpenTransactions {
         let Ok(existing) = super::mod_api_host::world_attachment_ref(world, holder) else {
             return;
         };
+        let sync_queued = world.attachment_syncs.contains(&holder);
         let kept = match existing {
             Some(map) => KeptAttachments {
                 contents: map.clone(),
                 indexed: map.has_index_binding(),
+                sync_queued,
             },
             None => KeptAttachments {
                 contents: Attachments::default(),
                 indexed: false,
+                sync_queued,
             },
         };
         if let Some(level) = self.last_mut() {
@@ -732,6 +735,7 @@ pub enum AttachmentKey {
 pub struct KeptAttachments {
     pub contents: Attachments,
     pub indexed: bool,
+    pub sync_queued: bool,
 }
 
 pub struct Kept {

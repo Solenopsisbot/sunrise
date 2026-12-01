@@ -285,13 +285,14 @@ pub struct FakeHost {
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
-    /// The transaction journal over players, level, opened menus, payload sends, and attachments.
+    /// The transaction journal over players, level, opened menus, payload sends, and active and parked levels' attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
         FakeMenus,
         Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
     /// played: an aborted transaction does not take them back.
@@ -300,8 +301,13 @@ pub struct FakeHost {
     pub game_events: Vec<FakeGameEvent>,
     /// Queued payload sends in order (one per bundle entry), rolled back on transaction abort.
     pub payloads: Vec<FakePayload>,
-    /// The holders' attachments: a lone map answers for any holder.
+    /// The holders' attachments: a lone map answers for any holder, and is the map of the level
+    /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
+    /// from these, so a test can tell one level's data from another's.
+    pub level_attachments:
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
     pub client_side: bool,
     /// Open world folder returned by [`crate::prelude::ConfigServerHost::world_dir`] (`None` until set; never created on disk).
@@ -459,14 +465,16 @@ impl FakeHost {
                     host.menus.clone(),
                     host.payloads.clone(),
                     host.attachments.clone(),
+                    host.level_attachments.clone(),
                 )
             },
-            |host, (players, level, menus, payloads, attachments)| {
+            |host, (players, level, menus, payloads, attachments, level_attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
                 host.menus = menus;
                 host.payloads = payloads;
                 host.attachments = attachments;
+                host.level_attachments = level_attachments;
             },
             |host, tx| run(host, tx, slot),
         )?;
@@ -712,6 +720,22 @@ impl ServerHost for FakeHost {
 impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
+    }
+}
+impl crate::prelude::ModStateBackendMut for FakeHost {
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        // The level in place uses the host map; every other level keeps its own.
+        let map = if level == self.level.level() {
+            &mut self.attachments
+        } else {
+            self.level_attachments.entry(level).or_default()
+        };
+        visit(map);
+        Ok(())
     }
 }
 impl crate::prelude::ModStateServerHost for FakeHost {
@@ -1522,6 +1546,7 @@ crate::impl_backend_mut_areas!(
         level_effects,
         level_ticking,
         menus,
+        mod_state,
         payloads,
         player_menus,
         player_messages

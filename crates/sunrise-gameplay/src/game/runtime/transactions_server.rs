@@ -515,13 +515,73 @@ impl crate::game::ServerGame<'_> {
             .or_insert_with(|| Kept::capture(&self.common.world, &self.server.hoppers, pos));
     }
 
+    /// Borrow an open server level's world (active or parked) without swapping levels.
+    pub(in crate::game) fn server_level_world(
+        &self,
+        dim: super::Dim,
+    ) -> Option<&sunrise_level::world::World> {
+        if dim == self.common.dim {
+            Some(&self.common.world)
+        } else {
+            self.server
+                .levels
+                .0
+                .parked
+                .get(&dim)
+                .map(|parked| &parked.world)
+        }
+    }
+
+    /// Mutably borrow an open server level's world (active or parked) without swapping levels.
+    pub(in crate::game) fn server_level_world_mut(
+        &mut self,
+        dim: super::Dim,
+    ) -> Option<&mut sunrise_level::world::World> {
+        if dim == self.common.dim {
+            Some(&mut self.common.world)
+        } else {
+            self.server
+                .levels
+                .0
+                .parked
+                .get_mut(&dim)
+                .map(|parked| &mut parked.world)
+        }
+    }
+
+    /// Keeps `dim`'s own `Holder::Level` attachment map and sync-queue membership as they are
+    /// on the first mutable access in the open transaction, whether `dim` is active or parked.
+    pub(in crate::game) fn journal_level_attachments(&mut self, dim: super::Dim) {
+        let Some(level) = self.common.transactions.last_mut() else {
+            return;
+        };
+        level
+            .save_gate
+            .get_or_insert_with(sunrise_sim::join_seq::visibility::PassLease::enter);
+        let key = AttachmentKey::Level(dim, Holder::Level);
+        if level.attachments.contains_key(&key) {
+            return;
+        }
+        let Some(world) = self.server_level_world(dim) else {
+            return;
+        };
+        let kept = KeptAttachments {
+            contents: world.attachments.clone(),
+            indexed: world.attachments.has_index_binding(),
+            sync_queued: world.attachment_syncs.contains(&Holder::Level),
+        };
+        if let Some(level) = self.common.transactions.last_mut() {
+            level.attachments.insert(key, kept);
+        }
+    }
+
     /// Keeps `holder`'s attachment map as it is, if a transaction is open and hasn't yet: a
     /// block entity's with the rest of it, any other's alone.
     pub(in crate::game) fn journal_attachments(&mut self, holder: Holder) {
-        if matches!(
-            holder,
-            Holder::BlockEntity(_) | Holder::Chunk(_) | Holder::Level
-        ) {
+        if holder == Holder::Level {
+            return self.journal_level_attachments(self.common.dim);
+        }
+        if matches!(holder, Holder::BlockEntity(_) | Holder::Chunk(_)) {
             return self.common.transactions.journal_world_attachments(
                 self.common.dim,
                 &self.common.world,
@@ -560,11 +620,13 @@ impl crate::game::ServerGame<'_> {
         } else {
             None
         };
+        let sync_queued = self.common.world.attachment_syncs.contains(&holder);
         let Ok(kept) = self
             .attachment_slot(holder, mod_api::AttachmentAccess::Existing)
             .map(|map| KeptAttachments {
                 contents: map.clone(),
                 indexed: entity_bound.unwrap_or_else(|| map.has_index_binding()),
+                sync_queued,
             })
         else {
             return;
@@ -1726,6 +1788,19 @@ impl crate::game::ServerGame<'_> {
         }
         for (key, kept) in level.attachments {
             match key {
+                AttachmentKey::Level(dim, Holder::Level) => {
+                    if let Some(world) = self.server_level_world_mut(dim) {
+                        world.attachments.replace_contents(kept.contents);
+                        if !kept.indexed {
+                            world.attachments.unbind_index();
+                        }
+                        if kept.sync_queued {
+                            world.attachment_syncs.insert(Holder::Level);
+                        } else {
+                            world.attachment_syncs.remove(&Holder::Level);
+                        }
+                    }
+                }
                 AttachmentKey::Level(dim, holder) => {
                     let _ = self.with_effect_level(dim, |game| {
                         if let Ok(map) =
@@ -1735,6 +1810,11 @@ impl crate::game::ServerGame<'_> {
                             if !kept.indexed {
                                 map.unbind_index();
                             }
+                        }
+                        if kept.sync_queued {
+                            game.common.world.attachment_syncs.insert(holder);
+                        } else {
+                            game.common.world.attachment_syncs.remove(&holder);
                         }
                         if !kept.indexed
                             && let Holder::Entity(id) = holder

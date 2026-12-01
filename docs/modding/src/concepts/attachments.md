@@ -54,6 +54,11 @@ relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder
 the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
 loaded chunks and block entities. Read-only level hosts cannot access attachments.
 
+A `LevelRef` also reaches its own level map from another level (`level.get_attachment`,
+`has_attachment`, `get_existing_attachment`, `set_attachment`, `remove_attachment`,
+`sync_attachment`); see `LevelRef` in the [generated API reference](../reference/api.md) for side
+rules, transactions, and refusal behavior.
+
 Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,
 &CodecContext) -> Result<Option<Compound>, AttachmentError>` runs on the owning server thread when
 the holder is snapshotted for saving (never on `set`, inside a transaction, or on a region-writer

@@ -1,0 +1,2 @@
+# Client LevelRef attachment reads and writes through the synced remote replica.
+sunrise-client-gameplay game::client_side::native_viewed_levels::tests::level_handle_attachments_read_synced_remote_replica lib daily resources

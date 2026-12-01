@@ -1,0 +1,2 @@
+# Server LevelRef attachment transactions across active and parked levels.
+sunrise-gameplay game::server_side::native_level_refs::tests::level_handle_attachments_roll_back_active_parked_and_nested_transactions lib daily resources

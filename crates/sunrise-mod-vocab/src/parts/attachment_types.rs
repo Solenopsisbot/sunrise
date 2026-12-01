@@ -1,8 +1,9 @@
 //! Load-owned typed attachment descriptors, issued keys, and registration traits.
 use super::*;
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStoreKey, AttachmentSyncCodec,
-    Compound, Holder, Identifier, JavaString, LevelRandomHost,
+    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStore, AttachmentStoreKey,
+    AttachmentSyncCodec, Compound, Holder, HostSide, HostSideMut, Identifier, JavaString,
+    LevelRandomHost, LevelRef, ServerHost,
 };
 use std::{fmt, sync::atomic::AtomicBool};
 use sunrise_mod_runtime::attachments::{
@@ -780,6 +781,142 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
     }
 }
 
+/// A level's own map, addressed by its handle rather than by the level the host has in place.
+///
+/// `Holder::Level` names the map of the host's current level, as `holder.level` does
+/// (`ServerLevel.getData` on the level being ticked). These calls reach the map of any open
+/// level, so a mod that ticks one level and keeps per-level tables elsewhere reads and writes
+/// the table of the level it names instead of keeping a second copy beside it. That is the same
+/// map, with the same rules: a level's attachments save with the level's
+/// `data/sunrise/attachments.dat`, copy-on-death and syncing are the type's own, and a write marks
+/// and queues sync on the named level rather than the level in place.
+///
+/// On the server, every mutable access and sync request — for both the active level and parked
+/// levels — participates in the open host transaction: an aborted transaction rolls back writes,
+/// default insertions, removals, and queued syncs on every level it touched.
+///
+/// The server answers for a level it has open, active or parked, without moving a parked level
+/// into place. A client answers from the synced replica of the level it shows (the same map
+/// `Holder::Level` reads on the client), and not for a level it only views. Any other handle — an
+/// earlier open, a dimension never opened, a call before login, or a host without a supporting
+/// backend — refuses with [`AttachmentError::MissingHolder`].
+///
+/// ```ignore
+/// // From a `server_tick` listener, ticking the overworld: keep the nether's table.
+/// let nether = host.level("minecraft:the_nether").unwrap();
+/// let table = nether.get_attachment(host, &RADIATION, |table| table.clone())?;
+/// nether.set_attachment(host, &RADIATION, table)?;
+/// ```
+impl LevelRef {
+    /// Side: both.
+    /// Lend this level's value for `read`, inserting the owner's default if absent, as
+    /// [`AttachmentKey::get`] does for the level in place.
+    pub fn get_attachment<T: Send + Sync + 'static, R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        read: impl FnOnce(&T) -> R,
+    ) -> Result<R, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.get(map, Holder::Level, read))
+    }
+
+    /// Side: both.
+    /// Whether this level currently carries a value; never inserts the default.
+    pub fn has_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+    ) -> Result<bool, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.has(map, Holder::Level))
+    }
+
+    /// Side: both.
+    /// Lend the existing value or `None`, decoding a saved or synced one once and inserting
+    /// nothing, as [`AttachmentKey::get_existing`] does for the level in place.
+    pub fn get_existing_attachment<T: Send + Sync + 'static, R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.get_existing(map, Holder::Level, read))
+    }
+
+    /// Side: both.
+    /// Replace this level's value, marking that level and queuing the sync its type asks for.
+    pub fn set_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        value: T,
+    ) -> Result<(), AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.set(map, Holder::Level, value))
+    }
+
+    /// Side: both.
+    /// Remove this level's value, returning the previous one.
+    pub fn remove_attachment<T: Send + Sync + Clone + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+    ) -> Result<Option<T>, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.remove(map, Holder::Level))
+    }
+
+    /// Side: server.
+    /// Queue this level's current value for synchronization to the clients that see it, or a
+    /// removal marker if it holds none, as [`AttachmentKey::sync_data`] does for the level in
+    /// place. Client hooks cannot queue level sync packets.
+    pub fn sync_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut dyn ServerHost,
+        key: &AttachmentKey<T>,
+    ) -> Result<(), AttachmentError> {
+        let live = key.live()?;
+        let mut done: Option<Result<(), AttachmentError>> = None;
+        let mut call = |map: &mut dyn AttachmentStore| {
+            done = Some(live.sync_data(map, Holder::Level));
+        };
+        crate::backend::backend_mut_of(host)
+            .ok_or(AttachmentError::MissingHolder)?
+            .level_attachments(self, &mut call)?;
+        done.unwrap_or(Err(AttachmentError::MissingHolder))
+    }
+
+    /// Run `visit` with this level's map on the side `host` names, or refuse.
+    fn with_attachment_map<R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        visit: impl FnOnce(&mut dyn AttachmentStore) -> Result<R, AttachmentError>,
+    ) -> Result<R, AttachmentError> {
+        let mut visit = Some(visit);
+        let mut done: Option<Result<R, AttachmentError>> = None;
+        let mut call = |map: &mut dyn AttachmentStore| {
+            if let Some(visit) = visit.take() {
+                done = Some(visit(map));
+            }
+        };
+        match host.host_side_mut() {
+            HostSide::Server(host) => {
+                crate::backend::backend_mut_of(host)
+                    .ok_or(AttachmentError::MissingHolder)?
+                    .level_attachments(self, &mut call)?;
+            }
+            HostSide::Client(host) => {
+                crate::backend::client_backend_mut_of(host)
+                    .ok_or(AttachmentError::MissingHolder)?
+                    .level_attachments(self, &mut call)?;
+            }
+        }
+        done.unwrap_or(Err(AttachmentError::MissingHolder))
+    }
+}
+
 /// Object-safe attachment registration and lookup operations on [`Registrar`].
 ///
 /// Prefer the typed inherent methods [`Registrar::register_attachment_type`] and
@@ -1105,6 +1242,223 @@ mod tests {
         .unwrap();
         assert!(valid.has_codec());
         assert!(valid.policy().copy_on_death);
+    }
+
+    #[test]
+    fn level_handle_attachments_keep_one_map_per_named_level() {
+        let key = install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        let mut host = crate::testing::FakeHost::default();
+        let overworld = host.level.level();
+        let nether = LevelRef::new(overworld.epoch(), crate::DimensionKey::NETHER);
+
+        // The level in place keeps its value under `Holder::Level`, as before.
+        key.set(&mut host, Holder::Level, 5).unwrap();
+
+        // The named level answers with its own map: the default first, then what was set.
+        assert_eq!(nether.get_attachment(&mut host, &key, Clone::clone), Ok(0));
+        nether.set_attachment(&mut host, &key, 7).unwrap();
+        assert_eq!(nether.get_attachment(&mut host, &key, Clone::clone), Ok(7));
+        assert_eq!(
+            overworld.get_attachment(&mut host, &key, Clone::clone),
+            Ok(5)
+        );
+        assert_eq!(key.get(&mut host, Holder::Level, Clone::clone), Ok(5));
+        assert_eq!(
+            nether.get_existing_attachment(&mut host, &key, |value| value.copied()),
+            Ok(Some(7))
+        );
+        assert_eq!(nether.has_attachment(&mut host, &key), Ok(true));
+        assert_eq!(nether.sync_attachment(&mut host, &key), Ok(()));
+        assert_eq!(nether.remove_attachment(&mut host, &key), Ok(Some(7)));
+        assert_eq!(nether.has_attachment(&mut host, &key), Ok(false));
+
+        // A key of a previous installation is refused before any level is resolved.
+        install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        assert_eq!(
+            nether.get_attachment(&mut host, &key, Clone::clone),
+            Err(AttachmentError::StaleKey)
+        );
+    }
+
+    #[test]
+    fn level_handle_attachments_roll_back_active_parked_and_nested_transactions_in_fake_host() {
+        use crate::HostTransaction as _;
+
+        let key = install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 11i32),
+        );
+        let mut host = crate::testing::FakeHost::default();
+        let overworld = host.level.level();
+        let nether = LevelRef::new(overworld.epoch(), crate::DimensionKey::NETHER);
+
+        // Aborted writes and default insertions roll back on both active and parked levels.
+        let aborted: Result<(), crate::TransactionError<&str>> =
+            host.transaction(|tx_host, _tx| {
+                assert_eq!(
+                    overworld.get_attachment(tx_host, &key, Clone::clone),
+                    Ok(11)
+                );
+                assert_eq!(nether.get_attachment(tx_host, &key, Clone::clone), Ok(11));
+                overworld.set_attachment(tx_host, &key, 42).unwrap();
+                nether.set_attachment(tx_host, &key, 99).unwrap();
+                Err("abort")
+            });
+        assert!(aborted.is_err());
+        assert_eq!(overworld.has_attachment(&mut host, &key), Ok(false));
+        assert_eq!(nether.has_attachment(&mut host, &key), Ok(false));
+
+        // Seed both levels, then abort removals on both.
+        overworld.set_attachment(&mut host, &key, 5).unwrap();
+        nether.set_attachment(&mut host, &key, 8).unwrap();
+        let aborted_remove: Result<(), crate::TransactionError<&str>> =
+            host.transaction(|tx_host, _tx| {
+                assert_eq!(overworld.remove_attachment(tx_host, &key), Ok(Some(5)));
+                assert_eq!(nether.remove_attachment(tx_host, &key), Ok(Some(8)));
+                Err("abort")
+            });
+        assert!(aborted_remove.is_err());
+        assert_eq!(
+            overworld.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(5))
+        );
+        assert_eq!(
+            nether.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(8))
+        );
+
+        // Nested: inner aborts while outer commits.
+        let outer_ok: Result<(), crate::TransactionError<&str>> = host.transaction(|outer, _tx| {
+            overworld.set_attachment(outer, &key, 10).unwrap();
+            nether.set_attachment(outer, &key, 20).unwrap();
+            let inner_err: Result<(), crate::TransactionError<&str>> =
+                outer.transaction(|inner, _tx| {
+                    overworld.set_attachment(inner, &key, 11).unwrap();
+                    nether.set_attachment(inner, &key, 21).unwrap();
+                    Err("inner abort")
+                });
+            assert!(inner_err.is_err());
+            Ok(())
+        });
+        assert!(outer_ok.is_ok());
+        assert_eq!(
+            overworld.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(10))
+        );
+        assert_eq!(
+            nether.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(20))
+        );
+
+        // Nested: inner commits while outer aborts.
+        let outer_err: Result<(), crate::TransactionError<&str>> =
+            host.transaction(|outer, _tx| {
+                let inner_ok: Result<(), crate::TransactionError<&str>> =
+                    outer.transaction(|inner, _tx| {
+                        overworld.set_attachment(inner, &key, 30).unwrap();
+                        nether.set_attachment(inner, &key, 40).unwrap();
+                        Ok(())
+                    });
+                assert!(inner_ok.is_ok());
+                Err("outer abort")
+            });
+        assert!(outer_err.is_err());
+        assert_eq!(
+            overworld.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(10))
+        );
+        assert_eq!(
+            nether.get_existing_attachment(&mut host, &key, |v| v.copied()),
+            Ok(Some(20))
+        );
+    }
+
+    #[test]
+    fn level_handle_attachments_refuse_partial_server_and_client_backends() {
+        struct PartialServer;
+        impl crate::Host for PartialServer {}
+        crate::impl_host_areas!(PartialServer);
+        impl crate::ServerHost for PartialServer {
+            fn backend_mut(&mut self) -> Option<crate::BackendMutRef<'_>> {
+                Some(crate::BackendMutRef::of(self))
+            }
+        }
+        crate::impl_server_host_areas!(PartialServer);
+        impl crate::BackendMut for PartialServer {}
+        crate::impl_backend_mut_areas!(PartialServer);
+
+        struct PartialClient;
+        impl crate::Host for PartialClient {}
+        crate::impl_host_areas!(PartialClient);
+        impl crate::ClientHost for PartialClient {
+            fn client_backend_mut(&mut self) -> Option<crate::ClientBackendMutRef<'_>> {
+                Some(crate::ClientBackendMutRef::of(self))
+            }
+        }
+        crate::impl_client_host_areas!(PartialClient);
+        impl crate::ClientBackendMut for PartialClient {}
+        crate::impl_client_backend_mut_areas!(PartialClient);
+
+        let key = install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        let level = LevelRef::new(crate::WorldEpoch::new(1), crate::DimensionKey::OVERWORLD);
+
+        let mut server = PartialServer;
+        assert_eq!(
+            level.get_attachment(&mut server, &key, Clone::clone),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.has_attachment(&mut server, &key),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.get_existing_attachment(&mut server, &key, |v| v.copied()),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.set_attachment(&mut server, &key, 1),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.remove_attachment(&mut server, &key),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.sync_attachment(&mut server, &key),
+            Err(AttachmentError::MissingHolder)
+        );
+
+        let mut client = PartialClient;
+        let client_host: &mut dyn crate::ClientHost = &mut client;
+        assert_eq!(
+            level.get_attachment(client_host, &key, Clone::clone),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.has_attachment(client_host, &key),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.get_existing_attachment(client_host, &key, |v| v.copied()),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.set_attachment(client_host, &key, 1),
+            Err(AttachmentError::MissingHolder)
+        );
+        assert_eq!(
+            level.remove_attachment(client_host, &key),
+            Err(AttachmentError::MissingHolder)
+        );
     }
 
     #[test]

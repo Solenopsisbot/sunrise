@@ -359,6 +359,17 @@ pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
             method.semi_token = None;
             continue;
         }
+        if method.default.is_some() {
+            if decline {
+                return syn::Error::new_spanned(
+                    &method.sig,
+                    "#[decline_unavailable] cannot be combined with an explicit default body",
+                )
+                .to_compile_error()
+                .into();
+            }
+            continue;
+        }
         method.default = Some(if decline {
             match &method.sig.output {
                 syn::ReturnType::Default => syn::parse_quote!({}),
