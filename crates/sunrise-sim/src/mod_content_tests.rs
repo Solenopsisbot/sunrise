@@ -7226,17 +7226,23 @@ fn declared_solid_reaches_the_behaviour_table() {
 }
 
 /// The conductor bit follows the declared collision shape alone (#7154): set for the full cube,
-/// however it is built, and cleared for anything less or more; the other bits stay.
+/// however it is built, and cleared for anything less or more; the other bits stay. A declared
+/// `redstone_conductor` answers instead, whatever shape the state has.
 #[test]
 fn a_declared_shape_decides_the_conductor_bit() {
     let boxed = |min: Vec3, max: Vec3| VoxelShape::from_box(Aabb::new(min, max)).unwrap();
     let flags = 64 | 1;
     assert_eq!(
-        with_conductor_bit(flags, &VoxelShape::block()).unwrap(),
+        with_conductor_bit(flags, None, Some(&VoxelShape::block())).unwrap(),
         flags | 4
     );
     assert_eq!(
-        with_conductor_bit(flags, &boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0))).unwrap(),
+        with_conductor_bit(
+            flags,
+            None,
+            Some(&boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)))
+        )
+        .unwrap(),
         flags | 4
     );
     // Two slabs that make up a cube conduct.
@@ -7246,17 +7252,39 @@ fn a_declared_shape_decides_the_conductor_bit() {
             ShapeOp::OR,
         )
         .unwrap();
-    assert_eq!(with_conductor_bit(flags, &halves).unwrap(), flags | 4);
+    assert_eq!(
+        with_conductor_bit(flags, None, Some(&halves)).unwrap(),
+        flags | 4
+    );
     // A pipe, a slab, an empty shape and a box a block and a half tall do not.
     let pipe = boxed(Vec3::new(0.25, 0.0, 0.25), Vec3::new(0.75, 1.0, 0.75));
     for shape in [
-        pipe,
+        pipe.clone(),
         boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0)),
         VoxelShape::empty(),
         boxed(Vec3::ZERO, Vec3::new(1.0, 1.5, 1.0)),
     ] {
-        assert_eq!(with_conductor_bit(flags | 4, &shape).unwrap(), flags);
+        assert_eq!(
+            with_conductor_bit(flags | 4, None, Some(&shape)).unwrap(),
+            flags
+        );
     }
+    // A block's answer wins over the shape it declares, and a state with neither keeps its bit.
+    let full = VoxelShape::block();
+    assert_eq!(
+        with_conductor_bit(flags | 4, Some(false), Some(&full)).unwrap(),
+        flags
+    );
+    assert_eq!(
+        with_conductor_bit(flags, Some(true), Some(&pipe)).unwrap(),
+        flags | 4
+    );
+    assert_eq!(with_conductor_bit(flags, Some(false), None).unwrap(), flags);
+    assert_eq!(with_conductor_bit(flags, None, None).unwrap(), flags);
+    assert_eq!(
+        with_conductor_bit(flags | 4, None, None).unwrap(),
+        flags | 4
+    );
 }
 
 #[test]
@@ -7788,6 +7816,78 @@ fn spawn_rule_sets_the_valid_spawn_flags_of_every_declared_state() {
             let flags = doc["states"][state][1].as_u64().unwrap() as u32;
             assert_eq!(flags & all, *expected, "{properties}: {flags}");
             assert_eq!(flags & !all, template_flags & !all, "{properties}");
+        }
+        fs::remove_dir_all(base.parent().unwrap()).unwrap();
+    }
+}
+
+/// A declared `redstone_conductor` answers for every state in both tables that copy vanilla's
+/// fact (`BlockBehaviour.Properties.isRedstoneConductor`): block-behaviours bit 2, which the
+/// engine's conductor reads, and mob-data bit 6, which the spawn rules read. It also wins over a
+/// declared shape that would answer on its own; an unset field leaves both bits as the template's.
+#[test]
+fn redstone_conductor_reaches_the_bits_of_every_declared_state() {
+    use crate::mobs::data::REDSTONE_CONDUCTOR;
+    // The two tables number the same fact differently: block-behaviours keeps it in bit 2 (4,
+    // `state_flags::CONDUCTOR`) and mob-data in bit 6 (`REDSTONE_CONDUCTOR`, 64). Each case gives
+    // its table's template flags, bit 0 (solid, 1, block-behaviours only) set where noted.
+    // (properties, shapes, behaviour template, behaviour flags, mob template, mob flags).
+    let cases = [
+        (r#""redstone_conductor":false"#, "null", 4 | 1, 1, 64 | 1, 1),
+        (r#""redstone_conductor":true"#, "null", 0, 4, 0, 64),
+        // A declared full cube would answer yes on its own; the declared answer wins.
+        (
+            r#""redstone_conductor":false"#,
+            r#"{"default":[[0,0,0,1,1,1]]}"#,
+            4,
+            1,
+            64,
+            0,
+        ),
+        (
+            r#""light":15"#,
+            "null",
+            4 | 1,
+            4 | 1,
+            64 | 1,
+            REDSTONE_CONDUCTOR as u32 | 1,
+        ),
+    ];
+    for (i, (properties, shapes, behaviour_template, behaviour, mob_template, mob)) in
+        cases.iter().enumerate()
+    {
+        let declaration = format!(
+            r#"{{"template":"minecraft:test","item":false,"properties":{{{properties}}},"shapes":{shapes}}}"#
+        );
+        let (base, mods) = block_base(&format!("redstone-conductor-{i}"), &[&declaration]);
+        let plan = Plan::new(&base, &mods).unwrap();
+        for (table, row, expected) in [
+            (
+                "block-behaviours.json",
+                format!(
+                    r#"["minecraft:test",{behaviour_template},0,0,false,{{"id":"minecraft:test"}}]"#
+                ),
+                behaviour,
+            ),
+            (
+                "mob-data.json",
+                format!(r#"["OPEN",{mob_template},1.0]"#),
+                mob,
+            ),
+        ] {
+            let mut doc: J = serde_json::from_str(&format!(
+                r#"{{"blocks":[],"items":{{}},"states":[{row},{row}]}}"#
+            ))
+            .unwrap();
+            plan.json(table, &mut doc).unwrap();
+            let doc = serde_json::to_value(doc).unwrap();
+            for state in [2, 3] {
+                assert_eq!(
+                    doc["states"][state][1].as_u64().unwrap() as u32,
+                    *expected,
+                    "{table} {properties}"
+                );
+            }
         }
         fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }
