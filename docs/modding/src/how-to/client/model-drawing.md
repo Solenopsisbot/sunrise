@@ -688,8 +688,8 @@ in the texture's own unit square (0 to 1), not texels of 16. The same texture gi
 type, so keep it. Light and `unlit` apply as for `quad`. Both calls return `true` when they append
 the quad to the current draw; `false` appends nothing. `textured_quad` returns false for an id that
 is not a live dynamic texture, a first-person hand or arm draw (`render_hand`, `render_arm`), a
-coordinate that is not finite or a batch with no room left. A texture released after the quad was submitted draws the missing texture. Resource-stack
-textures are not accepted. Under a shader pack these quads are drawn by the
+coordinate that is not finite or a batch with no room left. A texture released after the quad was submitted draws the missing texture. A texture file of
+the mod's own is `textured_quad_file`'s. Under a shader pack these quads are drawn by the
 pack's entity program (the block entity program in a block entity's draw) with the texture bound
 as the entity texture.
 
@@ -722,6 +722,32 @@ let face = WorldSpriteQuad::new(
     WorldDepth::Tested,
 );
 draw.sprites(&[face])?;
+```
+
+`BlockEntityDrawContext::textured_quad_file(texture, corners, uv, tint)` draws a texture file of
+the mod's own on a quad, for what is not a model: a billboarded flame, a beam's ribbon, a laser's
+flare. `texture` is a texture id as `model_part` takes it — `mymod:render/flame` is
+`assets/mymod/textures/render/flame.png` — and the UVs are unit ones as `textured_quad`'s. The file
+needs no atlas entry, so its folder, size, frames and `.png.mcmeta` are the mod's own. The image is
+read from the active pack stack, packs over it included, the first frame it is drawn in a resource
+load and again after every reload: that frame draws nothing, the next draws the file. The engine
+makes its mip chain (the `.mcmeta`'s `mipmap_strategy` applied), and the quad is cut out, blended,
+two-sided and depth writing, as vanilla's `RenderType.entityCutoutNoCull(texture)` draws. A file
+the stack does not hold is never drawn, and is logged once per resource load with the mod's name.
+
+```rust,ignore
+let flame = [
+    [-0.2, 0.0, 0.0],
+    [-0.2, 1.0, 0.0],
+    [0.2, 1.0, 0.0],
+    [0.2, 0.0, 0.0],
+];
+draw.textured_quad_file(
+    "mymod:render/flame",
+    flame,
+    [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+    0xFFFF_B0B0,
+);
 ```
 
 ## Copycat faces
