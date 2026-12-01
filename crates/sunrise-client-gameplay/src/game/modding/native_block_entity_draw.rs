@@ -5411,7 +5411,7 @@ pub mod tests {
                 d.vertices[4].glint_uv, named,
                 "one texture a file, however it is named"
             );
-            assert_eq!(d.vertices[4].uv, [1.0, 1.0], "unit UVs, as textured_quad's");
+            assert_eq!(d.vertices[4].uv, UNIT_UV[0], "unit UVs, as textured_quad's");
             assert!(!game.native_draw_texture_quad(
                 &mut d,
                 "example:render/gone",
