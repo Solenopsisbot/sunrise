@@ -711,9 +711,12 @@ impl<'load> DecodedFileConditions<'load> {
         }
         let evaluate = || {
             let evaluation = self.evaluation();
-            let verdict = match evaluation.advance_context(context, &|_| false)? {
-                ConditionProgress::Complete(allowed) => Ok(allowed),
-                ConditionProgress::NeedsRegistry(_) => unreachable!("no pending registries"),
+            let verdict = match evaluation.advance_context(context, &|_| false) {
+                Ok(ConditionProgress::Complete(allowed)) => Ok(allowed),
+                Ok(ConditionProgress::NeedsRegistry(_)) => {
+                    unreachable!("no pending registries")
+                }
+                Err(error) => Err(error),
             };
             (verdict, evaluation.nested_context_used.get())
         };
