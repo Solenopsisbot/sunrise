@@ -806,7 +806,7 @@ impl FeatureDefinition {
                 Some(entry) => {
                     let config = entry
                         .ty
-                        .prepare_config(&serde_json::from_str(json)?)
+                        .prepare_config(&serde_json::from_str(json)?, blocks)
                         .map_err(|error| {
                             DecodeError::Registry(format!("feature {kind}: {error}"))
                         })?;

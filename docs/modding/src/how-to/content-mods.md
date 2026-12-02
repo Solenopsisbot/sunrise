@@ -1291,6 +1291,9 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
     with `value.test(host, level, pos)`;
   - `HolderSet { registry }` (`RegistryCodecs.homogeneousList`, `minecraft:block` only; any other registry is
     refused at registration): `as_holder_set()` gives a `HolderSetValue`, queried with `value.contains(host, block)`.
+  `BlockState` and `RuleTest` (vanilla's `BlockState.CODEC` and `RuleTest.CODEC`) are a [configured
+  feature](world/feature-types.md)'s kinds: its config decodes them against the feature catalog's block
+  bindings, so a registry entry that declares one is refused at load.
   Handles carry the load's generation number: after `/reload` (or a client snapshot swap), evaluating an older
   handle returns `Err(DatapackValueError::Stale)` instead of panicking.
 

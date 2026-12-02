@@ -1,6 +1,6 @@
 pub use world::datapack_registry::{
     BlockPredicateValue, BlockStateProviderValue, DatapackValueError, DatapackVanillaValue,
-    HolderSetValue, IntProviderValue,
+    HolderSetValue, IntProviderValue, RuleTestValue,
 };
 pub use world::datapack_registry::{
     DatapackDecodeError, DatapackEntry, DatapackField, DatapackFieldKind, DatapackKeyKind,

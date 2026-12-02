@@ -17,16 +17,44 @@ a malformed or empty name, or an invalid config schema.
 
 ## Config
 
-The second argument of `register_feature_type` is your config's schema: a flat record of
-`DatapackField`s, the same one [datapack registries](../content-mods.md) use (`Bool`, `Int`,
-`Float`, `Text`, `Identifier`, each with its bounds and an optional default). The game decodes
-every configured feature of your type against it when the definition loads: an undeclared key, a
-missing required key, a wrong type or a value out of bounds refuses that configured feature then,
-naming it and the key, so a bad data pack never reaches generation. `type` is the game's own key.
-`Reference` fields aren't accepted here; name another entry with `Identifier`.
+The second argument of `register_feature_type` is your config's schema: `DatapackField`s, the
+same vocabulary [datapack registries](../content-mods.md) use. It decodes with the same machinery,
+so a field is a `Bool`, `Int`, `Float`, `Text` or `Identifier`, a `List`, `Map`, `Record`,
+`Optional` or `Dispatch` of them, or one of the vanilla value kinds: `IntProvider`, `BlockState`
+and `RuleTest`. A config shaped like vanilla's own ore feature therefore registers as it reads:
+
+```json
+{
+  "type": "mymod:ore",
+  "targets": [
+    {
+      "target": {"predicate_type": "block_match", "block": "minecraft:stone"},
+      "state": {"id": "mymod:osmium_ore"}
+    }
+  ],
+  "size": {"type": "minecraft:uniform", "min_inclusive": 3, "max_inclusive": 8}
+}
+```
+
+The game decodes every configured feature of your type against the schema when the definition
+loads: an undeclared key, a missing required key, a wrong type or a value out of bounds refuses
+that configured feature then, naming it and the key, so a bad data pack never reaches generation.
+`type` is the game's own key. A `BlockState` or `RuleTest` field takes its value from the entry's
+JSON and so has no default.
+
+`Reference`, `HolderSet`, `BlockStateProvider` and `BlockPredicate` fields aren't accepted here: a
+feature runs on a worldgen worker with no `Host` and no level view of its own. Use an
+`Identifier`, a `RuleTest` (its `tag_match` tests a block tag) or a `BlockState` instead.
 
 `context.config()` is the decoded `DatapackEntry`: `config().get("height")` is a `DatapackValue`,
-defaults filled in.
+defaults filled in. The vanilla value kinds are read and evaluated through the context, which has
+the caller's random and world:
+
+| Value | Read | Evaluate |
+|---|---|---|
+| `IntProvider` | `as_int_provider` | `context.int_provider(value)`, drawing from `context.random()` |
+| `BlockState` | `as_block_state` | pass it to `context.set_block` |
+| `RuleTest` | `as_rule_test` | `context.rule_test(value, pos)`: whether the block at `pos` matches |
 
 ## Where your feature runs
 
@@ -78,6 +106,7 @@ the modifiers before you drew from.
 | `FeatureContext` access | Purpose |
 |---|---|
 | `config` | The configured feature's decoded settings |
+| `int_provider`, `rule_test` | Evaluate a config `IntProvider` or `RuleTest` with this call's random and world |
 | `random` | The caller's `RandomSource`: `next_int`, `next_int_bound`, `next_long`, `next_float`, `next_double`, `next_boolean`, `next_gaussian` |
 | `block`, `block_in_tag` | Read current blocks and test membership in a resolved `TagKey` |
 | `height` | Read the current heightmap |

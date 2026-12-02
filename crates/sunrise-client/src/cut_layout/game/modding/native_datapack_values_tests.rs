@@ -877,6 +877,18 @@ fn datapack_vanilla_values_agree_with_worldgen_and_invalidate_on_reload() {
                     ) -> Result<mod_api::Text, String> {
                         Ok(mod_api::Text::literal(json))
                     }
+                    fn decode_block_state(
+                        &mut self,
+                        _: &str,
+                    ) -> Result<mod_api::BlockState, String> {
+                        Err("this decoder has no block states".into())
+                    }
+                    fn decode_rule_test(
+                        &mut self,
+                        _: &str,
+                    ) -> Result<mod_api::RuleTestValue, String> {
+                        Err("this decoder has no rule tests".into())
+                    }
                 }
                 let bad_candidate = mod_api::DatapackCandidate::build(
                     declarations,
