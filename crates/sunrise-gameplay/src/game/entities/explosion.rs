@@ -4,7 +4,7 @@
 //! merged drops and TNT chain priming, and optional fire.
 use super::entity::{Blast, Entity, EntityHandle, with_entity, with_entity_mut};
 use mod_api::ExplosionStart;
-use std::{cmp::Ordering, collections::HashSet};
+use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};
 use sunrise_core::{
     geometry::Vec3,
     position::BlockPos,
@@ -55,6 +55,753 @@ impl JavaKey for Key {
     fn tie_break(&self, _other: &Self) -> Ordering {
         Ordering::Less
     }
+}
+
+/// Number of surface points on the 16×16×16 vanilla explosion ray grid (`16^3 - 14^3`).
+const RAY_COUNT: usize = 1352;
+/// `0.3F` widened to `f64`, matching vanilla's `(double) 0.3F` ray step length.
+const RAY_STEP_LEN: f64 = 0.3f32 as f64;
+/// Power lost per ray step (`0.22500001F` in vanilla).
+const RAY_STEP_COST: f32 = 0.225_000_01;
+
+/// Precomputed per-step displacement vectors `[xd * 0.3f64, yd * 0.3f64, zd * 0.3f64]`
+/// for all 1,352 rays of `ServerExplosion.calculateExplodedPositions` in exact
+/// `(xx, yy, zz)` loop order. Computed once with the exact vanilla IEEE-754
+/// formula, eliminating 1,352 `sqrt`s and 4,056 `f64` divisions per blast.
+static RAY_DIRS_1352: LazyLock<[[f64; 3]; RAY_COUNT]> = LazyLock::new(|| {
+    let mut steps = [[0.0; 3]; RAY_COUNT];
+    let mut idx = 0;
+    for xx in 0..16 {
+        for yy in 0..16 {
+            for zz in 0..16 {
+                if !(xx == 0 || xx == 15 || yy == 0 || yy == 15 || zz == 0 || zz == 15) {
+                    continue;
+                }
+                let mut xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
+                let mut yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
+                let mut zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
+                let d = (xd * xd + yd * yd + zd * zd).sqrt();
+                xd /= d;
+                yd /= d;
+                zd /= d;
+                steps[idx] = [xd * RAY_STEP_LEN, yd * RAY_STEP_LEN, zd * RAY_STEP_LEN];
+                idx += 1;
+            }
+        }
+    }
+    debug_assert_eq!(idx, RAY_COUNT);
+    steps
+});
+
+/// Side length of the local L1 blast-resistance tile.
+///
+/// 24 covers `[-12, +11]` around the tile origin:
+/// - Standard TNT (`radius = 4.0`, max air reach `±7`) fits with `[-5, +4]`
+///   blocks of drift margin for same-tick stacked TNT cannons.
+/// - Beds/respawn anchors (`radius = 5.0`, `±9`) and end crystals/charged
+///   creepers (`radius = 6.0`, `±11`) fit 100% inside the tile.
+/// - Slice stride is `576 * 8 = 4,608` bytes (non-power-of-two, avoiding 4 KiB
+///   L1d cache-set aliasing across Y slices).
+const TILE_DIM: usize = 24;
+const TILE_DIM_U32: u32 = TILE_DIM as u32;
+const TILE_HALF: i32 = (TILE_DIM / 2) as i32;
+const TILE_CELLS: usize = TILE_DIM * TILE_DIM * TILE_DIM;
+
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(8))]
+struct TileCell {
+    /// Upper 15 bits = resistance generation (`1..=32767`), bit 0 = `spared`.
+    /// Valid for generation `g` iff `(res_gen_spared & !1) == (g << 1)`.
+    res_gen_spared: u16,
+    /// Per-blast hit stamp (`1..=65535`). Equal to the active `hit_gen` iff
+    /// this cell was already added to the current explosion's destroyed list.
+    hit_gen: u16,
+    /// Resistance energy deducted per ray step: `resistance.map_or(0.0, |r| (r + 0.3) * 0.3)`.
+    taken: f32,
+}
+
+/// Validates that the cached L1 resistance tile still matches the live world
+/// and blast rules for same-tick consecutive explosion reuse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TileReuseKey {
+    dim: sunrise_gameplay_common::game::Dim,
+    game_time: i64,
+    min_y: i32,
+    max_y: i32,
+    chunks_revision: u64,
+    world_revision: u64,
+    portal_proof: bool,
+}
+
+struct ExplosionTile {
+    base: [i32; 3],
+    res_gen: u16,
+    hit_gen: u16,
+    reuse: Option<TileReuseKey>,
+    /// Snapshot of `Arc<Chunk>` pointers for the 3×3 chunk columns covering
+    /// `base..base + TILE_DIM`, catching in-place `ChunkMap::insert`
+    /// replacements that leave `membership_revision()` unchanged.
+    chunk_ptrs: [usize; 9],
+    cells: Box<[TileCell; TILE_CELLS]>,
+    hit_list: Vec<[i32; 3]>,
+}
+
+impl ExplosionTile {
+    fn new() -> Self {
+        let cells: Box<[TileCell; TILE_CELLS]> = vec![TileCell::default(); TILE_CELLS]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("TILE_CELLS length mismatch"));
+        Self {
+            base: [0; 3],
+            res_gen: 0,
+            hit_gen: 0,
+            reuse: None,
+            chunk_ptrs: [0; 9],
+            cells,
+            hit_list: Vec::with_capacity(512),
+        }
+    }
+
+    #[inline(always)]
+    fn index_of(&self, pos: [i32; 3]) -> Option<usize> {
+        let dx = pos[0].wrapping_sub(self.base[0]) as u32;
+        let dy = pos[1].wrapping_sub(self.base[1]) as u32;
+        let dz = pos[2].wrapping_sub(self.base[2]) as u32;
+        if dx < TILE_DIM_U32 && dy < TILE_DIM_U32 && dz < TILE_DIM_U32 {
+            Some(((dy as usize * TILE_DIM) + dz as usize) * TILE_DIM + dx as usize)
+        } else {
+            None
+        }
+    }
+
+    fn next_res_gen(&mut self) {
+        const MAX_RES_GEN: u16 = 0x7FFF;
+        if self.res_gen == MAX_RES_GEN {
+            self.cells.fill(TileCell::default());
+            self.res_gen = 1;
+            self.hit_gen = 0;
+        } else {
+            self.res_gen += 1;
+        }
+    }
+
+    fn next_hit_gen(&mut self) {
+        if self.hit_gen == u16::MAX {
+            for cell in self.cells.iter_mut() {
+                cell.hit_gen = 0;
+            }
+            self.hit_gen = 1;
+        } else {
+            self.hit_gen += 1;
+        }
+    }
+
+    fn can_reuse_for(&self, center_pos: [i32; 3], radius: f32) -> bool {
+        if radius <= 6.2 {
+            let max_steps = (f64::from(radius) * 1.3 / f64::from(RAY_STEP_COST)).floor();
+            let reach = (max_steps * RAY_STEP_LEN + 1.0).floor() as i32;
+            (0..3).all(|k| {
+                let rel = center_pos[k] - self.base[k];
+                rel >= reach && rel + reach < TILE_DIM as i32
+            })
+        } else {
+            (0..3).all(|k| center_pos[k] - self.base[k] == TILE_HALF)
+        }
+    }
+
+    /// Prepares the tile for a blast at `center_pos` with `radius`, returning
+    /// `(reused, tile_chunks)` where `reused` is `true` when the previous
+    /// same-tick tile was reused without invalidating its cached resistances.
+    fn prepare<'a>(
+        &mut self,
+        center_pos: [i32; 3],
+        radius: f32,
+        reuse_key: Option<TileReuseKey>,
+        chunks: Option<&'a sunrise_level::chunk_map::ChunkMap>,
+    ) -> (bool, [Option<&'a sunrise_level::chunk::Chunk>; 9]) {
+        self.hit_list.clear();
+        let mut tile_chunks: [Option<&'a sunrise_level::chunk::Chunk>; 9] = [None; 9];
+        if let Some(key) = reuse_key
+            && self.reuse == Some(key)
+            && self.can_reuse_for(center_pos, radius)
+        {
+            let ptrs_match = match chunks {
+                Some(chunks) => {
+                    load_tile_chunks(chunks, self.base, &mut tile_chunks);
+                    tile_chunks
+                        .iter()
+                        .zip(self.chunk_ptrs.iter())
+                        .all(|(c, &expected)| {
+                            let ptr = c.map_or(0, |chunk| std::ptr::from_ref(chunk) as usize);
+                            ptr == expected
+                        })
+                }
+                None => false,
+            };
+            if ptrs_match {
+                self.next_hit_gen();
+                return (true, tile_chunks);
+            }
+        }
+        self.base = center_pos.map(|c| c - TILE_HALF);
+        self.next_res_gen();
+        self.next_hit_gen();
+        if let (Some(key), Some(chunks)) = (reuse_key, chunks) {
+            load_tile_chunks(chunks, self.base, &mut tile_chunks);
+            for (slot, chunk) in self.chunk_ptrs.iter_mut().zip(tile_chunks.iter()) {
+                *slot = chunk.map_or(0, |c| std::ptr::from_ref(c) as usize);
+            }
+            self.reuse = Some(key);
+        } else {
+            self.reuse = None;
+        }
+        (false, tile_chunks)
+    }
+
+    #[inline(always)]
+    fn refresh_chunk_ptr(&mut self, pos: [i32; 3], chunks: &sunrise_level::chunk_map::ChunkMap) {
+        let cx = (pos[0] >> 4) - (self.base[0] >> 4);
+        let cz = (pos[2] >> 4) - (self.base[2] >> 4);
+        if (0..3).contains(&cx) && (0..3).contains(&cz) {
+            let ptr = chunks
+                .get(&(pos[0] >> 4, pos[2] >> 4))
+                .map_or(0, |c| std::sync::Arc::as_ptr(c) as usize);
+            self.chunk_ptrs[(cz * 3 + cx) as usize] = ptr;
+        }
+    }
+}
+
+/// Lazily allocated L1 explosion resistance tile held on `ServerState`.
+#[derive(Default)]
+pub(in crate::game::server_side) struct ExplosionTileCache(Option<Box<ExplosionTile>>);
+
+impl ExplosionTileCache {
+    fn get_or_init(&mut self) -> &mut ExplosionTile {
+        self.0.get_or_insert_with(|| Box::new(ExplosionTile::new()))
+    }
+
+    #[inline(always)]
+    fn matches_world(
+        &self,
+        dim: sunrise_gameplay_common::game::Dim,
+        world_revision: u64,
+        chunks_revision: u64,
+    ) -> bool {
+        self.0.as_deref().is_some_and(|tile| {
+            tile.reuse.is_some_and(|key| {
+                key.dim == dim
+                    && key.world_revision == world_revision
+                    && key.chunks_revision == chunks_revision
+            })
+        })
+    }
+
+    #[inline(always)]
+    fn invalidate(&mut self) {
+        if let Some(tile) = self.0.as_deref_mut() {
+            tile.reuse = None;
+        }
+    }
+
+    /// Updates a single destroyed cell to zero-resistance air and advances the
+    /// tracked world revision when `explosion_hit_block` proved no other block
+    /// changed.
+    #[inline(always)]
+    fn set_air_and_advance_rev(
+        &mut self,
+        dim: sunrise_gameplay_common::game::Dim,
+        expected_rev: u64,
+        pos: [i32; 3],
+        new_rev: u64,
+        chunks: &sunrise_level::chunk_map::ChunkMap,
+    ) {
+        if let Some(tile) = self.0.as_deref_mut()
+            && let Some(mut key) = tile.reuse
+            && key.dim == dim
+            && key.world_revision == expected_rev
+        {
+            if let Some(idx) = tile.index_of(pos) {
+                tile.cells[idx].res_gen_spared = tile.res_gen << 1;
+                tile.cells[idx].taken = 0.0;
+            }
+            tile.refresh_chunk_ptr(pos, chunks);
+            key.world_revision = new_rev;
+            tile.reuse = Some(key);
+        }
+    }
+
+    /// Marks a single cell stale (e.g., fire placed after destruction) and
+    /// advances the tracked world revision so the next blast re-reads only that
+    /// cell.
+    #[inline(always)]
+    fn invalidate_cell_and_advance_rev(
+        &mut self,
+        dim: sunrise_gameplay_common::game::Dim,
+        expected_rev: u64,
+        pos: [i32; 3],
+        new_rev: u64,
+        chunks: &sunrise_level::chunk_map::ChunkMap,
+    ) {
+        if let Some(tile) = self.0.as_deref_mut()
+            && let Some(mut key) = tile.reuse
+            && key.dim == dim
+            && key.world_revision == expected_rev
+        {
+            if let Some(idx) = tile.index_of(pos) {
+                tile.cells[idx].res_gen_spared = 0;
+            }
+            tile.refresh_chunk_ptr(pos, chunks);
+            key.world_revision = new_rev;
+            tile.reuse = Some(key);
+        }
+    }
+}
+
+/// Unwind-safe guard that temporarily lifts the boxed tile out of `ServerState`
+/// when the general raymarch path needs `&mut ServerGame` for mod/calculator
+/// resistance callbacks.
+struct ExplosionTileTakeGuard<'a, 'g> {
+    game: &'a mut crate::game::ServerGame<'g>,
+    tile: Option<Box<ExplosionTile>>,
+}
+
+impl<'a, 'g> ExplosionTileTakeGuard<'a, 'g> {
+    fn take(game: &'a mut crate::game::ServerGame<'g>) -> Self {
+        let tile = game
+            .server
+            .explosion_tile
+            .0
+            .take()
+            .unwrap_or_else(|| Box::new(ExplosionTile::new()));
+        Self {
+            game,
+            tile: Some(tile),
+        }
+    }
+}
+
+impl Drop for ExplosionTileTakeGuard<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(tile) = self.tile.take() {
+            self.game.server.explosion_tile.0 = Some(tile);
+        }
+    }
+}
+
+trait BlastRaySource {
+    fn next_float(&mut self) -> f32;
+    fn cell_in_tile(&mut self, pos: [i32; 3]) -> (f32, bool);
+    fn cell_out_of_tile(&mut self, pos: [i32; 3]) -> (f32, bool);
+}
+
+#[inline(always)]
+fn ray_exhausted(power: f32) -> bool {
+    power <= 0.0 || power.is_nan()
+}
+
+/// Exact `x.floor() as i32` matching Minecraft's `Mth.floor(double)` for any
+/// finite `f64` in `[-2^30, 2^30]`, using the IEEE-754 `1.5 * 2^52` rounding
+/// bias so the inner raymarch avoids `libm::floor` calls and saturating
+/// `f64 as i32` clamps in 100% safe Rust.
+#[inline(always)]
+fn fast_floor_i32(x: f64) -> i32 {
+    const MAGIC: f64 = 6_755_399_441_055_744.0; // 1.5 * 2^52 (ULP == 1.0)
+    let r = (x + MAGIC).to_bits() as i32;
+    r - i32::from(x < f64::from(r))
+}
+
+#[inline(always)]
+fn plain_cell_blast(
+    state: BlockStateId,
+    air: BlockStateId,
+    air_is_zero: bool,
+    facts: &sunrise_items::blocks::BlockFacts,
+    portal_proof: bool,
+) -> (f32, bool) {
+    if air_is_zero && state == air {
+        return (0.0, false);
+    }
+    let f = facts.get(state);
+    if portal_proof && &*f.name == "minecraft:nether_portal" {
+        return (0.0, true);
+    }
+    if !facts.is_air(state) || f.fluid != Fluid::None {
+        let fluid = if f.fluid != Fluid::None {
+            100.0f32
+        } else {
+            0.0
+        };
+        let base = f.explosion_resistance.max(fluid);
+        ((base + 0.3) * 0.3, false)
+    } else {
+        (0.0, false)
+    }
+}
+
+#[inline]
+fn load_tile_chunks<'a>(
+    chunks: &'a sunrise_level::chunk_map::ChunkMap,
+    base: [i32; 3],
+    out: &mut [Option<&'a sunrise_level::chunk::Chunk>; 9],
+) {
+    let base_cx = base[0] >> 4;
+    let base_cz = base[2] >> 4;
+    let cx_end = ((base[0] + TILE_DIM as i32 - 1) >> 4) - base_cx;
+    let cz_end = ((base[2] + TILE_DIM as i32 - 1) >> 4) - base_cz;
+    for dz in 0..=cz_end {
+        for dx in 0..=cx_end {
+            out[(dz * 3 + dx) as usize] = chunks
+                .get(&(base_cx + dx, base_cz + dz))
+                .map(std::sync::Arc::as_ref);
+        }
+    }
+}
+
+struct PlainBlastSource<'a> {
+    chunks: &'a sunrise_level::chunk_map::ChunkMap,
+    random: &'a mut sunrise_core::random::LevelRandom,
+    facts: &'a sunrise_items::blocks::BlockFacts,
+    air: BlockStateId,
+    air_is_zero: bool,
+    portal_proof: bool,
+    base: [i32; 3],
+    tile_chunks_loaded: bool,
+    tile_chunks: [Option<&'a sunrise_level::chunk::Chunk>; 9],
+}
+
+impl BlastRaySource for PlainBlastSource<'_> {
+    #[inline(always)]
+    fn next_float(&mut self) -> f32 {
+        self.random.next_float()
+    }
+
+    #[inline(always)]
+    fn cell_in_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+        if !self.tile_chunks_loaded {
+            load_tile_chunks(self.chunks, self.base, &mut self.tile_chunks);
+            self.tile_chunks_loaded = true;
+        }
+        let cx = ((pos[0] >> 4) - (self.base[0] >> 4)) as usize;
+        let cz = ((pos[2] >> 4) - (self.base[2] >> 4)) as usize;
+        let state = self.tile_chunks[cz * 3 + cx]
+            .map_or(self.air, |c| c.block(pos[0] & 15, pos[1], pos[2] & 15));
+        plain_cell_blast(
+            state,
+            self.air,
+            self.air_is_zero,
+            self.facts,
+            self.portal_proof,
+        )
+    }
+
+    #[inline(always)]
+    fn cell_out_of_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+        let state = self
+            .chunks
+            .get(&(pos[0] >> 4, pos[2] >> 4))
+            .map_or(self.air, |c| c.block(pos[0] & 15, pos[1], pos[2] & 15));
+        plain_cell_blast(
+            state,
+            self.air,
+            self.air_is_zero,
+            self.facts,
+            self.portal_proof,
+        )
+    }
+}
+
+struct GeneralBlastSource<'a, 'g> {
+    game: &'a mut crate::game::ServerGame<'g>,
+    rules: &'a BlastRules,
+    explosion: &'a ExplosionStart<'a>,
+}
+
+impl BlastRaySource for GeneralBlastSource<'_, '_> {
+    #[inline(always)]
+    fn next_float(&mut self) -> f32 {
+        self.game.common.world.random.next_float()
+    }
+
+    #[inline(always)]
+    fn cell_in_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+        let (resistance, spared) =
+            self.game
+                .cell_explosion_resistance(pos, self.rules, self.explosion, None);
+        (resistance.map_or(0.0, |r| (r + 0.3) * 0.3), spared)
+    }
+
+    #[inline(always)]
+    fn cell_out_of_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+        self.cell_in_tile(pos)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn fill_tile_cell<S: BlastRaySource>(
+    source: &mut S,
+    cell: &mut TileCell,
+    pos: [i32; 3],
+    res_tag: u16,
+) -> (f32, bool) {
+    let (taken, spared) = source.cell_in_tile(pos);
+    cell.res_gen_spared = res_tag | u16::from(spared);
+    cell.taken = taken;
+    (taken, spared)
+}
+
+#[cold]
+#[inline(never)]
+fn record_hit_flushed(pos: [i32; 3], set: &mut Option<JavaHashMap<Key, ()>>) {
+    set.get_or_insert_with(JavaHashMap::default)
+        .put(Key(pos), ());
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn step_out_of_tile<S: BlastRaySource>(
+    source: &mut S,
+    pos: [i32; 3],
+    min_y: i32,
+    max_y: i32,
+    power: f32,
+    last_out: &mut Option<([i32; 3], f32, bool)>,
+    hit_list: &mut Vec<[i32; 3]>,
+    flushed: &mut bool,
+    set: &mut Option<JavaHashMap<Key, ()>>,
+) -> Option<f32> {
+    if pos[1] < min_y
+        || pos[1] >= max_y
+        || !(-30_000_000..30_000_000).contains(&pos[0])
+        || !(-30_000_000..30_000_000).contains(&pos[2])
+    {
+        return None;
+    }
+    let (taken, spared, again) = match *last_out {
+        Some((at, taken, spared)) if at == pos => (taken, spared, true),
+        _ => {
+            let (taken, spared) = source.cell_out_of_tile(pos);
+            *last_out = Some((pos, taken, spared));
+            (taken, spared, false)
+        }
+    };
+    let next_power = power - taken;
+    if ray_exhausted(next_power) {
+        return None;
+    }
+    if !spared && !again {
+        let map = set.get_or_insert_with(JavaHashMap::default);
+        if !*flushed {
+            for &hit_pos in hit_list.iter() {
+                map.put(Key(hit_pos), ());
+            }
+            hit_list.clear();
+            *flushed = true;
+        }
+        map.put(Key(pos), ());
+    }
+    Some(next_power)
+}
+
+#[inline(never)]
+fn finish_hits(
+    hit_list: &mut Vec<[i32; 3]>,
+    flushed: bool,
+    set: Option<JavaHashMap<Key, ()>>,
+) -> Vec<[i32; 3]> {
+    if !flushed {
+        if hit_list.is_empty() {
+            return Vec::new();
+        }
+        let mut map: JavaHashMap<Key, ()> = JavaHashMap::default();
+        for &hit_pos in hit_list.iter() {
+            map.put(Key(hit_pos), ());
+        }
+        hit_list.clear();
+        return map.entries().map(|(k, _)| k.0).collect();
+    }
+    match set {
+        Some(map) => map.entries().map(|(k, _)| k.0).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Core 1,352-ray explosion raymarch over the prepared L1 `ExplosionTile`.
+///
+/// Rays execute in exact vanilla `(xx, yy, zz)` order and record each distinct
+/// hit cell on its very first encounter (`hit_gen`), then replay those cells in
+/// exact first-encounter order into a fresh `JavaHashMap<Key, ()>` so its
+/// internal bucket layout and iteration order before `Util.shuffle` are
+/// bit-identical to vanilla 26.3.
+fn raymarch_with_tile<S: BlastRaySource>(
+    tile: &mut ExplosionTile,
+    center: [f64; 3],
+    center_pos: [i32; 3],
+    radius: f32,
+    min_y: i32,
+    max_y: i32,
+    source: &mut S,
+) -> Vec<[i32; 3]> {
+    if min_y > -1_000_000_000 && max_y < 1_000_000_000 {
+        raymarch_loop_body(
+            tile,
+            center,
+            center_pos,
+            radius,
+            (min_y, max_y),
+            source,
+            fast_floor_i32,
+        )
+    } else {
+        raymarch_loop_body(
+            tile,
+            center,
+            center_pos,
+            radius,
+            (min_y, max_y),
+            source,
+            |x| x.floor() as i32,
+        )
+    }
+}
+
+#[inline(always)]
+fn raymarch_loop_body<S: BlastRaySource, F: Fn(f64) -> i32>(
+    tile: &mut ExplosionTile,
+    center: [f64; 3],
+    center_pos: [i32; 3],
+    radius: f32,
+    (min_y, max_y): (i32, i32),
+    source: &mut S,
+    floor_i32: F,
+) -> Vec<[i32; 3]> {
+    let origin_idx = tile
+        .index_of(center_pos)
+        .expect("explosion origin lies inside its prepared tile");
+    let res_tag = tile.res_gen << 1;
+    let hit_gen = tile.hit_gen;
+    let base = tile.base;
+    let base_x = base[0];
+    let base_y = base[1];
+    let base_z = base[2];
+    let tile_all_in_bounds = base_y >= min_y
+        && base_y + TILE_DIM as i32 <= max_y
+        && base_x >= -30_000_000
+        && base_x + TILE_DIM as i32 <= 30_000_000
+        && base_z >= -30_000_000
+        && base_z + TILE_DIM as i32 <= 30_000_000;
+    let rays = &*RAY_DIRS_1352;
+    let cells = &mut *tile.cells;
+    let hit_list = &mut tile.hit_list;
+
+    let mut origin_loaded = false;
+    let mut origin_taken = 0.0f32;
+    let mut origin_spared = false;
+    let mut origin_hit = false;
+    let mut flushed = false;
+    let mut set: Option<JavaHashMap<Key, ()>> = None;
+
+    for step in rays.iter() {
+        let mut power = radius * (0.7 + source.next_float() * 0.6);
+        if ray_exhausted(power) {
+            continue;
+        }
+        if !origin_loaded {
+            let cell = &mut cells[origin_idx];
+            let (taken, spared) = if (cell.res_gen_spared & !1) == res_tag {
+                (cell.taken, (cell.res_gen_spared & 1) != 0)
+            } else {
+                fill_tile_cell(source, cell, center_pos, res_tag)
+            };
+            origin_taken = taken;
+            origin_spared = spared;
+            origin_loaded = true;
+        }
+        power -= origin_taken;
+        if ray_exhausted(power) {
+            continue;
+        }
+        if !origin_spared && !origin_hit {
+            origin_hit = true;
+            cells[origin_idx].hit_gen = hit_gen;
+            if flushed {
+                record_hit_flushed(center_pos, &mut set);
+            } else {
+                hit_list.push(center_pos);
+            }
+        }
+        power -= RAY_STEP_COST;
+        if ray_exhausted(power) {
+            continue;
+        }
+        let [sx, sy, sz] = *step;
+        let mut xp = center[0] + sx;
+        let mut yp = center[1] + sy;
+        let mut zp = center[2] + sz;
+        let mut last_out: Option<([i32; 3], f32, bool)> = None;
+        while power > 0.0 {
+            let px = floor_i32(xp);
+            let py = floor_i32(yp);
+            let pz = floor_i32(zp);
+            let dx = px.wrapping_sub(base_x) as u32;
+            let dy = py.wrapping_sub(base_y) as u32;
+            let dz = pz.wrapping_sub(base_z) as u32;
+            if dx.max(dy).max(dz) < TILE_DIM_U32 {
+                if !tile_all_in_bounds
+                    && (py < min_y
+                        || py >= max_y
+                        || !(-30_000_000..30_000_000).contains(&px)
+                        || !(-30_000_000..30_000_000).contains(&pz))
+                {
+                    break;
+                }
+                let idx = ((dy as usize * TILE_DIM) + dz as usize) * TILE_DIM + dx as usize;
+                let cell = &mut cells[idx];
+                let (taken, spared) = if (cell.res_gen_spared & !1) == res_tag {
+                    (cell.taken, (cell.res_gen_spared & 1) != 0)
+                } else {
+                    fill_tile_cell(source, cell, [px, py, pz], res_tag)
+                };
+                power -= taken;
+                if ray_exhausted(power) {
+                    break;
+                }
+                if cell.hit_gen != hit_gen {
+                    cell.hit_gen = hit_gen;
+                    if !spared {
+                        if flushed {
+                            record_hit_flushed([px, py, pz], &mut set);
+                        } else {
+                            hit_list.push([px, py, pz]);
+                        }
+                    }
+                }
+            } else {
+                let Some(next_power) = step_out_of_tile(
+                    source,
+                    [px, py, pz],
+                    min_y,
+                    max_y,
+                    power,
+                    &mut last_out,
+                    hit_list,
+                    &mut flushed,
+                    &mut set,
+                ) else {
+                    break;
+                };
+                power = next_power;
+            }
+            xp += sx;
+            yp += sy;
+            zp += sz;
+            power -= RAY_STEP_COST;
+        }
+    }
+
+    finish_hits(hit_list, flushed, set)
 }
 
 /// `Explosion.BlockInteraction` for the explosions Sunrise produces.
@@ -686,64 +1433,94 @@ impl crate::game::ServerGame<'_> {
         portal_proof: bool,
         explosion: &ExplosionStart<'_>,
     ) -> Vec<[i32; 3]> {
-        let (min_y, max_y) = self.with_level(|_, level, _| {
-            use sunrise_world::level::LevelAccess;
-            (level.min_y(), level.max_y())
-        });
-        let rules = self.blast_rules(resists, portal_proof);
-        let mut set: JavaHashMap<Key, ()> = JavaHashMap::default();
-        for xx in 0..16 {
-            for yy in 0..16 {
-                for zz in 0..16 {
-                    if !(xx == 0 || xx == 15 || yy == 0 || yy == 15 || zz == 0 || zz == 15) {
-                        continue;
-                    }
-                    let mut xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
-                    let mut yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
-                    let mut zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
-                    let d = (xd * xd + yd * yd + zd * zd).sqrt();
-                    xd /= d;
-                    yd /= d;
-                    zd /= d;
-                    let mut power = radius * (0.7 + self.common.world.random.next_float() * 0.6);
-                    let (mut xp, mut yp, mut zp) = (center[0], center[1], center[2]);
-                    // A ray's steps are 0.3 long, about three to a block: a
-                    // step in the block the last one was in takes what that
-                    // one took (the level does not change while rays cast),
-                    // and that block is in `set` already if it is to be.
-                    let mut last: Option<([i32; 3], f32, bool)> = None;
-                    while power > 0.0 {
-                        let pos = [xp.floor() as i32, yp.floor() as i32, zp.floor() as i32];
-                        if pos[1] < min_y
-                            || pos[1] >= max_y
-                            || !(-30_000_000..30_000_000).contains(&pos[0])
-                            || !(-30_000_000..30_000_000).contains(&pos[2])
-                        {
-                            break;
-                        }
-                        let (taken, spared, again) = match last {
-                            Some((at, taken, spared)) if at == pos => (taken, spared, true),
-                            _ => {
-                                let (resistance, spared) =
-                                    self.cell_explosion_resistance(pos, &rules, explosion, None);
-                                let taken = resistance.map_or(0.0, |r| (r + 0.3) * 0.3);
-                                last = Some((pos, taken, spared));
-                                (taken, spared, false)
-                            }
-                        };
-                        power -= taken;
-                        if power > 0.0 && !spared && !again {
-                            set.put(Key(pos), ());
-                        }
-                        xp += xd * f64::from(0.3f32);
-                        yp += yd * f64::from(0.3f32);
-                        zp += zd * f64::from(0.3f32);
-                        power -= 0.225_000_01;
-                    }
-                }
+        let (min_y, max_y) = (
+            self.common.world.shape.min_y,
+            self.common.world.shape.max_y(),
+        );
+        let center_pos = [
+            center[0].floor() as i32,
+            center[1].floor() as i32,
+            center[2].floor() as i32,
+        ];
+        if ray_exhausted(radius)
+            || center_pos[1] < min_y
+            || center_pos[1] >= max_y
+            || !(-30_000_000..30_000_000).contains(&center_pos[0])
+            || !(-30_000_000..30_000_000).contains(&center_pos[2])
+        {
+            for _ in 0..RAY_COUNT {
+                let _ = self.common.world.random.next_float();
             }
+            return Vec::new();
         }
-        set.entries().map(|(k, _)| k.0).collect()
+        let combat = &self.server.combat.0;
+        let settings = &combat.blast_settings;
+        let simple_calc = matches!(
+            (&settings.calculator, &settings.source_calculator),
+            (Some(_), _)
+                | (
+                    None,
+                    super::explosion_settings::SourceCalculator::WindCharge(_)
+                )
+        );
+        let effective_portal_proof = portal_proof
+            || (settings.calculator.is_none()
+                && matches!(
+                    settings.source_calculator,
+                    super::explosion_settings::SourceCalculator::PortalProof
+                ));
+        let has_part_hook = self.common.is_logical_server()
+            && mod_api::__private::has_scoped_hook(mod_api::HookId::ExplosionResistance);
+        let plain_fast = resists.is_none()
+            && combat.blast_resistance_cap.is_none()
+            && !combat.rail_proof_blast
+            && !simple_calc
+            && !has_part_hook;
+        if plain_fast {
+            let facts = self.common.res.facts();
+            let air = self.common.world.air;
+            let air_is_zero = facts.is_air(air) && facts.get(air).fluid == Fluid::None;
+            let reuse_key = (air_is_zero && self.common.transactions.levels.is_empty()).then_some(
+                TileReuseKey {
+                    dim: self.common.dim,
+                    game_time: self.common.world.game_time,
+                    min_y,
+                    max_y,
+                    chunks_revision: self.common.world.chunks.membership_revision(),
+                    world_revision: self.common.world.revision,
+                    portal_proof: effective_portal_proof,
+                },
+            );
+            let tile = self.server.explosion_tile.get_or_init();
+            let chunks = &self.common.world.chunks;
+            let (_, tile_chunks) = tile.prepare(center_pos, radius, reuse_key, Some(chunks));
+            let mut source = PlainBlastSource {
+                chunks,
+                random: &mut self.common.world.random,
+                facts,
+                air,
+                air_is_zero,
+                portal_proof: effective_portal_proof,
+                base: tile.base,
+                tile_chunks_loaded: reuse_key.is_some(),
+                tile_chunks,
+            };
+            raymarch_with_tile(tile, center, center_pos, radius, min_y, max_y, &mut source)
+        } else {
+            let rules = self.blast_rules(resists, portal_proof);
+            let mut guard = ExplosionTileTakeGuard::take(self);
+            let tile = guard
+                .tile
+                .as_deref_mut()
+                .expect("guard holds explosion tile");
+            tile.prepare(center_pos, radius, None, None);
+            let mut source = GeneralBlastSource {
+                game: guard.game,
+                rules: &rules,
+                explosion,
+            };
+            raymarch_with_tile(tile, center, center_pos, radius, min_y, max_y, &mut source)
+        }
     }
     /// `ServerExplosion.hurtEntities` for the player: damage scaled by
     /// distance and exposure, through a raised shield (`hurtServer` blocks
@@ -2179,7 +2956,31 @@ impl crate::game::ServerGame<'_> {
                     let at = BlockPos::new(pos[0], pos[1], pos[2]);
                     let fire =
                         self.with_level(|b, level, ticks| b.fire_state_for(level, ticks, at));
+                    let rev_before = self.common.world.revision;
+                    let chunks_before = self.common.world.chunks.membership_revision();
+                    let tile_tracking = self.common.transactions.levels.is_empty()
+                        && self.server.explosion_tile.matches_world(
+                            self.common.dim,
+                            rev_before,
+                            chunks_before,
+                        );
                     self.level_set(pos, fire)?;
+                    if tile_tracking {
+                        let rev_after = self.common.world.revision;
+                        let chunks_after = self.common.world.chunks.membership_revision();
+                        if rev_after == rev_before.wrapping_add(1) && chunks_after == chunks_before
+                        {
+                            self.server.explosion_tile.invalidate_cell_and_advance_rev(
+                                self.common.dim,
+                                rev_before,
+                                pos,
+                                rev_after,
+                                &self.common.world.chunks,
+                            );
+                        } else if rev_after != rev_before || chunks_after != chunks_before {
+                            self.server.explosion_tile.invalidate();
+                        }
+                    }
                 }
             }
         }
@@ -2197,6 +2998,13 @@ impl crate::game::ServerGame<'_> {
         if self.common.res.facts().is_air(state) {
             return Ok(false);
         }
+        let rev_0 = self.common.world.revision;
+        let chunks_0 = self.common.world.chunks.membership_revision();
+        let tile_tracking = self.common.transactions.levels.is_empty()
+            && self
+                .server
+                .explosion_tile
+                .matches_world(self.common.dim, rev_0, chunks_0);
         let name = self.common.res.facts().get(state).name.clone();
         let is_tnt = &*name == "minecraft:tnt";
         // CreakingHeartBlock.onExplosionHit: its creaking dies, and a blast
@@ -2308,7 +3116,9 @@ impl crate::game::ServerGame<'_> {
         }
         self.common.pending.clear(pos);
         self.notify_block_exploded(pos, state, explosion);
+        let rev_1 = self.common.world.revision;
         self.level_set(pos, self.common.world.air)?;
+        let rev_2 = self.common.world.revision;
         // BeehiveBlock.onExplosionHit: the bees about turn on the player.
         if is_hive {
             self.anger_nearby_bees(pos);
@@ -2340,6 +3150,26 @@ impl crate::game::ServerGame<'_> {
                 owner,
                 guest,
             );
+        }
+        if tile_tracking {
+            let rev_3 = self.common.world.revision;
+            let chunks_3 = self.common.world.chunks.membership_revision();
+            if rev_1 == rev_0
+                && rev_2 == rev_1.wrapping_add(1)
+                && rev_3 == rev_2
+                && chunks_3 == chunks_0
+                && self.common.world.block(pos[0], pos[1], pos[2]) == self.common.world.air
+            {
+                self.server.explosion_tile.set_air_and_advance_rev(
+                    self.common.dim,
+                    rev_0,
+                    pos,
+                    rev_3,
+                    &self.common.world.chunks,
+                );
+            } else if rev_3 != rev_0 || chunks_3 != chunks_0 {
+                self.server.explosion_tile.invalidate();
+            }
         }
         Ok(true)
     }
@@ -3171,6 +4001,764 @@ pub mod tests {
                 b.max_position().y - b.min_position().y,
                 f64::from(m.height())
             );
+        }
+    }
+
+    #[cfg(test)]
+    mod tile_parity_tests {
+        use super::*;
+        use std::sync::Arc;
+        use sunrise_gameplay_common::game::Dim;
+        use sunrise_level::{chunk::Chunk, world::World};
+
+        const STATE_AIR: BlockStateId = BlockStateId(0);
+        const STATE_DIRT: BlockStateId = BlockStateId(1);
+        const STATE_STONE: BlockStateId = BlockStateId(2);
+        const STATE_WATER: BlockStateId = BlockStateId(3);
+        const STATE_WATERLOGGED: BlockStateId = BlockStateId(4);
+        const STATE_OBSIDIAN: BlockStateId = BlockStateId(5);
+        const STATE_BEDROCK: BlockStateId = BlockStateId(6);
+        const STATE_TNT: BlockStateId = BlockStateId(7);
+        const STATE_PORTAL: BlockStateId = BlockStateId(8);
+        const STATE_RAIL: BlockStateId = BlockStateId(9);
+
+        fn synthetic_blast(
+            state: BlockStateId,
+            portal_proof: bool,
+            rail_proof: bool,
+        ) -> (f32, bool) {
+            if state == STATE_AIR {
+                return (0.0, false);
+            }
+            if portal_proof && state == STATE_PORTAL {
+                return (0.0, true);
+            }
+            let spared = rail_proof && state == STATE_RAIL;
+            let base = if spared {
+                0.0
+            } else {
+                match state {
+                    STATE_DIRT => 0.5,
+                    STATE_STONE => 6.0,
+                    STATE_WATER | STATE_WATERLOGGED => 100.0,
+                    STATE_OBSIDIAN => 1200.0,
+                    STATE_BEDROCK => 3_600_000.0,
+                    STATE_TNT | STATE_PORTAL => 0.0,
+                    STATE_RAIL => 0.7,
+                    _ => 1.0,
+                }
+            };
+            ((base + 0.3) * 0.3, spared)
+        }
+
+        /// Exact pre-optimization `exploded_positions` raymarch (`4198d23ea51`),
+        /// computing every normalized ray vector on the fly and inserting into
+        /// `JavaHashMap<Key, ()>` per block transition.
+        fn baseline_raymarch(
+            world: &mut World,
+            center: [f64; 3],
+            radius: f32,
+            portal_proof: bool,
+            rail_proof: bool,
+            lookups: &mut usize,
+        ) -> Vec<[i32; 3]> {
+            let (min_y, max_y) = (world.shape.min_y, world.shape.max_y());
+            let mut set: JavaHashMap<Key, ()> = JavaHashMap::default();
+            for xx in 0..16 {
+                for yy in 0..16 {
+                    for zz in 0..16 {
+                        if !(xx == 0 || xx == 15 || yy == 0 || yy == 15 || zz == 0 || zz == 15) {
+                            continue;
+                        }
+                        let mut xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
+                        let mut yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
+                        let mut zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
+                        let d = (xd * xd + yd * yd + zd * zd).sqrt();
+                        xd /= d;
+                        yd /= d;
+                        zd /= d;
+                        let mut power = radius * (0.7 + world.random.next_float() * 0.6);
+                        let (mut xp, mut yp, mut zp) = (center[0], center[1], center[2]);
+                        let mut last: Option<([i32; 3], f32, bool)> = None;
+                        while power > 0.0 {
+                            let pos = [xp.floor() as i32, yp.floor() as i32, zp.floor() as i32];
+                            if pos[1] < min_y
+                                || pos[1] >= max_y
+                                || !(-30_000_000..30_000_000).contains(&pos[0])
+                                || !(-30_000_000..30_000_000).contains(&pos[2])
+                            {
+                                break;
+                            }
+                            let (taken, spared, again) = match last {
+                                Some((at, taken, spared)) if at == pos => (taken, spared, true),
+                                _ => {
+                                    *lookups += 1;
+                                    let state = world.block(pos[0], pos[1], pos[2]);
+                                    let (taken, spared) =
+                                        synthetic_blast(state, portal_proof, rail_proof);
+                                    last = Some((pos, taken, spared));
+                                    (taken, spared, false)
+                                }
+                            };
+                            power -= taken;
+                            if power > 0.0 && !spared && !again {
+                                set.put(Key(pos), ());
+                            }
+                            xp += xd * f64::from(0.3f32);
+                            yp += yd * f64::from(0.3f32);
+                            zp += zd * f64::from(0.3f32);
+                            power -= 0.225_000_01;
+                        }
+                    }
+                }
+            }
+            set.entries().map(|(k, _)| k.0).collect()
+        }
+
+        struct SyntheticSource<'a> {
+            chunks: &'a sunrise_level::chunk_map::ChunkMap,
+            random: &'a mut sunrise_core::random::LevelRandom,
+            air: BlockStateId,
+            portal_proof: bool,
+            rail_proof: bool,
+            base: [i32; 3],
+            tile_chunks_loaded: bool,
+            tile_chunks: [Option<&'a Chunk>; 9],
+            lookups: usize,
+        }
+
+        impl BlastRaySource for SyntheticSource<'_> {
+            fn next_float(&mut self) -> f32 {
+                self.random.next_float()
+            }
+
+            fn cell_in_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+                self.lookups += 1;
+                if !self.tile_chunks_loaded {
+                    load_tile_chunks(self.chunks, self.base, &mut self.tile_chunks);
+                    self.tile_chunks_loaded = true;
+                }
+                let cx = ((pos[0] >> 4) - (self.base[0] >> 4)) as usize;
+                let cz = ((pos[2] >> 4) - (self.base[2] >> 4)) as usize;
+                let state = self.tile_chunks[cz * 3 + cx]
+                    .map_or(self.air, |c| c.block(pos[0] & 15, pos[1], pos[2] & 15));
+                synthetic_blast(state, self.portal_proof, self.rail_proof)
+            }
+
+            fn cell_out_of_tile(&mut self, pos: [i32; 3]) -> (f32, bool) {
+                self.lookups += 1;
+                let state = self
+                    .chunks
+                    .get(&(pos[0] >> 4, pos[2] >> 4))
+                    .map_or(self.air, |c| c.block(pos[0] & 15, pos[1], pos[2] & 15));
+                synthetic_blast(state, self.portal_proof, self.rail_proof)
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn tiled_raymarch(
+            cache: &mut ExplosionTileCache,
+            world: &mut World,
+            dim: Dim,
+            center: [f64; 3],
+            radius: f32,
+            portal_proof: bool,
+            rail_proof: bool,
+            allow_reuse: bool,
+            lookups: &mut usize,
+        ) -> (Vec<[i32; 3]>, bool) {
+            let (min_y, max_y) = (world.shape.min_y, world.shape.max_y());
+            let center_pos = [
+                center[0].floor() as i32,
+                center[1].floor() as i32,
+                center[2].floor() as i32,
+            ];
+            if ray_exhausted(radius)
+                || center_pos[1] < min_y
+                || center_pos[1] >= max_y
+                || !(-30_000_000..30_000_000).contains(&center_pos[0])
+                || !(-30_000_000..30_000_000).contains(&center_pos[2])
+            {
+                for _ in 0..RAY_COUNT {
+                    let _ = world.random.next_float();
+                }
+                return (Vec::new(), false);
+            }
+            let reuse_key = (allow_reuse && !rail_proof).then_some(TileReuseKey {
+                dim,
+                game_time: world.game_time,
+                min_y,
+                max_y,
+                chunks_revision: world.chunks.membership_revision(),
+                world_revision: world.revision,
+                portal_proof,
+            });
+            let tile = cache.get_or_init();
+            let chunks = &world.chunks;
+            let (reused, tile_chunks) = tile.prepare(center_pos, radius, reuse_key, Some(chunks));
+            let mut source = SyntheticSource {
+                chunks,
+                random: &mut world.random,
+                air: world.air,
+                portal_proof,
+                rail_proof,
+                base: tile.base,
+                tile_chunks_loaded: reuse_key.is_some(),
+                tile_chunks,
+                lookups: 0,
+            };
+            let out =
+                raymarch_with_tile(tile, center, center_pos, radius, min_y, max_y, &mut source);
+            *lookups += source.lookups;
+            (out, reused)
+        }
+
+        fn vanilla_shuffle(targets: &mut [[i32; 3]], random: &mut impl RandomSource) {
+            for i in (2..=targets.len()).rev() {
+                let swap = random.next_int_bound(i as i32).unwrap_or(0) as usize;
+                targets.swap(i - 1, swap);
+            }
+        }
+
+        fn clone_world(src: &World, seed: i64) -> World {
+            let mut dst = World::new(src.air, seed);
+            dst.shape = src.shape;
+            dst.game_time = src.game_time;
+            for (&key, chunk) in src.chunks.iter() {
+                dst.chunks.insert(key, Arc::clone(chunk));
+            }
+            dst.revision = src.revision;
+            dst
+        }
+
+        fn populated_world(seed: i64, fill: impl Fn(i32, i32, i32) -> BlockStateId) -> World {
+            let mut world = World::new(STATE_AIR, seed);
+            for cx in -1..=1 {
+                for cz in -1..=1 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+                }
+            }
+            for x in -12..=24 {
+                for z in -12..=24 {
+                    for y in 48..=80 {
+                        let state = fill(x, y, z);
+                        if state != STATE_AIR {
+                            world.set(x, y, z, state).unwrap();
+                        }
+                    }
+                }
+            }
+            world
+        }
+
+        #[test]
+        fn ray_dirs_1352_matches_vanilla_formula_bit_for_bit() {
+            let rays = &*RAY_DIRS_1352;
+            let mut idx = 0;
+            for xx in 0..16 {
+                for yy in 0..16 {
+                    for zz in 0..16 {
+                        if !(xx == 0 || xx == 15 || yy == 0 || yy == 15 || zz == 0 || zz == 15) {
+                            continue;
+                        }
+                        let mut xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
+                        let mut yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
+                        let mut zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
+                        let d = (xd * xd + yd * yd + zd * zd).sqrt();
+                        xd /= d;
+                        yd /= d;
+                        zd /= d;
+                        let expected = [
+                            xd * f64::from(0.3f32),
+                            yd * f64::from(0.3f32),
+                            zd * f64::from(0.3f32),
+                        ];
+                        for axis in 0..3 {
+                            assert_eq!(
+                                rays[idx][axis].to_bits(),
+                                expected[axis].to_bits(),
+                                "ray {idx} ({xx},{yy},{zz}) axis {axis}"
+                            );
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            assert_eq!(idx, RAY_COUNT);
+
+            for x in [
+                -30_000_000.5,
+                -30_000_000.0,
+                -100.1,
+                -2.5,
+                -1.5,
+                -1.000_000_000_000_000_2,
+                -1.0,
+                -f64::from_bits(0x3fef_ffff_ffff_ffff),
+                -0.5,
+                -f64::MIN_POSITIVE,
+                -1.0e-320,
+                -0.0,
+                0.0,
+                1.0e-320,
+                0.5,
+                f64::from_bits(0x3fef_ffff_ffff_ffff),
+                1.0,
+                1.5,
+                2.5,
+                100.999_999_999,
+                30_000_000.0,
+                30_000_000.5,
+            ] {
+                assert_eq!(fast_floor_i32(x), x.floor() as i32, "fast_floor_i32({x})");
+            }
+        }
+
+        #[test]
+        fn tiled_raymarch_matches_baseline_exact_order_across_terrains_and_bounds() {
+            let mixed_palette = [
+                STATE_AIR,
+                STATE_STONE,
+                STATE_DIRT,
+                STATE_WATER,
+                STATE_WATERLOGGED,
+                STATE_OBSIDIAN,
+                STATE_TNT,
+                STATE_PORTAL,
+                STATE_RAIL,
+                STATE_AIR,
+                STATE_STONE,
+                STATE_DIRT,
+            ];
+            let worlds = [
+                ("air", populated_world(1, |_, _, _| STATE_AIR)),
+                ("stone", populated_world(2, |_, _, _| STATE_STONE)),
+                ("water", populated_world(3, |_, _, _| STATE_WATER)),
+                ("obsidian", populated_world(4, |_, _, _| STATE_OBSIDIAN)),
+                (
+                    "mixed",
+                    populated_world(5, |x, y, z| {
+                        let h = (x.wrapping_mul(73) ^ y.wrapping_mul(37) ^ z.wrapping_mul(17))
+                            .rem_euclid(mixed_palette.len() as i32)
+                            as usize;
+                        mixed_palette[h]
+                    }),
+                ),
+            ];
+            let mut cache = ExplosionTileCache::default();
+            for (label, template) in worlds {
+                let cases = [
+                    ([8.3, 64.6, 7.9], 4.0f32, false, false),
+                    ([-0.7, 64.2, -0.3], 4.0, true, false),
+                    ([0.5, 64.5, 0.5], 4.0, false, true),
+                    ([8.3, 64.6, 7.9], 6.0, false, false),
+                    ([8.3, 64.6, 7.9], 7.5, false, false), // exceeds 24^3 tile -> exercises flush path
+                    ([8.3, 64.6, 7.9], 0.0, false, false),
+                    ([8.3, 64.6, 7.9], -3.0, false, false),
+                    ([8.3, -63.5, 7.9], 4.0, false, false), // clips min_y (-64)
+                    ([8.3, 319.5, 7.9], 4.0, false, false), // clips max_y (320)
+                    ([8.3, -65.0, 7.9], 4.0, false, false), // out of height
+                    ([30_000_000.5, 64.0, 0.0], 4.0, false, false), // out of horizontal bound
+                ];
+                for (case_idx, (center, radius, portal_proof, rail_proof)) in
+                    cases.into_iter().enumerate()
+                {
+                    let seed = 100 + case_idx as i64;
+                    let mut w_base = clone_world(&template, seed);
+                    let mut w_fast = clone_world(&template, seed);
+
+                    let mut base_lookups = 0;
+                    let mut fast_lookups = 0;
+                    let mut expected = baseline_raymarch(
+                        &mut w_base,
+                        center,
+                        radius,
+                        portal_proof,
+                        rail_proof,
+                        &mut base_lookups,
+                    );
+                    let (mut got, _) = tiled_raymarch(
+                        &mut cache,
+                        &mut w_fast,
+                        Dim::Overworld,
+                        center,
+                        radius,
+                        portal_proof,
+                        rail_proof,
+                        false,
+                        &mut fast_lookups,
+                    );
+
+                    assert_eq!(
+                        got, expected,
+                        "{label} case {case_idx}: pre-shuffle JavaHashMap order mismatch"
+                    );
+                    vanilla_shuffle(&mut expected, &mut w_base.random);
+                    vanilla_shuffle(&mut got, &mut w_fast.random);
+                    assert_eq!(
+                        got, expected,
+                        "{label} case {case_idx}: post-shuffle order mismatch"
+                    );
+                    assert_eq!(
+                        w_fast.random.next_long(),
+                        w_base.random.next_long(),
+                        "{label} case {case_idx}: RNG drift"
+                    );
+                    if base_lookups > 100 {
+                        assert!(
+                            fast_lookups < base_lookups,
+                            "{label} case {case_idx}: expected L1 tile to cut lookups ({fast_lookups} vs {base_lookups})"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn chained_50_stacked_tnt_cannon_reuses_tile_bit_exact() {
+            // Scenario A: 50 consecutive TNTs blasting a crater through mixed stone/dirt/water/obsidian
+            // with slight origin drift within [-2, +2], reusing the L1 tile and updating destroyed cells.
+            let mut w_base = populated_world(77, |x, y, z| {
+                if (x - 4).abs() <= 1 && (y - 64).abs() <= 1 && (z - 4).abs() <= 1 {
+                    STATE_AIR
+                } else if y == 58 && (x + z) % 3 == 0 {
+                    STATE_OBSIDIAN
+                } else if y == 62 && (x - z).rem_euclid(5) == 0 {
+                    STATE_WATER
+                } else if (x + y + z).rem_euclid(4) == 0 {
+                    STATE_DIRT
+                } else {
+                    STATE_STONE
+                }
+            });
+            let mut w_fast = clone_world(&w_base, 77);
+            w_base.game_time = 1234;
+            w_fast.game_time = 1234;
+
+            let mut cache = ExplosionTileCache::default();
+            let mut base_lookups = 0;
+            let mut fast_lookups = 0;
+            let mut reuse_hits = 0usize;
+
+            for step in 0..50usize {
+                let dx = ((step % 5) as f64 - 2.0) * 0.75;
+                let dy = (((step / 5) % 3) as f64 - 1.0) * 0.5;
+                let dz = (((step / 15) % 4) as f64 - 1.5) * 0.6;
+                let center = [4.5 + dx, 64.0625 + dy, 4.5 + dz];
+
+                let mut expected =
+                    baseline_raymarch(&mut w_base, center, 4.0, false, false, &mut base_lookups);
+                let (mut got, reused) = tiled_raymarch(
+                    &mut cache,
+                    &mut w_fast,
+                    Dim::Overworld,
+                    center,
+                    4.0,
+                    false,
+                    false,
+                    true,
+                    &mut fast_lookups,
+                );
+                if reused {
+                    reuse_hits += 1;
+                }
+
+                assert_eq!(got, expected, "TNT #{step}: pre-shuffle order mismatch");
+                vanilla_shuffle(&mut expected, &mut w_base.random);
+                vanilla_shuffle(&mut got, &mut w_fast.random);
+                assert_eq!(got, expected, "TNT #{step}: post-shuffle order mismatch");
+
+                // Simulate `explosion_block_step`: turn each non-air target to air and patch tile.
+                for &pos in &expected {
+                    if w_base.block(pos[0], pos[1], pos[2]) != STATE_AIR {
+                        w_base.set(pos[0], pos[1], pos[2], STATE_AIR).unwrap();
+                    }
+                }
+                for &pos in &got {
+                    if w_fast.block(pos[0], pos[1], pos[2]) != STATE_AIR {
+                        let rev_before = w_fast.revision;
+                        w_fast.set(pos[0], pos[1], pos[2], STATE_AIR).unwrap();
+                        let rev_after = w_fast.revision;
+                        assert_eq!(rev_after, rev_before.wrapping_add(1));
+                        cache.set_air_and_advance_rev(
+                            Dim::Overworld,
+                            rev_before,
+                            pos,
+                            rev_after,
+                            &w_fast.chunks,
+                        );
+                    }
+                }
+                assert_eq!(
+                    w_fast.random.next_long(),
+                    w_base.random.next_long(),
+                    "TNT #{step}: RNG mismatch"
+                );
+            }
+
+            assert_eq!(
+                reuse_hits, 49,
+                "all 49 follow-up TNTs should reuse the L1 tile"
+            );
+            assert!(
+                fast_lookups * 10 < base_lookups,
+                "expected >10x lookup reduction across 50-TNT crater burst ({fast_lookups} vs {base_lookups})"
+            );
+            for x in -12..=24 {
+                for z in -12..=24 {
+                    for y in 48..=80 {
+                        assert_eq!(
+                            w_fast.block(x, y, z),
+                            w_base.block(x, y, z),
+                            "world block mismatch at ({x},{y},{z})"
+                        );
+                    }
+                }
+            }
+
+            // Scenario B: 50 stacked TNTs inside a water-lined obsidian cannon chamber
+            // (0 blocks destroyed -> TNT #2..#50 incur ZERO world lookups).
+            let mut cannon_base = populated_world(99, |x, y, z| {
+                if x == 4 && y == 64 && z == 4 {
+                    STATE_WATER
+                } else {
+                    STATE_OBSIDIAN
+                }
+            });
+            let mut cannon_fast = clone_world(&cannon_base, 99);
+            cannon_base.game_time = 2000;
+            cannon_fast.game_time = 2000;
+            let mut cannon_cache = ExplosionTileCache::default();
+            let mut cannon_base_lookups = 0;
+            let mut cannon_fast_lookups = 0;
+
+            for step in 0..50usize {
+                let center = [4.5, 64.0625, 4.5];
+                let expected = baseline_raymarch(
+                    &mut cannon_base,
+                    center,
+                    4.0,
+                    false,
+                    false,
+                    &mut cannon_base_lookups,
+                );
+                let before_step_lookups = cannon_fast_lookups;
+                let (got, reused) = tiled_raymarch(
+                    &mut cannon_cache,
+                    &mut cannon_fast,
+                    Dim::Overworld,
+                    center,
+                    4.0,
+                    false,
+                    false,
+                    true,
+                    &mut cannon_fast_lookups,
+                );
+                assert!(expected.is_empty() && got.is_empty());
+                if step == 0 {
+                    assert!(!reused);
+                    assert_eq!(cannon_fast_lookups, 1);
+                } else {
+                    assert!(reused);
+                    assert_eq!(
+                        cannon_fast_lookups, before_step_lookups,
+                        "TNT #{step} in water cannon must perform 0 world lookups"
+                    );
+                }
+            }
+            assert_eq!(
+                cannon_fast.random.next_long(),
+                cannon_base.random.next_long()
+            );
+            assert_eq!(cannon_base_lookups, 50 * RAY_COUNT);
+            assert_eq!(cannon_fast_lookups, 1);
+        }
+
+        #[test]
+        fn tile_reuse_invalidates_on_external_edits_tick_dim_chunks_and_gen_wrap() {
+            let mut world = populated_world(42, |_, _, _| STATE_STONE);
+            world.game_time = 500;
+            let mut cache = ExplosionTileCache::default();
+            let center = [4.5, 64.5, 4.5];
+            let mut lookups = 0;
+
+            // Populate tile on blast 1.
+            let (_, reused1) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused1);
+
+            // External block edit advances world.revision -> must NOT reuse stale resistance!
+            world.set(4, 64, 4, STATE_OBSIDIAN).unwrap();
+            let mut check_world = clone_world(&world, 7);
+            world.random.set_seed(7);
+            let mut base_lookups = 0;
+            let expected = baseline_raymarch(
+                &mut check_world,
+                center,
+                4.0,
+                false,
+                false,
+                &mut base_lookups,
+            );
+            let (got, reused_after_edit) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused_after_edit);
+            assert_eq!(got, expected);
+
+            // Chunk map replacement advances membership_revision -> must NOT reuse!
+            world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let (_, reused_after_chunk) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused_after_chunk);
+
+            // Tick advance -> must NOT reuse across ticks!
+            world.game_time += 1;
+            let (_, reused_after_tick) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused_after_tick);
+
+            // Dimension change -> must NOT reuse across dimensions!
+            let (_, reused_after_dim) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Nether,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused_after_dim);
+
+            // Portal-proof rule change -> must NOT reuse!
+            let (_, reused_after_portal) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Nether,
+                center,
+                4.0,
+                true,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(!reused_after_portal);
+
+            // Single-cell invalidation (fire placement) preserves tile reuse while refreshing that cell.
+            let rev0 = world.revision;
+            world.set(4, 64, 4, STATE_OBSIDIAN).unwrap();
+            let rev1 = world.revision;
+            cache.invalidate_cell_and_advance_rev(
+                Dim::Nether,
+                rev0,
+                [4, 64, 4],
+                rev1,
+                &world.chunks,
+            );
+            let mut verify = clone_world(&world, 19);
+            world.random.set_seed(19);
+            let expected =
+                baseline_raymarch(&mut verify, center, 4.0, true, false, &mut base_lookups);
+            let (got, reused_after_cell_inval) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Nether,
+                center,
+                4.0,
+                true,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(reused_after_cell_inval);
+            assert_eq!(got, expected);
+
+            // Exercise both `res_gen` (0x7FFF -> 1) and `hit_gen` (u16::MAX -> 1) wrap boundaries.
+            world.set(4, 64, 4, STATE_DIRT).unwrap();
+            {
+                let tile = cache.get_or_init();
+                tile.res_gen = 0x7FFF;
+                tile.hit_gen = u16::MAX;
+            }
+            let mut verify = clone_world(&world, 23);
+            world.random.set_seed(23);
+            let expected =
+                baseline_raymarch(&mut verify, center, 4.0, false, false, &mut base_lookups);
+            let (got, _) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert_eq!(got, expected);
+            assert_eq!(cache.get_or_init().res_gen, 1);
+            assert_eq!(cache.get_or_init().hit_gen, 1);
+
+            // Also wrap `hit_gen` while reusing `res_gen`.
+            cache.get_or_init().hit_gen = u16::MAX;
+            let mut verify = clone_world(&world, 29);
+            world.random.set_seed(29);
+            let expected =
+                baseline_raymarch(&mut verify, center, 4.0, false, false, &mut base_lookups);
+            let (got, reused_on_hit_wrap) = tiled_raymarch(
+                &mut cache,
+                &mut world,
+                Dim::Overworld,
+                center,
+                4.0,
+                false,
+                false,
+                true,
+                &mut lookups,
+            );
+            assert!(reused_on_hit_wrap);
+            assert_eq!(got, expected);
+            assert_eq!(cache.get_or_init().res_gen, 1);
+            assert_eq!(cache.get_or_init().hit_gen, 1);
         }
     }
 }

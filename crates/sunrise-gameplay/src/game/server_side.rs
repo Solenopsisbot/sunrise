@@ -1113,6 +1113,8 @@ pub struct ServerState {
     pub(in crate::game) link_scratch: lan_crafting::LinkScratch,
     /// Reusable visited-cell set for `sweep_item_inside` and `sweep_projectile_inside`.
     pub(in crate::game) inside_visited_scratch: sunrise_level::fast_hash::FxHashSet<i64>,
+    /// Reusable generation-stamped L1 blast resistance tile (`game/entities/explosion.rs`).
+    pub(in crate::game::server_side) explosion_tile: explosion::ExplosionTileCache,
     pub(in crate::game) natural_admission: Option<natural_spawning::NaturalAdmission>,
     pub tick_chunks: sunrise_sim::tick_chunk_membership::TickChunkMembership,
     /// Worn armor as of the last equipment check (frost walker).
@@ -1473,6 +1475,7 @@ impl ServerState {
             staged_menu_open: 0,
             link_scratch: Default::default(),
             inside_visited_scratch: Default::default(),
+            explosion_tile: Default::default(),
             natural_admission: None,
             tick_chunks: Default::default(),
             location_armor: Default::default(),
