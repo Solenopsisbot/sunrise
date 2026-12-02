@@ -613,6 +613,22 @@ impl crate::game::ServerGame<'_> {
         let _ = self.server_process_level_events();
         Ok(true)
     }
+    /// Vanilla's tile-only change notification at `pos`: the six neighbours' `onNeighborChange`
+    /// and `neighborChanged`, then the weak-changes hop through a redstone conductor. False,
+    /// with nothing done, off the level in place or for a position that isn't loaded.
+    pub(in crate::game) fn level_notify_tile_change(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !self.native_level_write_position(level, pos)? {
+            return Ok(false);
+        }
+        let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level(|b, level, ticks| b.notify_tile_change(level, ticks, at));
+        let _ = self.server_process_level_events();
+        Ok(true)
+    }
     /// Loaded server levels in `MinecraftServer.getAllLevels` dimension order.
     pub(in crate::game) fn native_visit_levels(
         &self,

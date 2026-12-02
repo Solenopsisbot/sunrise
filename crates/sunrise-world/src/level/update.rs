@@ -913,6 +913,38 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
         }
     }
+    /// The tile-only half of `Level`'s change notification, for a block entity that changed
+    /// with no block change: all six neighbours, in `Direction.values()` order, hear
+    /// `BlockState.onNeighborChange` (`observe_block_entity_neighbor`, NeoForge's
+    /// `IBlockExtension.onNeighborChange`) and then `Level.neighborChanged` with this cell's
+    /// block as the one that changed. A neighbour that is a redstone conductor passes
+    /// `neighborChanged` one cell farther, in the same direction, to a block whose
+    /// `getWeakChanges` says it receives weak changes ([`LevelAccess::receives_weak_changes`]).
+    /// No cell is loaded: an unloaded neighbour, and a farther cell behind it, are skipped.
+    pub fn notify_tile_change(&mut self, pos: BlockPos) {
+        let changed = self.b.block(self.state(pos));
+        for direction in Direction::ALL {
+            let neighbor = rel(pos, direction);
+            if !self.level.is_loaded(neighbor) {
+                continue;
+            }
+            let state = self.state(neighbor);
+            self.level
+                .observe_block_entity_neighbor(neighbor, state, pos);
+            self.neighbor_changed(state, neighbor, changed, false);
+            if !self.is_redstone_conductor(state, neighbor) {
+                continue;
+            }
+            let farther = rel(neighbor, direction);
+            if !self.level.is_loaded(farther) {
+                continue;
+            }
+            let state = self.state(farther);
+            if self.level.receives_weak_changes(farther, state) {
+                self.neighbor_changed(state, farther, changed, false);
+            }
+        }
+    }
 }
 
 impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {

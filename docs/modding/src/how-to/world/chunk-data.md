@@ -54,6 +54,11 @@ waits for all attempts to finish. An individual record failure does not fail the
 save or shutdown, but a failed region sync fails the flush. The server does not retry the failed
 snapshot; a later edit can be saved in a new snapshot.
 
+A chunk is saved only when something inside it changed. State a mod keeps in a chunk's own
+storage rather than in a block entity or an entity (`ChunkRef::mark_unsaved`) marks that chunk
+the way `ChunkAccess.setUnsaved` does: it is written at its next save, and nothing else happens.
+A block entity's `set_changed` marks its chunk too, and also notifies comparators.
+
 ## Disk NBT validation
 
 Attachment edits use the normal saved-record NBT writer and reader rules, at

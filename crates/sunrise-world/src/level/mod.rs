@@ -2137,6 +2137,17 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).neighbor_changed_at(pos, block);
     }
+    /// The tile-only notification a block entity's change runs
+    /// ([`Sim::notify_tile_change`]): the six neighbours' `onNeighborChange` and
+    /// `neighborChanged`, then the weak-changes forwarding through a redstone conductor.
+    pub fn notify_tile_change<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) {
+        self.sim(level, ticks).notify_tile_change(pos);
+    }
     /// `Level.scheduleTick(pos, block, delay)` for the block at `pos`.
     pub fn schedule_tick<L: LevelAccess + ?Sized>(
         &self,
