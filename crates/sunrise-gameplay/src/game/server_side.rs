@@ -432,6 +432,8 @@ pub mod native_living_flags;
 pub mod native_living_position;
 #[path = "modding/native_living_refs.rs"]
 pub mod native_living_refs;
+#[path = "modding/native_living_shield.rs"]
+pub(in crate::game) mod native_living_shield;
 #[path = "modding/native_living_writes.rs"]
 pub(in crate::game) mod native_living_writes;
 #[path = "modding/native_menu_places.rs"]
