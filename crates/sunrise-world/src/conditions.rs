@@ -429,7 +429,7 @@ impl ConditionError {
 }
 
 type Verdict = Result<bool, ConditionError>;
-type CachedVerdict = Arc<std::sync::OnceLock<Verdict>>;
+type CachedVerdict = Arc<std::sync::OnceLock<(Verdict, bool)>>;
 
 #[derive(Debug, Default)]
 struct CandidateDiagnostics {
@@ -605,6 +605,8 @@ pub struct ConditionEvaluation<'program, 'load> {
     /// Set by the first operand this load cannot answer; the program then reports it
     /// instead of its boolean result. Shared with the evaluator lent to a handler.
     missing_context: Cell<Option<&'static str>>,
+    /// Set when a custom handler asks the lent evaluator to test a nested condition.
+    nested_context_used: Cell<bool>,
 }
 
 enum EvaluationFrame<'program, 'load> {
@@ -659,9 +661,13 @@ impl<'program, 'load> ConditionEvaluation<'program, 'load> {
                     {
                         return Ok(ConditionProgress::NeedsRegistry(registry));
                     }
-                    node => {
-                        node.test_operand(self.load, context, &self.missing_context, pending)?
-                    }
+                    node => node.test_operand(
+                        self.load,
+                        context,
+                        &self.missing_context,
+                        &self.nested_context_used,
+                        pending,
+                    )?,
                 },
                 _ => unreachable!("a running condition has a list or operand"),
             };
@@ -695,6 +701,7 @@ impl<'load> DecodedFileConditions<'load> {
             load: self.load,
             frames: vec![EvaluationFrame::List(true, self.nodes.iter())],
             missing_context: Cell::new(None),
+            nested_context_used: Cell::new(false),
         }
     }
 
@@ -702,12 +709,16 @@ impl<'load> DecodedFileConditions<'load> {
         if self.payload.is_none() && self.fabric.is_none() {
             return Ok(true);
         }
-        let evaluate = || match self.evaluation().advance_context(context, &|_| false)? {
-            ConditionProgress::Complete(allowed) => Ok(allowed),
-            ConditionProgress::NeedsRegistry(_) => unreachable!("no pending registries"),
+        let evaluate = || {
+            let evaluation = self.evaluation();
+            let verdict = match evaluation.advance_context(context, &|_| false)? {
+                ConditionProgress::Complete(allowed) => Ok(allowed),
+                ConditionProgress::NeedsRegistry(_) => unreachable!("no pending registries"),
+            }?;
+            Ok((verdict, evaluation.nested_context_used.get()))
         };
         if !self.load.has_registered() {
-            return evaluate();
+            return evaluate().map(|(verdict, _)| verdict);
         }
         let path = path();
         let path = if path.starts_with("data/") {
@@ -725,23 +736,28 @@ impl<'load> DecodedFileConditions<'load> {
         // Context-free answers are shared across candidate views. Cache the
         // result, not its loader's recovery policy.
         let reads_context = self.nodes.iter().any(Condition::reads_context);
-        let cell = state
-            .lock()
-            .unwrap()
-            .cache
-            .entry((
-                path.to_owned(),
-                // Both payloads, so a file's answer is cached per the pair it carries.
-                format!(
-                    "{}\n{}",
-                    self.payload.map(Value::to_string).unwrap_or_default(),
-                    self.fabric.map(Value::to_string).unwrap_or_default()
-                ),
-                if reads_context { context.key() } else { 0 },
-            ))
-            .or_default()
-            .clone();
-        cell.get_or_init(evaluate).clone()
+        let payload = format!(
+            "{}\n{}",
+            self.payload.map(Value::to_string).unwrap_or_default(),
+            self.fabric.map(Value::to_string).unwrap_or_default()
+        );
+        let base_key = (path.to_owned(), payload, 0);
+        let key = if reads_context {
+            (base_key.0.clone(), base_key.1.clone(), context.key())
+        } else {
+            base_key.clone()
+        };
+        let mut state = state.lock().unwrap();
+        let cell = state.cache.entry(key.clone()).or_default().clone();
+        let (verdict, nested_context_used) = cell.get_or_init(evaluate).clone();
+        if nested_context_used && !reads_context {
+            let contextual_key = (base_key.0, base_key.1, context.key());
+            let contextual = Arc::new(std::sync::OnceLock::new());
+            let _ = contextual.set((verdict.clone(), true));
+            state.cache.remove(&key);
+            state.cache.insert(contextual_key, contextual);
+        }
+        verdict
     }
 }
 
@@ -1130,6 +1146,7 @@ impl<'a> Condition<'a> {
         load: &LoadConditions,
         context: &Context,
         missing_context: &Cell<Option<&'static str>>,
+        nested_context_used: &Cell<bool>,
         pending: &dyn Fn(&str) -> bool,
     ) -> Verdict {
         let unavailable = |reason| {
@@ -1176,6 +1193,7 @@ impl<'a> Condition<'a> {
                     load,
                     context,
                     missing_context,
+                    nested_context_used,
                     pending,
                 };
                 handler(&Value::Object(args), &lent).map_err(ConditionError::Invalid)?
@@ -1196,11 +1214,13 @@ struct LentContext<'a> {
     load: &'a LoadConditions,
     context: &'a Context,
     missing_context: &'a Cell<Option<&'static str>>,
+    nested_context_used: &'a Cell<bool>,
     pending: &'a dyn Fn(&str) -> bool,
 }
 
 impl mod_api::LoadConditionContext for LentContext<'_> {
     fn test(&self, condition: &Value) -> Result<bool, mod_api::ConditionError> {
+        self.nested_context_used.set(true);
         let handlers = self
             .load
             .registered
@@ -1212,6 +1232,7 @@ impl mod_api::LoadConditionContext for LentContext<'_> {
             load: self.load,
             frames: vec![EvaluationFrame::Operand(&node)],
             missing_context: Cell::new(None),
+            nested_context_used: Cell::new(false),
         };
         let progress = evaluation.advance_context(self.context, self.pending);
         // A load that cannot answer the nested condition omits the enclosing file, as it
