@@ -1094,6 +1094,11 @@ pub fn id_matches(v: &Value, registry: &str, id: &str, w: &dyn World) -> bool {
         _ => false,
     }
 }
+/// `EntityTypePredicate.test`: an entity type id, a list of them, or a `#tag`, matched
+/// against `id` through the level's merged `entity_type` tags.
+pub fn entity_type(v: &Value, id: &str, w: &dyn World) -> bool {
+    id_matches(v, "entity_type", id, w)
+}
 /// `PotionsPredicate`: the potion in a `HolderSet`, plus a `CollectionPredicate`
 /// over the potion's effects (`contains`, `count`, `size`).
 pub fn potions(v: &Value, potion: Option<&str>, w: &dyn World) -> bool {
@@ -1455,7 +1460,7 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
     for (key, p) in o {
         // `EntityPredicate.CODEC`: the keys are sub-predicate type ids.
         let ok = match &*full(key) {
-            "minecraft:entity_type" => id_matches(p, "entity_type", &e.kind, w),
+            "minecraft:entity_type" => entity_type(p, &e.kind, w),
             "minecraft:location" => location(p, e.position, w),
             "minecraft:stepping_on" => {
                 location(p, [e.position[0], e.position[1] - 0.5, e.position[2]], w)
@@ -2533,12 +2538,32 @@ mod tests {
         fn smokey(&self, _: [i32; 3]) -> bool {
             false
         }
-        fn in_tag(&self, _: &str, tag: &str, id: &str) -> bool {
-            (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
+        fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+            (registry == "entity_type" && tag == "c:creepers" && id == "minecraft:creeper")
+                || (tag == "minecraft:stone_tool_materials" && id == "minecraft:cobblestone")
                 || (tag == "minecraft:sulfur_cube_archetype/explosive" && id == "minecraft:tnt")
                 || (tag == "minecraft:is_projectile"
                     && matches!(id, "minecraft:fireball" | "minecraft:arrow"))
         }
+    }
+    /// `EntityTypePredicate.test`: an entity type id, a list of them or a `#tag`, resolved
+    /// through the level's `entity_type` tags; an absent predicate (a null value) passes.
+    #[test]
+    fn an_entity_type_predicate_matches_an_id_a_list_and_a_tag() {
+        let w = Flat;
+        let tag = serde_json::json!("#c:creepers");
+        assert!(entity_type(&tag, "minecraft:creeper", &w));
+        assert!(!entity_type(&tag, "minecraft:pig", &w));
+        let list = serde_json::json!(["minecraft:pig"]);
+        assert!(entity_type(&list, "minecraft:pig", &w));
+        assert!(!entity_type(&list, "minecraft:creeper", &w));
+        assert!(entity_type(
+            &serde_json::json!("creeper"),
+            "minecraft:creeper",
+            &w
+        ));
+        assert!(entity_type(&Value::Null, "minecraft:pig", &w));
+        assert!(!entity_type(&serde_json::json!(3), "minecraft:pig", &w));
     }
     /// `BlockPredicate.matchesBlockEntity`: an `nbt` test needs a block
     /// entity whose `saveWithFullMetadata` contains the pattern
