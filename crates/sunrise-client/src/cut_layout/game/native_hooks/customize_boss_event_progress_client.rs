@@ -174,4 +174,65 @@ pub(crate) mod customize_boss_event_progress_tests {
             });
         });
     }
+
+    /// A boss bar whose name cannot convert into the mod API text form still draws its vanilla
+    /// widgets untouched and skips dispatching `customize_boss_event_progress`.
+    #[test]
+    #[ignore = "daily"]
+    fn an_unconvertible_boss_bar_keeps_vanilla_draws_without_dispatch() {
+        if crate::game::server_side::native_entity_refs::tests::run_fresh_cases(
+            "cut_layout::game::client_side::native_hooks_client::customize_boss_event_progress::customize_boss_event_progress_tests::an_unconvertible_boss_bar_keeps_vanilla_draws_without_dispatch",
+            "SUNRISE_BOSS_BAR_CONVERSION_CHILD",
+            &["malformed-profile"],
+        ) {
+            return;
+        }
+        with_client_game(|game| {
+            // Inject a malformed local component without the packet codec. Its UUID has
+            // three words instead of the four required by vanilla's UUIDUtil.CODEC.
+            let name = Tag::compound([
+                ("object", Tag::String("player".into())),
+                (
+                    "player",
+                    Tag::compound([
+                        ("name", Tag::String("Steve".into())),
+                        ("id", Tag::IntArray(vec![1, 2, 3])),
+                    ]),
+                ),
+            ]);
+            game.client.boss_overlay.apply(
+                &BossEvent {
+                    id: 1,
+                    action: BossAction::Add {
+                        name,
+                        progress: 1.0,
+                        color: 0,
+                        overlay: 0,
+                        darken: false,
+                        music: false,
+                        fog: false,
+                    },
+                },
+                0,
+            );
+            assert!(matches!(
+                sunrise_gameplay_common::game::api_values::TryIntoApi::try_into_api(
+                    &game.client.boss_overlay.mod_bar(0, 0).unwrap().name
+                ),
+                Err(mod_api::text::TextFormError::Malformed)
+            ));
+            let vanilla = paint(game);
+            assert!(!backgrounds(&vanilla).is_empty());
+            let seen = Seen::default();
+            let mods: mod_api::Mods = vec![ModEntry::new(
+                "rearrange",
+                Box::new(Rearrange(Arc::clone(&seen))),
+            )]
+            .into();
+            with_mods(mods, || {
+                assert_eq!(quads(&paint(game)), quads(&vanilla));
+                assert!(seen.lock().unwrap().is_empty());
+            });
+        });
+    }
 }
