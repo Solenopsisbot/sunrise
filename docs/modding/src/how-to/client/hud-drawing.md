@@ -14,8 +14,9 @@ HUD pass, clipped to the viewport and its scissors. For example, use `"minecraft
 an overlay below the visible effect icons, with each overlay's offset managed by the mod itself.
 `Ok(None)` means the layer did not paint visible geometry or the HUD pass is not running; screen hooks
 never see the earlier HUD's bounds. Always-on debug entries can make the debug overlay visible with
-F3 off. F1 hides the debug overlay unless a screen is open. A panicking `render_gui_post` listener
-leaves no drawing in the batch.
+F3 off. F1 hides the debug overlay unless a screen is open. It is false outside a world: the overlay
+belongs to the level HUD, so F3 reaches it only once a level exists. A panicking `render_gui_post`
+listener leaves no drawing in the batch.
 
 ## Registering a HUD layer
 

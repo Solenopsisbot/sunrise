@@ -311,7 +311,9 @@ pub trait ScreensClientHost {
     fn observed_screen_id(&self) -> Option<ScreenId>;
     /// Side: client.
     /// Whether the client draws its debug overlay this frame. Always-on debug entries can
-    /// make it visible with F3 off. F1 hides the overlay unless a screen is open.
+    /// make it visible with F3 off. F1 hides the overlay unless a screen is open. False
+    /// outside a world: the overlay belongs to the level HUD, so F3 reaches it only once a
+    /// level exists.
     fn debug_overlay_visible(&self) -> bool;
     /// Side: client.
     /// Whether the resource reload overlay (vanilla's `LoadingOverlay`) is up: from a resource

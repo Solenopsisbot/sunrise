@@ -65,10 +65,10 @@ pub(crate) mod tests {
     }
     #[test]
     #[ignore = "daily"]
-    fn title_debug_overlay_draws_without_a_level() {
-        run_title_debug_overlay_draws_without_a_level();
+    fn title_debug_overlay_stays_hidden_without_a_level() {
+        run_title_debug_overlay_stays_hidden_without_a_level();
     }
-    pub(crate) fn run_title_debug_overlay_draws_without_a_level() {
+    pub(crate) fn run_title_debug_overlay_stays_hidden_without_a_level() {
         use mod_api::prelude::ScreensClientHost;
         use sunrise_client::debug_keys::KeyAction;
         let mut resources = None;
@@ -84,19 +84,16 @@ pub(crate) mod tests {
             game.client.debug,
             "the ordinary F3 toggle already reaches the title"
         );
-        assert!(ScreensClientHost::debug_overlay_visible(&game));
+        assert!(game.client.title.0.is_some());
+        // The overlay belongs to the level HUD: nothing shows before a world is joined.
+        assert!(!ScreensClientHost::debug_overlay_visible(&game));
         let mut overlay = HudBatch::new([1280, 720], game.client.settings.gui_scale_inputs());
         game.draw_debug_overlay_under(&mut overlay, [1280, 720]);
-        assert!(
-            !overlay.vertices.is_empty(),
-            "F3 must paint even without a level"
-        );
-        assert!(game.client.title.0.is_some());
-        // Gui treats the title as an open screen even when F1 hides the HUD.
+        assert!(overlay.vertices.is_empty(), "no level, no overlay");
         game.client.chat_ui.hide_gui = true;
         let mut hidden_hud = HudBatch::new([1280, 720], game.client.settings.gui_scale_inputs());
         game.draw_debug_overlay_under(&mut hidden_hud, [1280, 720]);
-        assert!(!hidden_hud.vertices.is_empty());
+        assert!(hidden_hud.vertices.is_empty());
         game.debug_key(KeyCode::F3, KeyAction::Press);
         game.debug_key(KeyCode::F3, KeyAction::Release);
         assert!(!game.client.debug);
@@ -104,14 +101,12 @@ pub(crate) mod tests {
             .debug_entries
             .0
             .set_status("fps", Status::AlwaysOn);
-        assert!(ScreensClientHost::debug_overlay_visible(&game));
-
-        // With no screen open, the hidden HUD suppresses even an always-on entry.
-        game.client.title.0 = None;
-        game.client.screen = Screen::Playing;
-        assert!(!ScreensClientHost::debug_overlay_visible(&game));
+        assert!(
+            !ScreensClientHost::debug_overlay_visible(&game),
+            "an always-on entry needs a level too"
+        );
         game.client.chat_ui.hide_gui = false;
-        assert!(ScreensClientHost::debug_overlay_visible(&game));
+        assert!(!ScreensClientHost::debug_overlay_visible(&game));
     }
     #[test]
     #[ignore = "daily"]

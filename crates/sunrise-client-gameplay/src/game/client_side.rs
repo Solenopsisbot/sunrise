@@ -133,6 +133,10 @@ pub(in crate::game) mod debug_keys;
 pub mod debug_options;
 #[cfg(feature = "client")]
 #[cfg(test)]
+#[path = "interface/debug_overlay_gate_tests.rs"]
+pub(in crate::game) mod debug_overlay_gate_tests;
+#[cfg(feature = "client")]
+#[cfg(test)]
 #[path = "modding/debug_renderer_tests.rs"]
 pub(in crate::game) mod debug_renderer_tests;
 #[cfg(feature = "client")]

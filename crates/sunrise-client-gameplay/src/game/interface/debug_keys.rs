@@ -383,8 +383,20 @@ impl crate::game::ClientGame<'_> {
             self.draw_debug_overlay_under(batch, size);
         }
     }
+    /// `Minecraft.level != null`: this client holds a level, from `handleLogin` until the next
+    /// `handleConfigurationStart` (`Remote::has_level`).
+    fn has_level(&self) -> bool {
+        self.client.remote.as_ref().is_some_and(|r| r.has_level())
+    }
     /// Whether this client's debug overlay passes the draw gate this frame.
     pub fn debug_overlay_visible(&self) -> bool {
+        // The HUD, and the debug overlay with it, only exists while a level is rendered
+        // (`GameRenderer.extract`'s `shouldRenderLevel`: `minecraft.level != null`). F3 still
+        // toggles the setting outside a world (the title, a server or world list, a loading
+        // screen); the overlay shows once a world is joined.
+        if !self.has_level() {
+            return false;
+        }
         let screen_open = self.client.title.0.is_some() || self.client.screen != Screen::Playing;
         self.client.debug_entries.0.any_enabled(
             &self.client.registered_debug_entries.0,
@@ -479,10 +491,7 @@ impl crate::game::ClientGame<'_> {
     /// Whether the overlay is listing GPU pass times (its `system_specs` lines), the only reason
     /// it has to time passes.
     pub(in crate::game::client_side) fn debug_lists_gpu_passes(&self) -> bool {
-        self.client.debug
-            && self.client.title.0.is_none()
-            && !(self.client.chat_ui.hide_gui && self.client.screen == Screen::Playing)
-            && self.debug_entry("system_specs")
+        self.debug_overlay_visible() && self.debug_entry("system_specs")
     }
     /// The monitor's refresh rate in millihertz, asked of the OS at most once a second (on
     /// Windows, winit calls `EnumDisplaySettingsExW` each time).

@@ -1,0 +1,2 @@
+# #3422: F3's debug overlay draws only while a level exists (prepared client resources).
+sunrise-client-gameplay game::client_side::debug_overlay_gate_tests::the_debug_overlay_draws_only_with_a_level lib daily resources

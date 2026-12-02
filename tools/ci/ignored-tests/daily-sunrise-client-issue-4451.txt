@@ -466,7 +466,7 @@ sunrise-client cut_layout::game::server_side::damage_resistant_tests::environmen
 sunrise-client cut_layout::game::server_side::damage_resistant_tests::removed_netherite_resistance_dies_on_the_second_lava_hurt lib daily resources
 sunrise-client cut_layout::game::server_side::damage_resistant_tests::tnt_destroys_an_unprotected_star_and_spares_an_explosion_resistant_diamond lib daily resources
 sunrise-client cut_layout::game::client_side::debug_options::tests::title_debug_options_open_draw_and_return_without_a_level lib daily resources
-sunrise-client cut_layout::game::client_side::debug_options::tests::title_debug_overlay_draws_without_a_level lib daily resources
+sunrise-client cut_layout::game::client_side::debug_options::tests::title_debug_overlay_stays_hidden_without_a_level lib daily resources
 sunrise-client-gameplay game::client_side::debug_renderer_tests::debug_renderer_overlay_round_trip_invalidates lib daily resources
 sunrise-client-gameplay game::client_side::debug_renderer_tests::debug_renderer_respawn_invalidates_unchanged_selection lib daily resources
 sunrise-client-gameplay game::client_side::debug_renderer_tests::debug_renderer_same_value_reduced_info_off_invalidates lib daily resources

@@ -14,11 +14,20 @@ fn f3_and_4(game: &mut sunrise_client_gameplay::game::ClientGame<'_>) {
     game.debug_key(KeyCode::F3, KeyAction::Release);
 }
 
+/// Join a level: F3's overlay, the readback's only reason, needs one (#3422).
+fn enter_world(game: &mut sunrise_client_gameplay::game::ClientGame<'_>) {
+    game.client.title.0 = None;
+    game.client.screen = Screen::Playing;
+    let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+    game.connect_local(pipe, "LightmapChart").unwrap();
+    game.client.remote.as_mut().unwrap().logged_in = true;
+}
+
 #[test]
 #[ignore = "daily"]
 fn the_lightmap_readback_is_asked_for_only_while_f3_charts_the_lightmap() {
     sunrise_client_gameplay::game::native_entity_refs::tests::with_client_game(|game| {
-        game.client.screen = Screen::Playing;
+        enter_world(game);
         assert!(!game.debug_shows_lightmap(), "F3 closed");
         f3_and_4(game);
         assert!(game.client.debug && game.client.debug_charts.lightmap);
