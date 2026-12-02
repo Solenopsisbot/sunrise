@@ -44,6 +44,8 @@ pub fn fresh_case_command(name: &str, flag: &str, case: &str) -> std::process::C
 
 #[path = "testing/client_input.rs"]
 mod client_input;
+#[path = "testing/effects.rs"]
+mod effects;
 
 // hidden: only the engine's test platform installs these fixture callbacks.
 #[doc(hidden)]
@@ -70,6 +72,7 @@ pub use client_input::FakeClientInput;
 
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
+pub use effects::FakeLocalSound;
 pub use journal::FakeJournal;
 pub use level::{
     FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
@@ -262,7 +265,8 @@ impl Drop for RestoreControllers {
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
 /// answers panics, naming the method, as a test double's would. The fake does not lend a
 /// level random stream, so [`LevelRef::with_random`] returns `None`. The host has no client
-/// backend, so client handle writes refuse.
+/// backend, so client handle writes refuse. A client hook's own sound is kept rather than
+/// played: [`FakeHost::local_sounds`] reads what `play_local_sound` was asked for.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakeHost {
@@ -287,6 +291,9 @@ pub struct FakeHost {
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
     /// played: an aborted transaction does not take them back.
     pub sounds: Vec<FakeSound>,
+    /// The local sounds this client played (`play_local_sound`), in play order, read with
+    /// [`FakeHost::local_sounds`].
+    local_sounds: effects::FakeLocalSounds,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
     /// The block updates the level was told about (`set_break_progress`, `send_block_updated`,
@@ -764,21 +771,27 @@ impl crate::prelude::ServicesServerHost for FakeHost {
 }
 crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
 impl ClientHost for FakeHost {}
-crate::impl_client_host_areas!(FakeHost, except(client_input));
+crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
 
 /// The fake answers the pointer, the game clock and the held modifiers from
 /// [`FakeClientInput`], which a test sets; every other client input read keeps the area's
 /// panic, as the fake has no window or key mapping behind it.
 impl crate::prelude::ClientInputClientHost for FakeHost {
-    fn cursor(&self) -> [f32; 2] {
-        self.client.cursor()
+    fn cursor(&self) -> [f32; 2] { self.client.cursor() }
+    fn millis(&self) -> u64 { self.client.millis() }
+    fn modifiers(&self) -> crate::ClientModifiers { self.client.modifiers() }
+}
+impl crate::prelude::EffectsClientHost for FakeHost {
+    fn play_local_sound(&self, sound: &crate::SoundPlay, after: u32) -> Option<crate::SoundRef> {
+        Some(self.local_sounds.record(sound, after))
     }
-    fn millis(&self) -> u64 {
-        self.client.millis()
-    }
-    fn modifiers(&self) -> crate::ClientModifiers {
-        self.client.modifiers()
-    }
+}
+impl crate::prelude::EffectsClientBackend for FakeHost {
+    fn sound_state(&self, sound: crate::SoundRef) -> Option<crate::SoundState> { self.local_sounds.state(sound) }
+    fn sound_stop(&self, sound: crate::SoundRef) -> bool { self.local_sounds.stop(sound) }
+    fn sound_fade(&self, sound: crate::SoundRef, volume: f32, ticks: u32) -> bool { self.local_sounds.fade(sound, volume, ticks) }
+    fn sound_move_to(&self, sound: crate::SoundRef, position: [f64; 3]) -> bool { self.local_sounds.move_to(sound, position) }
+    fn sound_set_pitch(&self, sound: crate::SoundRef, pitch: f32) -> bool { self.local_sounds.set_pitch(sound, pitch) }
 }
 
 impl Backend for FakeHost {}
@@ -1194,6 +1207,7 @@ crate::impl_backend_areas!(
     except(
         block_entities,
         block_states,
+        effects,
         entity_identity,
         fluids_energy,
         items,
@@ -1789,6 +1803,8 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "testing/block_updates_tests.rs"]
 mod block_updates_tests;
+#[path = "testing/effects_tests.rs"]
+mod effects_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
