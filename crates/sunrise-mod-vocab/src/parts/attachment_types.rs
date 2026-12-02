@@ -660,6 +660,32 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
         self.live()?.has(host.attachments(), holder)
     }
 
+    /// The existing value through a host that is only borrowed, decoded if needed, lent for
+    /// the call. Never inserts a default, so a mod's own read-only API can answer from an
+    /// attachment where [`Self::get`] needs a mutable host. Absent reads `None`.
+    ///
+    /// A saved or synced value decodes once into the entry's read cache, the one
+    /// [`crate::AttachmentQueries::query`] reads fill, and a later read decodes nothing again.
+    /// The call costs one map lookup and, the first time, one decode: hoist it out of a loop
+    /// that reads the same holder repeatedly.
+    pub fn read<R>(
+        &self,
+        host: &dyn Host,
+        holder: Holder,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        let checked = self.live()?;
+        let store = host.attachments_read();
+        let Some(map) = store.attachments(holder)? else {
+            return Ok(read(None));
+        };
+        let Some(entry) = map.entry(checked.namespace(), checked.name())? else {
+            return Ok(read(None));
+        };
+        let value = entry.read_checked_with_context(checked, store.decode_context().as_ref())?;
+        Ok(read(Some(value)))
+    }
+
     /// Lend the existing value or `None`. Decodes a saved or synced value once,
     /// and never inserts a default. On error `read` is not called.
     pub fn get_existing<R>(

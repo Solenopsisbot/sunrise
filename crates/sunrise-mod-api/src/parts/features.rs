@@ -344,87 +344,6 @@ pub mod tests {
     }
 }
 
-/// A configured feature's config decodes through the same schema machinery a datapack registry
-/// entry does, so lists, maps, records, optionals, dispatch and the vanilla value kinds
-/// (`IntProvider`, `BlockState`, `RuleTest`) all decode. Four kinds can't, because a feature runs
-/// on a worldgen worker with no `Host` and no level view of its own: a
-/// [`Reference`](crate::DatapackFieldKind::Reference) (a feature config is not a registry entry,
-/// so nothing resolves one), a [`HolderSet`](crate::DatapackFieldKind::HolderSet) (queried by
-/// block key through a `Host`), a
-/// [`BlockStateProvider`](crate::DatapackFieldKind::BlockStateProvider) and a
-/// [`BlockPredicate`](crate::DatapackFieldKind::BlockPredicate) (each evaluated against a level
-/// view). All four are refused at any depth, where a field's own nesting could hide one, and the
-/// refusal names the top-level field.
-fn feature_config_refusal(field: &crate::DatapackField) -> Option<String> {
-    let name = field.name.as_str();
-    let (what, at_depth) = unsupported_config_kind(&field.kind)?;
-    let holds = if at_depth { "holds a" } else { "is a" };
-    Some(match what {
-        UnsupportedConfigKind::Reference => format!(
-            "config field {name:?} {holds} Reference, which feature configs don't resolve; use Identifier"
-        ),
-        UnsupportedConfigKind::HolderSet => format!(
-            "config field {name:?} {holds} HolderSet, which needs a Host a feature doesn't have; test a block tag with FeatureContext::block_in_tag"
-        ),
-        UnsupportedConfigKind::BlockStateProvider => format!(
-            "config field {name:?} {holds} BlockStateProvider, which needs a level view a feature has no route to; use BlockState"
-        ),
-        UnsupportedConfigKind::BlockPredicate => format!(
-            "config field {name:?} {holds} BlockPredicate, which needs a level view a feature has no route to; use RuleTest"
-        ),
-    })
-}
-
-#[derive(Clone, Copy)]
-enum UnsupportedConfigKind {
-    Reference,
-    HolderSet,
-    BlockStateProvider,
-    BlockPredicate,
-}
-
-/// The first kind in `kind` a feature config can't decode, and whether it sits below the
-/// top-level field.
-fn unsupported_config_kind(
-    kind: &crate::DatapackFieldKind,
-) -> Option<(UnsupportedConfigKind, bool)> {
-    use crate::DatapackFieldKind;
-    let below = |found: Option<(UnsupportedConfigKind, bool)>| found.map(|(what, _)| (what, true));
-    match kind {
-        DatapackFieldKind::Reference { .. } => Some((UnsupportedConfigKind::Reference, false)),
-        DatapackFieldKind::HolderSet { .. } => Some((UnsupportedConfigKind::HolderSet, false)),
-        DatapackFieldKind::BlockStateProvider => {
-            Some((UnsupportedConfigKind::BlockStateProvider, false))
-        }
-        DatapackFieldKind::BlockPredicate => Some((UnsupportedConfigKind::BlockPredicate, false)),
-        DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
-            below(unsupported_config_kind(of))
-        }
-        DatapackFieldKind::Map { key, value } => {
-            if matches!(key, crate::DatapackKeyKind::Reference { .. }) {
-                Some((UnsupportedConfigKind::Reference, true))
-            } else {
-                below(unsupported_config_kind(value))
-            }
-        }
-        DatapackFieldKind::Record { fields } => below(
-            fields
-                .iter()
-                .find_map(|field| unsupported_config_kind(&field.kind)),
-        ),
-        DatapackFieldKind::Dispatch { variants, .. } => {
-            below(variants.iter().find_map(|variant| {
-                variant
-                    .fields
-                    .iter()
-                    .find_map(|field| unsupported_config_kind(&field.kind))
-            }))
-        }
-        _ => None,
-    }
-}
-
-
 const VANILLA_INT_PROVIDER_TYPES: &[&str] = &[
     "minecraft:biased_to_bottom",
     "minecraft:clamped",
@@ -444,6 +363,7 @@ const VANILLA_HEIGHT_PROVIDER_TYPES: &[&str] = &[
     "minecraft:very_biased_to_bottom",
     "minecraft:weighted_list",
 ];
+
 /// A configured feature's config decodes through the same schema machinery a datapack registry
 /// entry does, so lists, maps, records, optionals, dispatch and the vanilla value kinds
 /// (`IntProvider`, `BlockState`, `RuleTest`) all decode. Four kinds can't, because a feature runs
@@ -472,6 +392,12 @@ fn feature_config_refusal(field: &crate::DatapackField) -> Option<String> {
         UnsupportedConfigKind::BlockPredicate => format!(
             "config field {name:?} {holds} BlockPredicate, which needs a level view a feature has no route to; use RuleTest"
         ),
+        UnsupportedConfigKind::TextComponent => format!(
+            "config field {name:?} {holds} TextComponent, which needs component registries a feature doesn't have"
+        ),
+        UnsupportedConfigKind::VariantRegistry => format!(
+            "config field {name:?} uses a variant registry, which feature configs don't resolve; declare the variants directly"
+        ),
     })
 }
 
@@ -481,6 +407,8 @@ enum UnsupportedConfigKind {
     HolderSet,
     BlockStateProvider,
     BlockPredicate,
+    TextComponent,
+    VariantRegistry,
 }
 
 /// The first kind in `kind` a feature config can't decode, and whether it sits below the
@@ -497,6 +425,7 @@ fn unsupported_config_kind(
             Some((UnsupportedConfigKind::BlockStateProvider, false))
         }
         DatapackFieldKind::BlockPredicate => Some((UnsupportedConfigKind::BlockPredicate, false)),
+        DatapackFieldKind::TextComponent => Some((UnsupportedConfigKind::TextComponent, false)),
         DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
             below(unsupported_config_kind(of))
         }
@@ -512,7 +441,7 @@ fn unsupported_config_kind(
                 .iter()
                 .find_map(|field| unsupported_config_kind(&field.kind)),
         ),
-        DatapackFieldKind::Dispatch { variants, .. } => {
+        DatapackFieldKind::Dispatch { variants: crate::DatapackVariants::Declared(variants), .. } => {
             below(variants.iter().find_map(|variant| {
                 variant
                     .fields
@@ -520,6 +449,7 @@ fn unsupported_config_kind(
                     .find_map(|field| unsupported_config_kind(&field.kind))
             }))
         }
+        DatapackFieldKind::Dispatch { .. } => Some((UnsupportedConfigKind::VariantRegistry, false)),
         _ => None,
     }
 }

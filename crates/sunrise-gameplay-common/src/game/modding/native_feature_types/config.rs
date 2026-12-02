@@ -108,4 +108,8 @@ impl VanillaValueDecoder for ConfigDecoder<'_> {
         // Registration refuses it: a holder set is queried by block key through a `Host`.
         Err("a feature config takes a rule test, not a holder set".into())
     }
+
+    fn decode_text_component(&mut self, _: &str) -> Result<mod_api::Text, String> {
+        Err("a feature config has no component registries".into())
+    }
 }
