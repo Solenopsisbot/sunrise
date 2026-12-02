@@ -468,8 +468,8 @@ mounted text fields support:
 
 Implement [`ScreenWidget`] for controls beyond vanilla buttons and text fields and mount them with
 `event.widgets.add_widget(Box::new(...))`. Implement `bounds(&self) -> [f32; 4]` and override only
-the callbacks you need (`visible`, `active`, `tab_order_group`, `render`, `mouse_moved`,
-`mouse_clicked`, `mouse_released`, `mouse_dragged`, `mouse_scrolled`, `key_pressed`,
+the callbacks you need (`visible`, `active`, `tab_order_group`, `render`, `tick`, `removed`,
+`mouse_moved`, `mouse_clicked`, `mouse_released`, `mouse_dragged`, `mouse_scrolled`, `key_pressed`,
 `key_released`, `char_typed`, `captures_input`, `should_take_focus_after_interaction`,
 `set_focused`). Every input callback defaults to `false` (unhandled). A pointer press goes only
 to the first hit child; if that child declines it, focus stays where it was. Return `true` from
@@ -477,6 +477,14 @@ to the first hit child; if that child declines it, focus stays where it was. Ret
 widget consumes typing so screen hotkeys yield to it and IME stays enabled. A panic inside a
 mounted widget callback disables that mod's widget callbacks for the session and reports an error
 naming the mod without breaking other widgets or the screen.
+
+`tick` and `removed` are the widget's two screen moments, vanilla's `Screen.tick` and
+`Screen.removed`. `tick` runs once per client tick while the widget is mounted and visible,
+whether or not the screen draws, so a timer, a sync or a request belongs there and not in `render`.
+`removed` runs when the widget's screen is going for good — the player closed it, a mod replaced
+it, or the game left the world — after `Hooks::screen_closing` for the same close and before the
+widget is disposed, with its siblings still alive: close a popup and tell the server no window is
+open there.
 
 ### Sliders and scrolling panels
 
