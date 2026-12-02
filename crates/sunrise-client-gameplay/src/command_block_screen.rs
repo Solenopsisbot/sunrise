@@ -173,10 +173,9 @@ impl CommandBlockScreen {
     /// Which child a drawn focus target is, by its rectangle
     /// (`AbstractContainerEventHandler.getChildAt`).
     pub fn focus_of(&self, rect: [f32; 4]) -> CommandBlockFocus {
-        let same = |a: [f32; 4]| a.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.5);
-        if same(self.command_rect()) {
+        if rect == self.command_rect() {
             CommandBlockFocus::Command
-        } else if same(self.previous()) {
+        } else if rect == self.previous() {
             CommandBlockFocus::Previous
         } else {
             CommandBlockFocus::Button
