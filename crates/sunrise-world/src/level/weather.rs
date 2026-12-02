@@ -117,9 +117,12 @@ impl Behaviours {
         if self.tags.support_override_snow_layer.contains(block) {
             return true;
         }
-        let full = match level.published_shape_facts(below_pos, below) {
-            Some(facts) => facts.is_face_full(Direction::Up),
-            None => self.collision_face_full(below, Direction::Up),
+        let full = if let Some(facts) = level.published_shape_facts(below_pos, below) {
+            facts.is_face_full(Direction::Up)
+        } else if let Some(shape) = level.published_collision_shape(below_pos, below) {
+            super::data::analyse_shape(&shape).is_ok_and(|info| info.is_face_full(Direction::Up))
+        } else {
+            self.collision_face_full(below, Direction::Up)
         };
         full || (block == self.named.snow && self.table.int(below, self.props.layers) == 8)
     }

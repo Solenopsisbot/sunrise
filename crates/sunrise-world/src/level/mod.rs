@@ -1510,16 +1510,15 @@ pub trait LevelAccess: BlockEntityNeighbors {
         None
     }
     /// Precomputed face and support facts of the collision shape the block entity at `pos`
-    /// published for `state` (`shapes_from_block_entity`). Defaults to analysing
-    /// [`Self::published_collision_shape`]; levels holding published shapes return their
-    /// stored facts without allocating or cloning the shape.
+    /// published for `state` (`shapes_from_block_entity`), if stored alongside the published
+    /// shape. Levels that only implement [`Self::published_collision_shape`] return `None`
+    /// and callers fall back to analysing the collision shape directly.
     fn published_shape_facts(
         &self,
-        pos: BlockPos,
-        state: BlockStateId,
+        _pos: BlockPos,
+        _state: BlockStateId,
     ) -> Option<crate::block_support::PublishedShapeFacts> {
-        self.published_collision_shape(pos, state)
-            .and_then(|shape| crate::block_support::PublishedShapeFacts::from_shape(&shape).ok())
+        None
     }
     /// Load saved block-entity data into the block entity of the block just
     /// placed at `pos` (`BlockEntity.loadWithComponents`): a bee nest a grown

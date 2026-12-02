@@ -23,15 +23,14 @@ pub trait SignalAccess {
         None
     }
     /// Precomputed face and support facts of the collision shape the block entity at `pos`
-    /// published for `state` (`shapes_from_block_entity`). Defaults to analysing
-    /// [`Self::published_collision_shape`]; owners of published shapes return stored facts.
+    /// published for `state` (`shapes_from_block_entity`), if stored alongside the published
+    /// shape. Owners that only implement [`Self::published_collision_shape`] return `None`.
     fn published_shape_facts(
         &self,
-        pos: BlockPos,
-        state: BlockStateId,
+        _pos: BlockPos,
+        _state: BlockStateId,
     ) -> Option<crate::block_support::PublishedShapeFacts> {
-        self.published_collision_shape(pos, state)
-            .and_then(|shape| crate::block_support::PublishedShapeFacts::from_shape(&shape).ok())
+        None
     }
     /// The block's signal-source answer after its Part.
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool;

@@ -355,12 +355,21 @@ impl<'r> BlockSupportRegistry<'r> {
         support: SupportType,
     ) -> Result<bool, SupportQueryError<W::Error>> {
         // Only a state that may publish asks the block entity, for the facts it holds.
-        if self.cached.publishes_shapes(state)
-            && let Some(facts) = world
+        if self.cached.publishes_shapes(state) {
+            if let Some(facts) = world
                 .published_shape_facts(position, state)
                 .map_err(|e| SupportQueryError::Dynamic(DynamicSupportError::World(e)))?
-        {
-            return Ok(facts.is_face_sturdy(direction, support));
+            {
+                return Ok(facts.is_face_sturdy(direction, support));
+            }
+            if let Some(shape) = world
+                .published_collision_shape(position, state)
+                .map_err(|e| SupportQueryError::Dynamic(DynamicSupportError::World(e)))?
+            {
+                return support
+                    .is_supporting(&shape, direction)
+                    .map_err(|e| SupportQueryError::Dynamic(DynamicSupportError::Shape(e)));
+            }
         }
         if let Some(result) = self
             .cached
