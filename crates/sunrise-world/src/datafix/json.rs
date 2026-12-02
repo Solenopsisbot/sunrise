@@ -764,7 +764,7 @@ mod tests {
             Some(Json::object(vec![("a", Json::string("b"))]))
         );
     }
-    /// `JsonObject` is a `LinkedTreeMap`: a repeated name replaces its value in place.
+    /// Gson's default `JsonObject` reader replaces repeated members in place.
     #[test]
     fn repeated_object_names_keep_their_first_position() {
         let expected = Json::Obj(vec![
@@ -775,7 +775,14 @@ mod tests {
             parse_strict(&w(r#"{"a":1,"b":2,"a":3}"#)),
             Some(expected.clone())
         );
-        assert_eq!(parse_lenient(&w("{a:1,b:2,a:3}")), Some(expected));
+        assert_eq!(parse_lenient(&w("{a:1,b:2,a:3}")), Some(expected.clone()));
+        assert_eq!(
+            parse_lenient(&w("{outer:{a:1;b:2; a:3}, c:true}")),
+            Some(Json::object(vec![
+                ("outer", expected),
+                ("c", Json::Bool(true)),
+            ]))
+        );
     }
     #[test]
     fn stable_strings_sort_keys() {
