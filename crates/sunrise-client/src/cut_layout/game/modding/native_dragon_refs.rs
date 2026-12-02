@@ -338,6 +338,7 @@ mod tests {
         let ids: Vec<u32> = parts.iter().map(|part| part.id()).collect();
         assert_eq!(ids, (dragon.id() + 1..=dragon.id() + 8).collect::<Vec<_>>());
         assert_eq!(game.entity_is_multipart(dragon), Some(true));
+        assert_eq!(game.entity_is_part(dragon), Some(false));
         for (i, part) in parts.iter().enumerate() {
             let ([x, y, z], [width, height]) = part_fixture(i);
             // The handle `entity` gives is the one `parts` listed.
@@ -361,6 +362,7 @@ mod tests {
             assert_eq!(game.entity_delta_movement(*part), Some([0.0; 3]));
             assert_eq!(game.entity_level(*part), game.entity_level(dragon));
             assert_eq!(game.entity_is_multipart(*part), Some(false));
+            assert_eq!(game.entity_is_part(*part), Some(true));
             assert_eq!(
                 collect_entity_visit(|visit| part.visit_parts(game.as_host(), visit)),
                 Ok(Vec::new())
@@ -416,6 +418,7 @@ mod tests {
             assert_eq!(game.entity_position(stale), None);
             assert_eq!(game.entity_bounding_box(stale), None);
             assert_eq!(game.entity_is_multipart(stale), None);
+            assert_eq!(game.entity_is_part(stale), None);
             let stale_dragon = EntityRef::new(stale.epoch(), entity.id());
             assert_eq!(
                 collect_entity_visit(|visit| stale_dragon.visit_parts(game, visit)),

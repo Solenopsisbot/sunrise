@@ -99,6 +99,14 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         ))
     }
 
+    /// Whether the entity is one hitbox of a multipart body (`entity instanceof PartEntity`).
+    fn entity_is_part(&self, entity: EntityRef) -> Option<bool> {
+        Some(matches!(
+            self.native_entity_read_target(entity)?,
+            Target::DragonPart(_)
+        ))
+    }
+
     /// `Entity.getPickResult` of the entity, on the side that holds it.
     fn entity_pick_result(&self, entity: EntityRef) -> Option<ItemStack> {
         self.native_entity_read_target(entity)?;
