@@ -184,6 +184,28 @@ modifier in the chain, and return `output`'s error if it gives one (`output(pos)
 structure processors and placement modifiers run on worker threads and must be `Send + Sync`,
 stateless, and deterministic.
 
+## Integer and height provider types
+
+Register an `IntProviderType` with
+`r.register_int_provider_type("configurable", MyIntProviderType)` (NeoForge's
+`INT_PROVIDER_TYPE` registry) and a `HeightProviderType` with
+`r.register_height_provider_type("configurable", MyHeightProviderType)` (NeoForge's
+`HEIGHT_PROVIDER_TYPE` registry).
+
+- A bare type name uses your mod's namespace; an explicit valid `namespace:path` keeps its
+  namespace. A duplicate ID, a built-in provider type ID, or a malformed or empty name stops
+  startup with a message naming your mod.
+- Any data pack entry that decodes an integer provider (`count`, `count_on_every_layer`, `cuboid`,
+  `offset`, configured features, carvers, structures, dimension types and datapack registry
+  `IntProvider` fields) or a height provider (`height_range`, carvers, structures) with
+  `"type": "mymod:configurable"` decodes once at load through `IntProviderType::decode` or
+  `HeightProviderType::decode`, receiving the entry's config as NBT and a
+  `IntProviderDecodeContext` / `HeightProviderDecodeContext` for decoding nested providers and
+  `VerticalAnchor`s. Returning `Err(FeatureError)` fails only that definition's decode.
+- `IntProvider::sample(random)` / `IntProvider::bounds()` and
+  `HeightProvider::sample(random, context)` run on worldgen worker threads with no `Host`; a
+  provider driven by live config reads its own atomics and draws randomness only from `random`.
+
 ## Placing pieces
 
 Implement `StructurePiece` (`Debug + Send + Sync`) with these methods:

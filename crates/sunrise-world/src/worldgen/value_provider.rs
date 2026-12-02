@@ -1,8 +1,10 @@
 //! Scalar distributions used by cave/canyon definitions. Gaussian providers
 //! remain separate work; this module does not yet cover every provider.
+use super::mod_providers::{self, ModIntProvider};
 use super::weighted::WeightedList;
 use super::{DecodeError, Object, density::identifier, integer, number_text, required};
 use serde_json::value::RawValue;
+use std::sync::Arc;
 use sunrise_core::random::{InvalidBound, RandomSource};
 
 #[derive(Clone, Debug)]
@@ -129,8 +131,18 @@ pub enum IntProvider {
         min: i32,
         max: i32,
     },
+    /// A mod-registered integer provider (`BuiltInRegistries.INT_PROVIDER_TYPE`),
+    /// resolved once at decode.
+    Mod(Arc<dyn ModIntProvider>),
 }
 impl IntProvider {
+    /// The underlying mod integer provider when this is a [`Self::Mod`].
+    pub fn as_mod(&self) -> Option<&Arc<dyn ModIntProvider>> {
+        match self {
+            Self::Mod(provider) => Some(provider),
+            _ => None,
+        }
+    }
     /// Encode the decoded provider in the registry's NBT form. Mean and deviation
     /// use `Codec.FLOAT`, whose accepted values need not fit in a JSON number.
     pub(crate) fn to_nbt(&self) -> sunrise_core::nbt::Tag {
@@ -187,6 +199,7 @@ impl IntProvider {
                 ("min_inclusive", Tag::Int(min)),
                 ("max_inclusive", Tag::Int(max)),
             ]),
+            Self::Mod(ref provider) => provider.to_nbt(),
         }
     }
 
@@ -209,48 +222,67 @@ impl IntProvider {
         let object: Object = serde_json::from_str(raw.get())?;
         let kind = kind(&object)?;
         let field = |name| required(&object, name).and_then(integer);
-        if kind == "minecraft:constant" {
-            return Ok(Self::Constant(field("value")?));
-        }
-        if kind == "minecraft:weighted_list" {
-            return Ok(Self::Weighted(WeightedList::decode(
+        match kind.as_str() {
+            "minecraft:constant" => Ok(Self::Constant(field("value")?)),
+            "minecraft:weighted_list" => Ok(Self::Weighted(WeightedList::decode(
                 required(&object, "distribution")?,
                 |raw| Self::decode(raw, depth + 1, remaining),
-            )?));
-        }
-        let trapezoid = kind == "minecraft:trapezoid";
-        let min = field(if trapezoid { "min" } else { "min_inclusive" })?;
-        let max = field(if trapezoid { "max" } else { "max_inclusive" })?;
-        if max < min {
-            return Err(DecodeError::Field("integer provider bounds"));
-        }
-        match kind.as_str() {
-            "minecraft:uniform" => Ok(Self::Uniform { min, max }),
-            "minecraft:biased_to_bottom" => Ok(Self::BiasedToBottom { min, max }),
-            "minecraft:very_biased_to_bottom" => Ok(Self::VeryBiasedToBottom { min, max }),
-            "minecraft:trapezoid" => {
-                let plateau = field("plateau")?;
-                if plateau > max.wrapping_sub(min) {
-                    return Err(DecodeError::Field("integer provider plateau"));
+            )?)),
+            "minecraft:uniform"
+            | "minecraft:biased_to_bottom"
+            | "minecraft:very_biased_to_bottom"
+            | "minecraft:trapezoid"
+            | "minecraft:clamped_normal"
+            | "minecraft:clamped" => {
+                let trapezoid = kind == "minecraft:trapezoid";
+                let min = field(if trapezoid { "min" } else { "min_inclusive" })?;
+                let max = field(if trapezoid { "max" } else { "max_inclusive" })?;
+                if max < min {
+                    return Err(DecodeError::Field("integer provider bounds"));
                 }
-                Ok(Self::Trapezoid { min, max, plateau })
+                match kind.as_str() {
+                    "minecraft:uniform" => Ok(Self::Uniform { min, max }),
+                    "minecraft:biased_to_bottom" => Ok(Self::BiasedToBottom { min, max }),
+                    "minecraft:very_biased_to_bottom" => Ok(Self::VeryBiasedToBottom { min, max }),
+                    "minecraft:trapezoid" => {
+                        let plateau = field("plateau")?;
+                        if plateau > max.wrapping_sub(min) {
+                            return Err(DecodeError::Field("integer provider plateau"));
+                        }
+                        Ok(Self::Trapezoid { min, max, plateau })
+                    }
+                    "minecraft:clamped_normal" => Ok(Self::ClampedNormal {
+                        mean: required(&object, "mean").and_then(float)?,
+                        deviation: required(&object, "deviation").and_then(float)?,
+                        min,
+                        max,
+                    }),
+                    "minecraft:clamped" => Ok(Self::Clamped {
+                        source: Box::new(Self::decode(
+                            required(&object, "source")?,
+                            depth + 1,
+                            remaining,
+                        )?),
+                        min,
+                        max,
+                    }),
+                    _ => unreachable!(),
+                }
             }
-            "minecraft:clamped_normal" => Ok(Self::ClampedNormal {
-                mean: required(&object, "mean").and_then(float)?,
-                deviation: required(&object, "deviation").and_then(float)?,
-                min,
-                max,
-            }),
-            "minecraft:clamped" => Ok(Self::Clamped {
-                source: Box::new(Self::decode(
-                    required(&object, "source")?,
-                    depth + 1,
-                    remaining,
-                )?),
-                min,
-                max,
-            }),
-            _ => Err(DecodeError::Field("integer provider type")),
+            other => {
+                if let Some(ty) = mod_providers::mod_int_provider_type(other) {
+                    let value: serde_json::Value = serde_json::from_str(raw.get())?;
+                    let scope = mod_providers::ProviderDecodeScope::new(depth, *remaining);
+                    let provider = ty.decode(&value, &scope).map_err(DecodeError::Registry)?;
+                    *remaining = scope.remaining();
+                    let [min, max] = provider.bounds();
+                    if max < min {
+                        return Err(DecodeError::Field("integer provider bounds"));
+                    }
+                    return Ok(Self::Mod(provider));
+                }
+                Err(DecodeError::Field("integer provider type"))
+            }
         }
     }
     pub fn bounds(&self) -> [i32; 2] {
@@ -273,6 +305,7 @@ impl IntProvider {
                 let bounds = source.bounds();
                 [(*min).max(bounds[0]), (*max).min(bounds[1])]
             }
+            Self::Mod(provider) => provider.bounds(),
         }
     }
     pub fn sample(&self, random: &mut impl RandomSource) -> Result<i32, InvalidBound> {
@@ -318,6 +351,9 @@ impl IntProvider {
                 let value = mean + random.next_gaussian() as f32 * deviation;
                 let (min, max) = (*min as f32, *max as f32);
                 Ok((if value < min { min } else { value.min(max) }) as i32)
+            }
+            Self::Mod(provider) => {
+                Ok(provider.sample(&mut super::mod_random::EngineRandom(random)))
             }
         }
     }

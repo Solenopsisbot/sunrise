@@ -15,6 +15,20 @@ pub(crate) fn installed_placement_modifier_type_list()
     })
 }
 
+/// The integer provider types registered at startup, for the executable to
+/// hand to the engine's integer provider decoding.
+pub(crate) fn installed_int_provider_type_list()
+-> &'static [crate::world::providers::IntProviderTypeInfo] {
+    installed().map_or(&[], |installed| installed.int_provider_types.as_slice())
+}
+
+/// The height provider types registered at startup, for the executable to
+/// hand to the engine's height provider decoding.
+pub(crate) fn installed_height_provider_type_list()
+-> &'static [crate::world::providers::HeightProviderTypeInfo] {
+    installed().map_or(&[], |installed| installed.height_provider_types.as_slice())
+}
+
 impl dyn Registrar + '_ {
     /// Register feature type `name` (`slime_tree` or `mymod:slime_tree`), the way NeoForge's
     /// registry `FEATURE_TYPE` registers once at startup: a configured feature with
@@ -52,6 +66,39 @@ impl dyn Registrar + '_ {
     ) {
         self.add_placement_modifier_type(name, Arc::new(ty));
     }
+    /// Register integer provider type `name` (`configurable` or
+    /// `mymod:configurable`), the way NeoForge's registry `INT_PROVIDER_TYPE`
+    /// registers once at startup: any data pack integer provider (`count`,
+    /// `count_on_every_layer`, `cuboid`, `offset`, configured features,
+    /// carvers, structures, dimension types and datapack registry
+    /// `IntProvider` fields) with `"type": "modid:configurable"` then decodes
+    /// once at load and samples through `ty`'s provider.
+    ///
+    /// A bare name uses this mod's namespace; an explicit valid
+    /// `namespace:path` keeps its namespace. A malformed or empty name, a
+    /// duplicate ID or a built-in integer provider type ID refuses
+    /// registration at startup, naming the mod.
+    pub fn register_int_provider_type<T: crate::IntProviderType>(&mut self, name: &str, ty: T) {
+        self.add_int_provider_type(name, Arc::new(ty));
+    }
+    /// Register height provider type `name` (`configurable` or
+    /// `mymod:configurable`), the way NeoForge's registry
+    /// `HEIGHT_PROVIDER_TYPE` registers once at startup: any data pack height
+    /// provider (`height_range`, carvers, structures) with
+    /// `"type": "modid:configurable"` then decodes once at load and samples
+    /// through `ty`'s provider.
+    ///
+    /// A bare name uses this mod's namespace; an explicit valid
+    /// `namespace:path` keeps its namespace. A malformed or empty name, a
+    /// duplicate ID or a built-in height provider type ID refuses registration
+    /// at startup, naming the mod.
+    pub fn register_height_provider_type<T: crate::HeightProviderType>(
+        &mut self,
+        name: &str,
+        ty: T,
+    ) {
+        self.add_height_provider_type(name, Arc::new(ty));
+    }
 }
 
 /// Registrar operations for features.
@@ -71,4 +118,10 @@ pub trait FeaturesRegistrar {
         name: &str,
         ty: Arc<dyn crate::PlacementModifierType>,
     );
+    /// Register integer provider type `name` with `ty`; mods reach it through
+    /// `register_int_provider_type`.
+    fn add_int_provider_type(&mut self, name: &str, ty: Arc<dyn crate::IntProviderType>);
+    /// Register height provider type `name` with `ty`; mods reach it through
+    /// `register_height_provider_type`.
+    fn add_height_provider_type(&mut self, name: &str, ty: Arc<dyn crate::HeightProviderType>);
 }
