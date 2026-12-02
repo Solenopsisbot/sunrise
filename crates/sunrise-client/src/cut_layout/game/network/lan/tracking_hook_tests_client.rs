@@ -34,7 +34,7 @@ fn a_stop_waiting_for_a_sound_is_heard_after_its_removal() {
             position: [8.5, 64.0, 8.5],
             volume: 1.0,
             pitch: 1.0,
-            seed: Some(0),
+            seed: 0,
             entity: Some(entity),
             except_entity: None,
         };

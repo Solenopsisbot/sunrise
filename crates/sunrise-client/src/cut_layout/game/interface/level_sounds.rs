@@ -308,7 +308,7 @@ pub(crate) mod tests {
                             source: SoundSource::Blocks as usize,
                             entity: None,
                             except_entity: None,
-                            seed: Some(0),
+                            seed: 0,
                         }
                     }),
                 );

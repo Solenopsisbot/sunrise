@@ -514,15 +514,13 @@ impl crate::game::ServerGame<'_> {
                                     // stream at the call.
                                     let seed = sound_seeds.lock().unwrap().next_long();
                                     pending_sounds.push(
-                                        sunrise_game_data::sound_source::ServerSound {
-                                            seed: Some(seed),
-                                            ..sunrise_game_data::sound_source::ServerSound::new(
-                                                "minecraft:entity.generic.burn",
-                                                pos,
-                                                0.4,
-                                                pitch,
-                                            )
-                                        },
+                                        sunrise_game_data::sound_source::ServerSound::new(
+                                            "minecraft:entity.generic.burn",
+                                            pos,
+                                            0.4,
+                                            pitch,
+                                            seed,
+                                        ),
                                     );
                                 }
                             },

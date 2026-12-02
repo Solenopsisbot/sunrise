@@ -14,6 +14,7 @@ pub fn main() {
         let position = std::array::from_fn(|i| {
             f64::from_bits(u64::from_str_radix(c["position"][i].as_str().unwrap(), 16).unwrap())
         });
+        let seed = c["seed"].as_i64().unwrap();
         let sound = ServerSound {
             event: "fixture:bound".into(),
             position,
@@ -25,13 +26,10 @@ pub fn main() {
                 .unwrap()
                 .then(|| c["entity"].as_i64().unwrap() as u32),
             except_entity: None,
-            seed: None,
+            seed,
         };
-        let (packet, range) = captured_sound_packet(
-            &sound,
-            c["sound_id"].as_i64().map(|n| n as i32),
-            c["seed"].as_i64().unwrap(),
-        );
+        let (packet, range) =
+            captured_sound_packet(&sound, c["sound_id"].as_i64().map(|n| n as i32), seed);
         let kind = match packet {
             C::SoundEntity(_) => "entity",
             C::Sound(_) => "position",

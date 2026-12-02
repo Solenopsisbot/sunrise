@@ -4,6 +4,7 @@ pub(crate) mod tests {
 
     use sunrise_command::vanilla;
     use sunrise_core::geometry::Vec3;
+    use sunrise_core::random::RandomSource as _;
     use sunrise_gameplay::game::native_entity_refs::tests::with_game;
     use sunrise_sim::motion::PlayerMotion;
 
@@ -53,6 +54,7 @@ pub(crate) mod tests {
             game.start_audio_capture();
             run_dev(game, "raid sound global");
             assert!(game.server.pending_sounds.is_empty());
+            let expected_seed = game.server.sound_seeds.lock().unwrap().clone().next_long();
             run_dev(game, "raid sound local");
             assert_eq!(game.server.pending_sounds.len(), 1);
             let sound = &game.server.pending_sounds[0];
@@ -60,7 +62,7 @@ pub(crate) mod tests {
             assert_eq!(sound.position, [5.5, 64.0, 0.5]);
             assert_eq!(sound.volume, 2.0);
             assert_eq!(sound.pitch, 1.0);
-            assert!(sound.seed.is_some());
+            assert_eq!(sound.seed, expected_seed);
         });
     }
 }

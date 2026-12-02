@@ -213,14 +213,11 @@ impl Hub {
             })
         });
         // `Level.playSound` draws the seed at the call, in the receiving level's own stream,
-        // so it rides on the captured sound.
-        let seed = sound
-            .seed
-            .expect("a captured sound carries the seed drawn when it was played");
+        // so it rides directly on the captured sound.
         let (packet, range) = captured_sound_packet(
             sound,
             self.sync.id("minecraft:sound_event", &sound.event),
-            seed,
+            sound.seed,
         );
         self.broadcast_near(sound.position, range, &packet, except);
         // Wrapped for the level's viewers too: one bound to an entity for those tracking it.

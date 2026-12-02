@@ -104,20 +104,20 @@ pub struct ServerSound {
     pub position: [f64; 3],
     pub volume: f32,
     pub pitch: f32,
-    pub seed: Option<i64>,
+    pub seed: i64,
     pub entity: Option<u32>,
     pub except_entity: Option<u32>,
 }
 
 impl ServerSound {
-    pub fn new(event: &str, position: [f64; 3], volume: f32, pitch: f32) -> Self {
+    pub fn new(event: &str, position: [f64; 3], volume: f32, pitch: f32, seed: i64) -> Self {
         Self {
             source: sound_source_for_event(event),
             event: event.to_owned(),
             position,
             volume,
             pitch,
-            seed: None,
+            seed,
             entity: None,
             except_entity: None,
         }
