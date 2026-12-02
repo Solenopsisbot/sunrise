@@ -1,10 +1,7 @@
 //! Holder sets as data files write them, read by one decoder for every field
-//! vanilla types as a `HolderSet`: an id, a `#tag`, a list of ids
-//! (`HolderSetCodec`), NeoForge's `neoforge:any`, `neoforge:and` /
-//! `neoforge:or` (`values`) and `neoforge:not` (`value`) objects
-//! (`AnyHolderSet`, `AndHolderSet`, `OrHolderSet`, `NotHolderSet`), and
-//! mod-registered kinds in `neoforge:holder_set_type` (`HolderSetType`),
-//! nested freely.
+//! vanilla types as a `HolderSet`: an id, a `#tag`, or a direct list of ids
+//! (`HolderSetCodec`). The lower-level resolver also serves the existing
+//! worldgen and loot extensions that register composite holder-set kinds.
 use mod_api::{
     __private::RegisteredHolderSetKind, DatapackValue, HolderSetError, HolderSetLookup, Identifier,
 };
@@ -88,6 +85,17 @@ pub trait HolderLookup<E = String> {
     /// defined empty tag), `Some(Err(err))` on tag error, and `None` when `#tag` is missing
     /// (reported as `Missing tag: '...' in '...'`, matching `HolderSetCodec.lookupTag`).
     fn defined_tag_keys(&self, _tag: &str) -> Option<Result<Vec<String>, E>> {
+        None
+    }
+
+    /// Whether `#tag` exists in this registry, without materializing its members.
+    fn contains_tag(&self, tag: &str) -> bool {
+        self.tag(tag).is_ok()
+    }
+
+    /// Whether `#tag` names `id`, for [`contains`]. `None` (the default) reads the
+    /// tag's members; a reader holding a tag table answers directly.
+    fn tag_has(&self, _tag: &str, _id: &str) -> Option<Result<bool, E>> {
         None
     }
 }
@@ -255,6 +263,155 @@ fn decode_iterative<L: HolderLookup<E> + ?Sized, E: From<String>>(
     }
 
     Ok(results.pop().unwrap_or_default())
+}
+
+/// The vanilla `HolderSetCodec` shape in canonical form. Every identifier is
+/// namespaced and direct lists stay lists. Object forms belong to extension
+/// codecs and are rejected on this vanilla component path.
+pub fn normalize(value: &Value, _kinds: &HolderSetKinds) -> Result<Value, String> {
+    normalize_admitting(value, &mut |_, _| Ok(()))
+}
+
+/// [`normalize`], also admitting every id and `#tag` it names against `lookup`.
+pub fn normalize_with<L: HolderLookup + ?Sized>(
+    value: &Value,
+    _kinds: &HolderSetKinds,
+    lookup: &L,
+) -> Result<Value, String> {
+    normalize_admitting(value, &mut |name, is_tag| {
+        if is_tag {
+            if lookup.contains_tag(name) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Missing tag: '{name}' in '{}'",
+                    lookup.registry_key().unwrap_or_else(|| lookup.what())
+                ))
+            }
+        } else if lookup.contains_key(name) {
+            Ok(())
+        } else {
+            Err(format!("unknown {} {name}", lookup.what()))
+        }
+    })
+}
+
+fn normalize_admitting(
+    root: &Value,
+    admit: &mut dyn FnMut(&str, bool) -> Result<(), String>,
+) -> Result<Value, String> {
+    enum Frame<'v> {
+        Eval(&'v Value),
+    }
+
+    // Evaluation is iterative, so a deeply nested set (a pack's or a mod's) does
+    // not grow the native stack: `values` frames collect the results they own.
+    let mut work = vec![Frame::Eval(root)];
+    let mut out: Vec<Value> = Vec::new();
+    while let Some(frame) = work.pop() {
+        match frame {
+            Frame::Eval(value) => match value {
+                Value::String(name) => {
+                    if let Some(tag) = name.strip_prefix('#') {
+                        let tag = canonical(tag)?;
+                        admit(&tag, true)?;
+                        out.push(Value::String(format!("#{tag}")));
+                    } else {
+                        let id = canonical(name)?;
+                        admit(&id, false)?;
+                        out.push(Value::String(id));
+                    }
+                }
+                Value::Array(list) => {
+                    let mut ids = Vec::with_capacity(list.len());
+                    for value in list {
+                        let Value::String(name) = value else {
+                            return Err("a holder set list holds ids only".into());
+                        };
+                        let id = canonical(name)?;
+                        admit(&id, false)?;
+                        ids.push(Value::String(id));
+                    }
+                    out.push(Value::Array(ids));
+                }
+                Value::Object(_) => return Err("expected registry holder set".into()),
+                _ => return Err("not a holder set id, tag or list".into()),
+            },
+        }
+    }
+    out.pop().ok_or_else(|| "empty holder set".into())
+}
+
+/// `name` as `Identifier.CODEC` reads it: default namespace, valid characters.
+fn canonical(name: &str) -> Result<String, String> {
+    let id =
+        Identifier::parse(name).map_err(|error| format!("invalid identifier {name}: {error}"))?;
+    if id.path().is_empty() {
+        return Err(format!("invalid identifier {name}"));
+    }
+    Ok(id.to_string())
+}
+
+/// Whether the vanilla holder set `value` names `id`. `value` is expected to
+/// be [`normalize`]d, so extension object forms are rejected.
+pub fn contains<L, E>(value: &Value, lookup: &L, id: &str) -> Result<bool, E>
+where
+    L: HolderLookup<E, Id = String> + ?Sized,
+    E: From<String>,
+{
+    let kinds = HolderSetKinds::installed();
+    contains_with_kinds(value, lookup, &kinds, id)
+}
+
+/// Like [`contains`], using an explicit load-scoped [`HolderSetKinds`] table.
+pub fn contains_with_kinds<L, E>(
+    value: &Value,
+    lookup: &L,
+    _kinds: &HolderSetKinds,
+    id: &str,
+) -> Result<bool, E>
+where
+    L: HolderLookup<E, Id = String> + ?Sized,
+    E: From<String>,
+{
+    enum Frame<'v> {
+        Eval(&'v Value),
+    }
+
+    let mut work = vec![Frame::Eval(value)];
+    let mut out: Vec<bool> = Vec::new();
+    while let Some(frame) = work.pop() {
+        match frame {
+            Frame::Eval(value) => match value {
+                Value::String(name) => {
+                    let matched = match name.strip_prefix('#') {
+                        Some(tag) => match lookup.tag_has(tag, id) {
+                            Some(result) => result?,
+                            None => lookup.tag(tag)?.iter().any(|member| member == id),
+                        },
+                        None => name == id,
+                    };
+                    out.push(matched);
+                }
+                Value::Array(list) => {
+                    let mut matched = false;
+                    for value in list {
+                        let Value::String(name) = value else {
+                            return Err(format!("a {} list holds ids only", lookup.what()).into());
+                        };
+                        matched |= !name.starts_with('#') && name == id;
+                    }
+                    out.push(matched);
+                }
+                Value::Object(_) => {
+                    return Err(format!("not a {} holder set", lookup.what()).into());
+                }
+                _ => return Err(format!("not a {} id, tag or list", lookup.what()).into()),
+            },
+        }
+    }
+    out.pop()
+        .ok_or_else(|| format!("empty {} holder set", lookup.what()).into())
 }
 
 fn canonical_registry_id<L: HolderLookup<E> + ?Sized, E>(lookup: &L) -> Identifier {
@@ -1130,5 +1287,80 @@ mod tests {
         // 1 call for `lookup.entries()`, 1 call to populate `ErasedKeyAdapter::known_keys`
         // (constant, not proportional to the 3 returned IDs).
         assert_eq!(id_calls.get(), 2);
+    }
+
+    #[test]
+    fn normalize_namespaces_vanilla_holder_set_forms() {
+        let kinds = HolderSetKinds::empty();
+        assert_eq!(
+            normalize(&json!("plains"), &kinds).unwrap(),
+            json!("minecraft:plains")
+        );
+        assert_eq!(
+            normalize(&json!("#is_ocean"), &kinds).unwrap(),
+            json!("#minecraft:is_ocean")
+        );
+        // A list stays a list (vanilla's direct form).
+        assert_eq!(
+            normalize(&json!(["plains", "minecraft:desert"]), &kinds).unwrap(),
+            json!(["minecraft:plains", "minecraft:desert"])
+        );
+        for value in [
+            json!(3),
+            json!({"type": "neoforge:any"}),
+            json!({"type": "neoforge:or"}),
+            json!({"type": "example:custom"}),
+        ] {
+            assert!(normalize(&value, &kinds).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn contains_answers_vanilla_holder_set_forms() {
+        struct Unreadable;
+        impl HolderLookup for Unreadable {
+            type Id = String;
+            fn what(&self) -> &str {
+                "biome"
+            }
+            fn entry(&self, _: &str) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+            fn tag(&self, _: &str) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+            fn all(&self) -> Result<Vec<String>, String> {
+                Err("the registry was read".into())
+            }
+        }
+        let kinds = HolderSetKinds::empty();
+        assert!(
+            contains_with_kinds::<_, String>(
+                &json!({"type": "neoforge:any"}),
+                &Unreadable,
+                &kinds,
+                "minecraft:stone"
+            )
+            .is_err()
+        );
+        // An id and a list are comparisons; a tag asks the lookup's membership test.
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!(["minecraft:stone", "minecraft:dirt"]),
+                &Unreadable,
+                &kinds,
+                "minecraft:dirt"
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            contains_with_kinds::<_, String>(
+                &json!("minecraft:stone"),
+                &Unreadable,
+                &kinds,
+                "minecraft:dirt"
+            ),
+            Ok(false)
+        );
     }
 }

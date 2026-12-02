@@ -4,7 +4,13 @@ Any mod can register a custom holder set kind in `neoforge:holder_set_type` (`HO
 NeoForge's `HolderSetType` / `ICustomHolderSet`). Once registered, any mod or datapack can write
 `{"type": "<ns>:<name>", ...}` wherever Sunrise reads a holder set: loot predicates and functions,
 enchantment fields, worldgen biome/block/fluid/structure predicates, and `HolderSet` fields in
-mod-declared datapack registries.
+mod-declared datapack registries. Vanilla item component holder sets use vanilla's id, `#tag` and
+direct-list forms.
+
+The four built-in kinds are also read there: `{"type": "neoforge:any"}` names every entry of the
+registry (NeoForge's `AnyHolderSet`), and `and`, `or` and `not` compose it with ids, `#tags` and
+lists. These extension forms are unavailable to vanilla item component codecs, including a
+`minecraft:tool` rule's `blocks` field.
 
 ## Registering a kind
 
