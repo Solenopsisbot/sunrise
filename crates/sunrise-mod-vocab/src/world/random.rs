@@ -13,7 +13,7 @@ use sunrise_core::random::{
 pub trait RandomSource {
     /// `nextInt()`: any `i32`.
     fn next_int(&mut self) -> i32;
-    /// `nextInt(bound)`: an `i32` in `0..bound`. Panics with `"bound must be positive"` for a
+    /// `nextInt(bound)`: an `i32` in `0..bound`. Panics with `"Bound must be positive"` for a
     /// bound below 1, matching vanilla's `IllegalArgumentException`.
     fn next_int_bound(&mut self, bound: i32) -> i32;
     /// `nextLong()`.
@@ -227,7 +227,8 @@ impl RandomSource for WorldgenRandom {
         EngineRandom::next_int(&mut self.0)
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        EngineRandom::next_int_bound(&mut self.0, bound).unwrap_or_else(|error| panic!("{error}"))
+        EngineRandom::next_int_bound(&mut self.0, bound)
+            .unwrap_or_else(|_| panic!("Bound must be positive"))
     }
     fn next_long(&mut self) -> i64 {
         EngineRandom::next_long(&mut self.0)
@@ -277,7 +278,8 @@ impl RandomSource for BorrowedRandom<'_> {
         EngineRandom::next_int(self.0)
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        EngineRandom::next_int_bound(self.0, bound).unwrap_or_else(|error| panic!("{error}"))
+        EngineRandom::next_int_bound(self.0, bound)
+            .unwrap_or_else(|_| panic!("Bound must be positive"))
     }
     fn next_long(&mut self) -> i64 {
         EngineRandom::next_long(self.0)
@@ -319,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bound must be positive")]
+    #[should_panic(expected = "Bound must be positive")]
     fn a_bound_below_one_panics_like_vanilla() {
         let mut source = LegacyRandomSource::new(7);
         let random: &mut dyn RandomSource = &mut source;
@@ -367,8 +369,14 @@ mod tests {
         assert_eq!(a.next_int_between_inclusive(i32::MAX, i32::MIN), i32::MAX);
         assert_eq!(a.next_int_range(8, 8), 8);
         assert_eq!(a.next_int_range(9, -9), 9);
-        assert_eq!(a.next_int_range(i32::MIN, i32::MAX), i32::MIN);
         assert_eq!(a.next_long(), b.next_long());
+    }
+
+    #[test]
+    #[should_panic(expected = "Bound must be positive")]
+    fn a_range_with_an_overflowing_bound_panics_like_vanilla() {
+        let mut source = LegacyRandomSource::new(3);
+        source.next_int_range(i32::MIN, i32::MAX);
     }
 
     /// Vanilla's `new WorldgenRandom(new XoroshiroRandomSource(42))` draws; the expected values
@@ -387,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "bound must be positive")]
+    #[should_panic(expected = "Bound must be positive")]
     fn a_worldgen_bound_below_one_panics_like_vanilla() {
         let mut source = WorldgenRandom::new(7);
         let random: &mut dyn RandomSource = &mut source;
