@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::collect_block_drops"]
+why = "Adds a server host operation that collects a block\u2019s item drops and experience without breaking or spawning them."
+migrate = "Rebuild against this SDK and use collect_block_drops for inventory machines that need the complete vanilla drop result."
