@@ -10,8 +10,8 @@ use sunrise_core::nbt::Compound;
 pub(super) struct Category {
     id: String,
     recipe_type: String,
-    icon: String,
-    secondary_icon: Option<String>,
+    icon: mod_api::ItemStack,
+    secondary_icon: Option<mod_api::ItemStack>,
     target_menu: String,
     book: RecipeBookTypeKey,
     search_group: String,

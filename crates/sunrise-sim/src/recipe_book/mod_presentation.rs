@@ -1,15 +1,24 @@
 //! Owned custom-book views for the shared recipe-book painter. These are display
 //! identities only: they must never enter vanilla placement or ghost-slot paths.
-use super::ModBookPanel;
+use super::{ModBookPanel, Tab};
 use crate::items::ItemStack;
 use mod_api::{RecipeBookDisplay as Display, RecipeSlotDisplay as Slot};
 mod prepared;
 pub use prepared::PreparedBook;
 
+/// The icons a tab draws: the primary one, and the second one a two-icon tab
+/// shows beside it (`RecipeBookComponent.TabInfo`). Both are the engine stacks
+/// the book resolved at its load boundary, components included.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabIcon {
+    pub primary: ItemStack,
+    pub secondary: Option<ItemStack>,
+}
+
 /// A visible tab, in order: its icons, whether selected, its squeeze time left.
 #[derive(Clone, Debug)]
 pub struct TabView {
-    pub icons: (String, Option<String>),
+    pub icons: TabIcon,
     pub selected: bool,
     pub anim: f32,
 }

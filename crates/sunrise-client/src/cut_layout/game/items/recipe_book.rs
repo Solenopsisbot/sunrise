@@ -10,10 +10,11 @@ pub(crate) mod check_mod_menu_tests;
 #[cfg(test)]
 pub(crate) mod screen_room_tests {
     use super::*;
+    use sunrise_client::items::ItemStack;
     use sunrise_client::recipe_book_screen as screen;
-    use sunrise_client::recipe_book_screen::Call;
     use sunrise_client::recipe_book_screen::Screen as Layout;
     use sunrise_client::recipe_book_screen::Search;
+    use sunrise_client::recipe_book_screen::{Call, TabIcon};
     use sunrise_gameplay_common::game::Screen;
     use sunrise_sim::recipe_book::BookType;
     #[test]
@@ -52,7 +53,10 @@ pub(crate) mod screen_room_tests {
                 assert_eq!(game.inventory_origin(&batch), (259.0, 37.0));
                 let search = Search::default();
                 let tabs = [screen::TabView {
-                    icons: ("minecraft:stone".into(), None),
+                    icons: TabIcon {
+                        primary: ItemStack::new("minecraft:stone", 1),
+                        secondary: None,
+                    },
                     selected: true,
                     anim: 0.0,
                 }];
