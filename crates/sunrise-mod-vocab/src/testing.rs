@@ -57,6 +57,8 @@ mod game_rules;
 mod journal;
 #[path = "testing/level.rs"]
 mod level;
+#[path = "testing/payloads.rs"]
+mod payloads;
 #[path = "testing/players.rs"]
 mod players;
 #[path = "testing/recipes.rs"]
@@ -78,6 +80,7 @@ pub use level::{
     FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
     FakeLevel, FakeSound, FakeTank,
 };
+pub use payloads::FakePayload;
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
 pub use recipes::FakeRecipes;
 pub use registries::FakeRegistries;
@@ -260,7 +263,8 @@ impl Drop for RestoreControllers {
 // no wire: in-process testing harness state, not a mod boundary payload.
 /// A server and client host for tests, composed of one fake per service: the registries, the
 /// players, one level, the commands and messages services, and the transaction journal, which
-/// keeps the players and the level on each transaction and puts them back when it aborts.
+/// keeps the players, the level and the payload sends on each transaction and puts them back
+/// when it aborts.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -283,10 +287,12 @@ pub struct FakeHost {
     pub messages: FakeMessages,
     /// The recipe tags and recipe files the test hands the host.
     pub recipes: FakeRecipes,
-    /// The transaction journal over the players, the level and the holders' attachments.
+    /// The transaction journal over the players, the level, the payload sends and the holders'
+    /// attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
+        Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
@@ -301,6 +307,9 @@ pub struct FakeHost {
     /// `block_event` and the neighbour notices), in call order and outside the journal, as the
     /// game sends them at once.
     pub block_updates: Vec<FakeBlockUpdate>,
+    /// The payload sends queued for players, in order, one entry per bundle entry. Unlike the
+    /// sounds, they publish at root commit: an aborted transaction takes them back.
+    pub payloads: Vec<FakePayload>,
     /// The holders' attachments: a lone map answers for any holder, and is the map of the level
     /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
@@ -470,12 +479,14 @@ impl FakeHost {
                 (
                     host.players.clone(),
                     host.level.clone(),
+                    host.payloads.clone(),
                     host.attachments.clone(),
                 )
             },
-            |host, (players, level, attachments)| {
+            |host, (players, level, payloads, attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
+                host.payloads = payloads;
                 host.attachments = attachments;
             },
             |host, tx| run(host, tx, slot),
@@ -647,6 +658,7 @@ crate::impl_host_areas!(
         items,
         levels,
         mod_state,
+        payload_tokens,
         players,
         recipes,
         tags
@@ -770,7 +782,7 @@ impl crate::prelude::ServicesServerHost for FakeHost {
         &self.players
     }
 }
-crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
+crate::impl_server_host_areas!(FakeHost, except(mod_state, payloads, services));
 impl ClientHost for FakeHost {}
 crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
 
@@ -1608,6 +1620,7 @@ crate::impl_backend_mut_areas!(
         level_rules,
         level_ticking,
         mod_state,
+        payloads,
         player_messages
     )
 );
