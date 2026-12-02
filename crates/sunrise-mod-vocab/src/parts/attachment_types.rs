@@ -1,8 +1,9 @@
 //! Load-owned typed attachment descriptors, issued keys, and registration traits.
 use super::*;
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStoreKey, AttachmentSyncCodec,
-    Compound, Holder, Identifier, JavaString, LevelRandomHost,
+    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStore, AttachmentStoreKey,
+    AttachmentSyncCodec, Compound, Holder, HostSide, HostSideMut, Identifier, JavaString,
+    LevelRandomHost, LevelRef, ServerHost,
 };
 use std::{fmt, sync::atomic::AtomicBool};
 use sunrise_mod_runtime::attachments::{
@@ -780,6 +781,135 @@ impl<T: Send + Sync + 'static> AttachmentKey<T> {
     }
 }
 
+/// A level's own map, addressed by its handle rather than by the level the host has in place.
+///
+/// `Holder::Level` names the map of the host's current level, as `holder.level` does
+/// (`ServerLevel.getData` on the level being ticked). These calls reach the map of any open
+/// level, so a mod that ticks one level and keeps per-level tables elsewhere reads and writes
+/// the table of the level it names. That is the same map, with the same rules: a level's
+/// attachments save with the level's `data/sunrise/attachments.dat`, copy-on-death and syncing
+/// are the type's own, and a write marks the named level, not the level in place.
+///
+/// The server answers for a level it has open, active or parked; a client for the level it
+/// shows. Any other handle, and a host without a game behind it, refuses with
+/// [`AttachmentError::MissingHolder`].
+///
+/// ```ignore
+/// // From a `server_tick` listener, ticking the overworld: keep the nether's table.
+/// let nether = host.level("minecraft:the_nether").unwrap();
+/// let table = nether.get_attachment(host, &RADIATION, |table| table.clone())?;
+/// nether.set_attachment(host, &RADIATION, table)?;
+/// ```
+impl LevelRef {
+    /// Side: both.
+    /// Lend this level's value for `read`, inserting the owner's default if absent, as
+    /// [`AttachmentKey::get`] does for the level in place.
+    pub fn get_attachment<T: Send + Sync + 'static, R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        read: impl FnOnce(&T) -> R,
+    ) -> Result<R, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.get(map, Holder::Level, read))
+    }
+
+    /// Side: both.
+    /// Whether this level currently carries a value; never inserts the default.
+    pub fn has_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+    ) -> Result<bool, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.has(map, Holder::Level))
+    }
+
+    /// Side: both.
+    /// Lend the existing value or `None`, decoding a saved or synced one once and inserting
+    /// nothing, as [`AttachmentKey::get_existing`] does for the level in place.
+    pub fn get_existing_attachment<T: Send + Sync + 'static, R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.get_existing(map, Holder::Level, read))
+    }
+
+    /// Side: both.
+    /// Replace this level's value, marking that level and queuing the sync its type asks for.
+    pub fn set_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+        value: T,
+    ) -> Result<(), AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.set(map, Holder::Level, value))
+    }
+
+    /// Side: both.
+    /// Remove this level's value, returning the previous one.
+    pub fn remove_attachment<T: Send + Sync + Clone + 'static>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        key: &AttachmentKey<T>,
+    ) -> Result<Option<T>, AttachmentError> {
+        let live = key.live()?;
+        self.with_attachment_map(host, |map| live.remove(map, Holder::Level))
+    }
+
+    /// Side: server.
+    /// Queue this level's current value for synchronization to the clients that see it, or a
+    /// removal marker if it holds none, as [`AttachmentKey::sync_data`] does for the level in
+    /// place. Client hooks cannot queue level sync packets.
+    pub fn sync_attachment<T: Send + Sync + 'static>(
+        self,
+        host: &mut dyn ServerHost,
+        key: &AttachmentKey<T>,
+    ) -> Result<(), AttachmentError> {
+        let live = key.live()?;
+        let mut done: Option<Result<(), AttachmentError>> = None;
+        let mut call = |map: &mut dyn AttachmentStore| {
+            done = Some(live.sync_data(map, Holder::Level));
+        };
+        crate::backend::backend_mut_of(host)
+            .ok_or(AttachmentError::MissingHolder)?
+            .level_attachments(self, &mut call)?;
+        done.unwrap_or(Err(AttachmentError::MissingHolder))
+    }
+
+    /// Run `visit` with this level's map on the side `host` names, or refuse.
+    fn with_attachment_map<R>(
+        self,
+        host: &mut (impl HostSideMut + ?Sized),
+        visit: impl FnOnce(&mut dyn AttachmentStore) -> Result<R, AttachmentError>,
+    ) -> Result<R, AttachmentError> {
+        let mut visit = Some(visit);
+        let mut done: Option<Result<R, AttachmentError>> = None;
+        let mut call = |map: &mut dyn AttachmentStore| {
+            if let Some(visit) = visit.take() {
+                done = Some(visit(map));
+            }
+        };
+        match host.host_side_mut() {
+            HostSide::Server(host) => {
+                crate::backend::backend_mut_of(host)
+                    .ok_or(AttachmentError::MissingHolder)?
+                    .level_attachments(self, &mut call)?;
+            }
+            HostSide::Client(host) => {
+                crate::backend::client_backend_mut_of(host)
+                    .ok_or(AttachmentError::MissingHolder)?
+                    .level_attachments(self, &mut call)?;
+            }
+        }
+        done.unwrap_or(Err(AttachmentError::MissingHolder))
+    }
+}
+
 /// Object-safe attachment registration and lookup operations on [`Registrar`].
 ///
 /// Prefer the typed inherent methods [`Registrar::register_attachment_type`] and
@@ -1105,6 +1235,48 @@ mod tests {
         .unwrap();
         assert!(valid.has_codec());
         assert!(valid.policy().copy_on_death);
+    }
+
+    #[test]
+    fn level_handle_attachments_keep_one_map_per_named_level() {
+        let key = install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        let mut host = crate::testing::FakeHost::default();
+        let overworld = host.level.level();
+        let nether = LevelRef::new(overworld.epoch(), crate::DimensionKey::NETHER);
+
+        // The level in place keeps its value under `Holder::Level`, as before.
+        key.set(&mut host, Holder::Level, 5).unwrap();
+
+        // The named level answers with its own map: the default first, then what was set.
+        assert_eq!(nether.get_attachment(&mut host, &key, Clone::clone), Ok(0));
+        nether.set_attachment(&mut host, &key, 7).unwrap();
+        assert_eq!(nether.get_attachment(&mut host, &key, Clone::clone), Ok(7));
+        assert_eq!(
+            overworld.get_attachment(&mut host, &key, Clone::clone),
+            Ok(5)
+        );
+        assert_eq!(key.get(&mut host, Holder::Level, Clone::clone), Ok(5));
+        assert_eq!(
+            nether.get_existing_attachment(&mut host, &key, |value| value.copied()),
+            Ok(Some(7))
+        );
+        assert_eq!(nether.has_attachment(&mut host, &key), Ok(true));
+        assert_eq!(nether.sync_attachment(&mut host, &key), Ok(()));
+        assert_eq!(nether.remove_attachment(&mut host, &key), Ok(Some(7)));
+        assert_eq!(nether.has_attachment(&mut host, &key), Ok(false));
+
+        // A key of a previous installation is refused before any level is resolved.
+        install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        assert_eq!(
+            nether.get_attachment(&mut host, &key, Clone::clone),
+            Err(AttachmentError::StaleKey)
+        );
     }
 
     #[test]
