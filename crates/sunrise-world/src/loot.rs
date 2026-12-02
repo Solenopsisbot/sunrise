@@ -1653,17 +1653,13 @@ impl<R: RandomSource> Context<'_, R> {
     fn score_holder<'s>(&'s self, target: &'s Value) -> Option<&'s str> {
         match target {
             Value::String(name) => self.entity_holder(name),
-            Value::Object(o) => match o
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:context")
-                .trim_start_matches("minecraft:")
-            {
-                "fixed" => o.get("name").and_then(Value::as_str),
-                _ => o
+            Value::Object(o) => match o.get("type").and_then(Value::as_str)? {
+                "fixed" | "minecraft:fixed" => o.get("name").and_then(Value::as_str),
+                "context" | "minecraft:context" => o
                     .get("target")
                     .and_then(Value::as_str)
                     .and_then(|name| self.entity_holder(name)),
+                _ => None,
             },
             _ => None,
         }
@@ -1805,28 +1801,29 @@ impl<R: RandomSource> Context<'_, R> {
                 // the target entity's own holder, read from the board the roll's
                 // place carries. A missing holder or score fails.
                 "minecraft:entity_scores" => {
-                    let Some(holder) = self
-                        .entity_holder(c["entity"].as_str().unwrap_or("this"))
-                        .map(str::to_owned)
-                    else {
+                    let Some(entity_target) = c["entity"].as_str() else {
                         return false;
                     };
+                    let Some(holder) = self.entity_holder(entity_target).map(str::to_owned) else {
+                        return false;
+                    };
+                    let Some(scores_obj) = c["scores"].as_object() else {
+                        return false;
+                    };
+                    let tests: Vec<(String, Value)> = scores_obj
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
                     let objectives = self
                         .place
                         .as_deref()
                         .and_then(|place| place.scores.as_ref())
                         .and_then(|scores| scores.get(&holder))
                         .cloned();
-                    let Some(objectives) = objectives else {
-                        return false;
-                    };
-                    let tests: Vec<(String, Value)> = c["scores"]
-                        .as_object()
-                        .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                        .unwrap_or_default();
                     tests.into_iter().all(|(objective, range)| {
                         objectives
-                            .get(&objective)
+                            .as_ref()
+                            .and_then(|map| map.get(&objective))
                             .is_some_and(|value| self.int_in_range(&range, *value))
                     })
                 }
