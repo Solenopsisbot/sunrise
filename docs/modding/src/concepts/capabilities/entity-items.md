@@ -36,6 +36,14 @@ Providers registered with `r.entity_capability_before_game` run before the game'
 provider; ordinary providers run after it. Within each group, registration order
 applies and the first handler returned wins.
 
+A provider can answer for a family of entity types instead of one type: pass a family's
+reserved id where a type id goes. `r.entity_capability(&RADIATION, LIVING_ENTITY_FAMILY, …)`
+answers for every living entity type, and `r.entity_capability_all(&RADIATION, …)` for every
+entity type, living or not. A family's providers join the type's own in the same registration
+order, so a `before_game` provider comes first either way; a type that no provider answers
+falls back to its families, and one outside every family answers none. A family id is not an
+entity type: it asks for no registry key, so it is never refused as an unknown type.
+
 Give, take and count player items through this capability. For example, this
 trade aborts if an offer changes or either recipient lacks room. The caller gets
 `TransactionError::Aborted(())` for those failures, or `TransactionError::Unavailable`

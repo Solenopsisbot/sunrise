@@ -37,27 +37,21 @@ impl PartRegistrar {
                     block_entity_type_key_slot(kind),
                 ),
             ),
-            ProviderTarget::Item(id) | ProviderTarget::Entity(id) => {
-                let (by, kind, registry) = if matches!(target, ProviderTarget::Item(_)) {
-                    (ProvidedBy::Item, "item", &mut keys.items)
-                } else {
-                    (ProvidedBy::Entity, "entity type", &mut keys.entity_types)
-                };
-                let Some(identifier) = crate::Identifier::parse_namespaced(id) else {
-                    self.refused.push(format!(
-                        "mod {me} answered capability {name} for invalid {kind} id {id:?}: expected a namespaced identifier"
-                    ));
-                    return;
-                };
-                let slot = match registry.request_identifier(me, &identifier) {
-                    Ok(slot) => slot,
-                    Err(error) => {
-                        self.refused.push(error);
-                        return;
+            ProviderTarget::Item(id) => (
+                ProvidedBy::Item,
+                self.capability_registry_id("item", name, id, &mut keys.items),
+            ),
+            ProviderTarget::Entity(id) => (
+                ProvidedBy::Entity,
+                match EntityCapabilityFamily::from_id(id) {
+                    // A family's row is reserved on the same table: it names no registry entry
+                    // to request, and no completed registry can refuse it.
+                    Some(_) => Some(id),
+                    None => {
+                        self.capability_registry_id("entity type", name, id, &mut keys.entity_types)
                     }
-                };
-                (by, Some(registry.entries[slot as usize].id.as_str()))
-            }
+                },
+            ),
         };
         let Some(id) = id else {
             return;
@@ -94,6 +88,32 @@ impl PartRegistrar {
                 provider,
             },
         );
+    }
+
+    /// The registry row `id` names for a `kind` table, asking for a slot a later declaration
+    /// fills; `None`, refused, for an id that is not a namespaced identifier.
+    fn capability_registry_id<'a>(
+        &mut self,
+        kind: &str,
+        name: &str,
+        id: &'a str,
+        registry: &'a mut sunrise_mod_runtime::registry_keys::Names,
+    ) -> Option<&'a str> {
+        let me = self.mod_id;
+        let Some(identifier) = crate::Identifier::parse_namespaced(id) else {
+            self.refused.push(format!(
+                "mod {me} answered capability {name} for invalid {kind} id {id:?}: expected a namespaced identifier"
+            ));
+            return None;
+        };
+        let slot = match registry.request_identifier(me, &identifier) {
+            Ok(slot) => slot,
+            Err(error) => {
+                self.refused.push(error);
+                return None;
+            }
+        };
+        Some(registry.entries[slot as usize].id.as_str())
     }
 }
 
@@ -475,6 +495,103 @@ pub mod tests {
                 );
             },
         );
+    }
+
+    /// A mod's own capability, answered by nobody else: one registration for every living
+    /// entity type, one provider of its own for the pig, and a living cow the family's answers
+    /// while a boat, which is not living, is left alone.
+    #[test]
+    fn an_entity_capability_registered_for_a_family_answers_for_every_type_in_it() {
+        const EXPOSURE: EntityCapabilityKey<dyn ResourceHandler<ItemResource>> =
+            EntityCapabilityKey::new("test:exposure");
+
+        struct Empty;
+        #[mod_api::__subscriptions]
+        impl Hooks for Empty {}
+
+        crate::testing::with_mods(
+            vec![ModEntry::new("family", Box::new(Empty))].into(),
+            || {
+                let mut registrar = PartRegistrar::new("family");
+                let registration = &mut registrar as &mut dyn Registrar;
+                registration.entity_capability(&EXPOSURE, "minecraft:pig", |_, _, ()| {
+                    Some(Box::new(Marked(1)))
+                });
+                registration.entity_capability(
+                    &EXPOSURE,
+                    crate::LIVING_ENTITY_FAMILY,
+                    |_, _, ()| Some(Box::new(Marked(2))),
+                );
+                assert!(registrar.refused.is_empty(), "{:?}", registrar.refused);
+                install_registrar(registrar, &rule_schema()).unwrap();
+                // A family is no entity type: completing the registry asks for none, so the
+                // only requested keys are the pig's own.
+                mod_vocab::__private::resolve_entity_types(
+                    [
+                        "minecraft:cow",
+                        "minecraft:oak_boat",
+                        "minecraft:pig",
+                        "minecraft:player",
+                    ],
+                    |id| Some(id != "minecraft:oak_boat"),
+                )
+                .unwrap();
+
+                let mut host = FakeHost::new();
+                for (id, kind) in [
+                    (2, "minecraft:pig"),
+                    (3, "minecraft:cow"),
+                    (4, "minecraft:oak_boat"),
+                ] {
+                    host.level.entity(id, kind);
+                }
+                let size = |host: &mut dyn ServerHost, id| {
+                    EntityRef::new(WorldEpoch::new(1), id)
+                        .capability(host, &EXPOSURE, ())
+                        .map(|found| found.size(host))
+                };
+                // The type's own provider answers first, the family's next, and a type
+                // outside the family answers none.
+                assert_eq!(size(&mut host, 2), Some(1));
+                assert_eq!(size(&mut host, 3), Some(2));
+                assert_eq!(size(&mut host, 4), None);
+            },
+        );
+    }
+
+    /// `entity_capability_all` answers for every entity type, living or not.
+    #[test]
+    fn entity_capability_all_answers_for_every_type() {
+        const EXPOSURE: EntityCapabilityKey<dyn ResourceHandler<ItemResource>> =
+            EntityCapabilityKey::new("test:exposure");
+
+        struct Empty;
+        #[mod_api::__subscriptions]
+        impl Hooks for Empty {}
+
+        crate::testing::with_mods(vec![ModEntry::new("every", Box::new(Empty))].into(), || {
+            let mut registrar = PartRegistrar::new("every");
+            (&mut registrar as &mut dyn Registrar)
+                .entity_capability_all(&EXPOSURE, |_, _, ()| Some(Box::new(Marked(2))));
+            assert!(registrar.refused.is_empty(), "{:?}", registrar.refused);
+            install_registrar(registrar, &rule_schema()).unwrap();
+            mod_vocab::__private::resolve_entity_types(
+                ["minecraft:cow", "minecraft:oak_boat", "minecraft:player"],
+                |id| Some(id != "minecraft:oak_boat"),
+            )
+            .unwrap();
+
+            let mut host = FakeHost::new();
+            host.level.entity(2, "minecraft:cow");
+            host.level.entity(3, "minecraft:oak_boat");
+            let size = |host: &mut dyn ServerHost, id| {
+                EntityRef::new(WorldEpoch::new(1), id)
+                    .capability(host, &EXPOSURE, ())
+                    .map(|found| found.size(host))
+            };
+            assert_eq!(size(&mut host, 2), Some(2));
+            assert_eq!(size(&mut host, 3), Some(2));
+        });
     }
 
     #[test]

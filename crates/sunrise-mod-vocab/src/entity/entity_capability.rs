@@ -89,6 +89,16 @@ pub const ENTITY_FLUIDS: EntityCapabilityKey<
     Option<Direction>,
 > = EntityCapabilityKey::new("sunrise:entity_fluids");
 
+/// Every living entity type (`LivingEntity`): the family id `Registrar::entity_capability`
+/// takes where a per-type registration takes one entity type id, so one registration answers
+/// for every mob, player and armor stand, vanilla's and the mods' alike. NeoForge 26.3 has no
+/// families: a mod giving every entity a capability loops `BuiltInRegistries.ENTITY_TYPE`.
+pub const LIVING_ENTITY_FAMILY: &str = "minecraft:living_entity";
+/// Every entity type, living or not: the family id `Registrar::entity_capability` takes where a
+/// per-type registration takes one entity type id, and what `Registrar::entity_capability_all`
+/// registers in one call.
+pub const ALL_ENTITY_FAMILY: &str = "minecraft:entity";
+
 /// The player inventory default's type domain, shared with registration-time coverage.
 pub(crate) fn builtin_player_inventory_type(kind: &str) -> bool {
     kind == "minecraft:player"

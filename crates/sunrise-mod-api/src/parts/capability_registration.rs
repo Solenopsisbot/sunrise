@@ -211,11 +211,15 @@ impl CapabilityRegistrationRegistrar for PartRegistrar {
         {
             return false;
         }
-        self.parts
-            .entity_capabilities
-            .get(name)
-            .and_then(|types| types.get(id))
-            .is_some_and(|providers| !providers.is_empty())
+        let rows = self.parts.entity_capabilities.get(name);
+        let covered = |id: &str| {
+            rows.and_then(|rows| rows.get(id))
+                .is_some_and(|providers| !providers.is_empty())
+        };
+        covered(id)
+            || EntityCapabilityFamily::ALL
+                .into_iter()
+                .any(|family| family.contains(id) && covered(family.id()))
             || mod_vocab::__private::parts_installation::game_capability_registered(
                 ProvidedBy::Entity,
                 name,
