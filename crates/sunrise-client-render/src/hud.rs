@@ -74,6 +74,14 @@ impl Rect {
             ((self.v1 - self.v0) * height as f32).round() as u32,
         )
     }
+    /// This sprite's atlas coordinate at `uv`, one point in the sprite's own square: `0.0` to
+    /// `1.0` is the sprite's extent, and beyond either the coordinate leaves the region.
+    pub fn at(&self, uv: [f32; 2]) -> [f32; 2] {
+        [
+            self.u0 + (self.u1 - self.u0) * uv[0],
+            self.v0 + (self.v1 - self.v0) * uv[1],
+        ]
+    }
 }
 /// `TextureMetadataSection`'s `blur` and `clamp`: how vanilla samples a
 /// standalone texture (`ReloadableTexture.setSampler`: linear rather than

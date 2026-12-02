@@ -317,6 +317,41 @@ mod tests {
         }
     }
 
+    /// A block entity draw that only records what `quad` handed on to `quad_uv`.
+    #[derive(Default)]
+    struct Recorded(Option<([[f32; 3]; 4], [[f32; 2]; 4], u32)>);
+    impl BlockEntityDrawContext for Recorded {
+        fn quad_uv(
+            &mut self,
+            sprite: &str,
+            corners: [[f32; 3]; 4],
+            uv: [[f32; 2]; 4],
+            tint: u32,
+        ) -> bool {
+            self.0 = Some((corners, uv, tint));
+            sprite == "block/stone"
+        }
+    }
+
+    /// A UV rectangle is the four per-corner UVs `quad_uv` is handed, in its corner order — top
+    /// left reads the rectangle's corner and bottom right its far one — in texels of 16 like the
+    /// rectangle itself.
+    #[test]
+    fn a_uv_rectangle_is_four_per_corner_uvs_in_texels_of_sixteen() {
+        let corners = [
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let mut draw = Recorded::default();
+        assert!(draw.quad("block/stone", corners, [2.0, 3.0, 5.0, 7.0], 0x80_FF_FF));
+        assert_eq!(
+            draw.0,
+            Some((corners, [[2.0, 3.0], [2.0, 7.0], [5.0, 7.0], [5.0, 3.0]], 0x80_FF_FF))
+        );
+    }
+
     #[test]
     fn panicking_renderer_registration_keeps_the_seeded_winner_and_next_listener() {
         use crate::{Hooks, ModEntry, RegisterEntityRenderersEvent, RegistrationContext};

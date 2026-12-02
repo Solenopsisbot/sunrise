@@ -397,7 +397,7 @@ impl crate::game::ClientGame<'_> {
     /// (`blockEntity.getBlockState()`: read its `facing` with
     /// `block_state_property`), `entity` holds what the server sent
     /// (`native_block_entity_update_tag`). Add geometry with
-    /// `native_draw_quad`, `native_draw_cube`, `native_draw_block` and
+    /// `quad` (`quad_uv` for a UV per corner), `cube`, `block` and
     /// `native_draw_item` under `draw`'s pose stack, which starts at the
     /// block's lower north-west corner, in blocks; `draw` also has the partial
     /// tick, the game time and the block's light.

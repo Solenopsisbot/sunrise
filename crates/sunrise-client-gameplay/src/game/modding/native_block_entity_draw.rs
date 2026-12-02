@@ -675,7 +675,7 @@ static DEFAULT_DRAW_CAMERA: mod_api::Camera = mod_api::Camera {
 
 /// One mod block entity's frame, as `submit` gets it: the render state's
 /// partial tick, game time and light, and the pose stack the helpers draw
-/// under (`native_draw_quad`, `native_draw_cube`, `native_draw_block`).
+/// under (`quad`, `cube`, `block`).
 // Native mods read and drive it; nothing in Sunrise does.
 pub struct BlockEntityDraw<'v> {
     /// Read-only frame state for the world view this draw belongs to.
@@ -1586,10 +1586,7 @@ impl<'v> BlockEntityDraw<'v> {
         };
         let quad = std::array::from_fn(|i| Vertex {
             pos: at[i].to_array(),
-            uv: [
-                sprite.u0 + (sprite.u1 - sprite.u0) * uv[i][0],
-                sprite.v0 + (sprite.v1 - sprite.v0) * uv[i][1],
-            ],
+            uv: sprite.at(uv[i]),
             layer: 0,
             color,
             light,
@@ -2674,29 +2671,24 @@ impl crate::game::ClientGame<'_> {
     }
     /// Draws a quad with `corners` in blocks under `draw`'s pose, in a model
     /// face's order (top left, bottom left, bottom right, top right as seen
-    /// from its front), textured with the `uv` rectangle (u0, v0, u1, v1 in
-    /// texels of 16 per side) of `sprite` (`mymod:entity/screen`,
-    /// `mymod:block/casing`, `block/stone`) times the 0xRRGGBB `tint`
-    /// (0xFFFFFF for none). False, with nothing appended, for an unknown sprite, a coordinate
-    /// that is not finite, or a quad the batch has no room for.
-    pub(in crate::game) fn native_draw_quad(
+    /// from its front), textured with one UV per corner of `sprite`
+    /// (`mymod:entity/screen`, `mymod:block/casing`, `block/stone`) times the 0xRRGGBB
+    /// `tint` (0xFFFFFF for none). `uv` is in texels of 16 per side, as a model face's
+    /// UVs are, so one corner reads the sprite's whole extent at `[0.0, 0.0]` and `[16.0,
+    /// 16.0]`. False, with nothing appended, for an unknown sprite, a coordinate that is not
+    /// finite, or a quad the batch has no room for.
+    pub(in crate::game) fn native_draw_quad_uv(
         &self,
         draw: &mut BlockEntityDraw,
         sprite: &str,
         corners: [[f32; 3]; 4],
-        uv: [f32; 4],
+        uv: [[f32; 2]; 4],
         tint: u32,
     ) -> bool {
         let Some(rect) = self.client.gui.atlas.sprites.get(sprite).copied() else {
             return false;
         };
-        let [u0, v0, u1, v1] = uv.map(|t| t / 16.0);
-        draw.quad(
-            corners,
-            [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
-            rect,
-            tint,
-        )
+        draw.quad(corners, uv.map(|t| t.map(|c| c / 16.0)), rect, tint)
     }
 
     /// Draws a quad of `corners` under `draw`'s pose showing the dynamic texture `render_type`
