@@ -375,6 +375,20 @@ pub trait LivingBackendMut {
     /// instance did not change, as in vanilla's `addEffect`.
     fn living_add_effect(&mut self, living: LivingRef, effect: &ActiveEffect) -> bool;
     /// Side: server.
+    /// `MobEffectInstance.tickDownDuration` `ticks` times: the effect's
+    /// remaining time comes off without its own tick, so nothing it does each
+    /// tick happens and `mob_effect_added` stays quiet. At zero the instance
+    /// behind it takes over, as `LivingEntity.tickEffects` promotes it
+    /// (`MobEffectInstance.setDetailsFrom`): its amplifier's attribute
+    /// modifiers apply where the expiry's do, and a player's client hears the
+    /// new duration and amplifier with vanilla's effect update
+    /// (`ClientboundUpdateMobEffectPacket`) in the tick's own sync. Further
+    /// ticks count the promoted instance down. False when the entity has the
+    /// effect not, when `ticks` is zero, before effect resolution, or for an
+    /// armor stand, the dragon, a stale handle or a client.
+    fn living_tick_down_effect(&mut self, living: LivingRef, effect: EffectKey, ticks: u32)
+    -> bool;
+    /// Side: server.
     /// `LivingEntity.removeEffect(effect)` the way its running out goes
     /// (`LivingEntity.tickEffects` drops it): what the effect gave the
     /// player goes with it — the attribute modifiers recompute

@@ -314,32 +314,52 @@ pub fn with_lent_view(
 
 /// A player's effect as the API's load-owned key and instance data.
 pub fn active_effect(e: &EffectInstance) -> ActiveEffect {
-    ActiveEffect::from(mod_api::__private::built::ActiveEffect {
-        id: mod_api::__private::effect_key_by_index(
-            e.registry_index.expect("active effect registry index"),
-        )
-        .expect("effects resolved at load"),
+    active_effect_if_resolved(e).expect("effects resolved at load")
+}
+
+/// [`active_effect`] for an instance whose registry key may be unresolved: none without a key.
+pub fn active_effect_if_resolved(e: &EffectInstance) -> Option<ActiveEffect> {
+    let key = mod_api::__private::effect_key_by_index(e.registry_index?)?;
+    Some(ActiveEffect::from(instance_of(key, e)))
+}
+
+/// One instance of the effect `key`, and the instances it hides (`MobEffectInstance.hiddenEffect`),
+/// which hide the same effect: what the engine builds for the API's value.
+fn instance_of(key: EffectKey, e: &EffectInstance) -> mod_api::__private::built::ActiveEffect {
+    mod_api::__private::built::ActiveEffect {
+        id: key,
         duration: e.duration,
         amplifier: e.amplifier,
         ambient: e.ambient,
         visible: e.visible,
         show_icon: e.show_icon,
-    })
+        hidden: e
+            .hidden
+            .as_deref()
+            .map(|hidden| Box::new(instance_of(key, hidden))),
+    }
 }
 
-/// A mob's stored effect as the API's: ambient and particle flags remain in their own lists.
+/// A mob's stored effect as the API's: ambient and particle flags remain in their own lists,
+/// and the instance it hides comes from the mob's own chain for that effect.
 pub fn mob_effect(m: &Mob, e: &sunrise_sim::mobs::StoredEffect) -> ActiveEffect {
-    ActiveEffect::from(mod_api::__private::built::ActiveEffect {
-        id: mod_api::__private::effect_key_by_index(
-            e.registry_index.expect("active effect registry index"),
-        )
-        .expect("effects resolved at load"),
-        duration: e.duration,
-        amplifier: e.amplifier,
-        ambient: m.extra.ambient_effects.contains(&e.id),
-        visible: !m.extra.hidden_effects.contains(&e.id),
-        show_icon: e.show_icon,
-    })
+    mob_effect_if_resolved(m, e).expect("effects resolved at load")
+}
+
+/// [`mob_effect`] for an effect whose registry key may be unresolved: none without a key.
+pub fn mob_effect_if_resolved(
+    m: &Mob,
+    e: &sunrise_sim::mobs::StoredEffect,
+) -> Option<ActiveEffect> {
+    let key = mod_api::__private::effect_key_by_index(e.registry_index?)?;
+    let mut built = instance_of(key, &m.active_effect(e));
+    built.hidden = m
+        .extra
+        .effect_chains
+        .iter()
+        .find(|chain| chain.id == e.id)
+        .map(|chain| Box::new(instance_of(key, chain)));
+    Some(ActiveEffect::from(built))
 }
 
 /// Project mob effects in store order, stopping before projecting the next on a break.

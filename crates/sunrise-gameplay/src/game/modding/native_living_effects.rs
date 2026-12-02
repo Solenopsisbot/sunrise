@@ -1,8 +1,8 @@
 //! A living entity's active effects for native server mods, through a
 //! `LivingRef` (docs/modding/src/how-to/native-mods.md, "Entity and level handles"): vanilla's
-//! `activeEffects` read whole, and `addEffect`, `removeEffect`,
-//! `removeAllEffects` and `hasEffect` by the game's own paths, so an effect
-//! a mod gives lands as a potion's or `/effect`'s does, through
+//! `activeEffects` read whole, and `addEffect`, `tickDownDuration`,
+//! `removeEffect`, `removeAllEffects` and `hasEffect` by the game's own paths, so an
+//! effect a mod gives lands as a potion's or `/effect`'s does, through
 //! `canBeAffected` and the added-effect hooks. Reads return `None`, writes
 //! false, for a stale handle or on a client; armor stands and the dragon
 //! keep no effects, as `/effect` skips them. `effect` and `effects` also read
@@ -117,6 +117,73 @@ impl ServerGame<'_> {
         }
         self.mutate_mob_effects(id, Some(def.id), |mob| {
             mob.retain_effects(|e| e.registry_index != Some(def.index))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `MobEffectInstance.tickDownDuration` `ticks` times: the effect's remaining
+    /// time comes off by the game's own countdown, no effect tick and no added
+    /// effect hook. At zero the instance behind it is promoted as the entity's own
+    /// `tickEffects` promotes it, so what that amplifier gives applies where the
+    /// expiry's would, and a player's client is sent the new duration and amplifier
+    /// with vanilla's effect update (`ClientboundUpdateMobEffectPacket`) by the
+    /// tick's own effect sync. False for an entity with no such effect, zero ticks,
+    /// before effect resolution, an armor stand, the dragon, a stale handle or a
+    /// client.
+    pub fn living_tick_down_effect(
+        &mut self,
+        living: LivingRef,
+        effect: EffectKey,
+        ticks: u32,
+    ) -> bool {
+        if ticks == 0 {
+            return false;
+        }
+        let Some(def) = mod_api::__private::effect_index(effect)
+            .and_then(sunrise_game_data::potions::effect_by_index)
+        else {
+            return false;
+        };
+        match self.native_living_target(living) {
+            Some(t @ (Target::Player | Target::Guest(_))) => self
+                .for_player(t, |g| g.tick_down_player_effect(def.index, ticks))
+                .unwrap_or(false),
+            Some(Target::Mob(id)) => self.tick_down_mob_effect(id, def.index, ticks),
+            _ => false,
+        }
+    }
+
+    /// A mob's effect, its countdown by its own `tickEffects` rules: the hidden
+    /// chain counts down with it and a used-up instance promotes the one behind it.
+    fn tick_down_mob_effect(&mut self, id: u32, effect_index: usize, ticks: u32) -> bool {
+        let Some(def) = sunrise_game_data::potions::effect_by_index(effect_index) else {
+            return false;
+        };
+        let held = self.common.entities.mobs.iter().any(|m| {
+            m.core.id == id
+                && !m.removed
+                && m.extra
+                    .effects
+                    .iter()
+                    .any(|e| e.registry_index == Some(effect_index))
+        });
+        if !held {
+            return false;
+        }
+        self.mutate_mob_effects(id, Some(def.id), |mob| {
+            let Some(slot) = mob
+                .extra
+                .effects
+                .iter()
+                .position(|e| e.registry_index == Some(effect_index))
+            else {
+                return false;
+            };
+            for _ in 0..ticks {
+                mob.tick_down_effect(slot);
+                mob.promote_hidden_effect(slot);
+            }
+            true
         })
         .unwrap_or(false)
     }

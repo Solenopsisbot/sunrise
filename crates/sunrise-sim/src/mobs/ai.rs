@@ -6460,42 +6460,12 @@ fn tick_effects_until_hurt(
         }
         if m.extra.effects.get(i).is_some_and(|e| e.id == effect) {
             if !expired {
-                if let Some(hidden) = m.extra.effect_chains.iter_mut().find(|e| e.id == effect) {
-                    hidden.tick_down();
-                }
-                if m.extra.effects[i].duration != -1 {
-                    m.extra.effects[i].duration -= 1;
-                }
+                m.tick_down_effect(i);
             } else if !pass.stop_after_current {
                 m.extra.effects[i].duration = 0;
             }
-            if !expired
-                && m.extra.effects[i].duration == 0
-                && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
-            {
-                let mut hidden = m.extra.effect_chains.remove(chain);
-                if effect == "minecraft:absorption" {
-                    m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
-                }
-                m.extra.effects[i].update_from_instance(&hidden);
-                // `tickServer`'s onExpire: `onEffectUpdated(instance, true, null)`,
-                // the modifiers of the amplifier that is active now.
-                let def = m.extra.effects[i]
-                    .registry_index
-                    .and_then(sunrise_game_data::potions::effect_by_index);
-                m.set_effect_modifiers(effect, def, Some(hidden.amplifier));
-                m.extra.ambient_effects.retain(|e| *e != effect);
-                if hidden.ambient {
-                    m.extra.ambient_effects.push(effect);
-                }
-                m.extra.hidden_effects.retain(|e| *e != effect);
-                if !hidden.visible {
-                    m.extra.hidden_effects.push(effect);
-                }
-                if let Some(next) = hidden.hidden.take() {
-                    m.extra.effect_chains.push(*next);
-                }
-                m.effects_dirty = true;
+            if !expired {
+                m.promote_hidden_effect(i);
             }
         }
         let removed = if let Some(active) = m.extra.effects.get(i).filter(|e| e.id == effect) {

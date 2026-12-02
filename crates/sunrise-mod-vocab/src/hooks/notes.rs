@@ -760,13 +760,18 @@ handle, an entity the client doesn't track and a level it doesn't show:
   use to read or release: the counter is their own timer.
 - `living.visit_effects(host, &mut visit)` visits a living entity's active effects (vanilla's `activeEffects`) as `ActiveEffect`s — the
   load-owned `EffectKey` (borrow its canonical name, if available, with `key.id(host)`), the ticks left (-1 infinite),
-  the amplifier, and the `ambient`, `visible` and `show_icon` flags (`show_icon` is vanilla's `showIcon`, apart from the particles). `living.effect(host, key)` reads one (`getEffect`) and `living.potion_affected(host,
+  the amplifier, and the `ambient`, `visible` and `show_icon` flags (`show_icon` is vanilla's `showIcon`, apart from the particles),
+  plus `hidden`: the instance this one falls back to when its time runs out (`hiddenEffect`), with what is left of that one and the one behind it. `living.effect(host, key)` reads one (`getEffect`) and `living.potion_affected(host,
   key)` answers `hasEffect`; request the key once through `Registrar::effect_key`. `living.add_effect(host, &effect)` is
   `LivingEntity.addEffect` by the game's own path: a player's or a guest's goes through the potion machinery (its attribute
   modifiers, absorption, and the added-effect hooks for a content mod's effect), a mob's past `canBeAffected` (a spider
   shrugs off poison) and with the same hooks. It returns true when accepted — whether it replaced one already there or only
   extended it is `MobEffectInstance.update`'s business (a stronger one replaces with its own duration, an equal one extends,
-  a weaker one changes nothing). `living.remove_effect(host, key)` and `living.remove_all_effects(host)` take effects away
+  a weaker one changes nothing). `living.tick_down_effect(host, key, ticks)` is
+  `MobEffectInstance.tickDownDuration` that many times: the remaining time comes off with no effect tick and no added-effect
+  hook, and at zero the instance the value's `hidden` names takes over as vanilla's `tickEffects` promotes it
+  (`setDetailsFrom`), its amplifier's modifiers applying where the expiry's do. A player's client hears the new duration and
+  amplifier with the tick's own effect update. `living.remove_effect(host, key)` and `living.remove_all_effects(host)` take effects away
   the way their running out does: the attribute modifiers they gave recompute and absorption's hearts go with theirs. The
   added-effect hooks hear a player's add without an entity id, so a guest's reaches them as the acting player (`None`) — a
   limitation of the hooks themselves, unchanged here. Armor stands and the dragon keep no effects, as `/effect` skips them:

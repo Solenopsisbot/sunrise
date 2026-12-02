@@ -354,11 +354,11 @@ impl crate::game::ServerGame<'_> {
                 .iter()
                 .find(|m| m.core.id == id && !m.removed)
                 .and_then(|m| {
-                    m.extra
-                        .effects
-                        .iter()
-                        .find(|e| e.id == name)
-                        .and_then(|e| try_mob_effect(m, e))
+                    m.extra.effects.iter().find(|e| e.id == name).and_then(|e| {
+                        sunrise_gameplay_common::game::native_living_body::mob_effect_if_resolved(
+                            m, e,
+                        )
+                    })
                 });
             let incoming = ActiveEffect::new(
                 key,
@@ -460,6 +460,42 @@ impl crate::game::ServerGame<'_> {
         }
         !removed.is_empty()
     }
+    /// `MobEffectInstance.tickDownDuration` `ticks` times for the effect at registry index
+    /// `index`: no effect tick, no `mob_effect_added`. At zero the instance it hides takes over,
+    /// as `LivingEntity.tickEffects` promotes it, with the attribute modifiers and status the
+    /// expiry would refresh. Whether the effect was there.
+    pub(in crate::game) fn tick_down_player_effect(&mut self, index: usize, ticks: u32) -> bool {
+        let Some(slot) = self
+            .common
+            .potions
+            .effects
+            .list
+            .iter()
+            .position(|e| e.registry_index == Some(index))
+        else {
+            return false;
+        };
+        let mut promoted = None;
+        let changed = {
+            let effect = &mut self.common.potions.effects.list[slot];
+            let before = (effect.duration, effect.amplifier);
+            for _ in 0..ticks {
+                effect.tick_down();
+                if effect.downgrade() {
+                    promoted = Some(effect.amplifier);
+                }
+            }
+            (effect.duration, effect.amplifier) != before
+        };
+        if let Some(amplifier) = promoted {
+            self.update_player_effect_attributes(Some(index), amplifier, true);
+        }
+        if changed {
+            self.apply_effect_status();
+        }
+        true
+    }
+
     /// `MobEffectInstance.tickServer` for a content mod's effect: its
     /// `shouldApplyEffectTickThisTick`, then its `applyEffectTick`, which
     /// may end it. Whether it stays.
@@ -2242,32 +2278,7 @@ impl crate::game::ServerGame<'_> {
 
 /// Convert a player's `EffectInstance` to an `ActiveEffect` when its registry key is resolved.
 fn try_active_effect(e: &EffectInstance) -> Option<ActiveEffect> {
-    let key = e
-        .registry_index
-        .and_then(mod_api::__private::effect_key_by_index)?;
-    Some(ActiveEffect::new(
-        key,
-        e.duration,
-        e.amplifier,
-        e.ambient,
-        e.visible,
-        e.show_icon,
-    ))
-}
-
-/// Convert a mob's stored effect to an `ActiveEffect` when its registry key is resolved.
-fn try_mob_effect(m: &Mob, e: &sunrise_sim::mobs::StoredEffect) -> Option<ActiveEffect> {
-    let key = e
-        .registry_index
-        .and_then(mod_api::__private::effect_key_by_index)?;
-    Some(ActiveEffect::new(
-        key,
-        e.duration,
-        e.amplifier,
-        m.extra.ambient_effects.contains(&e.id),
-        !m.extra.hidden_effects.contains(&e.id),
-        e.show_icon,
-    ))
+    sunrise_gameplay_common::game::native_living_body::active_effect_if_resolved(e)
 }
 
 /// The live player's effect pass (`PlayerEffects::tick_on`), keeping
