@@ -288,8 +288,17 @@ isn't full.
 
 What depends on a position is on `LevelRef`, not in this service: `fluid_tick_delay(host, fluid, pos)`
 (water 5, lava 30 and 10 in the Nether, a mod fluid's as its `fluid_rules` parts change it there),
-`fluid_height`, `fluid_height_for_camera` and `fluid_can_be_replaced_with(host, pos, fluid, direction)`.
+`fluid_height`, `fluid_height_for_camera`, `fluid_can_be_replaced_with(host, pos, fluid, direction)`
+and `fluid_placeable(host, pos, fluid)`.
 `fluid_tick(server, pos)` runs a fluid's flow step immediately; `schedule_fluid_tick` queues one.
+
+`fluid_placeable` is `FluidType.canBePlacedInLevel`: whether `fluid` would go into a position, the
+test `place_fluid` runs before it writes, so a pump can ask every candidate cell without writing.
+It is true over air, over a block `canBeReplaced(Fluid)` replaces, and over a liquid container that
+takes that fluid — the `can_place_liquid` part first, so a waterlogged block, a block that takes one
+fluid and a block that takes none answer for themselves. The empty fluid asks whether the cell is
+replaceable at all. A fluid with no world form, an unloaded position and a question asked from
+inside its own answer at the same position answer `None`.
 
 `fluid_passage` closes one side of a cell to a flowing fluid. It is asked on the server wherever a fluid decides
 where to go: the step down, the choice of sides and every step of the search for the way down, so a closed side

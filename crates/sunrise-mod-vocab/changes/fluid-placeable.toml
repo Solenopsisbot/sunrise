@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::fluid_placeable"]
+why = "Adds a read-only query for whether a fluid would be accepted at a level position."
+migrate = "Rebuild against this SDK and use fluid_placeable for preflight checks before placing a fluid."

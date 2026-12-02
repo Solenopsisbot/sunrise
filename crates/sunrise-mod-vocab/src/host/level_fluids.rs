@@ -58,6 +58,27 @@ pub trait LevelFluidsBackend {
         fluid: FluidKey,
         direction: Direction,
     ) -> Option<bool>;
+    /// Side: both.
+    /// `FluidType.canBePlacedInLevel`: whether `fluid` would go into `pos`, the test
+    /// `level_place_fluid` runs before it writes. True where the block there is air, where it can
+    /// be replaced by `fluid` (`BlockState.canBeReplaced(Fluid)`), and where it is a liquid
+    /// container that takes this fluid (`LiquidBlockContainer.canPlaceLiquid`, a Part's answer
+    /// first), so a waterlogged block, a block that takes only one fluid and a block that takes
+    /// none answer for themselves rather than by a guess. False where it takes none. The empty
+    /// fluid answers whether the cell is replaceable at all.
+    ///
+    /// Nothing is written, placed or scheduled, so a pump can ask every cell before it picks one.
+    /// The question is asked as the bucket that places without a hit result asks it (no living
+    /// user), and about the level `level` names, which may be parked; `level_place_fluid` only
+    /// writes the level in place. None for a stale handle, a level the side doesn't have, an
+    /// unloaded position, a fluid with no world form, and a question asked from inside its own
+    /// answer at the same position.
+    fn level_fluid_placeable(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        fluid: FluidKey,
+    ) -> Option<bool>;
 }
 /// The handles' writes of the `level_fluids` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
