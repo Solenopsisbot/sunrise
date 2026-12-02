@@ -20,7 +20,7 @@
 //! let from = level.capability(server, &ITEMS, [0, 64, 0], None).unwrap();
 //! let into = level.capability(server, &ITEMS, [1, 64, 0], None).unwrap();
 //! let moved = server.transaction(|host, tx| {
-//!     move_resources(host, &from, &into, |_, _: &ItemResource| true, 3, Some(tx))
+//!     move_resources(host, &from, &into, |_: &ItemResource| true, 3, Some(tx))
 //! });
 //! assert_eq!(moved, Ok(3));
 //! let into = host.level.block_entity_at([1, 64, 0]).unwrap().items.as_ref().unwrap();
@@ -51,14 +51,14 @@ mod effects;
 #[doc(hidden)]
 #[path = "testing/engine_platform.rs"]
 pub mod engine_platform;
-#[path = "testing/data_maps.rs"]
-mod data_maps;
 #[path = "testing/game_rules.rs"]
 mod game_rules;
 #[path = "testing/journal.rs"]
 mod journal;
 #[path = "testing/level.rs"]
 mod level;
+#[path = "testing/payloads.rs"]
+mod payloads;
 #[path = "testing/players.rs"]
 mod players;
 #[path = "testing/recipes.rs"]
@@ -74,13 +74,13 @@ pub use client_input::FakeClientInput;
 
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
-pub use data_maps::FakeDataMaps;
 pub use effects::FakeLocalSound;
 pub use journal::FakeJournal;
 pub use level::{
     FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
     FakeLevel, FakeSound, FakeTank,
 };
+pub use payloads::FakePayload;
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
 pub use recipes::FakeRecipes;
 pub use registries::FakeRegistries;
@@ -261,10 +261,10 @@ impl Drop for RestoreControllers {
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// A server and client host for tests, composed of one fake per service: the registries and
-/// their data maps, the players, one level, the commands and messages services, and the
-/// transaction journal, which keeps the players and the level on each transaction and puts
-/// them back when it aborts.
+/// A server and client host for tests, composed of one fake per service: the registries, the
+/// players, one level, the commands and messages services, and the transaction journal, which
+/// keeps the players, the level and the payload sends on each transaction and puts them back
+/// when it aborts.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -277,8 +277,6 @@ impl Drop for RestoreControllers {
 pub struct FakeHost {
     /// The registries.
     pub registries: FakeRegistries,
-    /// The registries' data maps.
-    pub data_maps: FakeDataMaps,
     /// The players online.
     pub players: FakePlayers,
     /// The one level.
@@ -289,10 +287,12 @@ pub struct FakeHost {
     pub messages: FakeMessages,
     /// The recipe tags and recipe files the test hands the host.
     pub recipes: FakeRecipes,
-    /// The transaction journal over the players, the level and the holders' attachments.
+    /// The transaction journal over the players, the level, the payload sends and the holders'
+    /// attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
+        Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
@@ -307,6 +307,9 @@ pub struct FakeHost {
     /// `block_event` and the neighbour notices), in call order and outside the journal, as the
     /// game sends them at once.
     pub block_updates: Vec<FakeBlockUpdate>,
+    /// The payload sends queued for players, in order, one entry per bundle entry. Unlike the
+    /// sounds, they publish at root commit: an aborted transaction takes them back.
+    pub payloads: Vec<FakePayload>,
     /// The holders' attachments: a lone map answers for any holder, and is the map of the level
     /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
@@ -476,12 +479,14 @@ impl FakeHost {
                 (
                     host.players.clone(),
                     host.level.clone(),
+                    host.payloads.clone(),
                     host.attachments.clone(),
                 )
             },
-            |host, (players, level, attachments)| {
+            |host, (players, level, payloads, attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
+                host.payloads = payloads;
                 host.attachments = attachments;
             },
             |host, tx| run(host, tx, slot),
@@ -653,6 +658,7 @@ crate::impl_host_areas!(
         items,
         levels,
         mod_state,
+        payload_tokens,
         players,
         recipes,
         tags
@@ -737,9 +743,6 @@ impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
     }
-    fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
-        &self.attachments
-    }
 }
 impl crate::prelude::ModStateBackendMut for FakeHost {
     fn level_attachments(
@@ -779,7 +782,7 @@ impl crate::prelude::ServicesServerHost for FakeHost {
         &self.players
     }
 }
-crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
+crate::impl_server_host_areas!(FakeHost, except(mod_state, payloads, services));
 impl ClientHost for FakeHost {}
 crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
 
@@ -787,41 +790,21 @@ crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
 /// [`FakeClientInput`], which a test sets; every other client input read keeps the area's
 /// panic, as the fake has no window or key mapping behind it.
 impl crate::prelude::ClientInputClientHost for FakeHost {
-    fn cursor(&self) -> [f32; 2] {
-        self.client.cursor()
-    }
-    fn millis(&self) -> u64 {
-        self.client.millis()
-    }
-    fn modifiers(&self) -> crate::ClientModifiers {
-        self.client.modifiers()
-    }
+    fn cursor(&self) -> [f32; 2] { self.client.cursor() }
+    fn millis(&self) -> u64 { self.client.millis() }
+    fn modifiers(&self) -> crate::ClientModifiers { self.client.modifiers() }
 }
 impl crate::prelude::EffectsClientHost for FakeHost {
-    fn play_local_sound(
-        &self,
-        sound: &crate::SoundPlay,
-        after: u32,
-    ) -> Option<crate::SoundRef> {
+    fn play_local_sound(&self, sound: &crate::SoundPlay, after: u32) -> Option<crate::SoundRef> {
         Some(self.local_sounds.record(sound, after))
     }
 }
 impl crate::prelude::EffectsClientBackend for FakeHost {
-    fn sound_state(&self, sound: crate::SoundRef) -> Option<crate::SoundState> {
-        self.local_sounds.state(sound)
-    }
-    fn sound_stop(&self, sound: crate::SoundRef) -> bool {
-        self.local_sounds.stop(sound)
-    }
-    fn sound_fade(&self, sound: crate::SoundRef, volume: f32, ticks: u32) -> bool {
-        self.local_sounds.fade(sound, volume, ticks)
-    }
-    fn sound_move_to(&self, sound: crate::SoundRef, position: [f64; 3]) -> bool {
-        self.local_sounds.move_to(sound, position)
-    }
-    fn sound_set_pitch(&self, sound: crate::SoundRef, pitch: f32) -> bool {
-        self.local_sounds.set_pitch(sound, pitch)
-    }
+    fn sound_state(&self, sound: crate::SoundRef) -> Option<crate::SoundState> { self.local_sounds.state(sound) }
+    fn sound_stop(&self, sound: crate::SoundRef) -> bool { self.local_sounds.stop(sound) }
+    fn sound_fade(&self, sound: crate::SoundRef, volume: f32, ticks: u32) -> bool { self.local_sounds.fade(sound, volume, ticks) }
+    fn sound_move_to(&self, sound: crate::SoundRef, position: [f64; 3]) -> bool { self.local_sounds.move_to(sound, position) }
+    fn sound_set_pitch(&self, sound: crate::SoundRef, pitch: f32) -> bool { self.local_sounds.set_pitch(sound, pitch) }
 }
 
 impl Backend for FakeHost {}
@@ -1092,23 +1075,6 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
             .map_or(0, |energy| energy.capacity)
     }
 }
-impl crate::prelude::DataMapsBackend for FakeHost {
-    fn data_map_value(
-        &self,
-        registry: &str,
-        entry: &str,
-        map: &str,
-    ) -> Result<Option<&Tag>, crate::DataMapError> {
-        self.data_maps.value(registry, entry, map)
-    }
-    fn data_map_entries(
-        &self,
-        registry: &str,
-        map: &str,
-    ) -> Result<&[(String, Tag)], crate::DataMapError> {
-        self.data_maps.entries(registry, map)
-    }
-}
 impl crate::prelude::EntityIdentityBackend for FakeHost {
     fn entity_kind(&self, entity: EntityRef) -> Option<crate::EntityTypeKey> {
         let kind = if self.players.by_entity(entity.id()).is_some() {
@@ -1261,7 +1227,6 @@ crate::impl_backend_areas!(
     except(
         block_entities,
         block_states,
-        data_maps,
         effects,
         entity_identity,
         fluids_energy,
@@ -1655,6 +1620,7 @@ crate::impl_backend_mut_areas!(
         level_rules,
         level_ticking,
         mod_state,
+        payloads,
         player_messages
     )
 );
@@ -1892,14 +1858,8 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
-#[path = "testing/data_maps_tests.rs"]
-mod data_maps_tests;
-
-#[cfg(test)]
 #[path = "testing/block_updates_tests.rs"]
 mod block_updates_tests;
-
-#[cfg(test)]
 #[path = "testing/effects_tests.rs"]
 mod effects_tests;
 
