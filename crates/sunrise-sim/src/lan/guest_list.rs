@@ -1024,6 +1024,7 @@ mod tests {
             id: "guest_test:machine",
             owner: "guest_test",
             slots: 3,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,

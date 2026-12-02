@@ -236,6 +236,10 @@ pub struct MenuScreenOpen<'a> {
     pub backing_slots: usize,
     /// The number of appended player inventory slots, including the hotbar.
     pub player_slots: usize,
+    /// The number of the opening player's own inventory slots the type declared as its own
+    /// display-only slots (`player_slots`), in menu order. They follow `backing_slots` and
+    /// precede `player_slots`; each is backed by `MenuSlotBacking::Player`.
+    pub declared_player_slots: usize,
     /// The declared live data slot count for a mod menu type, or `0` for a stock
     /// menu whose data slots arrive dynamically. This is not the number received:
     /// consult [`MenuScreenFrame::data`] for the available values and wire range.

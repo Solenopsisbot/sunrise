@@ -304,6 +304,7 @@ mod tests {
             id: "test:charger",
             owner: "test",
             slots: 2,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: true,
             data_slots: 0,

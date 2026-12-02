@@ -268,10 +268,13 @@ assert_eq!(host.screen_slot(MENU, 3), Some([62.0, 18.0]));
 
 `menu` is the menu type whose screen is open, so a call made for another screen refuses. Any mod can
 read, move, activate, or hide slots of the open screen for `menu`. `slot` ranges over
-`0..(container_len + player_slots)`, where `container_len` is `MenuScreenLayout::slots.len()` and
-`player_slots` is what the menu declared (`MenuScreenOpen::player_slots`, 0 for a menu with no player
-inventory). `0..container_len` indexes `MenuScreenLayout::slots` (including slots declared `None` at open, which
-start inactive and can be activated later with `Some([x, y])`). The menu's player slots follow in menu order, the
+`0..(container_len + declared + player_slots)`, where `container_len` is `MenuScreenLayout::slots.len()`,
+`declared` is `MenuScreenOpen::declared_player_slots` and `player_slots` is what the menu declared
+(`MenuScreenOpen::player_slots`, 0 for a menu with no player inventory). `0..container_len` indexes
+`MenuScreenLayout::slots` (including slots declared `None` at open, which
+start inactive and can be activated later with `Some([x, y])`). The menu type's declared player slots
+(`player_slots`) follow, in their declared order; each starts on the `inventory_x`/`inventory_y` grid, and a screen
+moves them where its layout wants them. Then the menu's player slots follow in menu order, the
 main inventory's three rows and then the hotbar, as the menu appends them
 (`AbstractContainerMenu.addStandardInventorySlots`); each starts at its place on the `inventory_x`/`inventory_y`
 grid. A menu type declaring `player_equipment` has 5 more after them: the armour column from head to feet,
@@ -309,7 +312,7 @@ Each refusal changes nothing and is named by `ScreenSlotRefusal`:
 | Refusal | When |
 |---|---|
 | `NoScreen` | No mod screen is shown, or the shown one belongs to another menu type |
-| `NoSuchSlot` | `slot` is past the menu's slots: `container_len + player_slots`, plus 5 for `player_equipment` (a menu with no player inventory has no player slots) |
+| `NoSuchSlot` | `slot` is past the menu's slots: `container_len + declared + player_slots`, plus 5 for `player_equipment` (a menu with no player inventory has no player slots) |
 | `BadPosition` | An `x` or `y` that is NaN or infinite |
 | `Unavailable` | No game backend: screens are the client's |
 

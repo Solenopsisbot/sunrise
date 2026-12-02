@@ -29,6 +29,7 @@ fn open_mod_menu_named(
         id: menu_id,
         owner: "review",
         slots: 3,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
