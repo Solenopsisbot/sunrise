@@ -111,6 +111,24 @@ impl EndIslandSampler {
     fn density(&self, x: i32, z: i32) -> f32 {
         (self.height(x / 8, z / 8) - 8.0) / 128.0
     }
+    /// Evaluate one sample per `(x, z)` column into `plane` (length `sx * sz`)
+    /// without spreading along Y.
+    pub(super) fn sample_plane(&self, plane: &mut [f32], volume: DensityVolume) {
+        let [sx, _, sz] = volume.sizes();
+        let islands = self.volume_islands(volume);
+        let mut idx = 0;
+        for z in 0..sz {
+            let block_z = volume.block(Axis::Z, z).unwrap();
+            for x in 0..sx {
+                let block_x = volume.block(Axis::X, x).unwrap();
+                plane[idx] = match &islands {
+                    Some(islands) => Self::density_from_islands(block_x, block_z, islands),
+                    None => self.density(block_x, block_z),
+                };
+                idx += 1;
+            }
+        }
+    }
 }
 impl DensitySampler for EndIslandSampler {
     fn sample_value(&self, _: &mut SamplerContext, position: [i32; 3]) -> Result<f32, SampleError> {

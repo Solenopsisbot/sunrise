@@ -31,7 +31,7 @@ pub enum GraphUnary {
     Sqrt,
 }
 impl GraphUnary {
-    fn operation(self) -> UnaryOp {
+    pub(crate) fn operation(self) -> UnaryOp {
         match self {
             Self::Abs => UnaryOp::Abs,
             Self::Square => UnaryOp::Square,
@@ -381,7 +381,7 @@ impl std::fmt::Display for CompileError {
 impl std::error::Error for CompileError {}
 
 #[derive(Clone, Debug)]
-enum Definition {
+pub(crate) enum Definition {
     Node(GraphNode),
     Bound {
         sampler: Arc<dyn DensitySampler>,
@@ -528,6 +528,21 @@ impl DensityGraph {
     }
     fn entry(&self, id: FunctionId) -> Result<&Entry, CompileError> {
         self.entries.get(id.0).ok_or(CompileError::UnknownFunction)
+    }
+    pub(crate) fn definition(&self, id: FunctionId) -> Result<&Definition, CompileError> {
+        Ok(&self.entry(id)?.definition)
+    }
+    pub(crate) fn noise_definition(
+        &self,
+        id: NoiseId,
+    ) -> Result<&crate::noise::NormalNoise, CompileError> {
+        Ok(&self.noise_entry(id)?.definition)
+    }
+    pub(crate) fn function_index(id: FunctionId) -> usize {
+        id.0
+    }
+    pub(crate) fn noise_index(id: NoiseId) -> usize {
+        id.0
     }
     /// Register a noise under its canonical namespaced registry identifier.
     /// Definitions and names are immutable after registration.

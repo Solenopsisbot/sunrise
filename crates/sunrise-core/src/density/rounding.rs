@@ -37,7 +37,7 @@ impl RoundMode {
             }
         }
     }
-    fn apply(self, input: f32, multiple: f32) -> f32 {
+    pub(super) fn apply(self, input: f32, multiple: f32) -> f32 {
         if multiple == 0.0 {
             input
         } else {

@@ -8,6 +8,10 @@ pub struct DensityCompiler {
     graph: DensityGraph,
     samplers: HashMap<FunctionId, Arc<dyn DensitySampler>>,
     prepared: HashMap<FunctionId, FunctionId>,
+    /// Maps a `Definition::Bound` ID created by `prepare()` for `GraphNode::Cache`
+    /// back to `(cache_id, optimized_inner_id)` so the HYPERION SSA lowerer can
+    /// see through cache wrappers without losing cache-ID identity.
+    prepared_caches: HashMap<FunctionId, (usize, FunctionId)>,
     next_cache: usize,
     context: Option<seeded::SeededContext>,
     /// Distinguishes this compiler's function ids from other compilers'.
@@ -21,6 +25,7 @@ impl DensityCompiler {
             graph,
             samplers: HashMap::new(),
             prepared: HashMap::new(),
+            prepared_caches: HashMap::new(),
             next_cache: 0,
             context: None,
         }
@@ -39,6 +44,41 @@ impl DensityCompiler {
     pub fn cache_count(&self) -> usize {
         self.next_cache
     }
+    pub(crate) fn instance_id(&self) -> u64 {
+        self.instance
+    }
+    pub(crate) fn prepared_cache(&self, bound_id: FunctionId) -> Option<(usize, FunctionId)> {
+        self.prepared_caches.get(&bound_id).copied()
+    }
+    pub(crate) fn blended_fbm(
+        &self,
+        definition: BlendedNoise,
+    ) -> Result<BlendedFbmSet, CompileError> {
+        self.context
+            .as_ref()
+            .ok_or(CompileError::MissingSeededContext)?
+            .blended_fbm(definition)
+    }
+    pub(crate) fn end_islands_sampler(&self) -> Result<Arc<EndIslandSampler>, CompileError> {
+        Ok(self
+            .context
+            .as_ref()
+            .ok_or(CompileError::MissingSeededContext)?
+            .end_islands_sampler())
+    }
+    pub(crate) fn optimize_root(&mut self, id: FunctionId) -> Result<FunctionId, CompileError> {
+        self.optimize(id)
+    }
+    /// Compile one or more density roots (e.g. a dimension's climate or router
+    /// fields) into a single flat topological SSA program (`HYPERION`) with
+    /// cross-root CSE, octave deduplication, interval dead-branch pruning, and
+    /// register-liveness buffer pooling.
+    pub fn compile_program(
+        &mut self,
+        roots: &[FunctionId],
+    ) -> Result<Arc<crate::density::ir::CompiledDensityProgram>, CompileError> {
+        crate::density::ir::compile_program(self, roots)
+    }
     /// Resolve a registered noise using this compiler's fixed world seed.
     /// Ordinary names reuse their sampler; Nether biome compatibility names
     /// create a fresh sampler from their dedicated legacy seed on each call.
@@ -53,7 +93,20 @@ impl DensityCompiler {
             return Ok(sampler.clone());
         }
         let optimized = self.optimize(id)?;
-        let sampler = self.compile_raw(optimized)?;
+        let tree = self.compile_raw(optimized)?;
+        let sampler: Arc<dyn DensitySampler> =
+            match crate::density::ir::lower::compile_from_optimized(
+                self,
+                &[optimized],
+                vec![tree.clone()],
+            ) {
+                Ok(program) if program.fast_plan.eligible || program.general_plan.eligible => {
+                    Arc::new(crate::density::ir::CompiledDensitySampler::new(Arc::new(
+                        program,
+                    )))
+                }
+                _ => tree,
+            };
         self.samplers.insert(id, sampler.clone());
         Ok(sampler)
     }
@@ -100,6 +153,7 @@ impl DensityCompiler {
             let axes = self.graph.domain_axes(optimized)?;
             let prepared = self.graph.bind(sampler, range, axes)?;
             self.prepared.insert(input, prepared);
+            self.prepared_caches.insert(prepared, (cache_id, optimized));
             return Ok(prepared);
         }
         self.rewrite_children(id, Self::prepare)

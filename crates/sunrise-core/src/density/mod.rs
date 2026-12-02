@@ -21,7 +21,11 @@ pub use world_fields::{
 mod end_islands;
 pub use end_islands::EndIslandSampler;
 pub mod graph;
+pub mod ir;
 pub use cache::CachingDensitySampler;
+pub use ir::{
+    CompiledDensityProgram, CompiledDensitySampler, PlanStats, ProgramStats, ValueDomain,
+};
 mod arithmetic;
 mod interpolation;
 mod interval;
@@ -91,6 +95,7 @@ impl std::error::Error for SampleError {}
 #[derive(Debug, Default)]
 pub struct SamplerContext {
     scratch: Vec<Vec<f32>>,
+    hyperion: ir::vm::VmScratch,
     caches: Option<Vec<cache::CacheCell>>,
     fields: WorldFields,
     sparse: bool,
@@ -148,6 +153,23 @@ impl SamplerContext {
     /// Release retained storage between worlds or after unusually large work.
     pub fn clear_scratch(&mut self) {
         self.scratch.clear();
+        self.hyperion.clear();
+    }
+    /// Total heap bytes currently retained by scratch buffers and HYPERION VM
+    /// register pools in this context.
+    pub fn scratch_bytes(&self) -> usize {
+        let tree_bytes: usize = self
+            .scratch
+            .iter()
+            .map(|buf| buf.capacity() * size_of::<f32>())
+            .sum();
+        let cache_bytes: usize = self.caches.as_ref().map_or(0, |cells| {
+            cells
+                .iter()
+                .map(|cell| cell.buffer.capacity() * size_of::<f32>())
+                .sum()
+        });
+        tree_bytes + cache_bytes + self.hyperion.retained_bytes()
     }
 }
 
@@ -343,6 +365,14 @@ impl GradientSampler {
             value: from_value,
             factor: (to_value - from_value) / period as f32,
         }
+    }
+    #[inline]
+    pub(super) fn axis(&self) -> Axis {
+        self.axis
+    }
+    #[inline]
+    pub(super) fn tiling(&self) -> TilingMode {
+        self.tiling
     }
     pub fn compute(&self, coordinate: i32) -> Result<f32, SampleError> {
         let distance = match self.tiling {

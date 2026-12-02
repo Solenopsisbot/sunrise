@@ -1,6 +1,6 @@
 //! Climate coordinates derived from the six terrain-router climate fields.
 use std::sync::Arc;
-use sunrise_core::density::{DensitySampler, SampleError, SamplerContext};
+use sunrise_core::density::{CompiledDensityProgram, DensitySampler, SampleError, SamplerContext};
 use sunrise_core::noise::DensityVolume;
 mod codec;
 mod index;
@@ -58,11 +58,27 @@ impl TargetPoint {
 #[derive(Clone, Debug)]
 pub struct ClimateSampler {
     samplers: [Arc<dyn DensitySampler>; 6],
+    program: Option<Arc<CompiledDensityProgram>>,
 }
 impl ClimateSampler {
     /// Temperature, humidity, continentalness, erosion, depth, weirdness.
     pub fn new(samplers: [Arc<dyn DensitySampler>; 6]) -> Self {
-        Self { samplers }
+        Self {
+            samplers,
+            program: None,
+        }
+    }
+    /// Attach a fused 6-output `HYPERION` compiled SSA program so
+    /// [`Self::sample_volume`] evaluates all six climate fields in one
+    /// deduplicated pass.
+    pub fn with_program(
+        samplers: [Arc<dyn DensitySampler>; 6],
+        program: Arc<CompiledDensityProgram>,
+    ) -> Self {
+        Self {
+            samplers,
+            program: (program.output_count() == 6).then_some(program),
+        }
     }
     /// Coordinates are biome quart positions, converted with wrapped << 2.
     /// Every child uses the same context and runs in field declaration order.
@@ -88,8 +104,14 @@ impl ClimateSampler {
     ) -> Result<ClimateVolume, SampleError> {
         let volume = DensityVolume::new(extents, quart_minimum.map(|v| v.wrapping_shl(2)), [4; 3])?;
         let mut fields = std::array::from_fn(|_| vec![0.; volume.size()]);
-        for (sampler, field) in self.samplers.iter().zip(&mut fields) {
-            sampler.sample_volume(context, field, volume)?;
+        if let Some(program) = &self.program {
+            let [f0, f1, f2, f3, f4, f5] = &mut fields;
+            let mut outputs: [&mut [f32]; 6] = [f0, f1, f2, f3, f4, f5];
+            program.eval_volume(context, volume, &mut outputs)?;
+        } else {
+            for (sampler, field) in self.samplers.iter().zip(&mut fields) {
+                sampler.sample_volume(context, field, volume)?;
+            }
         }
         Ok(ClimateVolume {
             quart_minimum,

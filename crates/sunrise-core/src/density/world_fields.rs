@@ -21,7 +21,7 @@ impl WorldField {
             Self::BlendOffset | Self::Beardifier => Interval::INFINITE,
         }
     }
-    fn fallback(self) -> f32 {
+    pub(crate) fn fallback(self) -> f32 {
         match self {
             Self::BlendAlpha => 1.0,
             Self::BlendOffset | Self::Beardifier => 0.0,
@@ -62,6 +62,20 @@ impl WorldFields {
     pub fn with_blender(mut self, blender: Arc<dyn DensityBlender>) -> Self {
         self.blender = Some(blender);
         self
+    }
+    /// True when no field sampler and no blender are attached. Does not call
+    /// `DensityBlender::is_empty()` so custom blenders never see extra probes.
+    #[inline]
+    pub(crate) fn is_default_static(&self) -> bool {
+        self.samplers.iter().all(Option::is_none) && self.blender.is_none()
+    }
+    #[inline]
+    pub(crate) fn field_sampler(&self, field: WorldField) -> Option<&Arc<dyn DensitySampler>> {
+        self.samplers[field as usize].as_ref()
+    }
+    #[inline]
+    pub(crate) fn blender(&self) -> Option<&Arc<dyn DensityBlender>> {
+        self.blender.as_ref()
     }
 }
 impl SamplerContext {

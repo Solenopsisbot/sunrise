@@ -32,6 +32,50 @@ impl InterpolatedSampler {
         })
     }
 
+    /// Interpolate `output` over `volume` from pre-sampled `coarse` lattice
+    /// values using the exact `fill_whole_cells` / `fill_cell` arithmetic,
+    /// without allocating a dummy input sampler.
+    pub(super) fn interpolate_from_coarse(
+        cell_size: [i32; 3],
+        inverse: [f32; 3],
+        output: &mut [f32],
+        volume: DensityVolume,
+        coarse: DensityVolume,
+        counts: [i32; 3],
+        samples: &[f32],
+    ) -> Result<(), SampleError> {
+        if fill_whole_cells_raw(cell_size, inverse, output, volume, coarse, samples) {
+            return Ok(());
+        }
+        let [size_x, size_y, size_z] = coarse.sizes();
+        let [count_x, count_y, count_z] = counts.map(|count| count.max(0) as usize);
+        let next = |index: usize, size: usize| (index + 1).min(size - 1);
+        for z in 0..count_z {
+            let zs = [z, next(z, size_z)];
+            for x in 0..count_x {
+                let xs = [x, next(x, size_x)];
+                let columns: [usize; 4] =
+                    std::array::from_fn(|i| (xs[i & 1] + zs[i >> 1] * size_x) * size_y);
+                for y in 0..count_y {
+                    let ys = [y, next(y, size_y)];
+                    let corners = std::array::from_fn(|corner| {
+                        samples[columns[(corner & 1) | ((corner >> 1) & 2)] + ys[(corner >> 1) & 1]]
+                    });
+                    fill_cell_raw(
+                        cell_size,
+                        inverse,
+                        output,
+                        volume,
+                        coarse,
+                        [x, y, z],
+                        corners,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn sample_block_volume(
         &self,
         context: &mut SamplerContext,
@@ -105,102 +149,14 @@ impl InterpolatedSampler {
         coarse: DensityVolume,
         samples: &[f32],
     ) -> bool {
-        let sizes = volume.sizes();
-        let cell = self.cell_size.map(|size| size as usize);
-        // Every cell has its own level of corners above it: none is clamped.
-        let whole = (0..3).all(|i| {
-            volume.minimum()[i].rem_euclid(self.cell_size[i]) == 0
-                && (i == 1 || sizes[i].is_multiple_of(cell[i]))
-                && coarse.sizes()[i] == sizes[i].div_ceil(cell[i]) + 1
-        });
-        // Lanes run four Xs of one cell; each column stores four Ys at a time.
-        if !whole || cell[0] % 4 != 0 || cell[1] % 4 != 0 || samples.len() < coarse.size() {
-            return false;
-        }
-        let Some(output) = output.get_mut(..volume.size()) else {
-            return false;
-        };
-        let [size_x, size_y, size_z] = sizes;
-        let [coarse_x, levels, _] = coarse.sizes();
-        let column = |x: usize, z: usize| &samples[(x + z * coarse_x) * levels..][..levels];
-        for z in 0..size_z {
-            let alpha_z = (z % cell[2]) as f32 * self.inverse[2];
-            for x in (0..size_x).step_by(4) {
-                let alpha_x: [f32; 4] =
-                    std::array::from_fn(|lane| (x % cell[0] + lane) as f32 * self.inverse[0]);
-                let (cell_x, cell_z) = (x / cell[0], z / cell[2]);
-                let (near_0, near_1) = (column(cell_x, cell_z), column(cell_x, cell_z + 1));
-                let (far_0, far_1) = (column(cell_x + 1, cell_z), column(cell_x + 1, cell_z + 1));
-                // `fill_cell`'s Z lerps at one level of corners, then its `low`.
-                let level = |y: usize| -> [f32; 4] {
-                    let near = lerp(alpha_z, near_0[y], near_1[y]);
-                    let far = lerp(alpha_z, far_0[y], far_1[y]);
-                    std::array::from_fn(|lane| lerp(alpha_x[lane], near, far))
-                };
-                let block = &mut output[(x + z * size_x) * size_y..][..4 * size_y];
-                let (a, rest) = block.split_at_mut(size_y);
-                let (b, rest) = rest.split_at_mut(size_y);
-                let (c, d) = rest.split_at_mut(size_y);
-                let cells = a.chunks_exact_mut(cell[1]).zip(b.chunks_exact_mut(cell[1]));
-                let cells = cells.zip(c.chunks_exact_mut(cell[1]).zip(d.chunks_exact_mut(cell[1])));
-                let mut bottom = level(0);
-                let mut cell_y = 0;
-                for ((a, b), (c, d)) in cells {
-                    let top = level(cell_y + 1);
-                    let increment: [f32; 4] =
-                        std::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
-                    // `low + increment * start[1]`, the cell starting at its Y 0.
-                    let mut value: [f32; 4] =
-                        std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
-                    let quads = a
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(b.as_chunks_mut::<4>().0);
-                    let quads = quads.zip(
-                        c.as_chunks_mut::<4>()
-                            .0
-                            .iter_mut()
-                            .zip(d.as_chunks_mut::<4>().0),
-                    );
-                    for ((a, b), (c, d)) in quads {
-                        let mut rows = [[0.0; 4]; 4];
-                        for row in &mut rows {
-                            *row = value;
-                            value = std::array::from_fn(|lane| value[lane] + increment[lane]);
-                        }
-                        for (lane, quad) in [a, b, c, d].into_iter().enumerate() {
-                            quad.copy_from_slice(&[
-                                rows[0][lane],
-                                rows[1][lane],
-                                rows[2][lane],
-                                rows[3][lane],
-                            ]);
-                        }
-                    }
-                    bottom = top;
-                    cell_y += 1;
-                }
-                // The top cell the volume cuts short, if any, one Y at a time.
-                let full = cell_y * cell[1];
-                if full < size_y {
-                    let top = level(cell_y + 1);
-                    let increment: [f32; 4] =
-                        std::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
-                    let mut value: [f32; 4] =
-                        std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
-                    for y in full..size_y {
-                        for (lane, column) in
-                            [&mut *a, &mut *b, &mut *c, &mut *d].into_iter().enumerate()
-                        {
-                            column[y] = value[lane];
-                        }
-                        value = std::array::from_fn(|lane| value[lane] + increment[lane]);
-                    }
-                }
-            }
-        }
-        true
+        fill_whole_cells_raw(
+            self.cell_size,
+            self.inverse,
+            output,
+            volume,
+            coarse,
+            samples,
+        )
     }
 
     /// Samplers with the same identity compute the same function (the graph
@@ -215,149 +171,187 @@ impl InterpolatedSampler {
     /// only the points none of them holds. The input is pointwise, so each
     /// value is the one sampling `coarse` whole would give. False when there
     /// is nothing to reuse.
+    /// Reuse captured lattice samples for `key` if present, invoking `sample_missing`
+    /// only for the lattice runs not covered by any captured piece.
+    pub(super) fn fill_from_lattice_with(
+        cell_size: [i32; 3],
+        identity: Option<(u64, usize)>,
+        pointwise_input: bool,
+        context: &mut SamplerContext,
+        samples: &mut [f32],
+        coarse: DensityVolume,
+        mut sample_missing: impl FnMut(
+            &mut SamplerContext,
+            &mut [f32],
+            DensityVolume,
+        ) -> Result<(), SampleError>,
+    ) -> Result<bool, SampleError> {
+        let Some(key) = identity else {
+            return Ok(false);
+        };
+        if !pointwise_input || !context.lattice.iter().any(|known| known.sampler == key) {
+            return Ok(false);
+        }
+        let lattice = std::mem::take(&mut context.lattice);
+        let result = fill_from_known_raw(
+            cell_size,
+            Some(key),
+            context,
+            samples,
+            coarse,
+            &lattice,
+            &mut sample_missing,
+        );
+        context.lattice = lattice;
+        result.map(|()| true)
+    }
+
     fn samples_from_lattice(
         &self,
         context: &mut SamplerContext,
         samples: &mut [f32],
         coarse: DensityVolume,
     ) -> Result<bool, SampleError> {
-        let Some(key) = self.identity else {
-            return Ok(false);
-        };
-        if !self.pointwise_input || !context.lattice.iter().any(|known| known.sampler == key) {
-            return Ok(false);
-        }
-        let lattice = std::mem::take(&mut context.lattice);
-        let result = self.fill_from_known(context, samples, coarse, &lattice);
-        context.lattice = lattice;
-        result.map(|()| true)
+        Self::fill_from_lattice_with(
+            self.cell_size,
+            self.identity,
+            self.pointwise_input,
+            context,
+            samples,
+            coarse,
+            |ctx, buf, vol| self.input.sample_volume(ctx, buf, vol),
+        )
     }
+}
 
-    fn fill_from_known(
-        &self,
-        context: &mut SamplerContext,
-        samples: &mut [f32],
-        coarse: DensityVolume,
-        lattice: &[LatticeSamples],
-    ) -> Result<(), SampleError> {
-        let key = self.identity;
-        let [sx, sy, sz] = coarse.sizes();
-        // Missing Y runs of each column, as (column, first Y, length).
-        let mut missing: Vec<(usize, usize, usize)> = Vec::new();
-        let mut known = vec![false; sy];
-        for z in 0..sz {
-            for x in 0..sx {
-                let column = x + z * sx;
-                let target = &mut samples[column * sy..(column + 1) * sy];
-                known.fill(false);
-                let position = [
-                    coarse.coordinate(0, x),
-                    coarse.minimum()[1],
-                    coarse.coordinate(2, z),
-                ];
-                for piece in lattice.iter().filter(|known| Some(known.sampler) == key) {
-                    let volume = piece.volume;
-                    let relative: [i64; 3] = std::array::from_fn(|i| {
-                        i64::from(position[i]) - i64::from(volume.minimum()[i])
-                    });
-                    let step = |axis: usize| i64::from(self.cell_size[axis]);
-                    if relative[0] < 0
-                        || relative[2] < 0
-                        || relative[0] % step(0) != 0
-                        || relative[1] % step(1) != 0
-                        || relative[2] % step(2) != 0
-                    {
-                        continue;
-                    }
-                    let (px, pz) = (
-                        (relative[0] / step(0)) as usize,
-                        (relative[2] / step(2)) as usize,
-                    );
-                    if px >= volume.sizes()[0] || pz >= volume.sizes()[2] {
-                        continue;
-                    }
-                    let source_column = (px + pz * volume.sizes()[0]) * volume.sizes()[1];
-                    // Coarse Y index y is piece Y index y + offset.
-                    let offset = relative[1] / step(1);
-                    for (y, value) in target.iter_mut().enumerate() {
-                        let source = y as i64 + offset;
-                        if !known[y] && source >= 0 && (source as usize) < volume.sizes()[1] {
-                            *value = piece.values[source_column + source as usize];
-                            known[y] = true;
-                        }
+fn fill_from_known_raw(
+    cell_size: [i32; 3],
+    key: Option<(u64, usize)>,
+    context: &mut SamplerContext,
+    samples: &mut [f32],
+    coarse: DensityVolume,
+    lattice: &[LatticeSamples],
+    sample_missing: &mut impl FnMut(
+        &mut SamplerContext,
+        &mut [f32],
+        DensityVolume,
+    ) -> Result<(), SampleError>,
+) -> Result<(), SampleError> {
+    let [sx, sy, sz] = coarse.sizes();
+    let mut missing: Vec<(usize, usize, usize)> = Vec::new();
+    let mut known = vec![false; sy];
+    for z in 0..sz {
+        for x in 0..sx {
+            let column = x + z * sx;
+            let target = &mut samples[column * sy..(column + 1) * sy];
+            known.fill(false);
+            let position = [
+                coarse.coordinate(0, x),
+                coarse.minimum()[1],
+                coarse.coordinate(2, z),
+            ];
+            for piece in lattice.iter().filter(|known| Some(known.sampler) == key) {
+                let volume = piece.volume;
+                let relative: [i64; 3] = std::array::from_fn(|i| {
+                    i64::from(position[i]) - i64::from(volume.minimum()[i])
+                });
+                let step = |axis: usize| i64::from(cell_size[axis]);
+                if relative[0] < 0
+                    || relative[2] < 0
+                    || relative[0] % step(0) != 0
+                    || relative[1] % step(1) != 0
+                    || relative[2] % step(2) != 0
+                {
+                    continue;
+                }
+                let (px, pz) = (
+                    (relative[0] / step(0)) as usize,
+                    (relative[2] / step(2)) as usize,
+                );
+                if px >= volume.sizes()[0] || pz >= volume.sizes()[2] {
+                    continue;
+                }
+                let source_column = (px + pz * volume.sizes()[0]) * volume.sizes()[1];
+                let offset = relative[1] / step(1);
+                for (y, value) in target.iter_mut().enumerate() {
+                    let source = y as i64 + offset;
+                    if !known[y] && source >= 0 && (source as usize) < volume.sizes()[1] {
+                        *value = piece.values[source_column + source as usize];
+                        known[y] = true;
                     }
                 }
-                let mut y = 0;
-                while y < sy {
-                    if known[y] {
-                        y += 1;
-                        continue;
-                    }
-                    let start = y;
-                    while y < sy && !known[y] {
-                        y += 1;
-                    }
-                    missing.push((column, start, y - start));
+            }
+            let mut y = 0;
+            while y < sy {
+                if known[y] {
+                    y += 1;
+                    continue;
                 }
+                let start = y;
+                while y < sy && !known[y] {
+                    y += 1;
+                }
+                missing.push((column, start, y - start));
             }
         }
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let columns = sx * sz;
-        let runs = missing.iter().filter(|run| run.0 == 0).count();
-        let uniform = missing.len() == runs * columns
-            && missing.chunks(runs).enumerate().all(|(column, chunk)| {
-                chunk
-                    .iter()
-                    .zip(&missing[..runs])
-                    .all(|(a, b)| a.0 == column && (a.1, a.2) == (b.1, b.2))
-            });
-        if uniform {
-            // The same Y runs in every column (the top layer): one volume each.
-            for &(_, start, length) in &missing[..runs] {
-                let volume = DensityVolume::new(
-                    [sx as i32, length as i32, sz as i32],
-                    [
-                        coarse.minimum()[0],
-                        coarse.coordinate(1, start),
-                        coarse.minimum()[2],
-                    ],
-                    coarse.steps(),
-                )?;
-                context.with_buffer(volume.size(), |context, values| {
-                    self.input.sample_volume(context, values, volume)?;
-                    for column in 0..columns {
-                        let base = column * sy + start;
-                        samples[base..base + length]
-                            .copy_from_slice(&values[column * length..(column + 1) * length]);
-                    }
-                    Ok(())
-                })?;
-            }
-        } else {
-            for &(column, start, length) in &missing {
-                let (x, z) = (column % sx, column / sx);
-                let volume = DensityVolume::new(
-                    [1, length as i32, 1],
-                    [
-                        coarse.coordinate(0, x),
-                        coarse.coordinate(1, start),
-                        coarse.coordinate(2, z),
-                    ],
-                    coarse.steps(),
-                )?;
-                context.with_buffer(volume.size(), |context, values| {
-                    self.input.sample_volume(context, values, volume)?;
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let columns = sx * sz;
+    let runs = missing.iter().filter(|run| run.0 == 0).count();
+    let uniform = missing.len() == runs * columns
+        && missing.chunks(runs).enumerate().all(|(column, chunk)| {
+            chunk
+                .iter()
+                .zip(&missing[..runs])
+                .all(|(a, b)| a.0 == column && (a.1, a.2) == (b.1, b.2))
+        });
+    if uniform {
+        for &(_, start, length) in &missing[..runs] {
+            let volume = DensityVolume::new(
+                [sx as i32, length as i32, sz as i32],
+                [
+                    coarse.minimum()[0],
+                    coarse.coordinate(1, start),
+                    coarse.minimum()[2],
+                ],
+                coarse.steps(),
+            )?;
+            context.with_buffer(volume.size(), |context, values| {
+                sample_missing(context, values, volume)?;
+                for column in 0..columns {
                     let base = column * sy + start;
-                    samples[base..base + length].copy_from_slice(values);
-                    Ok(())
-                })?;
-            }
+                    samples[base..base + length]
+                        .copy_from_slice(&values[column * length..(column + 1) * length]);
+                }
+                Ok(())
+            })?;
         }
-        Ok(())
+    } else {
+        for &(column, start, length) in &missing {
+            let (x, z) = (column % sx, column / sx);
+            let volume = DensityVolume::new(
+                [1, length as i32, 1],
+                [
+                    coarse.coordinate(0, x),
+                    coarse.coordinate(1, start),
+                    coarse.coordinate(2, z),
+                ],
+                coarse.steps(),
+            )?;
+            context.with_buffer(volume.size(), |context, values| {
+                sample_missing(context, values, volume)?;
+                let base = column * sy + start;
+                samples[base..base + length].copy_from_slice(values);
+                Ok(())
+            })?;
+        }
     }
+    Ok(())
+}
 
+impl InterpolatedSampler {
     fn fill_cell(
         &self,
         output: &mut [f32],
@@ -366,77 +360,195 @@ impl InterpolatedSampler {
         cell: [usize; 3],
         corners: [f32; 8],
     ) -> Result<(), SampleError> {
-        let offset: [i32; 3] = std::array::from_fn(|i| {
-            coarse.minimum()[i]
-                .wrapping_add((cell[i] as i32).wrapping_mul(self.cell_size[i]))
-                .wrapping_sub(volume.minimum()[i])
-        });
-        let start = offset.map(|offset| offset.wrapping_neg().max(0));
-        let end: [i32; 3] = std::array::from_fn(|i| {
-            self.cell_size[i]
-                .min((volume.sizes()[i] as i32).wrapping_sub(offset[i]))
-                .wrapping_sub(1)
-        });
-        if end[1] < start[1] {
-            return Ok(());
-        }
-        let length = (end[1] - start[1] + 1) as usize;
-        let output_len = output.len();
-        for z in start[2]..=end[2] {
-            let alpha_z = z as f32 * self.inverse[2];
-            let z00 = lerp(alpha_z, corners[0], corners[4]);
-            let z01 = lerp(alpha_z, corners[2], corners[6]);
-            let z10 = lerp(alpha_z, corners[1], corners[5]);
-            let z11 = lerp(alpha_z, corners[3], corners[7]);
-            let column = |x: i32| {
-                let alpha_x = x as f32 * self.inverse[0];
-                let low = lerp(alpha_x, z00, z10);
-                let high = lerp(alpha_x, z01, z11);
-                let increment = (high - low) * self.inverse[1];
-                let value = low + increment * start[1] as f32;
-                let index = volume
-                    .index([
-                        offset[0].wrapping_add(x) as usize,
-                        offset[1].wrapping_add(start[1]) as usize,
-                        offset[2].wrapping_add(z) as usize,
-                    ])
-                    .filter(|index| {
-                        index
-                            .checked_add(length)
-                            .is_some_and(|end| end <= output_len)
-                    });
-                (index, value, increment)
-            };
-            // A row four columns wide (a whole cell) runs its columns' independent
-            // repeated-addition chains side by side, so their additions overlap.
-            if end[0] - start[0] == 3 {
-                let columns: [_; 4] = std::array::from_fn(|i| column(start[0] + i as i32));
-                if let Some(rows) = four_columns(output, columns.map(|(index, ..)| index), length) {
-                    let mut values = columns.map(|(_, value, _)| value);
-                    let increments = columns.map(|(.., increment)| increment);
-                    let [a, b, c, d] = rows;
-                    for y in 0..length {
-                        [a[y], b[y], c[y], d[y]] = values;
-                        for (value, increment) in values.iter_mut().zip(increments) {
-                            *value += increment;
-                        }
-                    }
-                    continue;
-                }
-            }
-            for x in start[0]..=end[0] {
-                let (index, mut value, increment) = column(x);
-                let index = index.ok_or(DensityError::VolumeTooLarge)?;
-                for output in &mut output[index..index + length] {
-                    *output = value;
-                    // Repeated addition is observable: multiplication by the
-                    // current Y offset does not have the same rounding.
-                    value += increment;
-                }
-            }
-        }
-        Ok(())
+        fill_cell_raw(
+            self.cell_size,
+            self.inverse,
+            output,
+            volume,
+            coarse,
+            cell,
+            corners,
+        )
     }
+}
+
+#[allow(clippy::manual_is_multiple_of, clippy::chunks_exact_to_as_chunks)]
+fn fill_whole_cells_raw(
+    cell_size: [i32; 3],
+    inverse: [f32; 3],
+    output: &mut [f32],
+    volume: DensityVolume,
+    coarse: DensityVolume,
+    samples: &[f32],
+) -> bool {
+    let sizes = volume.sizes();
+    let cell = cell_size.map(|size| size as usize);
+    let whole = (0..3).all(|i| {
+        volume.minimum()[i].rem_euclid(cell_size[i]) == 0
+            && (i == 1 || sizes[i].is_multiple_of(cell[i]))
+            && coarse.sizes()[i] == sizes[i].div_ceil(cell[i]) + 1
+    });
+    if !whole || cell[0] % 4 != 0 || cell[1] % 4 != 0 || samples.len() < coarse.size() {
+        return false;
+    }
+    let Some(output) = output.get_mut(..volume.size()) else {
+        return false;
+    };
+    let [size_x, size_y, size_z] = sizes;
+    let [coarse_x, levels, _] = coarse.sizes();
+    let column = |x: usize, z: usize| &samples[(x + z * coarse_x) * levels..][..levels];
+    for z in 0..size_z {
+        let alpha_z = (z % cell[2]) as f32 * inverse[2];
+        for x in (0..size_x).step_by(4) {
+            let alpha_x: [f32; 4] =
+                std::array::from_fn(|lane| (x % cell[0] + lane) as f32 * inverse[0]);
+            let (cell_x, cell_z) = (x / cell[0], z / cell[2]);
+            let (near_0, near_1) = (column(cell_x, cell_z), column(cell_x, cell_z + 1));
+            let (far_0, far_1) = (column(cell_x + 1, cell_z), column(cell_x + 1, cell_z + 1));
+            let level = |y: usize| -> [f32; 4] {
+                let near = lerp(alpha_z, near_0[y], near_1[y]);
+                let far = lerp(alpha_z, far_0[y], far_1[y]);
+                std::array::from_fn(|lane| lerp(alpha_x[lane], near, far))
+            };
+            let block = &mut output[(x + z * size_x) * size_y..][..4 * size_y];
+            let (a, rest) = block.split_at_mut(size_y);
+            let (b, rest) = rest.split_at_mut(size_y);
+            let (c, d) = rest.split_at_mut(size_y);
+            let cells = a.chunks_exact_mut(cell[1]).zip(b.chunks_exact_mut(cell[1]));
+            let cells = cells.zip(c.chunks_exact_mut(cell[1]).zip(d.chunks_exact_mut(cell[1])));
+            let mut bottom = level(0);
+            let mut cell_y = 0;
+            for ((a, b), (c, d)) in cells {
+                let top = level(cell_y + 1);
+                let increment: [f32; 4] =
+                    std::array::from_fn(|lane| (top[lane] - bottom[lane]) * inverse[1]);
+                let mut value: [f32; 4] =
+                    std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
+                let quads = a
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(b.as_chunks_mut::<4>().0);
+                let quads = quads.zip(
+                    c.as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(d.as_chunks_mut::<4>().0),
+                );
+                for ((a, b), (c, d)) in quads {
+                    let mut rows = [[0.0; 4]; 4];
+                    for row in &mut rows {
+                        *row = value;
+                        value = std::array::from_fn(|lane| value[lane] + increment[lane]);
+                    }
+                    for (lane, quad) in [a, b, c, d].into_iter().enumerate() {
+                        quad.copy_from_slice(&[
+                            rows[0][lane],
+                            rows[1][lane],
+                            rows[2][lane],
+                            rows[3][lane],
+                        ]);
+                    }
+                }
+                bottom = top;
+                cell_y += 1;
+            }
+            let full = cell_y * cell[1];
+            if full < size_y {
+                let top = level(cell_y + 1);
+                let increment: [f32; 4] =
+                    std::array::from_fn(|lane| (top[lane] - bottom[lane]) * inverse[1]);
+                let mut value: [f32; 4] =
+                    std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
+                for y in full..size_y {
+                    for (lane, column) in
+                        [&mut *a, &mut *b, &mut *c, &mut *d].into_iter().enumerate()
+                    {
+                        column[y] = value[lane];
+                    }
+                    value = std::array::from_fn(|lane| value[lane] + increment[lane]);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn fill_cell_raw(
+    cell_size: [i32; 3],
+    inverse: [f32; 3],
+    output: &mut [f32],
+    volume: DensityVolume,
+    coarse: DensityVolume,
+    cell: [usize; 3],
+    corners: [f32; 8],
+) -> Result<(), SampleError> {
+    let offset: [i32; 3] = std::array::from_fn(|i| {
+        coarse.minimum()[i]
+            .wrapping_add((cell[i] as i32).wrapping_mul(cell_size[i]))
+            .wrapping_sub(volume.minimum()[i])
+    });
+    let start = offset.map(|offset| offset.wrapping_neg().max(0));
+    let end: [i32; 3] = std::array::from_fn(|i| {
+        cell_size[i]
+            .min((volume.sizes()[i] as i32).wrapping_sub(offset[i]))
+            .wrapping_sub(1)
+    });
+    if end[1] < start[1] {
+        return Ok(());
+    }
+    let length = (end[1] - start[1] + 1) as usize;
+    let output_len = output.len();
+    for z in start[2]..=end[2] {
+        let alpha_z = z as f32 * inverse[2];
+        let z00 = lerp(alpha_z, corners[0], corners[4]);
+        let z01 = lerp(alpha_z, corners[2], corners[6]);
+        let z10 = lerp(alpha_z, corners[1], corners[5]);
+        let z11 = lerp(alpha_z, corners[3], corners[7]);
+        let column = |x: i32| {
+            let alpha_x = x as f32 * inverse[0];
+            let low = lerp(alpha_x, z00, z10);
+            let high = lerp(alpha_x, z01, z11);
+            let increment = (high - low) * inverse[1];
+            let value = low + increment * start[1] as f32;
+            let index = volume
+                .index([
+                    offset[0].wrapping_add(x) as usize,
+                    offset[1].wrapping_add(start[1]) as usize,
+                    offset[2].wrapping_add(z) as usize,
+                ])
+                .filter(|index| {
+                    index
+                        .checked_add(length)
+                        .is_some_and(|end| end <= output_len)
+                });
+            (index, value, increment)
+        };
+        if end[0] - start[0] == 3 {
+            let columns: [_; 4] = std::array::from_fn(|i| column(start[0] + i as i32));
+            if let Some(rows) = four_columns(output, columns.map(|(index, ..)| index), length) {
+                let mut values = columns.map(|(_, value, _)| value);
+                let increments = columns.map(|(.., increment)| increment);
+                let [a, b, c, d] = rows;
+                for y in 0..length {
+                    [a[y], b[y], c[y], d[y]] = values;
+                    for (value, increment) in values.iter_mut().zip(increments) {
+                        *value += increment;
+                    }
+                }
+                continue;
+            }
+        }
+        for x in start[0]..=end[0] {
+            let (index, mut value, increment) = column(x);
+            let index = index.ok_or(DensityError::VolumeTooLarge)?;
+            for output in &mut output[index..index + length] {
+                *output = value;
+                value += increment;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Four disjoint `length`-long column slices of `output` at ascending `starts`, if

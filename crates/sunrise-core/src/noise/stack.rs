@@ -1,4 +1,7 @@
-use super::{DensityError, DensityVolume, NanRange, PerlinNoise, SimplexNoise, SmearedPerlinNoise};
+use super::{
+    DensityError, DensityVolume, NanRange, PerlinNoise, SimplexNoise, SmearedPerlinNoise,
+    flat::FlatPerlinOctave,
+};
 use std::sync::Arc;
 
 /// Immutable noise sampling. Implementations may override the default scalar
@@ -7,6 +10,18 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
     fn range(&self) -> Result<[f32; 2], NanRange>;
     fn get2(&self, x: f64, z: f64) -> f32;
     fn get3(&self, x: f64, y: f64, z: f64) -> f32;
+    #[doc(hidden)]
+    fn as_perlin(&self) -> Option<&PerlinNoise> {
+        None
+    }
+    #[doc(hidden)]
+    fn as_smeared_perlin(&self) -> Option<&SmearedPerlinNoise> {
+        None
+    }
+    #[doc(hidden)]
+    fn as_noise_stack(&self) -> Option<&NoiseStack> {
+        None
+    }
     fn add_to_volume(
         &self,
         buffer: &mut [f32],
@@ -58,6 +73,9 @@ impl Noise for PerlinNoise {
     fn get3(&self, x: f64, y: f64, z: f64) -> f32 {
         PerlinNoise::get3(self, x, y, z)
     }
+    fn as_perlin(&self) -> Option<&PerlinNoise> {
+        Some(self)
+    }
     fn add_to_volume(
         &self,
         buffer: &mut [f32],
@@ -89,6 +107,9 @@ impl Noise for SmearedPerlinNoise {
     }
     fn get3(&self, x: f64, y: f64, z: f64) -> f32 {
         SmearedPerlinNoise::get3(self, x, y, z)
+    }
+    fn as_smeared_perlin(&self) -> Option<&SmearedPerlinNoise> {
+        Some(self)
     }
     fn add_to_volume(
         &self,
@@ -136,6 +157,7 @@ pub struct NoiseLayer {
 #[derive(Clone, Debug)]
 pub struct NoiseStack {
     layers: Vec<NoiseLayer>,
+    flat: Option<Box<[FlatPerlinOctave]>>,
     range: [f32; 2],
 }
 
@@ -149,12 +171,26 @@ impl NoiseStack {
     pub fn get_layer(&self, index: usize) -> Option<&Arc<dyn Noise>> {
         self.layers.get(index).map(|layer| &layer.noise)
     }
+    pub(crate) fn flat_octaves(&self) -> Option<&[FlatPerlinOctave]> {
+        self.flat.as_deref()
+    }
 }
 impl Noise for NoiseStack {
     fn range(&self) -> Result<[f32; 2], NanRange> {
         Ok(self.range)
     }
+    fn as_noise_stack(&self) -> Option<&NoiseStack> {
+        Some(self)
+    }
     fn get2(&self, x: f64, z: f64) -> f32 {
+        if let Some(flat) = &self.flat {
+            let mut value = 0.0;
+            for oct in flat.iter() {
+                value +=
+                    oct.amplitude * oct.sample_point_get2(x * oct.frequency, z * oct.frequency);
+            }
+            return value;
+        }
         let mut value = 0.0;
         for layer in &self.layers {
             value += layer.amplitude * layer.noise.get2(x * layer.frequency, z * layer.frequency);
@@ -162,6 +198,18 @@ impl Noise for NoiseStack {
         value
     }
     fn get3(&self, x: f64, y: f64, z: f64) -> f32 {
+        if let Some(flat) = &self.flat {
+            let mut value = 0.0;
+            for oct in flat.iter() {
+                value += oct.amplitude
+                    * oct.sample_point_get3(
+                        x * oct.frequency,
+                        y * oct.frequency,
+                        z * oct.frequency,
+                    );
+            }
+            return value;
+        }
         let mut value = 0.0;
         for layer in &self.layers {
             value += layer.amplitude
@@ -206,6 +254,20 @@ impl NoiseStack {
     ) -> Result<(), DensityError> {
         if buffer.len() < volume.size() {
             return Err(DensityError::BufferTooShort);
+        }
+        if let Some(flat) = &self.flat {
+            let size_y = volume.sizes()[1];
+            let needed = needed
+                .filter(|words| {
+                    size_y <= 64 && words.len() >= volume.sizes()[0] * volume.sizes()[2]
+                })
+                .map(|words| (words, 1usize));
+            for oct in flat.iter() {
+                let (xz_s, y_s) = (xz_scale * oct.frequency, y_scale * oct.frequency);
+                let amp = amplitude * oct.amplitude;
+                oct.add_to_volume_fast(buffer, volume, xz_s, y_s, amp, needed, None)?;
+            }
+            return Ok(());
         }
         for layer in &self.layers {
             let (xz_scale, y_scale) = (xz_scale * layer.frequency, y_scale * layer.frequency);
@@ -288,8 +350,29 @@ impl NoiseStackBuilder {
                 range[0] = 0.0;
             }
         }
+        let mut flat = Vec::with_capacity(self.layers.len());
+        let mut all_flat = true;
+        for layer in &self.layers {
+            if let Some(p) = layer.noise.as_perlin() {
+                flat.push(FlatPerlinOctave::from_perlin(
+                    p,
+                    layer.frequency,
+                    layer.amplitude,
+                ));
+            } else if let Some(s) = layer.noise.as_smeared_perlin() {
+                flat.push(FlatPerlinOctave::from_smeared(
+                    s,
+                    layer.frequency,
+                    layer.amplitude,
+                ));
+            } else {
+                all_flat = false;
+                break;
+            }
+        }
         Ok(NoiseStack {
             layers: self.layers.clone(),
+            flat: all_flat.then(|| flat.into_boxed_slice()),
             range,
         })
     }

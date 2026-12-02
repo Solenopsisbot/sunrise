@@ -26,7 +26,7 @@ impl FindTopSurfaceSampler {
             cell_height,
         })
     }
-    fn find_surface_from(
+    pub(super) fn find_surface_from(
         &self,
         context: &mut SamplerContext,
         x: i32,

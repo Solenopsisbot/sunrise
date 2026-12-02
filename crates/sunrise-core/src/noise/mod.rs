@@ -3,6 +3,7 @@
 //! Coordinates use double precision; Perlin interpolation and its derivatives
 //! use single precision. Keep operation order: algebraic rearrangement changes
 //! world generation. Complete density graphs and terrain generation remain absent.
+pub(crate) mod flat;
 mod normal;
 mod perlin;
 mod simplex;

@@ -88,6 +88,20 @@ impl SeededContext {
             }
         })
     }
+    pub(super) fn blended_fbm(
+        &self,
+        definition: BlendedNoise,
+    ) -> Result<BlendedFbmSet, CompileError> {
+        Ok(match &self.factory {
+            Factory::Legacy(_) => definition.create_fbm_set(&mut LegacyRandom::new(self.seed))?,
+            Factory::Xoroshiro(factory) => {
+                definition.create_fbm_set(&mut factory.from_hash_of("minecraft:terrain"))?
+            }
+        })
+    }
+    pub(super) fn end_islands_sampler(&self) -> Arc<EndIslandSampler> {
+        Arc::new(EndIslandSampler::new(self.seed))
+    }
 }
 
 #[derive(Clone, Debug)]

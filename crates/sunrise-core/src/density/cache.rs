@@ -3,11 +3,11 @@ use crate::position::BlockPos;
 
 #[derive(Debug)]
 pub(super) struct CacheCell {
-    volume: Option<DensityVolume>,
-    buffer: Vec<f32>,
+    pub(super) volume: Option<DensityVolume>,
+    pub(super) buffer: Vec<f32>,
     value_key: i64,
     value: f32,
-    active: bool,
+    pub(super) active: bool,
 }
 impl Default for CacheCell {
     fn default() -> Self {
@@ -41,7 +41,7 @@ impl SamplerContext {
             caches.clear();
         }
     }
-    fn prepare_cache(&mut self, id: usize) -> Result<bool, SampleError> {
+    pub(super) fn prepare_cache(&mut self, id: usize) -> Result<bool, SampleError> {
         let Some(caches) = &mut self.caches else {
             return Ok(false);
         };
