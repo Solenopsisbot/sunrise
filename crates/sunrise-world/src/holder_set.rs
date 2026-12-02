@@ -1,10 +1,7 @@
 //! Holder sets as data files write them, read by one decoder for every field
-//! vanilla types as a `HolderSet`: an id, a `#tag`, a list of ids
-//! (`HolderSetCodec`), NeoForge's `neoforge:any`, `neoforge:and` /
-//! `neoforge:or` (`values`) and `neoforge:not` (`value`) objects
-//! (`AnyHolderSet`, `AndHolderSet`, `OrHolderSet`, `NotHolderSet`), and
-//! mod-registered kinds in `neoforge:holder_set_type` (`HolderSetType`),
-//! nested freely.
+//! vanilla types as a `HolderSet`: an id, a `#tag`, or a direct list of ids
+//! (`HolderSetCodec`). The lower-level resolver also serves the existing
+//! worldgen and loot extensions that register composite holder-set kinds.
 use mod_api::{
     __private::RegisteredHolderSetKind, DatapackValue, HolderSetError, HolderSetLookup, Identifier,
 };
@@ -268,22 +265,20 @@ fn decode_iterative<L: HolderLookup<E> + ?Sized, E: From<String>>(
     Ok(results.pop().unwrap_or_default())
 }
 
-/// The set `value` writes in canonical form: every identifier namespaced, and
-/// every kind checked against `kinds`. No registry is read, so this is the
-/// shape half of the dispatch that [`resolve`] and [`contains`] share: the
-/// same reading serves item component JSON, the saved component codec, the
-/// item table and any field that types a `HolderSet`.
-pub fn normalize(value: &Value, kinds: &HolderSetKinds) -> Result<Value, String> {
-    normalize_admitting(value, kinds, &mut |_, _| Ok(()))
+/// The vanilla `HolderSetCodec` shape in canonical form. Every identifier is
+/// namespaced and direct lists stay lists. Object forms belong to extension
+/// codecs and are rejected on this vanilla component path.
+pub fn normalize(value: &Value, _kinds: &HolderSetKinds) -> Result<Value, String> {
+    normalize_admitting(value, &mut |_, _| Ok(()))
 }
 
 /// [`normalize`], also admitting every id and `#tag` it names against `lookup`.
 pub fn normalize_with<L: HolderLookup + ?Sized>(
     value: &Value,
-    kinds: &HolderSetKinds,
+    _kinds: &HolderSetKinds,
     lookup: &L,
 ) -> Result<Value, String> {
-    normalize_admitting(value, kinds, &mut |name, is_tag| {
+    normalize_admitting(value, &mut |name, is_tag| {
         if is_tag {
             if lookup.contains_tag(name) {
                 Ok(())
@@ -303,7 +298,6 @@ pub fn normalize_with<L: HolderLookup + ?Sized>(
 
 fn normalize_admitting(
     root: &Value,
-    kinds: &HolderSetKinds,
     admit: &mut dyn FnMut(&str, bool) -> Result<(), String>,
 ) -> Result<Value, String> {
     enum Frame<'v> {
@@ -343,78 +337,15 @@ fn normalize_admitting(
                     }
                     out.push(Value::Array(ids));
                 }
-                Value::Object(object) => {
-                    let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
-                    match kind.strip_prefix("neoforge:").unwrap_or(kind) {
-                        "any" => out.push(Value::Object(Map::from_iter([(
-                            "type".to_owned(),
-                            Value::String(kind.to_owned()),
-                        )]))),
-                        short @ ("or" | "and") => {
-                            let values = object
-                                .get("values")
-                                .and_then(Value::as_array)
-                                .ok_or_else(|| format!("holder set {kind}: no values"))?;
-                            work.push(if short == "or" {
-                                Frame::Or {
-                                    kind: kind.to_owned(),
-                                    count: values.len(),
-                                }
-                            } else {
-                                Frame::And {
-                                    kind: kind.to_owned(),
-                                    count: values.len(),
-                                }
-                            });
-                            work.extend(values.iter().rev().map(Frame::Eval));
-                        }
-                        "not" => {
-                            let value = object
-                                .get("value")
-                                .ok_or_else(|| format!("holder set {kind}: no value"))?;
-                            work.push(Frame::Not {
-                                kind: kind.to_owned(),
-                            });
-                            work.push(Frame::Eval(value));
-                        }
-                        _ => {
-                            if kinds.get(kind).is_some() {
-                                // The registered kind's own codec owns its fields.
-                                out.push(Value::Object(object.clone()));
-                            } else {
-                                return Err(format!("holder set type {kind:?} is not read"));
-                            }
-                        }
-                    }
-                }
+                Value::Object(_) => return Err("expected registry holder set".into()),
                 _ => return Err("not a holder set id, tag or list".into()),
             },
-            Frame::Or { kind, count } => {
-                let start = out.len() - count;
-                let values = out.split_off(start);
-                out.push(Value::Object(Map::from_iter([
-                    ("type".to_owned(), Value::String(kind)),
-                    ("values".to_owned(), Value::Array(values)),
-                ])));
-            }
-            Frame::And { kind, count } => {
-                let start = out.len() - count;
-                let values = out.split_off(start);
-                out.push(Value::Object(Map::from_iter([
-                    ("type".to_owned(), Value::String(kind)),
-                    ("values".to_owned(), Value::Array(values)),
-                ])));
-            }
-            Frame::Not { kind } => {
-                let value = out.pop().unwrap_or(Value::Null);
-                out.push(Value::Object(Map::from_iter([
-                    ("type".to_owned(), Value::String(kind)),
-                    ("value".to_owned(), value),
-                ])));
+            Frame::Or { .. } | Frame::And { .. } | Frame::Not { .. } => {
+                unreachable!("vanilla holder-set normalization never creates composite frames")
             }
         }
     }
-    Ok(out.pop().unwrap_or(Value::Null))
+    out.pop().ok_or_else(|| "empty holder set".into())
 }
 
 /// `name` as `Identifier.CODEC` reads it: default namespace, valid characters.
@@ -427,10 +358,8 @@ fn canonical(name: &str) -> Result<String, String> {
     Ok(id.to_string())
 }
 
-/// Whether the set `value` names `id`: the predicate half of [`resolve`]'s
-/// dispatch. `any` answers `true` without reading the registry, a `#tag` asks
-/// the lookup's membership test, `and`/`or`/`not` recurse, and a registered
-/// kind resolves its own subtree. `value` is expected to be [`normalize`]d.
+/// Whether the vanilla holder set `value` names `id`. `value` is expected to
+/// be [`normalize`]d, so extension object forms are rejected.
 pub fn contains<L, E>(value: &Value, lookup: &L, id: &str) -> Result<bool, E>
 where
     L: HolderLookup<E, Id = String> + ?Sized,
@@ -483,58 +412,17 @@ where
                     }
                     out.push(matched);
                 }
-                Value::Object(object) => {
-                    let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
-                    match kind.strip_prefix("neoforge:").unwrap_or(kind) {
-                        "any" => out.push(true),
-                        short @ ("or" | "and") => {
-                            let values =
-                                object.get("values").and_then(Value::as_array).ok_or_else(
-                                    || format!("{} holder set {kind}: no values", lookup.what()),
-                                )?;
-                            work.push(if short == "or" {
-                                Frame::Or {
-                                    count: values.len(),
-                                }
-                            } else {
-                                Frame::And {
-                                    count: values.len(),
-                                }
-                            });
-                            work.extend(values.iter().rev().map(Frame::Eval));
-                        }
-                        "not" => {
-                            let value = object.get("value").ok_or_else(|| {
-                                format!("{} holder set {kind}: no value", lookup.what())
-                            })?;
-                            work.push(Frame::Not);
-                            work.push(Frame::Eval(value));
-                        }
-                        _ => {
-                            let resolved = resolve_with_kinds(value, lookup, kinds)?;
-                            out.push(resolved.iter().any(|member| member == id));
-                        }
-                    }
+                Value::Object(_) => {
+                    return Err(format!("not a {} holder set", lookup.what()).into());
                 }
                 _ => return Err(format!("not a {} id, tag or list", lookup.what()).into()),
             },
-            Frame::Or { count } => {
-                let start = out.len() - count;
-                let matched = out.drain(start..).any(|matched| matched);
-                out.push(matched);
-            }
-            Frame::And { count } => {
-                let start = out.len() - count;
-                let matched = out.drain(start..).all(|matched| matched);
-                out.push(matched);
-            }
-            Frame::Not => {
-                let matched = out.pop().unwrap_or(false);
-                out.push(!matched);
+            Frame::Or { .. } | Frame::And { .. } | Frame::Not => {
+                unreachable!("vanilla holder-set containment never creates composite frames")
             }
         }
     }
-    Ok(out.pop().unwrap_or(false))
+    out.pop().ok_or_else(|| format!("empty {} holder set", lookup.what()).into())
 }
 
 fn canonical_registry_id<L: HolderLookup<E> + ?Sized, E>(lookup: &L) -> Identifier {
