@@ -488,6 +488,21 @@ non-blocking level-33 (`FULL`, non-ticking) load at priority below player views 
 [`ChunkSnapshot`] results on subsequent ticks with `level.drain_chunk_requests(host)`, or release a queued ticket
 early with `request.cancel(host)`.
 
+## Dropping the chunks nothing needs
+
+`level.unload_unneeded_chunks(host)` runs the level's own chunk unload pass once, now: the ticket purge and the
+unload/save sweep of vanilla's `ServerChunkCache.tick`, through the level's chunk source and the same write path a
+server tick uses, with the `chunk_unload` listeners firing as they do then. Chunks a ticket, a player's view,
+`/forceload` or a requested load holds stay loaded; the rest are saved and dropped. It returns how many loaded
+chunks the pass dropped, which is what a `/mek chunk flush`-style command reports.
+
+The server already runs this pass once a tick, so call it from a command or an admin action that wants stale chunks
+gone now, not every tick. A chunk a `load_chunk` in the same tick loaded keeps its `UNKNOWN` ticket through this pass,
+as it does through a tick's, and goes at a later one; the chunks loaded around it hold no ticket and go at once. It
+works on active and parked server levels, one level at a time, and does not put a parked level in place. Refuses with
+`LevelReadError::Unavailable` on a client, inside a `Host` transaction and from a `chunk_unload` listener of the pass
+itself, and with `Stale` for a closed or reopened level handle.
+
 ## World mutation: chunks, blocks shown and placed as a player
 
 For mods that write blocks by other means (an editor's own section writes, a schematic) and then have to make the game and the client agree. Server only. Each method returns `Result` and names every refusal; a refusal changes nothing.
