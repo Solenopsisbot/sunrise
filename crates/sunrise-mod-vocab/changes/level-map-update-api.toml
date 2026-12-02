@@ -1,0 +1,18 @@
+ids = [
+    "handle:LevelRef::update_map_data",
+    "handle:LevelRef::tick_map_carried_by",
+]
+why = """
+Adds two server-side `LevelRef` handle methods for mods that carry custom maps or atlases:
+`update_map_data(host, id, player)` runs vanilla's `MapItem.update(level, player, data)` for \
+the chosen map id and player (scale, ceiling rule, `map_color` parts, banner markers, dithered \
+edge, lock/dimension guards), and `tick_map_carried_by(host, id, player, stack, frame)` runs \
+`MapItemSavedData.tickCarriedBy` (carried bookkeeping, invisibility gear, player and framed \
+map markers, `minecraft:map_decorations`, and queueing the map's pending update packet to \
+`player`). Both operate on world map state outside open transactions, matching `set_map_data`.
+"""
+migrate = """
+Nothing to migrate. Call `level.update_map_data(host, id, player)` and \
+`level.tick_map_carried_by(host, id, player, &stack, frame)` from server hooks to update and \
+sync custom-carried maps.
+"""
