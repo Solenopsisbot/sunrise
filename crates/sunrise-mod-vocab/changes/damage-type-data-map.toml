@@ -1,0 +1,8 @@
+ids = [
+    "type:DamageTypeKey",
+    "handle:DamageTypeKey::data",
+    "method:KeysBackend::damage_type_key_id",
+    "method:ReloadContext::damage_type_key_id",
+]
+why = "DamageTypeKey now implements DataMapEntry for the minecraft:damage_type registry. Typed data-map reads validate the key against the installed damage-type registry and return the same unavailable or invalid-key errors as other validated typed entries."
+migrate = "Nothing changes for mods that do not read damage-type data maps. A mod that reads one calls DamageTypeKey::data(host, &map) or ReloadContext::data_map(&key, &map), and custom KeysBackend or ReloadContext implementations must provide damage_type_key_id with the documented DataMapError contract."
