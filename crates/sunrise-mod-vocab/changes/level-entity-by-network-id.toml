@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::entity_by_network_id"]
+why = "Adds lookup of an entity by its level-local network id."
+migrate = "Rebuild against this SDK and use entity_by_network_id for payload entity lookup."
