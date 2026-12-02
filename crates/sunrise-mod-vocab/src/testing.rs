@@ -326,6 +326,11 @@ pub struct FakeHost {
     pub client_side: bool,
     /// The input state a screen or input callback reads.
     pub client: FakeClientInput,
+    /// The open world's folder, which [`ConfigServerHost::world_dir`] answers: `None`, as when
+    /// no world is open, until a test sets a folder it owns. The fake creates nothing there.
+    ///
+    /// [`ConfigServerHost::world_dir`]: crate::prelude::ConfigServerHost::world_dir
+    pub world_dir: Option<std::path::PathBuf>,
     scratch: scratch::FakeScratch,
 }
 
@@ -809,7 +814,14 @@ impl crate::prelude::ServicesServerHost for FakeHost {
         &self.players
     }
 }
-crate::impl_server_host_areas!(FakeHost, except(mod_state, payloads, services));
+/// The fake answers the world's folder from the one a test sets in `host.world_dir`; the other
+/// methods of the area keep panicking by name, as a test double's do.
+impl crate::prelude::ConfigServerHost for FakeHost {
+    fn world_dir(&self) -> Option<std::path::PathBuf> {
+        self.world_dir.clone()
+    }
+}
+crate::impl_server_host_areas!(FakeHost, except(config, mod_state, payloads, services));
 impl ClientHost for FakeHost {}
 crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
 
@@ -1956,8 +1968,12 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "testing/block_updates_tests.rs"]
 mod block_updates_tests;
+#[cfg(test)]
 #[path = "testing/effects_tests.rs"]
 mod effects_tests;
+#[cfg(test)]
+#[path = "testing/config_tests.rs"]
+mod config_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
