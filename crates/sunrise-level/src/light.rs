@@ -29,7 +29,28 @@ use std::{
 use sunrise_core::geometry::{Direction, ShapeOp, VoxelShape};
 use sunrise_world::registry::{BlockRegistry, BlockStateId};
 
+#[cfg(any(test, feature = "test-support"))]
 const W: usize = 48;
+/// Power-of-two horizontal stride for `light_chunk`'s padded 44×44 active region
+/// (`gx, gz ∈ 2..=45`, with sentinel walls at `1` and `46`).
+const SX: usize = 64;
+const SY: usize = SX * SX; // 4096
+/// Active horizontal bounds inside the 48×48 3×3 neighborhood: cells at distance ≥ 15
+/// from the center chunk (`16..=31`) cannot contribute light ≥ 1.
+const ACTIVE_MIN: usize = 2;
+const ACTIVE_MAX: usize = 46; // exclusive (2..=45)
+/// `LightTables::fast_meta` flags:
+/// - unshaped states: `step_damp = dampening.max(1)` (`1..=15`, both high bits clear);
+/// - all-blocked opaque states (`dampening == 15` and every face occludes every shape):
+///   `META_ALL_BLOCKED | 15`;
+/// - partial-shaped states (slabs, stairs, snow layers, etc.): `META_SHAPED | step_damp`.
+const META_ALL_BLOCKED: u8 = 0x40;
+const META_SHAPED: u8 = 0x80;
+/// Bit 7 in `LightScratch::light`: marks `damp == 15` opaque cells and border sentinels (`>= 128`).
+/// No BFS neighbor can ever propagate light into a `damp == 15` cell, so `light[q] < min_threshold`
+/// rejects solid walls in one byte load without reading `cells[q]`, while `light[p] & 0x0F` still
+/// yields the exact nibble (`0` for unlit stone, `e` for opaque emitters like glowstone/magma).
+const OPAQUE_LIGHT: u8 = 0x80;
 /// Face ID 0: empty occlusion face; 1: the full square.
 const EMPTY: u16 = 0;
 const FULL: u16 = 1;
@@ -63,6 +84,13 @@ pub struct LightTables {
     info: Vec<u32>,
     /// `info`'s low 16 bits.
     packed: Vec<u16>,
+    /// Compact 1-byte cell metadata for `light_chunk`'s inner flood fill:
+    /// unshaped states store `dampening.max(1)` directly (`1..=15`), all-blocked
+    /// opaque states store `META_ALL_BLOCKED | 15`, and partial-shaped states store
+    /// `META_SHAPED | dampening.max(1)`.
+    fast_meta: Vec<u8>,
+    /// Shape configuration index (`0..types`) per block state, for lazy shaped lookups.
+    state_type: Vec<u16>,
     /// `blocked(type_a, type_b, direction)` as a bit per direction.
     block_masks: Vec<u8>,
     /// Any state is [`Cell::dynamic`]: without one, no chunk waits to be asked.
@@ -97,6 +125,8 @@ impl LightTables {
             types: 1,
             info: Vec::new(),
             packed: Vec::new(),
+            fast_meta: Vec::new(),
+            state_type: Vec::new(),
             block_masks: Vec::new(),
             dynamic: false,
         };
@@ -199,6 +229,29 @@ impl LightTables {
         self.types = types;
         self.dynamic = self.cells.iter().any(|c| c.dynamic);
         self.packed = info.iter().map(|&i| i as u16).collect();
+        let all_blocked_out: Vec<bool> = (0..types)
+            .map(|a| (0..types).all(|b| block_masks[a * types + b] == 0x3F))
+            .collect();
+        self.state_type = self.packed.iter().map(|&p| p >> 4).collect();
+        self.fast_meta = self
+            .cells
+            .iter()
+            .zip(&self.state_type)
+            .map(|(cell, &ty)| {
+                let step_damp = cell.dampening.clamp(1, 15);
+                if ty == 0 {
+                    step_damp
+                } else if cell.dampening >= 15 && all_blocked_out[ty as usize] {
+                    META_ALL_BLOCKED | 15
+                } else {
+                    META_SHAPED | step_damp
+                }
+            })
+            .collect();
+        debug_assert_eq!(
+            self.fast_meta[0], 1,
+            "state 0 (air) must encode unshaped step dampening 1"
+        );
         self.info = info;
         self.block_masks = block_masks;
     }
@@ -292,6 +345,8 @@ impl LightTables {
             types: 0,
             info: Vec::new(),
             packed: Vec::new(),
+            fast_meta: Vec::new(),
+            state_type: Vec::new(),
             block_masks: Vec::new(),
             dynamic: false,
         };
@@ -399,68 +454,134 @@ const OFFSETS: [(i32, i32, i32); 6] = [
     (1, 0, 0),
 ];
 
+#[derive(Clone, Copy)]
+struct Emitter {
+    gx: u8,
+    gz: u8,
+    y: u16,
+    emission: u8,
+}
+
 struct LightScratch {
-    states: Vec<u16>,
-    sky: Vec<u8>,
-    block: Vec<u8>,
-    queue: Vec<u32>,
-    sky_queue: Vec<u32>,
-    present: Vec<bool>,
-    lowest: Vec<i32>,
-    /// What `states_of` keeps between sections.
+    /// Compact 1-byte cell metadata (`LightTables::fast_meta`) for the active vertical band.
+    cells: Vec<u8>,
+    /// Single reusable 1-byte light buffer (`(band_h + 2) * SY`), used sequentially for sky then block.
+    light: Vec<u8>,
+    /// Extracted center chunk (`16 × 16 × sky_h`) sky light when both sky and block are active.
+    center_sky: Vec<u8>,
+    /// 16-bucket descending radix BFS queues (`buckets[2..=15]` used; level 1 never propagates).
+    buckets: [Vec<u32>; 16],
+    /// L1-resident 64×64 column sky-source floor (`0` for border sentinels, missing chunks, and open void).
+    lowest: Box<[u16; SY]>,
+    /// Discovered block-light emitters in the active 44×44 region.
+    emitters: Vec<Emitter>,
+    /// Per `(chunk_idx, section_offset)` index into `shaped_pool` (`u16::MAX` = no partial-shaped blocks).
+    shaped_slots: Vec<u16>,
+    /// Lazy pool of 4,096-entry shape-type tables for sections containing slabs/stairs/snow layers.
+    shaped_pool: Vec<Box<[u16; 4096]>>,
+    /// Reusable staging buffers for unpacking one section at a time.
     section: SectionScratch,
 }
 
 impl LightScratch {
     fn new() -> Self {
         Self {
-            states: Vec::new(),
-            sky: Vec::new(),
-            block: Vec::new(),
-            queue: Vec::new(),
-            sky_queue: Vec::new(),
-            present: vec![false; W * W],
-            lowest: vec![0; W * W],
+            cells: Vec::new(),
+            light: Vec::new(),
+            center_sky: Vec::new(),
+            buckets: std::array::from_fn(|_| Vec::new()),
+            lowest: Box::new([0u16; SY]),
+            emitters: Vec::new(),
+            shaped_slots: Vec::new(),
+            shaped_pool: Vec::new(),
             section: SectionScratch::new(),
         }
     }
 
-    /// Clear queues and shrink them if capacity exceeds the retention cap.
+    /// Clear queues and shrink scratch buffers if capacity exceeds retention caps.
     fn clear_queues(&mut self) {
-        const MAX_QUEUE_CAPACITY: usize = 65_536;
-        self.queue.clear();
-        if self.queue.capacity() > MAX_QUEUE_CAPACITY {
-            self.queue.shrink_to(MAX_QUEUE_CAPACITY);
+        const MAX_BUCKET_CAPACITY: usize = 8_192;
+        const MAX_GRID_CAPACITY: usize = 98 * SY;
+        const MAX_CENTER_SKY_CAPACITY: usize = 256 * 128;
+        const MAX_EMITTERS_CAPACITY: usize = 4_096;
+        const MAX_SHAPED_POOL: usize = 32;
+
+        for bucket in &mut self.buckets {
+            bucket.clear();
+            if bucket.capacity() > MAX_BUCKET_CAPACITY {
+                bucket.shrink_to(MAX_BUCKET_CAPACITY);
+            }
         }
-        self.sky_queue.clear();
-        if self.sky_queue.capacity() > MAX_QUEUE_CAPACITY {
-            self.sky_queue.shrink_to(MAX_QUEUE_CAPACITY);
+        self.emitters.clear();
+        if self.emitters.capacity() > MAX_EMITTERS_CAPACITY {
+            self.emitters.shrink_to(MAX_EMITTERS_CAPACITY);
         }
+        if self.cells.capacity() > MAX_GRID_CAPACITY {
+            self.cells.clear();
+            self.cells.shrink_to(MAX_GRID_CAPACITY);
+        }
+        if self.light.capacity() > MAX_GRID_CAPACITY {
+            self.light.clear();
+            self.light.shrink_to(MAX_GRID_CAPACITY);
+        }
+        if self.center_sky.capacity() > MAX_CENTER_SKY_CAPACITY {
+            self.center_sky.clear();
+            self.center_sky.shrink_to(MAX_CENTER_SKY_CAPACITY);
+        }
+        if self.shaped_pool.len() > MAX_SHAPED_POOL {
+            self.shaped_pool.truncate(MAX_SHAPED_POOL);
+            self.shaped_pool.shrink_to(MAX_SHAPED_POOL);
+        }
+    }
+
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        let bucket_bytes: usize = self
+            .buckets
+            .iter()
+            .map(|b| b.capacity() * size_of::<u32>())
+            .sum();
+        self.cells.capacity()
+            + self.light.capacity()
+            + self.center_sky.capacity()
+            + bucket_bytes
+            + size_of::<[u16; SY]>()
+            + self.emitters.capacity() * size_of::<Emitter>()
+            + self.shaped_slots.capacity() * size_of::<u16>()
+            + self.shaped_pool.capacity() * size_of::<Box<[u16; 4096]>>()
+            + self.shaped_pool.len() * size_of::<[u16; 4096]>()
+            + self.section.heap_bytes()
     }
 }
 
-/// One section's values mapped to the packed light info, and the palette's
-/// info (`states_of`, kept between sections).
+/// Reusable staging buffers for unpacking one section at a time.
 struct SectionScratch {
-    stage: Box<[u16; 4096]>,
-    stage32: Box<[u32; 4096]>,
-    info: Vec<u32>,
-    packed: Vec<u16>,
+    stage8: Box<[u8; 4096]>,
+    palette_meta: Vec<u8>,
+    palette_type: Vec<u16>,
+    bits: [u64; 64],
 }
 impl SectionScratch {
     fn new() -> Self {
         Self {
-            stage: Box::new([0u16; 4096]),
-            stage32: Box::new([0u32; 4096]),
-            info: Vec::new(),
-            packed: Vec::new(),
+            stage8: Box::new([0u8; 4096]),
+            palette_meta: Vec::new(),
+            palette_type: Vec::new(),
+            bits: [0u64; 64],
         }
+    }
+
+    #[cfg(test)]
+    fn heap_bytes(&self) -> usize {
+        size_of::<[u8; 4096]>()
+            + self.palette_meta.capacity()
+            + self.palette_type.capacity() * size_of::<u16>()
     }
 }
 
-/// Lighting scratch (some 4.4 MB at full height) shared by every thread that lights: a job takes one
-/// (or makes one) and gives it back, and at most [`kept_scratch`] stay allocated between jobs. One per
-/// thread kept that much on every generation worker for good.
+/// Lighting scratch (L2-resident active-band buffers) shared by every thread that lights: a job
+/// takes one (or makes one) and gives it back, and at most [`kept_scratch`] stay allocated between
+/// jobs.
 static SCRATCH_POOL: std::sync::Mutex<Vec<LightScratch>> = std::sync::Mutex::new(Vec::new());
 
 /// How many scratches the pool keeps: one per worker thread (at least 4), so a chunk-load burst
@@ -544,118 +665,1660 @@ impl RelightScratch {
     }
 }
 
-/// Where a section sits in the 48-wide region, and its chunk's `dynamic_light` answers.
-#[derive(Clone, Copy)]
-struct At<'a> {
-    x: usize,
-    y: usize,
-    z: usize,
-    dynamic: &'a FxHashMap<u32, u8>,
+/// Active `(lx_lo, lx_hi, lz_lo, lz_hi)` bounds within chunk `(dx, dz)` that lie inside
+/// the 44×44 region (`gx, gz ∈ 2..=45`) able to influence the center chunk (`16..=31`).
+#[inline]
+const fn chunk_active_bounds(dx: usize, dz: usize) -> (usize, usize, usize, usize) {
+    let lx_lo = if dx == 0 { ACTIVE_MIN } else { 0 };
+    let lx_hi = if dx == 2 { ACTIVE_MAX - 32 } else { 16 };
+    let lz_lo = if dz == 0 { ACTIVE_MIN } else { 0 };
+    let lz_hi = if dz == 2 { ACTIVE_MAX - 32 } else { 16 };
+    (lx_lo, lx_hi, lz_lo, lz_hi)
 }
-impl At<'_> {
-    /// The region index of the section's row `row` (`ly << 4 | lz`), the
-    /// start of a run of 16 cells along x.
-    #[inline]
-    fn row(self, row: usize) -> usize {
-        (self.y + (row >> 4)) * (W * W) + (self.z + (row & 15)) * W + self.x
-    }
-    /// What the section's cell `i` (`y << 8 | z << 4 | x`) of packed `info` emits: its state's
-    /// light, or a `dynamic_light` state's stored answer (`Chunk::dynamic_emission`).
-    #[inline]
-    fn emission(self, info: u32, i: usize) -> u8 {
-        let own = ((info >> 16) & 15) as u8;
-        if info & DYNAMIC == 0 {
-            return own;
-        }
-        let cell = ((self.y >> 4) as u32) << 12 | i as u32;
-        self.dynamic.get(&cell).copied().unwrap_or(own)
+
+/// 256-bit column mask (`(lz << 4) | lx`) of chunk `(dx, dz)`'s active columns.
+#[inline]
+const fn chunk_active_mask(dx: usize, dz: usize) -> [u64; 4] {
+    let x_mask: u64 = match dx {
+        0 => 0xFFFC,
+        1 => 0xFFFF,
+        _ => 0x3FFF,
+    };
+    let row4 = x_mask | (x_mask << 16) | (x_mask << 32) | (x_mask << 48);
+    match dz {
+        0 => [row4 & 0xFFFF_FFFF_0000_0000, row4, row4, row4],
+        1 => [row4; 4],
+        _ => [row4, row4, row4, row4 & 0x0000_0000_FFFF_FFFF],
     }
 }
 
-/// Copy one section's block states into the region's `states` as the packed
-/// light info `light_chunk` floods over, and seed `queue` (and `block`) with
-/// the cells that emit light. The values are mapped to that info in one pass
-/// over the section's packed storage into `stage` (index order), then copied a
-/// row of 16 along x at a time: the region's rows are 48 apart, so the two
-/// cannot be one.
-fn states_of(
-    section: &Section,
+/// What the section's cell `i` (`y << 8 | z << 4 | x`) of packed `info` emits: its state's
+/// light, or a `dynamic_light` state's stored answer (`Chunk::dynamic_emission`).
+#[inline]
+fn cell_emission(dynamic: &FxHashMap<u32, u8>, si: usize, info: u32, i: usize) -> u8 {
+    let own = ((info >> 16) & 15) as u8;
+    if info & DYNAMIC == 0 {
+        return own;
+    }
+    let cell = (si as u32) << 12 | i as u32;
+    dynamic.get(&cell).copied().unwrap_or(own).min(15)
+}
+
+/// 64-column SWAR + section-skipping vertical sky-ray for one chunk.
+/// Populates `lowest[(gz << 6) | gx]` for all active columns of `(dx, dz)` and updates
+/// `(l_min, l_max)`. Caller has zeroed `lowest`.
+fn compute_chunk_sky_lowest(
+    chunk: &Chunk,
+    dx: usize,
+    dz: usize,
+    chunk_top: usize,
+    sections: usize,
     tables: &LightTables,
-    at: At,
-    states: &mut [u16],
-    block: &mut [u8],
-    queue: &mut Vec<u32>,
+    lowest: &mut [u16; SY],
+    l_min: &mut usize,
+    l_max: &mut usize,
     scratch: &mut SectionScratch,
 ) {
-    if section.blocks.bits() == 0 {
-        // A section of one state (the caller has skipped the air ones): a row
-        // of the region is that state's info.
-        let info = tables.info[section.blocks.get(0) as usize];
-        for ly in 0..16 {
-            let mut p = at.row(ly << 4);
-            for lz in 0..16 {
-                states[p..p + 16].fill(info as u16);
-                if info > 0xFFFF {
-                    for x in 0..16 {
-                        block[p + x] = at.emission(info, ly << 8 | lz << 4 | x);
-                        queue.push((p + x) as u32);
-                    }
-                }
-                p += W;
-            }
-        }
+    let mut active = chunk_active_mask(dx, dz);
+    if chunk_top == 0 {
+        // Every column in this chunk is open air down to y = 0 (`lowest` is already 0).
+        *l_min = 0;
         return;
     }
-    // The info of the ids the section stores: a list palette's ids are mapped
-    // once, a global palette's are state ids, which `tables.info` holds. Only
-    // a section whose palette emits light (an info's high bits, `dynamic_light`
-    // states included) needs the emission of each cell.
-    let (info, packed, emits) = match section.blocks.palette() {
-        Some(list) => {
-            scratch.info.clear();
-            scratch
-                .info
-                .extend(list.iter().map(|&id| tables.info[id as usize]));
-            scratch.packed.clear();
-            scratch
-                .packed
-                .extend(scratch.info.iter().map(|&i| i as u16));
-            let emits = scratch.info.iter().any(|&i| i > 0xFFFF);
-            (&scratch.info[..], &scratch.packed[..], emits)
+    let x_base = dx * 16;
+    let z_base = dz * 16;
+    let mut above_packed = [0u16; 256];
+    let mut above_shaped = [0u64; 4];
+
+    macro_rules! stop_all_active {
+        ($y_stop:expr) => {{
+            let y_stop: usize = $y_stop;
+            let y16 = y_stop as u16;
+            *l_min = (*l_min).min(y_stop);
+            *l_max = (*l_max).max(y_stop);
+            for (w, word) in active.iter_mut().enumerate() {
+                let mut m = *word;
+                *word = 0;
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let col = (w << 6) | bit;
+                    let gx = x_base + (col & 15);
+                    let gz = z_base + (col >> 4);
+                    lowest[(gz << 6) | gx] = y16;
+                }
+            }
+        }};
+    }
+
+    for si in (0..chunk_top).rev() {
+        if (active[0] | active[1] | active[2] | active[3]) == 0 {
+            break;
         }
-        None => (&tables.info[..], &tables.packed[..], true),
-    };
-    if emits {
+        let is_world_top = si + 1 == sections;
+        let section = &chunk.sections[si];
+
+        if section.blocks.bits() == 0 {
+            let p = tables.packed[section.blocks.get(0) as usize];
+            if p == 0 {
+                // Uniform unshaped zero-dampening (air): O(1) skip unless a shaped block sits above.
+                if !is_world_top
+                    && (above_shaped[0] | above_shaped[1] | above_shaped[2] | above_shaped[3]) != 0
+                {
+                    let y_stop = (si + 1) * 16;
+                    for w in 0..4 {
+                        let mut m = active[w] & above_shaped[w];
+                        while m != 0 {
+                            let bit = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let col = (w << 6) | bit;
+                            if tables.packed_edge_occluded(above_packed[col], 0) {
+                                let gx = x_base + (col & 15);
+                                let gz = z_base + (col >> 4);
+                                lowest[(gz << 6) | gx] = y_stop as u16;
+                                *l_min = (*l_min).min(y_stop);
+                                *l_max = (*l_max).max(y_stop);
+                                active[w] &= !(1u64 << bit);
+                            }
+                            above_packed[col] = 0;
+                            above_shaped[w] &= !(1u64 << bit);
+                        }
+                    }
+                }
+                continue;
+            }
+            if p & 0xF != 0 {
+                // Uniform dampening (stone, deepslate, water, leaves): stops every active column!
+                let y_stop = if is_world_top {
+                    si * 16 + 15
+                } else {
+                    (si + 1) * 16
+                };
+                stop_all_active!(y_stop);
+                break;
+            }
+            // Uniform shaped zero-dampening (e.g. 4,096 identical slabs).
+            if !is_world_top {
+                let y_stop = (si + 1) * 16;
+                if (above_shaped[0] | above_shaped[1] | above_shaped[2] | above_shaped[3]) == 0 {
+                    if tables.packed_edge_occluded(0, p) {
+                        stop_all_active!(y_stop);
+                        break;
+                    }
+                } else {
+                    for w in 0..4 {
+                        let mut m = active[w];
+                        while m != 0 {
+                            let bit = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let col = (w << 6) | bit;
+                            if tables.packed_edge_occluded(above_packed[col], p) {
+                                let gx = x_base + (col & 15);
+                                let gz = z_base + (col >> 4);
+                                lowest[(gz << 6) | gx] = y_stop as u16;
+                                *l_min = (*l_min).min(y_stop);
+                                *l_max = (*l_max).max(y_stop);
+                                active[w] &= !(1u64 << bit);
+                                above_shaped[w] &= !(1u64 << bit);
+                            }
+                        }
+                    }
+                    if (active[0] | active[1] | active[2] | active[3]) == 0 {
+                        break;
+                    }
+                }
+            }
+            if tables.packed_edge_occluded(p, p) {
+                stop_all_active!(si * 16 + 15);
+                break;
+            }
+            for w in 0..4 {
+                let mut m = active[w];
+                above_shaped[w] |= m;
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    above_packed[(w << 6) | bit] = p;
+                }
+            }
+            continue;
+        }
+
+        // Non-uniform section: inspect its palette in O(palette_len) first.
+        let (all_air_like, all_damp, any_shaped) = match section.blocks.palette() {
+            Some(list) => {
+                let mut all_air_like = true;
+                let mut all_damp = true;
+                let mut any_shaped = false;
+                for &id in list {
+                    let p = tables.packed[id as usize];
+                    all_air_like &= p == 0;
+                    all_damp &= (p & 0xF) != 0;
+                    // Below the world's top layer, a block with `damp != 0` always stops the
+                    // sky ray on entry (`bottom & 0xF != 0`) and never acts as `top`, so only
+                    // zero-dampening shaped blocks (slabs, stairs, snow) require shape checks.
+                    any_shaped |= p >= 16 && (is_world_top || (p & 0xF) == 0);
+                }
+                (all_air_like, all_damp, any_shaped)
+            }
+            None => (false, false, true),
+        };
+
+        if all_air_like {
+            if !is_world_top
+                && (above_shaped[0] | above_shaped[1] | above_shaped[2] | above_shaped[3]) != 0
+            {
+                let y_stop = (si + 1) * 16;
+                for w in 0..4 {
+                    let mut m = active[w] & above_shaped[w];
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let col = (w << 6) | bit;
+                        if tables.packed_edge_occluded(above_packed[col], 0) {
+                            let gx = x_base + (col & 15);
+                            let gz = z_base + (col >> 4);
+                            lowest[(gz << 6) | gx] = y_stop as u16;
+                            *l_min = (*l_min).min(y_stop);
+                            *l_max = (*l_max).max(y_stop);
+                            active[w] &= !(1u64 << bit);
+                        }
+                        above_packed[col] = 0;
+                        above_shaped[w] &= !(1u64 << bit);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if all_damp {
+            let y_stop = if is_world_top {
+                si * 16 + 15
+            } else {
+                (si + 1) * 16
+            };
+            stop_all_active!(y_stop);
+            break;
+        }
+
+        // Catch uncompacted 2-entry uniform sections (e.g. `[AIR, STONE]` where every block is stone).
+        if let Some(list) = section.blocks.palette()
+            && list.len() == 2
+            && let Some(state) = section.blocks.uniform()
+        {
+            let p = tables.packed[state as usize];
+            if p == 0 {
+                if !is_world_top
+                    && (above_shaped[0] | above_shaped[1] | above_shaped[2] | above_shaped[3]) != 0
+                {
+                    let y_stop = (si + 1) * 16;
+                    for w in 0..4 {
+                        let mut m = active[w] & above_shaped[w];
+                        while m != 0 {
+                            let bit = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let col = (w << 6) | bit;
+                            if tables.packed_edge_occluded(above_packed[col], 0) {
+                                let gx = x_base + (col & 15);
+                                let gz = z_base + (col >> 4);
+                                lowest[(gz << 6) | gx] = y_stop as u16;
+                                *l_min = (*l_min).min(y_stop);
+                                *l_max = (*l_max).max(y_stop);
+                                active[w] &= !(1u64 << bit);
+                            }
+                            above_packed[col] = 0;
+                            above_shaped[w] &= !(1u64 << bit);
+                        }
+                    }
+                }
+                continue;
+            }
+            if p & 0xF != 0 {
+                let y_stop = if is_world_top {
+                    si * 16 + 15
+                } else {
+                    (si + 1) * 16
+                };
+                stop_all_active!(y_stop);
+                break;
+            }
+        }
+
+        if !any_shaped {
+            // 64-column SWAR scan: no shaped blocks in this section, so sky stops iff damp != 0.
+            if !is_world_top
+                && (above_shaped[0] | above_shaped[1] | above_shaped[2] | above_shaped[3]) != 0
+            {
+                let y_stop = (si + 1) * 16;
+                for w in 0..4 {
+                    let mut m = active[w] & above_shaped[w];
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let col = (w << 6) | bit;
+                        let bottom = tables.packed[section.blocks.get((15 << 8) | col) as usize];
+                        if tables.packed_edge_occluded(above_packed[col], bottom) {
+                            let gx = x_base + (col & 15);
+                            let gz = z_base + (col >> 4);
+                            lowest[(gz << 6) | gx] = y_stop as u16;
+                            *l_min = (*l_min).min(y_stop);
+                            *l_max = (*l_max).max(y_stop);
+                            active[w] &= !(1u64 << bit);
+                        }
+                        above_packed[col] = 0;
+                        above_shaped[w] &= !(1u64 << bit);
+                    }
+                }
+                if (active[0] | active[1] | active[2] | active[3]) == 0 {
+                    break;
+                }
+            }
+
+            section.blocks.candidate_bits(&mut scratch.bits, |id| {
+                (tables.packed[id as usize] & 0xF) != 0
+            });
+            let top_ly = if is_world_top { 14 } else { 15 };
+            for ly in (0..=top_ly).rev() {
+                let base = ly * 4;
+                let y_stop = si * 16 + ly + 1;
+                let y16 = y_stop as u16;
+                let mut any_hit = false;
+                for w in 0..4 {
+                    let hit = active[w] & scratch.bits[base + w];
+                    if hit != 0 {
+                        any_hit = true;
+                        active[w] &= !hit;
+                        let mut m = hit;
+                        while m != 0 {
+                            let bit = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let col = (w << 6) | bit;
+                            let gx = x_base + (col & 15);
+                            let gz = z_base + (col >> 4);
+                            lowest[(gz << 6) | gx] = y16;
+                        }
+                    }
+                }
+                if any_hit {
+                    *l_min = (*l_min).min(y_stop);
+                    *l_max = (*l_max).max(y_stop);
+                    if (active[0] | active[1] | active[2] | active[3]) == 0 {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // General shaped path: SWAR-filter to cells with `packed != 0` or `above_shaped` set so
+        // empty air layers skip in O(1) without unpacking the full 4,096-entry section.
         section
             .blocks
-            .unpack_ids_mapped(&mut scratch.stage32[..], info);
-        for ly in 0..16 {
-            let mut p = at.row(ly << 4);
-            for lz in 0..16 {
-                let i = (ly << 8) | (lz << 4);
-                for x in 0..16 {
-                    let info = scratch.stage32[i + x];
-                    states[p + x] = info as u16;
-                    if info > 0xFFFF {
-                        block[p + x] = at.emission(info, i + x);
-                        queue.push((p + x) as u32);
+            .candidate_bits(&mut scratch.bits, |id| tables.packed[id as usize] != 0);
+        let top_ly = if is_world_top {
+            for w in 0..4 {
+                let mut m = active[w] & scratch.bits[15 * 4 + w];
+                while m != 0 {
+                    let bit = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let col = (w << 6) | bit;
+                    let top = tables.packed[section.blocks.get((15 << 8) | col) as usize];
+                    above_packed[col] = top;
+                    if top != 0 {
+                        above_shaped[w] |= 1u64 << bit;
                     }
                 }
-                p += W;
             }
+            14usize
+        } else {
+            15usize
+        };
+        for ly in (0..=top_ly).rev() {
+            let base = ly * 4;
+            let y_stop = si * 16 + ly + 1;
+            let y16 = y_stop as u16;
+            let mut any_hit = false;
+            for w in 0..4 {
+                let row_bits = scratch.bits[base + w];
+                let mut work = active[w] & (above_shaped[w] | row_bits);
+                while work != 0 {
+                    let bit = work.trailing_zeros() as usize;
+                    work &= work - 1;
+                    let col = (w << 6) | bit;
+                    let mask = 1u64 << bit;
+                    let bottom = if (row_bits & mask) != 0 {
+                        tables.packed[section.blocks.get((ly << 8) | col) as usize]
+                    } else {
+                        0
+                    };
+                    if tables.packed_edge_occluded(above_packed[col], bottom) {
+                        let gx = x_base + (col & 15);
+                        let gz = z_base + (col >> 4);
+                        lowest[(gz << 6) | gx] = y16;
+                        active[w] &= !mask;
+                        above_shaped[w] &= !mask;
+                        above_packed[col] = 0;
+                        any_hit = true;
+                    } else {
+                        above_packed[col] = bottom;
+                        if bottom != 0 {
+                            above_shaped[w] |= mask;
+                        } else {
+                            above_shaped[w] &= !mask;
+                        }
+                    }
+                }
+            }
+            if any_hit {
+                *l_min = (*l_min).min(y_stop);
+                *l_max = (*l_max).max(y_stop);
+                if (active[0] | active[1] | active[2] | active[3]) == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (active[0] | active[1] | active[2] | active[3]) != 0 {
+        *l_min = 0;
+    }
+}
+
+/// Discover block-light emitters in chunk `(dx, dz)` within its active horizontal bounds.
+/// Non-emitting sections (the vast majority) are skipped in O(palette_len).
+fn discover_chunk_emitters(
+    chunk: &Chunk,
+    dx: usize,
+    dz: usize,
+    chunk_top: usize,
+    tables: &LightTables,
+    emitters: &mut Vec<Emitter>,
+    emit_y_min: &mut usize,
+    emit_y_max: &mut usize,
+    scratch: &mut SectionScratch,
+) {
+    let (lx_lo, lx_hi, lz_lo, lz_hi) = chunk_active_bounds(dx, dz);
+    let x_base = dx * 16;
+    let z_base = dz * 16;
+    let dynamic = &chunk.dynamic_emission;
+
+    for (si, section) in chunk.sections.iter().enumerate().take(chunk_top) {
+        if section.blocks.bits() == 0 {
+            let info = tables.info[section.blocks.get(0) as usize];
+            if info <= 0xFFFF {
+                continue;
+            }
+            let own = ((info >> 16) & 15) as u8;
+            if info & DYNAMIC == 0 || dynamic.is_empty() {
+                if own == 0 {
+                    continue;
+                }
+                let sec_y = si * 16;
+                *emit_y_min = (*emit_y_min).min(sec_y);
+                *emit_y_max = (*emit_y_max).max(sec_y + 15);
+                for ly in 0..16 {
+                    let y = (sec_y + ly) as u16;
+                    for lz in lz_lo..lz_hi {
+                        let gz = (z_base + lz) as u8;
+                        for lx in lx_lo..lx_hi {
+                            emitters.push(Emitter {
+                                gx: (x_base + lx) as u8,
+                                gz,
+                                y,
+                                emission: own,
+                            });
+                        }
+                    }
+                }
+            } else {
+                let sec_y = si * 16;
+                for ly in 0..16 {
+                    let y = sec_y + ly;
+                    for lz in lz_lo..lz_hi {
+                        let gz = (z_base + lz) as u8;
+                        for lx in lx_lo..lx_hi {
+                            let i = (ly << 8) | (lz << 4) | lx;
+                            let e = cell_emission(dynamic, si, info, i);
+                            if e > 0 {
+                                *emit_y_min = (*emit_y_min).min(y);
+                                *emit_y_max = (*emit_y_max).max(y);
+                                emitters.push(Emitter {
+                                    gx: (x_base + lx) as u8,
+                                    gz,
+                                    y: y as u16,
+                                    emission: e,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(list) = section.blocks.palette()
+            && !list.iter().any(|&id| tables.info[id as usize] > 0xFFFF)
+        {
+            continue;
+        }
+
+        section
+            .blocks
+            .candidate_bits(&mut scratch.bits, |id| tables.info[id as usize] > 0xFFFF);
+        let sec_y = si * 16;
+        for (wi, &word) in scratch.bits.iter().enumerate() {
+            if word == 0 {
+                continue;
+            }
+            let mut m = word;
+            let base = wi << 6;
+            while m != 0 {
+                let bit = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let i = base | bit;
+                let lx = i & 15;
+                let lz = (i >> 4) & 15;
+                if lx < lx_lo || lx >= lx_hi || lz < lz_lo || lz >= lz_hi {
+                    continue;
+                }
+                let info = tables.info[section.blocks.get(i) as usize];
+                let e = cell_emission(dynamic, si, info, i);
+                if e > 0 {
+                    let y = sec_y + (i >> 8);
+                    *emit_y_min = (*emit_y_min).min(y);
+                    *emit_y_max = (*emit_y_max).max(y);
+                    emitters.push(Emitter {
+                        gx: (x_base + lx) as u8,
+                        gz: (z_base + lz) as u8,
+                        y: y as u16,
+                        emission: e,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BandInfo {
+    any_shaped: bool,
+    any_mid_damp: bool,
+    sec_min: usize,
+    sec_count: usize,
+}
+
+/// Unpack compact 1-byte `cells` metadata (and lazy per-section `shaped_pool` slots for
+/// partial-shaped blocks) over `[band_y_min .. band_y_max)`.
+fn unpack_band_cells(
+    region: &[[Option<&Chunk>; 3]; 3],
+    chunk_tops: &[usize; 9],
+    tables: &LightTables,
+    band_y_min: usize,
+    band_y_max: usize,
+    scratch: &mut LightScratch,
+) -> BandInfo {
+    let band_h = band_y_max - band_y_min;
+    let total = (band_h + 2) * SY;
+    scratch.cells.resize(total, 1);
+    scratch.cells[..total].fill(1);
+
+    let sec_min = band_y_min >> 4;
+    let sec_max = ((band_y_max - 1) >> 4) + 1;
+    let sec_count = sec_max - sec_min;
+    scratch.shaped_slots.resize(9 * sec_count, u16::MAX);
+    scratch.shaped_slots[..9 * sec_count].fill(u16::MAX);
+
+    let mut shaped_used = 0usize;
+    let mut any_shaped = false;
+    let mut any_mid_damp = false;
+    let cells = &mut scratch.cells[..total];
+    let sec_scratch = &mut scratch.section;
+
+    for (dz, row) in region.iter().enumerate() {
+        for (dx, chunk) in row.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
+            let chunk_idx = dz * 3 + dx;
+            let c_top = chunk_tops[chunk_idx];
+            if c_top <= sec_min {
+                continue;
+            }
+            let (lx_lo, lx_hi, lz_lo, lz_hi) = chunk_active_bounds(dx, dz);
+            let x_base = dx * 16;
+            let z_base = dz * 16;
+
+            for si in sec_min..sec_max.min(c_top) {
+                let section = &chunk.sections[si];
+                let sec_y = si * 16;
+                let ly_start = band_y_min.saturating_sub(sec_y);
+                let ly_end = (band_y_max - sec_y).min(16);
+
+                if section.blocks.bits() == 0 {
+                    let state = section.blocks.get(0) as usize;
+                    let meta = tables.fast_meta[state];
+                    if meta == 1 {
+                        continue;
+                    }
+                    any_mid_damp |= meta > 1 && meta < 15;
+                    for ly in ly_start..ly_end {
+                        let gy = sec_y + ly - band_y_min + 1;
+                        let y_off = gy << 12;
+                        for lz in lz_lo..lz_hi {
+                            let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                            cells[dst..dst + (lx_hi - lx_lo)].fill(meta);
+                        }
+                    }
+                    if meta >= META_SHAPED {
+                        any_shaped = true;
+                        scratch.shaped_slots[chunk_idx * sec_count + (si - sec_min)] =
+                            0x8000 | tables.state_type[state];
+                    }
+                    continue;
+                }
+
+                if let Some(list) = section.blocks.palette() {
+                    sec_scratch.palette_meta.clear();
+                    sec_scratch
+                        .palette_meta
+                        .extend(list.iter().map(|&id| tables.fast_meta[id as usize]));
+                    let first = sec_scratch.palette_meta[0];
+                    let all_same = sec_scratch.palette_meta.iter().all(|&m| m == first);
+                    if all_same && first < META_SHAPED {
+                        any_mid_damp |= first > 1 && first < 15;
+                        if first != 1 {
+                            for ly in ly_start..ly_end {
+                                let gy = sec_y + ly - band_y_min + 1;
+                                let y_off = gy << 12;
+                                for lz in lz_lo..lz_hi {
+                                    let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                                    cells[dst..dst + (lx_hi - lx_lo)].fill(first);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if list.len() == 2
+                        && let Some(state) = section.blocks.uniform()
+                    {
+                        let state = state as usize;
+                        let meta = tables.fast_meta[state];
+                        if meta < META_SHAPED {
+                            any_mid_damp |= meta > 1 && meta < 15;
+                            if meta != 1 {
+                                for ly in ly_start..ly_end {
+                                    let gy = sec_y + ly - band_y_min + 1;
+                                    let y_off = gy << 12;
+                                    for lz in lz_lo..lz_hi {
+                                        let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                                        cells[dst..dst + (lx_hi - lx_lo)].fill(meta);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    any_mid_damp |= sec_scratch.palette_meta.iter().any(|&m| m > 1 && m < 15);
+
+                    let row_len = lx_hi - lx_lo;
+                    if section.blocks.bits() == 4 {
+                        let mut lut = [1u8; 16];
+                        for (dst, &m) in lut.iter_mut().zip(&sec_scratch.palette_meta) {
+                            *dst = m;
+                        }
+                        let words = section.blocks.words();
+                        for ly in ly_start..ly_end {
+                            let gy = sec_y + ly - band_y_min + 1;
+                            let y_off = gy << 12;
+                            let w_base = ly << 4;
+                            for lz in lz_lo..lz_hi {
+                                let w = words[w_base | lz];
+                                if ((w ^ (w >> 4)) & 0x0FFF_FFFF_FFFF_FFFF) == 0 {
+                                    let m = lut[(w & 0xF) as usize];
+                                    if m != 1 {
+                                        let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                                        cells[dst..dst + row_len].fill(m);
+                                    }
+                                    continue;
+                                }
+                                let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                                let mut xw = w >> (lx_lo * 4);
+                                for cell in &mut cells[dst..dst + row_len] {
+                                    *cell = lut[(xw & 0xF) as usize];
+                                    xw >>= 4;
+                                }
+                            }
+                        }
+                    } else {
+                        section.blocks.unpack_ids_mapped(
+                            &mut sec_scratch.stage8[..],
+                            &sec_scratch.palette_meta,
+                        );
+                        for ly in ly_start..ly_end {
+                            let gy = sec_y + ly - band_y_min + 1;
+                            let y_off = gy << 12;
+                            let src_y = ly << 8;
+                            for lz in lz_lo..lz_hi {
+                                let src = src_y | (lz << 4) | lx_lo;
+                                let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                                cells[dst..dst + row_len]
+                                    .copy_from_slice(&sec_scratch.stage8[src..src + row_len]);
+                            }
+                        }
+                    }
+
+                    // Check how many distinct partial-shaped types exist in this section's palette.
+                    // When all partial-shaped entries share a single shape type (e.g. only bottom slabs
+                    // or one snow depth), encode it inline (`0x8000 | ty`) with zero pool unpack!
+                    let mut unique_ty: Option<u16> = None;
+                    let mut multi_shaped = false;
+                    for (&id, &m) in list.iter().zip(&sec_scratch.palette_meta) {
+                        if m >= META_SHAPED {
+                            let ty = tables.state_type[id as usize];
+                            match unique_ty {
+                                None => unique_ty = Some(ty),
+                                Some(prev) if prev != ty => {
+                                    multi_shaped = true;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(ty) = unique_ty {
+                        any_shaped = true;
+                        if !multi_shaped {
+                            scratch.shaped_slots[chunk_idx * sec_count + (si - sec_min)] =
+                                0x8000 | ty;
+                        } else {
+                            sec_scratch.palette_type.clear();
+                            sec_scratch
+                                .palette_type
+                                .extend(list.iter().map(|&id| tables.state_type[id as usize]));
+                            let slot = shaped_used;
+                            shaped_used += 1;
+                            if slot == scratch.shaped_pool.len() {
+                                scratch.shaped_pool.push(Box::new([0u16; 4096]));
+                            }
+                            section.blocks.unpack_ids_mapped(
+                                &mut scratch.shaped_pool[slot][..],
+                                &sec_scratch.palette_type,
+                            );
+                            scratch.shaped_slots[chunk_idx * sec_count + (si - sec_min)] =
+                                slot as u16;
+                        }
+                    }
+                    continue;
+                }
+
+                // Global palette (>256 distinct states in one section).
+                section
+                    .blocks
+                    .unpack_ids_mapped(&mut sec_scratch.stage8[..], &tables.fast_meta);
+                let row_len = lx_hi - lx_lo;
+                let mut found_shaped = false;
+                for ly in ly_start..ly_end {
+                    let gy = sec_y + ly - band_y_min + 1;
+                    let y_off = gy << 12;
+                    let src_y = ly << 8;
+                    for lz in lz_lo..lz_hi {
+                        let src = src_y | (lz << 4) | lx_lo;
+                        let dst = y_off | ((z_base + lz) << 6) | (x_base + lx_lo);
+                        let slice = &sec_scratch.stage8[src..src + row_len];
+                        cells[dst..dst + row_len].copy_from_slice(slice);
+                        found_shaped |= slice.iter().any(|&m| m >= META_SHAPED);
+                        any_mid_damp |= slice.iter().any(|&m| m > 1 && m < 15);
+                    }
+                }
+                if found_shaped {
+                    any_shaped = true;
+                    let slot = shaped_used;
+                    shaped_used += 1;
+                    if slot == scratch.shaped_pool.len() {
+                        scratch.shaped_pool.push(Box::new([0u16; 4096]));
+                    }
+                    section
+                        .blocks
+                        .unpack_ids_mapped(&mut scratch.shaped_pool[slot][..], &tables.state_type);
+                    scratch.shaped_slots[chunk_idx * sec_count + (si - sec_min)] = slot as u16;
+                }
+            }
+        }
+    }
+
+    BandInfo {
+        any_shaped,
+        any_mid_damp,
+        sec_min,
+        sec_count,
+    }
+}
+
+/// Stamp sentinel walls (`OPAQUE_LIGHT`) on all 6 outer boundaries of
+/// `[1..=band_h] × [2..=45] × [2..=45]` and optionally inside missing neighbor chunks.
+fn stamp_light_sentinels(
+    light: &mut [u8],
+    band_h: usize,
+    region: &[[Option<&Chunk>; 3]; 3],
+    stamp_missing: bool,
+) {
+    light[..SY].fill(OPAQUE_LIGHT);
+    light[(band_h + 1) * SY..(band_h + 2) * SY].fill(OPAQUE_LIGHT);
+
+    for gy in 1..=band_h {
+        let y_off = gy << 12;
+        light[y_off + SX + 1..y_off + SX + ACTIVE_MAX + 1].fill(OPAQUE_LIGHT);
+        light[y_off + ACTIVE_MAX * SX + 1..y_off + ACTIVE_MAX * SX + ACTIVE_MAX + 1]
+            .fill(OPAQUE_LIGHT);
+        for gz in ACTIVE_MIN..ACTIVE_MAX {
+            let row = y_off | (gz << 6);
+            light[row + 1] = OPAQUE_LIGHT;
+            light[row + ACTIVE_MAX] = OPAQUE_LIGHT;
+        }
+    }
+
+    if stamp_missing {
+        for (dz, row) in region.iter().enumerate() {
+            for (dx, chunk) in row.iter().enumerate() {
+                if chunk.is_some() {
+                    continue;
+                }
+                let (lx_lo, lx_hi, lz_lo, lz_hi) = chunk_active_bounds(dx, dz);
+                let gx_lo = dx * 16 + lx_lo;
+                let gx_hi = dx * 16 + lx_hi;
+                let gz_lo = dz * 16 + lz_lo;
+                let gz_hi = dz * 16 + lz_hi;
+                for gy in 1..=band_h {
+                    let y_off = gy << 12;
+                    for gz in gz_lo..gz_hi {
+                        let base = y_off | (gz << 6);
+                        light[base + gx_lo..base + gx_hi].fill(OPAQUE_LIGHT);
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ShapedLookup<'a> {
+    any_shaped: bool,
+    band_y_min: usize,
+    sec_min: usize,
+    sec_count: usize,
+    slots: &'a [u16],
+    pool: &'a [Box<[u16; 4096]>],
+}
+
+impl ShapedLookup<'_> {
+    #[inline(always)]
+    fn get(&self, p: usize) -> usize {
+        let y = (p >> 12) - 1 + self.band_y_min;
+        let si = y >> 4;
+        let dx = (p >> 4) & 3;
+        let dz = (p >> 10) & 3;
+        let slot = self.slots[(dz * 3 + dx) * self.sec_count + (si - self.sec_min)];
+        if (slot & 0x8000) != 0 {
+            return (slot & 0x7FFF) as usize;
+        }
+        let ly = y & 15;
+        let lx = p & 15;
+        let lz = (p >> 6) & 15;
+        let local = (ly << 8) | (lz << 4) | lx;
+        self.pool[slot as usize][local] as usize
+    }
+}
+
+/// 16-bucket descending radix BFS (Dial's algorithm) over sentinel-padded power-of-two grid.
+/// Pops strictly from level 15 down to level 2: zero cell re-expansions, zero div/mod,
+/// zero boundary checks, `OPAQUE_LIGHT` solid-block rejection in a single byte load,
+/// unit-damp fast path reading only `light[]`, specialized level-2 pass, and skips
+/// enqueueing the level-1 outer shell.
+fn spread_radix(
+    light: &mut [u8],
+    cells: &[u8],
+    buckets: &mut [Vec<u32>; 16],
+    shaped: &ShapedLookup<'_>,
+    any_mid_damp: bool,
+    block_masks: &[u8],
+    types: usize,
+) {
+    let len = light.len();
+    assert_eq!(cells.len(), len);
+    let empty_row = &block_masks[..types];
+
+    if !shaped.any_shaped && !any_mid_damp {
+        // Ultra-fast unit-step path (99%+ of chunks): every non-opaque cell is unshaped with
+        // `damp == 1`, and every `damp == 15` cell / wall sentinel already has `light[q] >= 128`.
+        // Zero reads of `cells[]` in the entire BFS!
+        for level in (3..=15u8).rev() {
+            let min_threshold = level - 1;
+            let (lower, upper) = buckets.split_at_mut(level as usize);
+            let queue = &mut upper[0];
+            if queue.is_empty() {
+                continue;
+            }
+            let next_bucket = &mut lower[min_threshold as usize];
+            for &p_u32 in queue.iter() {
+                let p = p_u32 as usize;
+                if p < SY || p + SY >= len || (light[p] & 0x7F) != level {
+                    continue;
+                }
+                macro_rules! step_unit {
+                    ($q:expr) => {
+                        let q = $q;
+                        if light[q] < min_threshold {
+                            light[q] = min_threshold;
+                            next_bucket.push(q as u32);
+                        }
+                    };
+                }
+                step_unit!(p - SY);
+                step_unit!(p + SY);
+                step_unit!(p - SX);
+                step_unit!(p + SX);
+                step_unit!(p - 1);
+                step_unit!(p + 1);
+            }
+            queue.clear();
+        }
+        // Level 2: writes level 1 into dark transparent cells (`light[q] == 0`); zero pushes!
+        let queue = &mut buckets[2];
+        if !queue.is_empty() {
+            for &p_u32 in queue.iter() {
+                let p = p_u32 as usize;
+                if p < SY || p + SY >= len || (light[p] & 0x7F) != 2 {
+                    continue;
+                }
+                macro_rules! step2_unit {
+                    ($q:expr) => {
+                        let q = $q;
+                        if light[q] == 0 {
+                            light[q] = 1;
+                        }
+                    };
+                }
+                step2_unit!(p - SY);
+                step2_unit!(p + SY);
+                step2_unit!(p - SX);
+                step2_unit!(p + SX);
+                step2_unit!(p - 1);
+                step2_unit!(p + 1);
+            }
+            queue.clear();
         }
         return;
     }
-    section
-        .blocks
-        .unpack_ids_mapped(&mut scratch.stage[..], packed);
-    for ly in 0..16 {
-        let mut p = at.row(ly << 4);
-        let (rows, _) = scratch.stage[(ly << 8)..(ly << 8) + 256].as_chunks::<16>();
-        for row in rows {
-            states[p..p + 16].copy_from_slice(row);
-            p += W;
+
+    if !shaped.any_shaped {
+        // Unshaped multi-damp path (`2 <= damp <= 14` present); `damp == 15` still rejected via `OPAQUE_LIGHT`.
+        for level in (3..=15u8).rev() {
+            let min_threshold = level - 1;
+            let (lower, upper) = buckets.split_at_mut(level as usize);
+            let queue = &mut upper[0];
+            if queue.is_empty() {
+                continue;
+            }
+            let (lower_rest, next_slice) = lower.split_at_mut(min_threshold as usize);
+            let next_bucket = &mut next_slice[0];
+            for &p_u32 in queue.iter() {
+                let p = p_u32 as usize;
+                if p < SY || p + SY >= len || (light[p] & 0x7F) != level {
+                    continue;
+                }
+                macro_rules! step_unshaped {
+                    ($q:expr) => {
+                        let q = $q;
+                        let ql = light[q];
+                        if ql < min_threshold {
+                            let damp = cells[q];
+                            if damp == 1 {
+                                light[q] = min_threshold;
+                                next_bucket.push(q as u32);
+                            } else if ql + damp < level {
+                                let next = level - damp;
+                                light[q] = next;
+                                if next > 1 {
+                                    lower_rest[next as usize].push(q as u32);
+                                }
+                            }
+                        }
+                    };
+                }
+                step_unshaped!(p - SY);
+                step_unshaped!(p + SY);
+                step_unshaped!(p - SX);
+                step_unshaped!(p + SX);
+                step_unshaped!(p - 1);
+                step_unshaped!(p + 1);
+            }
+            queue.clear();
         }
+        let queue = &mut buckets[2];
+        if !queue.is_empty() {
+            for &p_u32 in queue.iter() {
+                let p = p_u32 as usize;
+                if p < SY || p + SY >= len || (light[p] & 0x7F) != 2 {
+                    continue;
+                }
+                macro_rules! step2 {
+                    ($q:expr) => {
+                        let q = $q;
+                        if light[q] == 0 && cells[q] == 1 {
+                            light[q] = 1;
+                        }
+                    };
+                }
+                step2!(p - SY);
+                step2!(p + SY);
+                step2!(p - SX);
+                step2!(p + SX);
+                step2!(p - 1);
+                step2!(p + 1);
+            }
+            queue.clear();
+        }
+        return;
+    }
+
+    // General shaped path: unshaped transitions bypass `block_masks`, opaque blocks bypass `cells[]`.
+    for level in (3..=15u8).rev() {
+        let min_threshold = level - 1;
+        let (lower, upper) = buckets.split_at_mut(level as usize);
+        let queue = &mut upper[0];
+        if queue.is_empty() {
+            continue;
+        }
+        let (lower_rest, next_slice) = lower.split_at_mut(min_threshold as usize);
+        let next_bucket = &mut next_slice[0];
+        for &p_u32 in queue.iter() {
+            let p = p_u32 as usize;
+            if p < SY || p + SY >= len || (light[p] & 0x7F) != level {
+                continue;
+            }
+            let from_meta = cells[p];
+
+            if from_meta < META_ALL_BLOCKED {
+                macro_rules! step_from_unshaped {
+                    ($d:expr, $q:expr) => {
+                        let q = $q;
+                        let ql = light[q];
+                        if ql < min_threshold {
+                            let to_meta = cells[q];
+                            if to_meta == 1 {
+                                light[q] = min_threshold;
+                                next_bucket.push(q as u32);
+                            } else if ql + to_meta < level {
+                                let next = level - to_meta;
+                                light[q] = next;
+                                if next > 1 {
+                                    lower_rest[next as usize].push(q as u32);
+                                }
+                            } else if to_meta >= META_SHAPED {
+                                let damp = to_meta & 0x0F;
+                                if ql + damp < level {
+                                    let to_type = shaped.get(q);
+                                    if empty_row[to_type] & (1 << $d) == 0 {
+                                        let next = level - damp;
+                                        light[q] = next;
+                                        if next == min_threshold {
+                                            next_bucket.push(q as u32);
+                                        } else if next > 1 {
+                                            lower_rest[next as usize].push(q as u32);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    };
+                }
+                step_from_unshaped!(0, p - SY);
+                step_from_unshaped!(1, p + SY);
+                step_from_unshaped!(2, p - SX);
+                step_from_unshaped!(3, p + SX);
+                step_from_unshaped!(4, p - 1);
+                step_from_unshaped!(5, p + 1);
+            } else if from_meta >= META_SHAPED {
+                let from_type = shaped.get(p);
+                let from_row = &block_masks[from_type * types..from_type * types + types];
+                macro_rules! step_from_shaped {
+                    ($d:expr, $q:expr) => {
+                        let q = $q;
+                        let ql = light[q];
+                        if ql < min_threshold {
+                            let to_meta = cells[q];
+                            let damp = to_meta & 0x0F;
+                            if ql + damp < level {
+                                let to_type = if to_meta >= META_SHAPED {
+                                    shaped.get(q)
+                                } else {
+                                    0
+                                };
+                                if from_row[to_type] & (1 << $d) == 0 {
+                                    let next = level - damp;
+                                    light[q] = next;
+                                    if next == min_threshold {
+                                        next_bucket.push(q as u32);
+                                    } else if next > 1 {
+                                        lower_rest[next as usize].push(q as u32);
+                                    }
+                                }
+                            }
+                        }
+                    };
+                }
+                step_from_shaped!(0, p - SY);
+                step_from_shaped!(1, p + SY);
+                step_from_shaped!(2, p - SX);
+                step_from_shaped!(3, p + SX);
+                step_from_shaped!(4, p - 1);
+                step_from_shaped!(5, p + 1);
+            }
+        }
+        queue.clear();
+    }
+
+    // Level 2 (general path): can only write level 1 into dark `damp == 1` cells; zero pushes!
+    let queue = &mut buckets[2];
+    if !queue.is_empty() {
+        for &p_u32 in queue.iter() {
+            let p = p_u32 as usize;
+            if p < SY || p + SY >= len || (light[p] & 0x7F) != 2 {
+                continue;
+            }
+            let from_meta = cells[p];
+            if from_meta < META_ALL_BLOCKED {
+                macro_rules! step2_unshaped {
+                    ($d:expr, $q:expr) => {
+                        let q = $q;
+                        if light[q] == 0 {
+                            let to_meta = cells[q];
+                            if to_meta == 1 {
+                                light[q] = 1;
+                            } else if to_meta == (META_SHAPED | 1) {
+                                let to_type = shaped.get(q);
+                                if empty_row[to_type] & (1 << $d) == 0 {
+                                    light[q] = 1;
+                                }
+                            }
+                        }
+                    };
+                }
+                step2_unshaped!(0, p - SY);
+                step2_unshaped!(1, p + SY);
+                step2_unshaped!(2, p - SX);
+                step2_unshaped!(3, p + SX);
+                step2_unshaped!(4, p - 1);
+                step2_unshaped!(5, p + 1);
+            } else if from_meta >= META_SHAPED {
+                let from_type = shaped.get(p);
+                let from_row = &block_masks[from_type * types..from_type * types + types];
+                macro_rules! step2_shaped {
+                    ($d:expr, $q:expr) => {
+                        let q = $q;
+                        if light[q] == 0 {
+                            let to_meta = cells[q];
+                            if (to_meta & 0x0F) == 1 {
+                                let to_type = if to_meta >= META_SHAPED {
+                                    shaped.get(q)
+                                } else {
+                                    0
+                                };
+                                if from_row[to_type] & (1 << $d) == 0 {
+                                    light[q] = 1;
+                                }
+                            }
+                        }
+                    };
+                }
+                step2_shaped!(0, p - SY);
+                step2_shaped!(1, p + SY);
+                step2_shaped!(2, p - SX);
+                step2_shaped!(3, p + SX);
+                step2_shaped!(4, p - 1);
+                step2_shaped!(5, p + 1);
+            }
+        }
+        queue.clear();
+    }
+}
+
+/// Seed and run sky light over `[sky_y_min .. sky_y_max)` into `scratch.light`.
+/// Returns `true` if any sky cell propagated (so `scratch.light` holds the sky grid), or
+/// `false` if no sky cell had a darker reachable neighbor (so every cell's sky is simply
+/// `15` iff `y >= scratch.lowest[col]`, avoiding allocating/zeroing/filling `scratch.light`).
+fn run_sky_pass(
+    region: &[[Option<&Chunk>; 3]; 3],
+    has_missing: bool,
+    sky_y_min: usize,
+    sky_y_max: usize,
+    l_min: usize,
+    world_h: usize,
+    cells_y_base: usize,
+    band: BandInfo,
+    tables: &LightTables,
+    scratch: &mut LightScratch,
+) -> bool {
+    let sky_h = sky_y_max - sky_y_min;
+    let total = (sky_h + 2) * SY;
+    let cells_shift = (sky_y_min - cells_y_base) * SY;
+    let sky_cells = &scratch.cells[cells_shift..cells_shift + total];
+    let lowest = &scratch.lowest;
+
+    // Fast exit (branchless SIMD-friendly sequential Y-outer scan): if every cell strictly below
+    // `lowest[col]` in the active band has `damp == 15` (completely opaque solid ground, as on
+    // rolling terrain with no caves/overhangs/water/leaves), no sky photon can ever enter any
+    // dark cell!
+    let mut any_activity = false;
+    'check: for gy in (1..sky_h).rev() {
+        let y_usize = sky_y_min + gy - 1;
+        let y = y_usize as u16;
+        let y_off = gy << 12;
+        if !has_missing && y_usize < l_min {
+            for gz in ACTIVE_MIN..ACTIVE_MAX {
+                let row = y_off | (gz << 6);
+                let cell_row = &sky_cells[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                let min_damp = cell_row.iter().fold(15u8, |acc, &m| acc.min(m & 0x0F));
+                if min_damp < 15 {
+                    any_activity = true;
+                    break 'check;
+                }
+            }
+        } else {
+            for gz in ACTIVE_MIN..ACTIVE_MAX {
+                let col_row = gz << 6;
+                let cell_row =
+                    &sky_cells[y_off + col_row + ACTIVE_MIN..y_off + col_row + ACTIVE_MAX];
+                let low_row = &lowest[col_row + ACTIVE_MIN..col_row + ACTIVE_MAX];
+                let mut found = false;
+                for (&meta, &lo) in cell_row.iter().zip(low_row) {
+                    found |= (y < lo) & ((meta & 0x0F) < 15);
+                }
+                if found {
+                    any_activity = true;
+                    break 'check;
+                }
+            }
+        }
+    }
+
+    if !any_activity {
+        return false;
+    }
+
+    scratch.light.resize(total, 0);
+    let light = &mut scratch.light[..total];
+    // Border sentinels (`OPAQUE_LIGHT`); the top-down sequential Y-sweep below overwrites every
+    // interior cell unconditionally (`15` for sky sources, `OPAQUE_LIGHT` for `damp == 15`,
+    // `a_lit.saturating_sub(c)` for transparent cells).
+    stamp_light_sentinels(light, sky_h, region, false);
+
+    let shaped = ShapedLookup {
+        any_shaped: band.any_shaped,
+        band_y_min: sky_y_min,
+        sec_min: band.sec_min,
+        sec_count: band.sec_count,
+        slots: &scratch.shaped_slots,
+        pool: &scratch.shaped_pool,
+    };
+    let block_masks = &tables.block_masks;
+    let types = tables.types;
+
+    // Top layer (`gy == sky_h`, `y == sky_y_max - 1`): every present column and missing chunk has `15`.
+    {
+        let top_off = sky_h << 12;
+        for gz in ACTIVE_MIN..ACTIVE_MAX {
+            let row = top_off | (gz << 6);
+            light[row + ACTIVE_MIN..row + ACTIVE_MAX].fill(15);
+        }
+    }
+
+    // Sequential Y-outer top-down sweep (`gy = sky_h - 1` down to `1`):
+    // 1. Stamps `OPAQUE_LIGHT` (`0x80`) on `damp == 15` cells and computes branchless straight-
+    //    downward attenuation over unit-stride slices (auto-vectorizes to SIMD).
+    // 2. Seeds horizontal borders directly from `cur_plane` (since opaque walls and sentinels
+    //    hold `>= 15`, `min4(cur_plane) + 1 < lvl` filters hillsides/trunks with zero extra memory!).
+    let mut any_queued = false;
+    let mut above_has_light = true;
+    let top_layer_is_world_top = sky_y_max == world_h;
+    for gy in (1..sky_h).rev() {
+        let y_usize = sky_y_min + gy - 1;
+        let y = y_usize as u16;
+        let y_off = gy << 12;
+        let above_off = (gy + 1) << 12;
+
+        let (below_and_cur, above_part) = light.split_at_mut(above_off);
+        let cur_plane = &mut below_and_cur[y_off..y_off + SY];
+        let above_plane = &above_part[..SY];
+        let cur_cells_plane = &sky_cells[y_off..y_off + SY];
+
+        let mut layer_lit_ge2 = 0u8;
+        if !band.any_shaped {
+            let check_above_blocked = top_layer_is_world_top && gy + 1 == sky_h;
+            if !has_missing && y_usize < l_min && !check_above_blocked {
+                if !above_has_light {
+                    for gz in ACTIVE_MIN..ACTIVE_MAX {
+                        let row = gz << 6;
+                        let dst = &mut cur_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                        let damp = &cur_cells_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                        for (d, &c) in dst.iter_mut().zip(damp) {
+                            *d = u8::from(c >= 15) << 7;
+                        }
+                    }
+                    continue;
+                }
+                for gz in ACTIVE_MIN..ACTIVE_MAX {
+                    let row = gz << 6;
+                    let dst = &mut cur_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let ab = &above_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let damp = &cur_cells_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let mut row_lit = 0u8;
+                    for ((d, &a), &c) in dst.iter_mut().zip(ab).zip(damp) {
+                        let v = (a & 0x7F).saturating_sub(c) | (u8::from(c >= 15) << 7);
+                        *d = v;
+                        row_lit |= v;
+                    }
+                    layer_lit_ge2 |= row_lit & 0x0E;
+                }
+            } else if !check_above_blocked {
+                for gz in ACTIVE_MIN..ACTIVE_MAX {
+                    let row = gz << 6;
+                    let dst = &mut cur_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let ab = &above_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let damp = &cur_cells_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let lo = &lowest[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let mut row_lit = 0u8;
+                    for (((d, &a), &c), &l) in dst.iter_mut().zip(ab).zip(damp).zip(lo) {
+                        let atten = (a & 0x7F).saturating_sub(c) | (u8::from(c >= 15) << 7);
+                        let v = if y >= l { 15 } else { atten };
+                        *d = v;
+                        row_lit |= v;
+                    }
+                    layer_lit_ge2 |= row_lit & 0x0E;
+                }
+            } else {
+                let above_cells_plane = &sky_cells[above_off..above_off + SY];
+                for gz in ACTIVE_MIN..ACTIVE_MAX {
+                    let row = gz << 6;
+                    let dst = &mut cur_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let ab = &above_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let damp = &cur_cells_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let up_c = &above_cells_plane[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let lo = &lowest[row + ACTIVE_MIN..row + ACTIVE_MAX];
+                    let mut row_lit = 0u8;
+                    for ((((d, &a), &c), &uc), &l) in
+                        dst.iter_mut().zip(ab).zip(damp).zip(up_c).zip(lo)
+                    {
+                        let atten = if uc < META_ALL_BLOCKED {
+                            a.saturating_sub(c)
+                        } else {
+                            0
+                        } | (u8::from(c >= 15) << 7);
+                        let v = if y >= l { 15 } else { atten };
+                        *d = v;
+                        row_lit |= v;
+                    }
+                    layer_lit_ge2 |= row_lit & 0x0E;
+                }
+            }
+        } else {
+            let above_cells_plane = &sky_cells[above_off..above_off + SY];
+            for gz in ACTIVE_MIN..ACTIVE_MAX {
+                let row = gz << 6;
+                for gx in ACTIVE_MIN..ACTIVE_MAX {
+                    let col = row | gx;
+                    let to_meta = cur_cells_plane[col];
+                    let damp = to_meta & 0x0F;
+                    let v = if y >= lowest[col] {
+                        15
+                    } else if damp >= 15 {
+                        OPAQUE_LIGHT
+                    } else {
+                        let above = above_plane[col] & 0x7F;
+                        let mut val = 0u8;
+                        if above > 1 {
+                            let from_meta = above_cells_plane[col];
+                            if damp < above && (from_meta & META_ALL_BLOCKED) == 0 {
+                                let blocked = if (from_meta | to_meta) >= META_SHAPED {
+                                    let from_t = if from_meta >= META_SHAPED {
+                                        shaped.get(above_off | col)
+                                    } else {
+                                        0
+                                    };
+                                    let to_t = if to_meta >= META_SHAPED {
+                                        shaped.get(y_off | col)
+                                    } else {
+                                        0
+                                    };
+                                    block_masks[from_t * types + to_t] & 1 != 0
+                                } else {
+                                    false
+                                };
+                                if !blocked {
+                                    val = above - damp;
+                                }
+                            }
+                        }
+                        val
+                    };
+                    cur_plane[col] = v;
+                    layer_lit_ge2 |= v & 0x0E;
+                }
+            }
+        }
+
+        above_has_light = layer_lit_ge2 != 0;
+        if !above_has_light {
+            continue;
+        }
+
+        // L1-hot SIMD horizontal-border seeding directly from `cur_plane`:
+        // opaque walls (`0x80`) and sentinels (`0x80`/`15`) never trigger `min4 + 1 < lvl`.
+        macro_rules! seed_rect {
+            ($gz_lo:expr, $gz_hi:expr, $gx_lo:expr, $gx_hi:expr) => {
+                for gz in $gz_lo..$gz_hi {
+                    let row = gz << 6;
+                    let cur = &cur_plane[row + $gx_lo..row + $gx_hi];
+                    let left = &cur_plane[row + $gx_lo - 1..row + $gx_hi - 1];
+                    let right = &cur_plane[row + $gx_lo + 1..row + $gx_hi + 1];
+                    let north = &cur_plane[row - SX + $gx_lo..row - SX + $gx_hi];
+                    let south = &cur_plane[row + SX + $gx_lo..row + SX + $gx_hi];
+                    let mut any_diff = 0u8;
+                    for i in 0..cur.len() {
+                        let lvl = cur[i] & 0x7F;
+                        let min4 = left[i].min(right[i]).min(north[i]).min(south[i]);
+                        any_diff |= lvl.saturating_sub(min4.saturating_add(1));
+                    }
+                    if any_diff != 0 {
+                        for i in 0..cur.len() {
+                            let lvl = cur[i] & 0x7F;
+                            let min4 = left[i].min(right[i]).min(north[i]).min(south[i]);
+                            if lvl > min4.saturating_add(1) {
+                                let col = row + $gx_lo + i;
+                                if (cur_cells_plane[col] & META_ALL_BLOCKED) == 0 {
+                                    scratch.buckets[lvl as usize].push((y_off | col) as u32);
+                                    any_queued = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+        }
+
+        if !has_missing {
+            seed_rect!(ACTIVE_MIN, ACTIVE_MAX, ACTIVE_MIN, ACTIVE_MAX);
+        } else {
+            for (dz, row) in region.iter().enumerate() {
+                for (dx, chunk) in row.iter().enumerate() {
+                    if chunk.is_none() {
+                        continue;
+                    }
+                    let (lx_lo, lx_hi, lz_lo, lz_hi) = chunk_active_bounds(dx, dz);
+                    seed_rect!(
+                        dz * 16 + lz_lo,
+                        dz * 16 + lz_hi,
+                        dx * 16 + lx_lo,
+                        dx * 16 + lx_hi
+                    );
+                }
+            }
+        }
+    }
+
+    if any_queued {
+        spread_radix(
+            light,
+            sky_cells,
+            &mut scratch.buckets,
+            &shaped,
+            band.any_mid_damp,
+            block_masks,
+            types,
+        );
+    }
+    true
+}
+
+/// Seed and run block light over `[block_y_min .. block_y_max)` into `scratch.light`.
+fn run_block_pass(
+    region: &[[Option<&Chunk>; 3]; 3],
+    has_missing: bool,
+    block_y_min: usize,
+    block_y_max: usize,
+    cells_y_base: usize,
+    band: BandInfo,
+    tables: &LightTables,
+    scratch: &mut LightScratch,
+) {
+    let block_h = block_y_max - block_y_min;
+    let total = (block_h + 2) * SY;
+    scratch.light.resize(total, 0);
+    let light = &mut scratch.light[..total];
+    let cells_shift = (block_y_min - cells_y_base) * SY;
+    let block_cells = &scratch.cells[cells_shift..cells_shift + total];
+
+    // Pre-stamp `OPAQUE_LIGHT` (`0x80`) on every `damp == 15` cell in one linear SIMD pass so
+    // `spread_radix` skips solid walls on `light[q] < min_threshold` without reading `cells[q]`.
+    if !band.any_shaped {
+        for (l, &c) in light.iter_mut().zip(block_cells) {
+            *l = u8::from(c >= 15) << 7;
+        }
+    } else {
+        for (l, &c) in light.iter_mut().zip(block_cells) {
+            *l = u8::from((c & 0x0F) >= 15) << 7;
+        }
+    }
+    stamp_light_sentinels(light, block_h, region, has_missing);
+
+    let mut any_queued = false;
+    for &em in &scratch.emitters {
+        let gy = em.y as usize - block_y_min + 1;
+        let p = (gy << 12) | ((em.gz as usize) << 6) | em.gx as usize;
+        let cell = block_cells[p];
+        let opaque_bit = if (cell & 0x0F) >= 15 { OPAQUE_LIGHT } else { 0 };
+        if em.emission > (light[p] & 0x0F) {
+            light[p] = opaque_bit | em.emission;
+            if em.emission > 1 && (cell & META_ALL_BLOCKED) == 0 {
+                scratch.buckets[em.emission as usize].push(p as u32);
+                any_queued = true;
+            }
+        }
+    }
+
+    if any_queued {
+        let shaped = ShapedLookup {
+            any_shaped: band.any_shaped,
+            band_y_min: block_y_min,
+            sec_min: band.sec_min,
+            sec_count: band.sec_count,
+            slots: &scratch.shaped_slots,
+            pool: &scratch.shaped_pool,
+        };
+        spread_radix(
+            light,
+            block_cells,
+            &mut scratch.buckets,
+            &shaped,
+            band.any_mid_damp,
+            &tables.block_masks,
+            tables.types,
+        );
+    }
+}
+
+/// Pack a single varying light layer (`sky` or `block`) for one section when the other layer is
+/// uniform, avoiding an intermediate 4,096-byte array and allocating on the heap only if the
+/// section actually varies.
+fn pack_single_layer_section(
+    si: usize,
+    band_y_min: usize,
+    band_y_max: usize,
+    below: u8,
+    above: u8,
+    is_sky: bool,
+    other_uniform: u8,
+    grid: &[u8],
+) -> Light {
+    let mut layer = [0u8; 2048];
+    let mut first = 0u8;
+    let mut first_set = false;
+    let mut varies = false;
+    let mut out_idx = 0usize;
+
+    for ly in 0..16 {
+        let y = si * 16 + ly;
+        if y < band_y_min || y >= band_y_max {
+            let v = if y < band_y_min { below } else { above };
+            if !first_set {
+                first = v;
+                first_set = true;
+            } else if v != first {
+                varies = true;
+            }
+            let packed_pair = v | (v << 4);
+            layer[out_idx..out_idx + 128].fill(packed_pair);
+            out_idx += 128;
+            continue;
+        }
+        let gy = y - band_y_min + 1;
+        let y_off = gy << 12;
+        for lz in 0..16 {
+            let p_row = y_off | ((16 + lz) << 6) | 16;
+            let row = &grid[p_row..p_row + 16];
+            if !first_set {
+                first = row[0] & 0x0F;
+                first_set = true;
+            }
+            for pair in row.as_chunks::<2>().0 {
+                let (a, b) = (pair[0] & 0x0F, pair[1] & 0x0F);
+                if a != first || b != first {
+                    varies = true;
+                }
+                layer[out_idx] = a | (b << 4);
+                out_idx += 1;
+            }
+        }
+    }
+
+    if !varies {
+        let u = if is_sky {
+            (first << 4) | other_uniform
+        } else {
+            (other_uniform << 4) | first
+        };
+        Light::Uniform(u)
+    } else if is_sky {
+        Light::Sky(Box::new(layer), other_uniform)
+    } else {
+        Light::Block(Box::new(layer), other_uniform)
+    }
+}
+
+/// Pack a section where sky came from compact `center_sky` (`256 * sky_h`) and block is uniformly `0`.
+fn pack_center_sky_only_section(
+    si: usize,
+    sky_y_min: usize,
+    sky_y_max: usize,
+    center_sky: &[u8],
+) -> Light {
+    let mut layer = [0u8; 2048];
+    let mut first = 0u8;
+    let mut first_set = false;
+    let mut varies = false;
+    let mut out_idx = 0usize;
+
+    for ly in 0..16 {
+        let y = si * 16 + ly;
+        if y < sky_y_min || y >= sky_y_max {
+            let v = if y < sky_y_min { 0 } else { 15 };
+            if !first_set {
+                first = v;
+                first_set = true;
+            } else if v != first {
+                varies = true;
+            }
+            layer[out_idx..out_idx + 128].fill(v | (v << 4));
+            out_idx += 128;
+            continue;
+        }
+        let src = (y - sky_y_min) << 8;
+        let plane = &center_sky[src..src + 256];
+        if !first_set {
+            first = plane[0];
+            first_set = true;
+        }
+        for pair in plane.as_chunks::<2>().0 {
+            let (a, b) = (pair[0], pair[1]);
+            if a != first || b != first {
+                varies = true;
+            }
+            layer[out_idx] = a | (b << 4);
+            out_idx += 1;
+        }
+    }
+
+    if !varies {
+        Light::Uniform(first << 4)
+    } else {
+        Light::Sky(Box::new(layer), 0)
     }
 }
 
@@ -679,193 +2342,463 @@ fn light_chunk_with_scratch(
     scratch: &mut LightScratch,
 ) -> Vec<Light> {
     let sections = region[1][1].expect("centre chunk").sections.len();
-    // Highest occupied section in the region bounds the work.
-    let mut top_section = 0;
-    for chunk in region.iter().flatten().flatten() {
-        for (i, s) in chunk.sections.iter().enumerate().rev() {
-            if !s.is_uniform(0) {
-                top_section = top_section.max(i + 1);
-                break;
-            }
-        }
-    }
-    // One extra section above the highest occupied one: block light rises
-    // up to 14 blocks into it (sky light there is always 15).
-    let h = ((top_section + 1) * 16).min(sections * 16);
-    let total = W * W * h;
+    let open = if sky_light { 0xF0 } else { 0x00 };
 
-    scratch.states.resize(total, 0);
-    scratch.states.fill(0);
-    scratch.sky.resize(total, 0);
-    scratch.sky.fill(0);
-    scratch.block.resize(total, 0);
-    scratch.block.fill(0);
-    scratch.clear_queues();
-
-    let states = &mut scratch.states[..total];
-    let sky = &mut scratch.sky[..total];
-    let block = &mut scratch.block[..total];
-    let queue = &mut scratch.queue;
-    let sky_queue = &mut scratch.sky_queue;
-    let section_scratch = &mut scratch.section;
-
+    // 1. Per-chunk top occupied section + missing-neighbor check.
+    let mut chunk_tops = [0usize; 9];
+    let mut any_occupied = false;
+    let mut has_missing = false;
     for (dz, row) in region.iter().enumerate() {
-        let z_base = dz * 16;
         for (dx, chunk) in row.iter().enumerate() {
-            let Some(chunk) = chunk else { continue };
-            let x_base = dx * 16;
-            for (si, section) in chunk.sections.iter().enumerate().take(top_section) {
-                if section.is_uniform(0) {
-                    continue;
-                }
-                let at = At {
-                    x: x_base,
-                    y: si * 16,
-                    z: z_base,
-                    dynamic: &chunk.dynamic_emission,
-                };
-                states_of(section, tables, at, states, block, queue, section_scratch);
-            }
-        }
-    }
-
-    // Columns of missing neighbour chunks neither hold nor pass light.
-    scratch.present.resize(W * W, false);
-    for z in 0..W {
-        for x in 0..W {
-            scratch.present[z * W + x] = region[z / 16][x / 16].is_some();
-        }
-    }
-    let present = &scratch.present[..W * W];
-
-    scratch.lowest.resize(W * W, h as i32);
-    let lowest = &mut scratch.lowest[..W * W];
-
-    for z in 0..W {
-        for x in 0..W {
-            let col = z * W + x;
-            if !present[col] || !sky_light {
-                lowest[col] = h as i32;
+            let Some(chunk) = chunk else {
+                has_missing = true;
                 continue;
-            }
-            // The top layer (above the occupied range) is always open sky.
-            let mut y = h as i32 - 1;
-            let mut p = (h - 1) * (W * W) + col;
-            sky[p] = 15;
-            while y > 0 {
-                let next_p = p - (W * W);
-                if tables.packed_edge_occluded(states[p], states[next_p]) {
+            };
+            let mut top = 0;
+            for (i, s) in chunk.sections.iter().enumerate().rev() {
+                if !s.is_uniform(0) {
+                    top = i + 1;
                     break;
                 }
-                y -= 1;
-                p = next_p;
-                sky[p] = 15;
             }
-            lowest[col] = y;
+            chunk_tops[dz * 3 + dx] = top;
+            any_occupied |= top > 0;
         }
     }
 
+    if !any_occupied {
+        return vec![Light::Uniform(open); sections];
+    }
+
+    // 2. Fast SWAR sky-ray + O(palette) block-emitter discovery across all 9 chunks.
+    scratch.emitters.clear();
+    let mut emit_y_min = usize::MAX;
+    let mut emit_y_max = 0usize;
+
+    let mut l_min = usize::MAX;
+    let mut l_max = 0usize;
     if sky_light {
-        for z in 0..W {
-            for x in 0..W {
-                let col = z * W + x;
-                if !present[col] {
-                    continue;
-                }
-                let own = lowest[col];
-                let mut deepest = own;
-                for (nx, nz) in [
-                    (x.wrapping_sub(1), z),
-                    (x + 1, z),
-                    (x, z.wrapping_sub(1)),
-                    (x, z + 1),
-                ] {
-                    if nx < W && nz < W && present[nz * W + nx] {
-                        deepest = deepest.max(lowest[nz * W + nx]);
-                    }
-                }
-                // Seed propagation from the source cells that border darker cells.
-                let from = own.max(0) as usize;
-                let to = (deepest as usize).min(h.saturating_sub(1));
-                if from <= to {
-                    let mut p = from * (W * W) + col;
-                    for _ in from..=to {
-                        if sky[p] == 15 {
-                            sky_queue.push(p as u32);
-                        }
-                        p += W * W;
-                    }
-                }
+        scratch.lowest.fill(0);
+    }
+
+    for (dz, row) in region.iter().enumerate() {
+        for (dx, chunk) in row.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
+            let c_top = chunk_tops[dz * 3 + dx];
+            if sky_light {
+                compute_chunk_sky_lowest(
+                    chunk,
+                    dx,
+                    dz,
+                    c_top,
+                    sections,
+                    tables,
+                    &mut scratch.lowest,
+                    &mut l_min,
+                    &mut l_max,
+                    &mut scratch.section,
+                );
+            }
+            if c_top > 0 {
+                discover_chunk_emitters(
+                    chunk,
+                    dx,
+                    dz,
+                    c_top,
+                    tables,
+                    &mut scratch.emitters,
+                    &mut emit_y_min,
+                    &mut emit_y_max,
+                    &mut scratch.section,
+                );
             }
         }
     }
 
-    let block_masks = &tables.block_masks;
-    let types = tables.types;
+    let sky_needed = sky_light && l_max > 0;
+    let block_needed = !scratch.emitters.is_empty();
+    if !sky_needed && !block_needed {
+        return vec![Light::Uniform(open); sections];
+    }
 
-    let spread = |light: &mut [u8], queue: &mut Vec<u32>| {
-        let mut head = 0;
-        while head < queue.len() {
-            let p = queue[head] as usize;
-            head += 1;
-            let level = light[p];
-            if level <= 1 {
-                continue;
+    let world_h = sections * 16;
+    let (sky_y_min, sky_y_max) = if sky_needed {
+        (l_min.saturating_sub(14), (l_max + 1).min(world_h))
+    } else {
+        (0, 0)
+    };
+    let (block_y_min, block_y_max) = if block_needed {
+        (
+            emit_y_min.saturating_sub(14),
+            (emit_y_max + 15).min(world_h),
+        )
+    } else {
+        (0, 0)
+    };
+
+    let result = match (sky_needed, block_needed) {
+        (true, false) => {
+            let band =
+                unpack_band_cells(region, &chunk_tops, tables, sky_y_min, sky_y_max, scratch);
+            let sky_spread = run_sky_pass(
+                region,
+                has_missing,
+                sky_y_min,
+                sky_y_max,
+                l_min,
+                world_h,
+                sky_y_min,
+                band,
+                tables,
+                scratch,
+            );
+            if !sky_spread {
+                let lowest = &scratch.lowest;
+                (0..sections)
+                    .map(|si| {
+                        let y0 = si * 16;
+                        let y1 = y0 + 16;
+                        if y0 >= l_max {
+                            Light::Uniform(0xF0)
+                        } else if y1 <= l_min {
+                            Light::Uniform(0x00)
+                        } else {
+                            let mut layer = [0u8; 2048];
+                            let mut first = 0u8;
+                            let mut first_set = false;
+                            let mut varies = false;
+                            let mut out_idx = 0usize;
+                            for ly in 0..16 {
+                                let y = (y0 + ly) as u16;
+                                for lz in 0..16 {
+                                    let row = ((16 + lz) << 6) | 16;
+                                    for pair in (0..16).step_by(2) {
+                                        let a = if y >= lowest[row + pair] { 15 } else { 0 };
+                                        let b = if y >= lowest[row + pair + 1] { 15 } else { 0 };
+                                        if !first_set {
+                                            first = a;
+                                            first_set = true;
+                                        }
+                                        if a != first || b != first {
+                                            varies = true;
+                                        }
+                                        layer[out_idx] = a | (b << 4);
+                                        out_idx += 1;
+                                    }
+                                }
+                            }
+                            if !varies {
+                                Light::Uniform(first << 4)
+                            } else {
+                                Light::Sky(Box::new(layer), 0)
+                            }
+                        }
+                    })
+                    .collect()
+            } else {
+                let light = &scratch.light;
+                (0..sections)
+                    .map(|si| {
+                        let y0 = si * 16;
+                        let y1 = y0 + 16;
+                        if y0 >= sky_y_max {
+                            Light::Uniform(0xF0)
+                        } else if y1 <= sky_y_min {
+                            Light::Uniform(0x00)
+                        } else {
+                            pack_single_layer_section(
+                                si, sky_y_min, sky_y_max, 0, 15, true, 0, light,
+                            )
+                        }
+                    })
+                    .collect()
             }
-            let min_threshold = level - 1;
-            let y = p / (W * W);
-            let col = p % (W * W);
-            let z = col / W;
-            let x = col % W;
-            let from = states[p];
-            let from_row = (from >> 4) as usize * types;
+        }
+        (false, true) => {
+            let band = unpack_band_cells(
+                region,
+                &chunk_tops,
+                tables,
+                block_y_min,
+                block_y_max,
+                scratch,
+            );
+            run_block_pass(
+                region,
+                has_missing,
+                block_y_min,
+                block_y_max,
+                block_y_min,
+                band,
+                tables,
+                scratch,
+            );
+            let sky_u = if sky_light { 15 } else { 0 };
+            let light = &scratch.light;
+            (0..sections)
+                .map(|si| {
+                    let y0 = si * 16;
+                    let y1 = y0 + 16;
+                    if y0 >= block_y_max || y1 <= block_y_min {
+                        Light::Uniform(open)
+                    } else {
+                        pack_single_layer_section(
+                            si,
+                            block_y_min,
+                            block_y_max,
+                            0,
+                            0,
+                            false,
+                            sky_u,
+                            light,
+                        )
+                    }
+                })
+                .collect()
+        }
+        (true, true) => {
+            let sky_h = sky_y_max - sky_y_min;
+            let block_h = block_y_max - block_y_min;
+            let union_min = sky_y_min.min(block_y_min);
+            let union_max = sky_y_max.max(block_y_max);
+            let union_h = union_max - union_min;
 
-            // Neighbours by linear offset; `present` only depends on the
-            // column, and the axis bounds rule out wrapping.
-            macro_rules! step_neighbour {
-                ($d:expr, $q:expr) => {{
-                    let q = $q;
-                    if light[q] < min_threshold {
-                        let to = states[q];
-                        let damp = (to & 0xF).max(1) as u8;
-                        if level > light[q] + damp {
-                            if block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0 {
-                                light[q] = level - damp;
-                                queue.push(q as u32);
+            // Unpack once if the two bands overlap or are close; otherwise unpack each band
+            // independently so we never allocate or scan the dead gap in between.
+            let sky_spread = if union_h <= sky_h + block_h + 16 {
+                let band =
+                    unpack_band_cells(region, &chunk_tops, tables, union_min, union_max, scratch);
+                let ran = run_sky_pass(
+                    region,
+                    has_missing,
+                    sky_y_min,
+                    sky_y_max,
+                    l_min,
+                    world_h,
+                    union_min,
+                    band,
+                    tables,
+                    scratch,
+                );
+                if ran {
+                    // Extract just the center chunk's 16×16×sky_h sky nibbles before reusing `light`.
+                    scratch.center_sky.resize(256 * sky_h, 0);
+                    for gy in 1..=sky_h {
+                        let y_off = gy << 12;
+                        let dst_y = (gy - 1) << 8;
+                        for lz in 0..16 {
+                            let p_row = y_off | ((16 + lz) << 6) | 16;
+                            let dst = dst_y | (lz << 4);
+                            for (d, &s) in scratch.center_sky[dst..dst + 16]
+                                .iter_mut()
+                                .zip(&scratch.light[p_row..p_row + 16])
+                            {
+                                *d = s & 0x0F;
                             }
                         }
                     }
-                }};
-            }
-            if y > 0 {
-                step_neighbour!(0, p - W * W);
-            }
-            if y + 1 < h {
-                step_neighbour!(1, p + W * W);
-            }
-            if z > 0 && present[col - W] {
-                step_neighbour!(2, p - W);
-            }
-            if z + 1 < W && present[col + W] {
-                step_neighbour!(3, p + W);
-            }
-            if x > 0 && present[col - 1] {
-                step_neighbour!(4, p - 1);
-            }
-            if x + 1 < W && present[col + 1] {
-                step_neighbour!(5, p + 1);
-            }
+                }
+                run_block_pass(
+                    region,
+                    has_missing,
+                    block_y_min,
+                    block_y_max,
+                    union_min,
+                    band,
+                    tables,
+                    scratch,
+                );
+                ran
+            } else {
+                let sky_band =
+                    unpack_band_cells(region, &chunk_tops, tables, sky_y_min, sky_y_max, scratch);
+                let ran = run_sky_pass(
+                    region,
+                    has_missing,
+                    sky_y_min,
+                    sky_y_max,
+                    l_min,
+                    world_h,
+                    sky_y_min,
+                    sky_band,
+                    tables,
+                    scratch,
+                );
+                if ran {
+                    scratch.center_sky.resize(256 * sky_h, 0);
+                    for gy in 1..=sky_h {
+                        let y_off = gy << 12;
+                        let dst_y = (gy - 1) << 8;
+                        for lz in 0..16 {
+                            let p_row = y_off | ((16 + lz) << 6) | 16;
+                            let dst = dst_y | (lz << 4);
+                            for (d, &s) in scratch.center_sky[dst..dst + 16]
+                                .iter_mut()
+                                .zip(&scratch.light[p_row..p_row + 16])
+                            {
+                                *d = s & 0x0F;
+                            }
+                        }
+                    }
+                }
+                let blk_band = unpack_band_cells(
+                    region,
+                    &chunk_tops,
+                    tables,
+                    block_y_min,
+                    block_y_max,
+                    scratch,
+                );
+                run_block_pass(
+                    region,
+                    has_missing,
+                    block_y_min,
+                    block_y_max,
+                    block_y_min,
+                    blk_band,
+                    tables,
+                    scratch,
+                );
+                ran
+            };
+
+            let eff_sky_min = if sky_spread { sky_y_min } else { l_min };
+            let eff_sky_max = if sky_spread { sky_y_max } else { l_max };
+            let center_sky = &scratch.center_sky;
+            let lowest = &scratch.lowest;
+            let block_grid = &scratch.light;
+            let mut data = [0u8; 4096];
+            (0..sections)
+                .map(|si| {
+                    let y0 = si * 16;
+                    let y1 = y0 + 16;
+                    let has_sky = y0 < eff_sky_max && y1 > eff_sky_min;
+                    let has_block = y0 < block_y_max && y1 > block_y_min;
+                    match (has_sky, has_block) {
+                        (false, false) => {
+                            Light::Uniform(if y0 >= eff_sky_max { 0xF0 } else { 0x00 })
+                        }
+                        (true, false) => {
+                            if sky_spread {
+                                pack_center_sky_only_section(
+                                    si,
+                                    sky_y_min,
+                                    sky_y_max,
+                                    &center_sky[..256 * sky_h],
+                                )
+                            } else {
+                                let mut layer = [0u8; 2048];
+                                let mut first = 0u8;
+                                let mut first_set = false;
+                                let mut varies = false;
+                                let mut out_idx = 0usize;
+                                for ly in 0..16 {
+                                    let y = (y0 + ly) as u16;
+                                    for lz in 0..16 {
+                                        let row = ((16 + lz) << 6) | 16;
+                                        for pair in (0..16).step_by(2) {
+                                            let a = if y >= lowest[row + pair] { 15 } else { 0 };
+                                            let b =
+                                                if y >= lowest[row + pair + 1] { 15 } else { 0 };
+                                            if !first_set {
+                                                first = a;
+                                                first_set = true;
+                                            }
+                                            if a != first || b != first {
+                                                varies = true;
+                                            }
+                                            layer[out_idx] = a | (b << 4);
+                                            out_idx += 1;
+                                        }
+                                    }
+                                }
+                                if !varies {
+                                    Light::Uniform(first << 4)
+                                } else {
+                                    Light::Sky(Box::new(layer), 0)
+                                }
+                            }
+                        }
+                        (false, true) => {
+                            let sky_u = if y0 >= eff_sky_max { 15 } else { 0 };
+                            pack_single_layer_section(
+                                si,
+                                block_y_min,
+                                block_y_max,
+                                0,
+                                0,
+                                false,
+                                sky_u,
+                                block_grid,
+                            )
+                        }
+                        (true, true) => {
+                            for ly in 0..16 {
+                                let y = y0 + ly;
+                                let out_y = ly << 8;
+                                let blk_in = y >= block_y_min && y < block_y_max;
+                                let blk_y_off = if blk_in {
+                                    (y - block_y_min + 1) << 12
+                                } else {
+                                    0
+                                };
+                                if sky_spread {
+                                    let sky_in = y >= sky_y_min && y < sky_y_max;
+                                    let sky_const = if y < sky_y_min { 0u8 } else { 0xF0u8 };
+                                    let sky_base = if sky_in { (y - sky_y_min) << 8 } else { 0 };
+                                    for lz in 0..16 {
+                                        let out_row = out_y | (lz << 4);
+                                        let blk_row = blk_y_off | ((16 + lz) << 6) | 16;
+                                        let sky_row = sky_base | (lz << 4);
+                                        for lx in 0..16 {
+                                            let s = if sky_in {
+                                                center_sky[sky_row + lx] << 4
+                                            } else {
+                                                sky_const
+                                            };
+                                            let b = if blk_in {
+                                                block_grid[blk_row + lx] & 0x0F
+                                            } else {
+                                                0
+                                            };
+                                            data[out_row + lx] = s | b;
+                                        }
+                                    }
+                                } else {
+                                    let y16 = y as u16;
+                                    for lz in 0..16 {
+                                        let out_row = out_y | (lz << 4);
+                                        let blk_row = blk_y_off | ((16 + lz) << 6) | 16;
+                                        let col_row = ((16 + lz) << 6) | 16;
+                                        for lx in 0..16 {
+                                            let s =
+                                                if y16 >= lowest[col_row + lx] { 0xF0 } else { 0 };
+                                            let b = if blk_in {
+                                                block_grid[blk_row + lx] & 0x0F
+                                            } else {
+                                                0
+                                            };
+                                            data[out_row + lx] = s | b;
+                                        }
+                                    }
+                                }
+                            }
+                            Light::from_slice(&data)
+                        }
+                    }
+                })
+                .collect()
         }
+        (false, false) => unreachable!(),
     };
-    spread(sky, sky_queue);
-    spread(block, queue);
-    let result = pack_lighting(sections, h, sky, block, sky_light);
+
     scratch.clear_queues();
     result
 }
 
-/// Extract just the centre column's light (`sections` of it); never copy
-/// worker snapshot sections.
+/// Extract just the centre column's light (`sections` of it) from a 48×48 grid.
+/// Retained for the reference `old_light_chunk` and `benchmark_worker_light_results` tests.
+#[cfg(any(test, feature = "test-support"))]
 fn pack_lighting(
     sections: usize,
     h: usize,
@@ -3287,68 +5220,576 @@ pub mod tests {
         );
     }
 
+    /// Exact pre-PHOTON-SWAR (`4198d23ea51`) `light_chunk_with_scratch` retained under `#[cfg(test)]`
+    /// for interleaved same-machine BEFORE vs AFTER benchmarking and parity validation.
+    #[cfg(test)]
+    struct BaselineScratch {
+        states: Vec<u16>,
+        sky: Vec<u8>,
+        block: Vec<u8>,
+        queue: Vec<u32>,
+        sky_queue: Vec<u32>,
+        present: Vec<bool>,
+        lowest: Vec<i32>,
+        stage: Box<[u16; 4096]>,
+        stage32: Box<[u32; 4096]>,
+        info: Vec<u32>,
+        packed: Vec<u16>,
+    }
+
+    #[cfg(test)]
+    impl BaselineScratch {
+        fn new() -> Self {
+            Self {
+                states: Vec::new(),
+                sky: Vec::new(),
+                block: Vec::new(),
+                queue: Vec::new(),
+                sky_queue: Vec::new(),
+                present: vec![false; W * W],
+                lowest: vec![0; W * W],
+                stage: Box::new([0u16; 4096]),
+                stage32: Box::new([0u32; 4096]),
+                info: Vec::new(),
+                packed: Vec::new(),
+            }
+        }
+        fn heap_bytes(&self) -> usize {
+            self.states.capacity() * size_of::<u16>()
+                + self.sky.capacity()
+                + self.block.capacity()
+                + self.queue.capacity() * size_of::<u32>()
+                + self.sky_queue.capacity() * size_of::<u32>()
+                + self.present.capacity()
+                + self.lowest.capacity() * size_of::<i32>()
+                + size_of::<[u16; 4096]>()
+                + size_of::<[u32; 4096]>()
+                + self.info.capacity() * size_of::<u32>()
+                + self.packed.capacity() * size_of::<u16>()
+        }
+    }
+
+    #[cfg(test)]
+    fn baseline_light_chunk_with_scratch(
+        region: &[[Option<&Chunk>; 3]; 3],
+        tables: &LightTables,
+        sky_light: bool,
+        scratch: &mut BaselineScratch,
+    ) -> Vec<Light> {
+        let sections = region[1][1].expect("centre chunk").sections.len();
+        let mut top_section = 0;
+        for chunk in region.iter().flatten().flatten() {
+            for (i, s) in chunk.sections.iter().enumerate().rev() {
+                if !s.is_uniform(0) {
+                    top_section = top_section.max(i + 1);
+                    break;
+                }
+            }
+        }
+        let h = ((top_section + 1) * 16).min(sections * 16);
+        let total = W * W * h;
+        scratch.states.resize(total, 0);
+        scratch.states.fill(0);
+        scratch.sky.resize(total, 0);
+        scratch.sky.fill(0);
+        scratch.block.resize(total, 0);
+        scratch.block.fill(0);
+        scratch.queue.clear();
+        scratch.sky_queue.clear();
+
+        let states = &mut scratch.states[..total];
+        let sky = &mut scratch.sky[..total];
+        let block = &mut scratch.block[..total];
+        let queue = &mut scratch.queue;
+        let sky_queue = &mut scratch.sky_queue;
+
+        for (dz, row) in region.iter().enumerate() {
+            let z_base = dz * 16;
+            for (dx, chunk) in row.iter().enumerate() {
+                let Some(chunk) = chunk else { continue };
+                let x_base = dx * 16;
+                for (si, section) in chunk.sections.iter().enumerate().take(top_section) {
+                    if section.is_uniform(0) {
+                        continue;
+                    }
+                    let y_base = si * 16;
+                    if section.blocks.bits() == 0 {
+                        let info = tables.info[section.blocks.get(0) as usize];
+                        for ly in 0..16 {
+                            let mut p = (y_base + ly) * (W * W) + z_base * W + x_base;
+                            for lz in 0..16 {
+                                states[p..p + 16].fill(info as u16);
+                                if info > 0xFFFF {
+                                    for x in 0..16 {
+                                        let i = (ly << 8) | (lz << 4) | x;
+                                        block[p + x] =
+                                            cell_emission(&chunk.dynamic_emission, si, info, i);
+                                        queue.push((p + x) as u32);
+                                    }
+                                }
+                                p += W;
+                            }
+                        }
+                        continue;
+                    }
+                    let (info, packed, emits) = match section.blocks.palette() {
+                        Some(list) => {
+                            scratch.info.clear();
+                            scratch
+                                .info
+                                .extend(list.iter().map(|&id| tables.info[id as usize]));
+                            scratch.packed.clear();
+                            scratch
+                                .packed
+                                .extend(scratch.info.iter().map(|&i| i as u16));
+                            let emits = scratch.info.iter().any(|&i| i > 0xFFFF);
+                            (&scratch.info[..], &scratch.packed[..], emits)
+                        }
+                        None => (&tables.info[..], &tables.packed[..], true),
+                    };
+                    if emits {
+                        section
+                            .blocks
+                            .unpack_ids_mapped(&mut scratch.stage32[..], info);
+                        for ly in 0..16 {
+                            let mut p = (y_base + ly) * (W * W) + z_base * W + x_base;
+                            for lz in 0..16 {
+                                let i = (ly << 8) | (lz << 4);
+                                for x in 0..16 {
+                                    let info = scratch.stage32[i + x];
+                                    states[p + x] = info as u16;
+                                    if info > 0xFFFF {
+                                        block[p + x] =
+                                            cell_emission(&chunk.dynamic_emission, si, info, i + x);
+                                        queue.push((p + x) as u32);
+                                    }
+                                }
+                                p += W;
+                            }
+                        }
+                    } else {
+                        section
+                            .blocks
+                            .unpack_ids_mapped(&mut scratch.stage[..], packed);
+                        for ly in 0..16 {
+                            let mut p = (y_base + ly) * (W * W) + z_base * W + x_base;
+                            let (rows, _) =
+                                scratch.stage[(ly << 8)..(ly << 8) + 256].as_chunks::<16>();
+                            for row in rows {
+                                states[p..p + 16].copy_from_slice(row);
+                                p += W;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        scratch.present.resize(W * W, false);
+        for z in 0..W {
+            for x in 0..W {
+                scratch.present[z * W + x] = region[z / 16][x / 16].is_some();
+            }
+        }
+        let present = &scratch.present[..W * W];
+        scratch.lowest.resize(W * W, h as i32);
+        let lowest = &mut scratch.lowest[..W * W];
+
+        for z in 0..W {
+            for x in 0..W {
+                let col = z * W + x;
+                if !present[col] || !sky_light {
+                    lowest[col] = h as i32;
+                    continue;
+                }
+                let mut y = h as i32 - 1;
+                let mut p = (h - 1) * (W * W) + col;
+                sky[p] = 15;
+                while y > 0 {
+                    let next_p = p - (W * W);
+                    if tables.packed_edge_occluded(states[p], states[next_p]) {
+                        break;
+                    }
+                    y -= 1;
+                    p = next_p;
+                    sky[p] = 15;
+                }
+                lowest[col] = y;
+            }
+        }
+
+        if sky_light {
+            for z in 0..W {
+                for x in 0..W {
+                    let col = z * W + x;
+                    if !present[col] {
+                        continue;
+                    }
+                    let own = lowest[col];
+                    let mut deepest = own;
+                    for (nx, nz) in [
+                        (x.wrapping_sub(1), z),
+                        (x + 1, z),
+                        (x, z.wrapping_sub(1)),
+                        (x, z + 1),
+                    ] {
+                        if nx < W && nz < W && present[nz * W + nx] {
+                            deepest = deepest.max(lowest[nz * W + nx]);
+                        }
+                    }
+                    let from = own.max(0) as usize;
+                    let to = (deepest as usize).min(h.saturating_sub(1));
+                    if from <= to {
+                        let mut p = from * (W * W) + col;
+                        for _ in from..=to {
+                            if sky[p] == 15 {
+                                sky_queue.push(p as u32);
+                            }
+                            p += W * W;
+                        }
+                    }
+                }
+            }
+        }
+
+        let block_masks = &tables.block_masks;
+        let types = tables.types;
+        let spread = |light: &mut [u8], queue: &mut Vec<u32>| {
+            let mut head = 0;
+            while head < queue.len() {
+                let p = queue[head] as usize;
+                head += 1;
+                let level = light[p];
+                if level <= 1 {
+                    continue;
+                }
+                let min_threshold = level - 1;
+                let y = p / (W * W);
+                let col = p % (W * W);
+                let z = col / W;
+                let x = col % W;
+                let from = states[p];
+                let from_row = (from >> 4) as usize * types;
+                macro_rules! step_neighbour {
+                    ($d:expr, $q:expr) => {{
+                        let q = $q;
+                        if light[q] < min_threshold {
+                            let to = states[q];
+                            let damp = (to & 0xF).max(1) as u8;
+                            if level > light[q] + damp {
+                                if block_masks[from_row + (to >> 4) as usize] & (1 << $d) == 0 {
+                                    light[q] = level - damp;
+                                    queue.push(q as u32);
+                                }
+                            }
+                        }
+                    }};
+                }
+                if y > 0 {
+                    step_neighbour!(0, p - W * W);
+                }
+                if y + 1 < h {
+                    step_neighbour!(1, p + W * W);
+                }
+                if z > 0 && present[col - W] {
+                    step_neighbour!(2, p - W);
+                }
+                if z + 1 < W && present[col + W] {
+                    step_neighbour!(3, p + W);
+                }
+                if x > 0 && present[col - 1] {
+                    step_neighbour!(4, p - 1);
+                }
+                if x + 1 < W && present[col + 1] {
+                    step_neighbour!(5, p + 1);
+                }
+            }
+        };
+        spread(sky, sky_queue);
+        spread(block, queue);
+        pack_lighting(sections, h, sky, block, sky_light)
+    }
+
     #[cfg(test)]
     #[test]
     #[ignore = "benchmark"]
     fn benchmark_light_chunk() {
-        use std::time::Instant;
-        let t = tables();
-        let layout = ColumnLayout::VANILLA;
-        let mut chunks = Vec::new();
-        for cz in -1..=1 {
-            for cx in -1..=1 {
-                let mut c = Chunk::with_layout(cx, cz, layout);
-                for y in layout.min_y()..64 {
-                    for i in 0..256 {
-                        c.set(i & 15, y, i >> 4, STONE);
-                    }
-                }
-                for x in 2..14 {
-                    for z in 2..14 {
-                        c.set(x, 64, z, SLAB);
-                    }
-                }
-                c.set(8, 65, 8, TORCH);
-                c.set(4, 30, 4, TORCH);
-                chunks.push(c);
+        use std::{hint::black_box, time::Instant};
+        // Rich vanilla-like block palette:
+        // 0: air, 1: stone (unshaped opaque), 2: dirt (unshaped opaque), 3: grass (unshaped opaque),
+        // 4: water (damp 1), 5: leaves (damp 1), 6: torch (emit 14), 7: lava (emit 15, damp 0),
+        // 8: glowstone (emit 15, damp 15), 9: bottom slab, 10: top slab, 11: north stair
+        let cell = |dampening, emission, faces: [u16; 6]| Cell {
+            dampening,
+            emission,
+            dynamic: false,
+            shaped: faces.iter().any(|f| *f != EMPTY),
+            faces,
+        };
+        let rich = LightTables::from_parts(
+            vec![
+                cell(0, 0, [EMPTY; 6]),
+                cell(15, 0, [EMPTY; 6]),
+                cell(15, 0, [EMPTY; 6]),
+                cell(15, 0, [EMPTY; 6]),
+                cell(1, 0, [EMPTY; 6]),
+                cell(1, 0, [EMPTY; 6]),
+                cell(0, 14, [EMPTY; 6]),
+                cell(0, 15, [EMPTY; 6]),
+                cell(15, 15, [EMPTY; 6]),
+                cell(0, 0, [FULL, EMPTY, 2, 2, 2, 2]),
+                cell(0, 0, [EMPTY, FULL, 3, 3, 3, 3]),
+                cell(0, 0, [FULL, 2, FULL, 2, 2, 2]),
+            ],
+            // 0=empty, 1=full, 2=lower_half, 3=upper_half (2+3 occlude!)
+            vec![
+                false, true, false, false, // empty
+                true, true, true, true, // full
+                false, true, false, true, // lower_half
+                false, true, true, false, // upper_half
+            ],
+            4,
+        );
+        let compact_chunk = |c: &mut Chunk| {
+            for s in &mut c.sections {
+                Arc::make_mut(s).compact();
             }
-        }
-        let region = [
-            [Some(&chunks[0]), Some(&chunks[1]), Some(&chunks[2])],
-            [Some(&chunks[3]), Some(&chunks[4]), Some(&chunks[5])],
-            [Some(&chunks[6]), Some(&chunks[7]), Some(&chunks[8])],
+        };
+        let layout = ColumnLayout::VANILLA;
+
+        // Scenario 1: Original slab_roof_torches (using `tables()`).
+        let t_orig = tables();
+        let slab_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for y in layout.min_y()..64 {
+                        for i in 0..256 {
+                            c.set(i & 15, y, i >> 4, STONE);
+                        }
+                    }
+                    for x in 2..14 {
+                        for z in 2..14 {
+                            c.set(x, 64, z, SLAB);
+                        }
+                    }
+                    c.set(8, 65, 8, TORCH);
+                    c.set(4, 30, 4, TORCH);
+                    c
+                })
+            })
+            .collect();
+
+        // Scenario 2: Realistic Overworld surface (rolling hills y=62..78, compacted sections, no torches).
+        let surface_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let wx = cx * 16 + lx;
+                            let wz = cz * 16 + lz;
+                            let h_y = 66 + ((wx * 3 + wz * 5).rem_euclid(11)) - 4;
+                            for y in layout.min_y()..(h_y - 3) {
+                                c.set(lx, y, lz, 1);
+                            }
+                            for y in (h_y - 3)..h_y {
+                                c.set(lx, y, lz, 2);
+                            }
+                            c.set(lx, h_y, lz, 3);
+                        }
+                    }
+                    compact_chunk(&mut c);
+                    c
+                })
+            })
+            .collect();
+
+        // Scenario 3: Cave + torches (surface + underground cavern y=10..26 + torches + lava).
+        let cave_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let wx = cx * 16 + lx;
+                            let wz = cz * 16 + lz;
+                            let h_y = 68 + ((wx * 7 + wz * 3).rem_euclid(7));
+                            for y in layout.min_y()..=h_y {
+                                // Carve wide interconnected cavern at y=12..24
+                                let in_cave =
+                                    (12..24).contains(&y) && ((lx - 8).abs() + (lz - 8).abs() < 11);
+                                if !in_cave {
+                                    c.set(lx, y, lz, 1);
+                                }
+                            }
+                        }
+                    }
+                    c.set(8, 12, 8, 6);
+                    c.set(4, 15, 11, 6);
+                    c.set(12, 12, 4, 7);
+                    compact_chunk(&mut c);
+                    c
+                })
+            })
+            .collect();
+
+        // Scenario 4: Forest (rolling surface + dense trees with leaves damp=1 and overhangs).
+        let forest_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let wx = cx * 16 + lx;
+                            let wz = cz * 16 + lz;
+                            let h_y = 66 + ((wx + wz * 2).rem_euclid(5));
+                            for y in layout.min_y()..=h_y {
+                                c.set(lx, y, lz, 1);
+                            }
+                        }
+                    }
+                    for &(tx, tz) in &[(4, 4), (11, 5), (6, 12), (12, 11)] {
+                        let base = 71;
+                        for y in base..base + 5 {
+                            c.set(tx, y, tz, 2);
+                        }
+                        for dy in 3..=6 {
+                            let r = if dy <= 4 { 2 } else { 1 };
+                            for dz in -r..=r {
+                                for dx in -r..=r {
+                                    let x = tx + dx;
+                                    let z = tz + dz;
+                                    if (0..16).contains(&x) && (0..16).contains(&z) {
+                                        c.set(x, base + dy, z, 5);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    compact_chunk(&mut c);
+                    c
+                })
+            })
+            .collect();
+
+        // Scenario 5: Ocean (uneven seafloor y=34..46 + deep water damp=1 up to y=62).
+        let ocean_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let wx = cx * 16 + lx;
+                            let wz = cz * 16 + lz;
+                            let floor_y = 36 + ((wx * 5 + wz * 3).rem_euclid(9));
+                            for y in layout.min_y()..=floor_y {
+                                c.set(lx, y, lz, 1);
+                            }
+                            for y in (floor_y + 1)..=62 {
+                                c.set(lx, y, lz, 4);
+                            }
+                        }
+                    }
+                    compact_chunk(&mut c);
+                    c
+                })
+            })
+            .collect();
+
+        let scenarios: [(&str, &[Chunk], &LightTables, bool); 5] = [
+            ("slab_roof_torches", &slab_chunks, &t_orig, true),
+            ("overworld_surface", &surface_chunks, &rich, true),
+            ("cave_torches", &cave_chunks, &rich, true),
+            ("forest_canopy", &forest_chunks, &rich, true),
+            ("ocean_deep", &ocean_chunks, &rich, true),
         ];
 
-        for _ in 0..5 {
-            let _ = light_chunk(&region, &t, true);
-        }
+        for (name, chunks, tbl, sky_on) in scenarios {
+            let region = [
+                [Some(&chunks[0]), Some(&chunks[1]), Some(&chunks[2])],
+                [Some(&chunks[3]), Some(&chunks[4]), Some(&chunks[5])],
+                [Some(&chunks[6]), Some(&chunks[7]), Some(&chunks[8])],
+            ];
+            let mut old_s = BaselineScratch::new();
+            let mut new_s = LightScratch::new();
 
-        let start = Instant::now();
-        let iters = 200;
-        for _ in 0..iters {
-            let _ = std::hint::black_box(light_chunk(std::hint::black_box(&region), &t, true));
+            // Verify 100% bit-exact parity before timing.
+            let old_out = baseline_light_chunk_with_scratch(&region, tbl, sky_on, &mut old_s);
+            let new_out = light_chunk_with_scratch(&region, tbl, sky_on, &mut new_s);
+            assert_eq!(old_out.len(), new_out.len());
+            for (si, (a, b)) in old_out.iter().zip(&new_out).enumerate() {
+                for i in 0..4096 {
+                    assert_eq!(a.get(i), b.get(i), "{name}: section {si} cell {i}");
+                }
+            }
+
+            let rounds = 11;
+            let iters = 40;
+            let mut old_us = Vec::with_capacity(rounds);
+            let mut new_us = Vec::with_capacity(rounds);
+            for r in 0..rounds {
+                for run_new in [r % 2 == 0, r % 2 != 0] {
+                    let t0 = Instant::now();
+                    for _ in 0..iters {
+                        if run_new {
+                            let _ = black_box(light_chunk_with_scratch(
+                                black_box(&region),
+                                tbl,
+                                sky_on,
+                                &mut new_s,
+                            ));
+                        } else {
+                            let _ = black_box(baseline_light_chunk_with_scratch(
+                                black_box(&region),
+                                tbl,
+                                sky_on,
+                                &mut old_s,
+                            ));
+                        }
+                    }
+                    let us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+                    if r > 0 {
+                        if run_new {
+                            new_us.push(us);
+                        } else {
+                            old_us.push(us);
+                        }
+                    }
+                }
+            }
+            old_us.sort_by(f64::total_cmp);
+            new_us.sort_by(f64::total_cmp);
+            let old_med = old_us[old_us.len() / 2];
+            let new_med = new_us[new_us.len() / 2];
+            println!(
+                "{name:18} | BEFORE: {old_med:7.1} µs ({:5.1} KiB) | AFTER: {new_med:7.1} µs ({:5.1} KiB) | speedup: {:5.2}x | RAM: -{:.1}%",
+                old_s.heap_bytes() as f64 / 1024.0,
+                new_s.heap_bytes() as f64 / 1024.0,
+                old_med / new_med,
+                (1.0 - new_s.heap_bytes() as f64 / old_s.heap_bytes() as f64) * 100.0
+            );
         }
-        let elapsed = start.elapsed();
-        println!(
-            "benchmark_light_chunk: {:?} total, {:.2} µs/chunk",
-            elapsed,
-            elapsed.as_micros() as f64 / iters as f64
-        );
     }
 
     #[cfg(test)]
     #[test]
     fn scratch_queues_shrink_above_capacity_cap() {
         let mut scratch = LightScratch::new();
-        scratch.queue.resize(100_000, 0);
-        scratch.sky_queue.resize(100_000, 0);
-        assert!(scratch.queue.capacity() >= 100_000);
-        assert!(scratch.sky_queue.capacity() >= 100_000);
+        scratch.buckets[15].resize(100_000, 0);
+        scratch.buckets[8].resize(100_000, 0);
+        scratch.cells.resize(SY * 300, 1);
+        scratch.light.resize(SY * 300, 0);
+        assert!(scratch.buckets[15].capacity() >= 100_000);
+        assert!(scratch.buckets[8].capacity() >= 100_000);
+        assert!(scratch.cells.capacity() >= SY * 300);
+        assert!(scratch.light.capacity() >= SY * 300);
         scratch.clear_queues();
-        assert_eq!(scratch.queue.len(), 0);
-        assert_eq!(scratch.sky_queue.len(), 0);
-        assert!(scratch.queue.capacity() < 100_000);
-        assert!(scratch.sky_queue.capacity() < 100_000);
+        assert!(scratch.buckets.iter().all(Vec::is_empty));
+        assert!(scratch.buckets[15].capacity() < 100_000);
+        assert!(scratch.buckets[8].capacity() < 100_000);
+        assert!(scratch.cells.capacity() < SY * 300);
+        assert!(scratch.light.capacity() < SY * 300);
     }
 
     /// The baseline flood-fill lighting algorithm before the scratch and wavefront optimizations.
@@ -3518,23 +5959,16 @@ pub mod tests {
         LightTables::from_parts(cells, vec![false, true, true, true], 2)
     }
 
-    /// `states_of` writes what walking the section's `unpack`ed state ids
-    /// writes, for every palette the collector can hold: one value, a list of
-    /// up to 256 (four to eight bits wide) and the global palette beyond it,
-    /// with and without a light source in the palette.
+    /// `unpack_band_cells` and `discover_chunk_emitters` match walking the section's
+    /// `unpack`ed state ids, for every palette the container can hold: one value, a list
+    /// of up to 256 (four to eight bits wide) and the global palette beyond it, with and
+    /// without light sources in the palette.
     #[cfg(test)]
     #[test]
     fn section_states_match_the_unpacked_ids() {
         let tables = info_tables();
-        let none = FxHashMap::default();
-        let at = At {
-            x: 0,
-            y: 0,
-            z: 0,
-            dynamic: &none,
-        };
         let mut ids = Box::new([0u32; 4096]);
-        // (distinct values, the bits the collector stores them in)
+        // (distinct values, the bits the container stores them in)
         let cases = [
             (1, 0),
             (3, 4),
@@ -3560,34 +5994,54 @@ pub mod tests {
                     bits,
                     "{distinct} values should be stored in {bits} bits"
                 );
-                let mut states = vec![0u16; W * W * 16];
-                let mut block = vec![0u8; W * W * 16];
-                let mut queue = Vec::new();
-                states_of(
-                    &section,
+                let mut chunk = Chunk::empty(0, 0);
+                chunk.sections[0] = Arc::new(section.clone());
+                let region = [[None; 3], [None, Some(&chunk), None], [None; 3]];
+                let mut chunk_tops = [0usize; 9];
+                chunk_tops[4] = 1;
+                let mut scratch = LightScratch::new();
+                unpack_band_cells(&region, &chunk_tops, &tables, 0, 16, &mut scratch);
+
+                let mut emit_y_min = usize::MAX;
+                let mut emit_y_max = 0usize;
+                discover_chunk_emitters(
+                    &chunk,
+                    1,
+                    1,
+                    1,
                     &tables,
-                    at,
-                    &mut states,
-                    &mut block,
-                    &mut queue,
-                    &mut SectionScratch::new(),
+                    &mut scratch.emitters,
+                    &mut emit_y_min,
+                    &mut emit_y_max,
+                    &mut scratch.section,
                 );
 
                 section.unpack(&mut ids);
-                let mut want_queue = Vec::new();
+                let mut want_emitters = Vec::new();
                 for (i, &id) in ids.iter().enumerate() {
-                    let info = tables.info[id as usize];
-                    let p = at.row(i >> 4) + (i & 15);
+                    let (lx, lz, ly) = (i & 15, (i >> 4) & 15, i >> 8);
+                    let p = ((ly + 1) << 12) | ((16 + lz) << 6) | (16 + lx);
                     assert_eq!(
-                        states[p], info as u16,
-                        "{distinct} values, emitting {emitting}: state at {i}"
+                        scratch.cells[p], tables.fast_meta[id as usize],
+                        "{distinct} values, emitting {emitting}: meta at {i}"
                     );
+                    let info = tables.info[id as usize];
                     if info > 0xFFFF {
-                        assert_eq!(block[p], (info >> 16) as u8, "emission at {i}");
-                        want_queue.push(p as u32);
+                        let e = ((info >> 16) & 15) as u8;
+                        if e > 0 {
+                            want_emitters.push(((16 + lx) as u8, (16 + lz) as u8, ly as u16, e));
+                        }
                     }
                 }
-                assert_eq!(queue, want_queue, "{distinct} values, emitting {emitting}");
+                let got_emitters: Vec<_> = scratch
+                    .emitters
+                    .iter()
+                    .map(|e| (e.gx, e.gz, e.y, e.emission))
+                    .collect();
+                assert_eq!(
+                    got_emitters, want_emitters,
+                    "{distinct} values, emitting {emitting}"
+                );
             }
         }
     }
@@ -3748,6 +6202,821 @@ pub mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn parity_tables() -> LightTables {
+        // Rich vanilla-like block palette covering every PHOTON-SWAR code path:
+        //  0: air (damp=0, emit=0)
+        //  1: stone (damp=15, emit=0, unshaped)
+        //  2: full_blocked (damp=15, emit=0, all 6 faces FULL -> META_ALL_BLOCKED | 15)
+        //  3: water (damp=1, emit=0)
+        //  4: leaves (damp=1, emit=0)
+        //  5: damp2 (damp=2, emit=0 -> exercises any_mid_damp)
+        //  6: damp7 (damp=7, emit=0 -> exercises large non-opaque dampening)
+        //  7: damp14 (damp=14, emit=0 -> only level 15 can enter at level 1)
+        //  8: torch (damp=0, emit=14)
+        //  9: lava (damp=0, emit=15)
+        // 10: glowstone (damp=15, emit=15, unshaped opaque emitter)
+        // 11: magma (damp=15, emit=3, unshaped opaque weak emitter)
+        // 12: redstone_ore (damp=15, emit=9, unshaped opaque mid emitter)
+        // 13: dim_emit (damp=0, emit=1 -> level-1 outer shell emitter)
+        // 14: weak_emit (damp=0, emit=5 -> overwritten by brighter adjacent emitter)
+        // 15: blocked_emitter (damp=15, emit=15, all 6 faces FULL -> META_ALL_BLOCKED)
+        // 16: bottom_slab (damp=0, emit=0, Down=FULL, sides=lower_half)
+        // 17: top_slab (damp=0, emit=0, Up=FULL, sides=upper_half)
+        // 18: stair_n (damp=0, emit=0, Down=FULL, North=FULL, others=half)
+        // 19: stair_e (damp=0, emit=0, Down=FULL, East=FULL, others=half)
+        // 20: shaped_damp2 (damp=2, emit=0, Up=FULL, sides=upper_half)
+        // 21: shaped_emitter (damp=0, emit=10, Down=FULL, sides=lower_half)
+        // 22: dynamic_lamp (damp=0, emit=4, dynamic=true)
+        let cell = |dampening, emission, dynamic, faces: [u16; 6]| Cell {
+            dampening,
+            emission,
+            dynamic,
+            shaped: faces.iter().any(|f| *f != EMPTY),
+            faces,
+        };
+        LightTables::from_parts(
+            vec![
+                cell(0, 0, false, [EMPTY; 6]),
+                cell(15, 0, false, [EMPTY; 6]),
+                cell(15, 0, false, [FULL; 6]),
+                cell(1, 0, false, [EMPTY; 6]),
+                cell(1, 0, false, [EMPTY; 6]),
+                cell(2, 0, false, [EMPTY; 6]),
+                cell(7, 0, false, [EMPTY; 6]),
+                cell(14, 0, false, [EMPTY; 6]),
+                cell(0, 14, false, [EMPTY; 6]),
+                cell(0, 15, false, [EMPTY; 6]),
+                cell(15, 15, false, [EMPTY; 6]),
+                cell(15, 3, false, [EMPTY; 6]),
+                cell(15, 9, false, [EMPTY; 6]),
+                cell(0, 1, false, [EMPTY; 6]),
+                cell(0, 5, false, [EMPTY; 6]),
+                cell(15, 15, false, [FULL; 6]),
+                cell(0, 0, false, [FULL, EMPTY, 2, 2, 2, 2]),
+                cell(0, 0, false, [EMPTY, FULL, 3, 3, 3, 3]),
+                cell(0, 0, false, [FULL, 2, FULL, 2, 2, 2]),
+                cell(0, 0, false, [FULL, 2, 2, 2, 2, FULL]),
+                cell(2, 0, false, [EMPTY, FULL, 3, 3, 3, 3]),
+                cell(0, 10, false, [FULL, EMPTY, 2, 2, 2, 2]),
+                cell(0, 4, true, [EMPTY; 6]),
+            ],
+            // 0=empty, 1=full, 2=lower_half, 3=upper_half (2+3 cover full face!)
+            vec![
+                false, true, false, false, // empty
+                true, true, true, true, // full
+                false, true, false, true, // lower_half
+                false, true, true, false, // upper_half
+            ],
+            4,
+        )
+    }
+
+    #[cfg(test)]
+    fn uniform_section(state: u32) -> Arc<Section> {
+        Arc::new(Section {
+            blocks: Section::from_blocks(&[state; 4096]),
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    fn assert_bit_exact_parity(
+        label: &str,
+        region: &[[Option<&Chunk>; 3]; 3],
+        tables: &LightTables,
+        sky_light: bool,
+        old_s: &mut BaselineScratch,
+        new_s: &mut LightScratch,
+    ) {
+        let want = baseline_light_chunk_with_scratch(region, tables, sky_light, old_s);
+        let got = light_chunk_with_scratch(region, tables, sky_light, new_s);
+        assert_eq!(got.len(), want.len(), "{label}: section count mismatch");
+        for (si, (g, w)) in got.iter().zip(&want).enumerate() {
+            for i in 0..4096 {
+                assert_eq!(
+                    g.get(i),
+                    w.get(i),
+                    "{label}: mismatch at section {si}, cell {i} (lx={}, ly={}, lz={}): got={:#04x}, want={:#04x}",
+                    i & 15,
+                    i >> 8,
+                    (i >> 4) & 15,
+                    g.get(i),
+                    w.get(i)
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_caves_overhangs_and_disjoint_bands() {
+        let t = parity_tables();
+        let layout = ColumnLayout::VANILLA;
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        // Build 3×3 terrain with rolling stone surface (y=62..72), overhanging cliff roof (y=80..84),
+        // a 3×3 vertical skylight shaft punching into a cavern at y=40..54, and deep torches at y=-40
+        // (exercises both disjoint-band and overlapping-band unpack paths of `(sky=true, block=true)`).
+        let build = |deep_only: bool| -> Vec<Chunk> {
+            (-1..=1)
+                .flat_map(|cz| {
+                    (-1..=1).map(move |cx| {
+                        let mut c = Chunk::with_layout(cx, cz, layout);
+                        for lz in 0..16 {
+                            for lx in 0..16 {
+                                let wx = cx * 16 + lx;
+                                let wz = cz * 16 + lz;
+                                let surf = 64 + ((wx * 3 + wz * 5).rem_euclid(9));
+                                for y in layout.min_y()..=surf {
+                                    // Carve deep cavern y=-44..-32 and mid cavern y=42..54
+                                    let in_deep = (-44..-32).contains(&y)
+                                        && (lx - 8).abs() + (lz - 8).abs() < 10;
+                                    let in_mid = (42..54).contains(&y)
+                                        && (lx - 7).abs() + (lz - 9).abs() < 9;
+                                    // Vertical shaft in centre chunk down into mid cavern
+                                    let in_shaft = cx == 0
+                                        && cz == 0
+                                        && (6..=8).contains(&lx)
+                                        && (7..=9).contains(&lz)
+                                        && y >= 42;
+                                    if !in_deep && !in_mid && !in_shaft {
+                                        c.set(lx, y, lz, 1);
+                                    }
+                                }
+                                // Overhanging cliff roof hovering at y=80..83
+                                if (2..13).contains(&lx) && (3..14).contains(&lz) {
+                                    for y in 80..=82 {
+                                        c.set(lx, y, lz, 1);
+                                    }
+                                }
+                            }
+                        }
+                        // Deep torches (disjoint from sky band y>=28)
+                        c.set(8, -42, 8, 8);
+                        c.set(5, -40, 11, 9);
+                        if !deep_only {
+                            // Mid & surface torches overlapping sky band
+                            c.set(10, 44, 6, 8);
+                            c.set(4, 75, 4, 10);
+                        }
+                        for s in &mut c.sections {
+                            Arc::make_mut(s).compact();
+                        }
+                        c
+                    })
+                })
+                .collect()
+        };
+
+        for (label, deep_only) in [
+            ("caves_disjoint_bands", true),
+            ("caves_overlapping_bands", false),
+        ] {
+            let chunks = build(deep_only);
+            let region: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+            assert_bit_exact_parity(label, &region, &t, true, &mut old_s, &mut new_s);
+            assert_bit_exact_parity(
+                &format!("{label}_nosky"),
+                &region,
+                &t,
+                false,
+                &mut old_s,
+                &mut new_s,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_slabs_stairs_and_directional_occlusion() {
+        let t = parity_tables();
+        let layout = ColumnLayout::VANILLA;
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        // Subcase A: single-shape-type section (inline `0x8000 | ty` slot) + bottom slab at `ly == 0`
+        // directly above uniform air, uniform stone, and mixed unshaped sections.
+        let single_shape_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    // Section 4 (y=0..16): uniform stone in cx<0, mixed in cx==0, uniform air in cx>0
+                    if cx < 0 {
+                        for y in 0..16 {
+                            for i in 0..256 {
+                                c.set(i & 15, y, i >> 4, 1);
+                            }
+                        }
+                    } else if cx == 0 {
+                        for i in 0..256 {
+                            c.set(i & 15, 14, i >> 4, if (i & 3) == 0 { 0 } else { 1 });
+                        }
+                    }
+                    // Section 5 (y=16..32): bottom slabs at ly=0 (y=16) — single shape type only!
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            if (lx + lz) % 3 != 0 {
+                                c.set(lx, 16, lz, 16);
+                            }
+                        }
+                    }
+                    c.set(8, 17, 8, 8);
+                    c.set(8, 15, 8, 8);
+                    for s in &mut c.sections {
+                        Arc::make_mut(s).compact();
+                    }
+                    c
+                })
+            })
+            .collect();
+        let r_single: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+            std::array::from_fn(|dx| Some(&single_shape_chunks[dz * 3 + dx]))
+        });
+        assert_bit_exact_parity(
+            "single_shape_inline_and_ly0_boundary",
+            &r_single,
+            &t,
+            true,
+            &mut old_s,
+            &mut new_s,
+        );
+
+        // Subcase B: uniform shaped section (`bits() == 0` filled with bottom slabs) + multi-shaped
+        // section (`shaped_pool` with bottom/top slabs, north/east stairs, opposing half+half pairs,
+        // `shaped_damp2`, `shaped_emitter`, and `full_blocked` / `blocked_emitter`).
+        let multi_shape_chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    // Section 5 (y=16..32): uniform bottom slabs in cx==0, cz==0
+                    if cx == 0 && cz == 0 {
+                        c.sections[5] = uniform_section(16);
+                    }
+                    // Section 6 (y=32..48): rich multi-shape lattice + opposing lower/upper half faces
+                    for y in 32..44 {
+                        for lz in 0..16 {
+                            for lx in 0..16 {
+                                let state = match (lx + lz * 3 + y * 5) % 13 {
+                                    0 => 16, // bottom_slab
+                                    1 => 17, // top_slab (next to bottom_slab -> lower+upper occlude!)
+                                    2 => 18, // stair_n
+                                    3 => 19, // stair_e
+                                    4 => 20, // shaped_damp2
+                                    5 => 2,  // full_blocked (META_ALL_BLOCKED)
+                                    _ => 0,
+                                };
+                                if state != 0 {
+                                    c.set(lx, y, lz, state);
+                                }
+                            }
+                        }
+                    }
+                    c.set(7, 36, 7, 21); // shaped_emitter
+                    c.set(10, 38, 10, 15); // blocked_emitter (META_ALL_BLOCKED | 15)
+                    c.set(4, 34, 12, 8); // torch inside shaped maze
+                    for s in &mut c.sections {
+                        Arc::make_mut(s).compact();
+                    }
+                    c
+                })
+            })
+            .collect();
+        let r_multi: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+            std::array::from_fn(|dx| Some(&multi_shape_chunks[dz * 3 + dx]))
+        });
+        assert_bit_exact_parity(
+            "multi_shape_pool_and_uniform_slabs",
+            &r_multi,
+            &t,
+            true,
+            &mut old_s,
+            &mut new_s,
+        );
+        assert_bit_exact_parity(
+            "multi_shape_pool_nosky",
+            &r_multi,
+            &t,
+            false,
+            &mut old_s,
+            &mut new_s,
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_water_leaves_and_mid_damp_attenuation() {
+        let t = parity_tables();
+        let layout = ColumnLayout::VANILLA;
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        // Ocean floor + deep water + mid-damp layers (damp 2, 7, 14) + dense forest canopy
+        // + underwater torches/lava so both sky and block light exercise Tier-2 `any_mid_damp`.
+        let chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let wx = cx * 16 + lx;
+                            let wz = cz * 16 + lz;
+                            let floor_y = 38 + ((wx * 5 + wz * 3).rem_euclid(7));
+                            for y in layout.min_y()..=floor_y {
+                                c.set(lx, y, lz, 1);
+                            }
+                            for y in (floor_y + 1)..=62 {
+                                let state = match (y, (lx + lz) % 5) {
+                                    (55, 0) => 5, // damp=2
+                                    (56, 1) => 6, // damp=7
+                                    (57, 2) => 7, // damp=14
+                                    _ => 3,       // water damp=1
+                                };
+                                c.set(lx, y, lz, state);
+                            }
+                        }
+                    }
+                    // Canopy of leaves (damp=1) + mid-damp pockets hovering above water
+                    for y in 68..=73 {
+                        for lz in 3..13 {
+                            for lx in 3..13 {
+                                let state = if (lx + lz + y) % 7 == 0 { 5 } else { 4 };
+                                c.set(lx, y, lz, state);
+                            }
+                        }
+                    }
+                    c.set(8, 52, 8, 9); // lava in mid-damp water
+                    c.set(5, 58, 11, 8); // torch in water
+                    c.set(11, 70, 5, 10); // glowstone inside canopy
+                    for s in &mut c.sections {
+                        Arc::make_mut(s).compact();
+                    }
+                    c
+                })
+            })
+            .collect();
+        let region: [[Option<&Chunk>; 3]; 3] =
+            std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+        assert_bit_exact_parity(
+            "water_leaves_mid_damp_sky",
+            &region,
+            &t,
+            true,
+            &mut old_s,
+            &mut new_s,
+        );
+        assert_bit_exact_parity(
+            "water_leaves_mid_damp_nosky",
+            &region,
+            &t,
+            false,
+            &mut old_s,
+            &mut new_s,
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_emitters_opaque_sources_and_dynamic_light() {
+        let t = parity_tables();
+        let layout = ColumnLayout::VANILLA;
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        let chunks: Vec<Chunk> = (-1..=1)
+            .flat_map(|cz| {
+                (-1..=1).map(move |cx| {
+                    let mut c = Chunk::with_layout(cx, cz, layout);
+                    // Solid stone floor at y=0..8
+                    for y in 0..8 {
+                        for i in 0..256 {
+                            c.set(i & 15, y, i >> 4, 1);
+                        }
+                    }
+                    // Adjacent strong + weak opaque/transparent emitters testing `OPAQUE_LIGHT | e`:
+                    // magma (damp=15, emit=3) and redstone_ore (damp=15, emit=9) directly adjacent
+                    // to lava (emit=15) MUST retain their exact 3 / 9 levels while lava floods around them.
+                    c.set(6, 9, 8, 9); // lava (15)
+                    c.set(7, 9, 8, 11); // magma (damp=15, emit=3) adjacent to lava
+                    c.set(8, 9, 8, 12); // redstone_ore (damp=15, emit=9)
+                    c.set(9, 9, 8, 10); // glowstone (damp=15, emit=15)
+                    c.set(10, 9, 8, 15); // blocked_emitter (META_ALL_BLOCKED | 15, emit=15)
+                    c.set(6, 9, 10, 14); // weak transparent emitter (emit=5) near lava
+                    c.set(2, 9, 2, 13); // level-1 emitter (emit=1, isolated)
+                    c.set(14, 9, 14, 8); // torch (emit=14)
+
+                    // Mixed dynamic_light section at y=20
+                    c.set(4, 20, 4, 22); // uses default own emission (4)
+                    c.set(8, 20, 8, 22); // overridden higher -> 15
+                    c.set(12, 20, 12, 22); // overridden to 0 (dark)
+                    let si_mix = ((20 - layout.min_y()) >> 4) as u32;
+                    let key = |lx: usize, y: i32, lz: usize| {
+                        let ly = ((y - layout.min_y()) & 15) as usize;
+                        (si_mix << 12) | ((ly << 8) | (lz << 4) | lx) as u32
+                    };
+                    c.dynamic_emission.insert(key(8, 20, 8), 15);
+                    c.dynamic_emission.insert(key(12, 20, 12), 0);
+
+                    // Uniform dynamic_light section (`bits() == 0`) at section 10 (y=96..112) in center
+                    if cx == 0 && cz == 0 {
+                        c.sections[10] = uniform_section(22);
+                        // Override one cell to 14 and one cell to 0
+                        c.dynamic_emission.insert((10u32 << 12) | 0x055, 14);
+                        c.dynamic_emission.insert((10u32 << 12) | 0x077, 0);
+                    }
+                    c
+                })
+            })
+            .collect();
+        let region: [[Option<&Chunk>; 3]; 3] =
+            std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+        assert_bit_exact_parity(
+            "emitters_opaque_and_dynamic_sky",
+            &region,
+            &t,
+            true,
+            &mut old_s,
+            &mut new_s,
+        );
+        assert_bit_exact_parity(
+            "emitters_opaque_and_dynamic_nosky",
+            &region,
+            &t,
+            false,
+            &mut old_s,
+            &mut new_s,
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_borders_cutoff_nether_end_and_world_top() {
+        let t = parity_tables();
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        // Subcase 1: Exact 44×44 active cutoff test — place level-15 emitters and stone ceilings
+        // with single-column sky holes at `gx, gz ∈ {0, 1, 2, 45, 46, 47}`!
+        {
+            let layout = ColumnLayout::VANILLA;
+            let mut chunks: Vec<Chunk> = (-1..=1)
+                .flat_map(|cz| (-1..=1).map(move |cx| Chunk::with_layout(cx, cz, layout)))
+                .collect();
+            // Stone roof at y=40 across all 9 chunks except single skylight holes at boundary coords
+            for c in &mut chunks {
+                for i in 0..256 {
+                    c.set(i & 15, 40, i >> 4, 1);
+                }
+            }
+            let set_global = |chunks: &mut [Chunk], gx: usize, y: i32, gz: usize, state: u32| {
+                let (dx, lx) = (gx >> 4, (gx & 15) as i32);
+                let (dz, lz) = (gz >> 4, (gz & 15) as i32);
+                chunks[dz * 3 + dx].set(lx, y, lz, state);
+            };
+            for &coord in &[0usize, 1, 2, 45, 46, 47] {
+                // Sky holes along X and Z edges
+                set_global(&mut chunks, coord, 40, 20, 0);
+                set_global(&mut chunks, 24, 40, coord, 0);
+                // Level-15 lava emitters along X and Z edges at y=20
+                set_global(&mut chunks, coord, 20, 22, 9);
+                set_global(&mut chunks, 22, 20, coord, 9);
+            }
+            let region: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+            assert_bit_exact_parity(
+                "boundary_44x44_cutoff",
+                &region,
+                &t,
+                true,
+                &mut old_s,
+                &mut new_s,
+            );
+        }
+
+        // Subcase 2: Nether (`min_y=0, height=256, sky_light=false`) + End floating island
+        // (`min_y=0, height=256, sky_light=true`, open void underneath with `lowest == 0`).
+        {
+            let dim_layout = ColumnLayout::new(0, 256).unwrap();
+            let nether_chunks: Vec<Chunk> = (-1..=1)
+                .flat_map(|cz| {
+                    (-1..=1).map(move |cx| {
+                        let mut c = Chunk::with_layout(cx, cz, dim_layout);
+                        // Bedrock ceiling y=120..128, netherrack floor y=0..32, lava fall, glowstone, slabs
+                        for y in 0..32 {
+                            for i in 0..256 {
+                                c.set(i & 15, y, i >> 4, 1);
+                            }
+                        }
+                        for y in 120..128 {
+                            for i in 0..256 {
+                                c.set(i & 15, y, i >> 4, 2);
+                            }
+                        }
+                        for y in 32..96 {
+                            c.set(6, y, 6, 9); // tall lava column
+                        }
+                        c.set(10, 119, 10, 10); // ceiling glowstone
+                        c.set(10, 118, 10, 17); // top slab under glowstone
+                        c.set(11, 32, 11, 11); // floor magma
+                        for s in &mut c.sections {
+                            Arc::make_mut(s).compact();
+                        }
+                        c
+                    })
+                })
+                .collect();
+            let r_nether: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+                std::array::from_fn(|dx| Some(&nether_chunks[dz * 3 + dx]))
+            });
+            assert_bit_exact_parity("nether_dim", &r_nether, &t, false, &mut old_s, &mut new_s);
+
+            // End floating island over void (columns around island have `lowest == 0`)
+            let end_chunks: Vec<Chunk> = (-1..=1)
+                .flat_map(|cz| {
+                    (-1..=1).map(move |cx| {
+                        let mut c = Chunk::with_layout(cx, cz, dim_layout);
+                        if cx == 0 && cz == 0 {
+                            for y in 52..62 {
+                                for lz in 3..13 {
+                                    for lx in 3..13 {
+                                        c.set(lx, y, lz, 1);
+                                    }
+                                }
+                            }
+                            c.set(8, 62, 8, 8);
+                        }
+                        c
+                    })
+                })
+                .collect();
+            let r_end: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&end_chunks[dz * 3 + dx])));
+            assert_bit_exact_parity(
+                "end_floating_island_void",
+                &r_end,
+                &t,
+                true,
+                &mut old_s,
+                &mut new_s,
+            );
+        }
+
+        // Subcase 3: World-top `y == max_y - 1` edge cases (unshaped stone, META_ALL_BLOCKED stone,
+        // bottom slab, top slab, leaves, uniform top stone section) + partial missing neighbors.
+        {
+            let layout = ColumnLayout::new(0, 64).unwrap(); // 4 sections, top y = 63
+            let mut chunks: Vec<Chunk> = (-1..=1)
+                .flat_map(|cz| {
+                    (-1..=1).map(move |cx| {
+                        let mut c = Chunk::with_layout(cx, cz, layout);
+                        if cx == -1 && cz == -1 {
+                            // Uniform stone section right at world top!
+                            c.sections[3] = uniform_section(1);
+                        } else {
+                            for lz in 0..16 {
+                                for lx in 0..16 {
+                                    let top_block = match (lx + lz) % 6 {
+                                        0 => 1,  // unshaped stone at y=63 (leaks 14 downward!)
+                                        1 => 2,  // META_ALL_BLOCKED at y=63 (blocks downward!)
+                                        2 => 16, // bottom_slab at y=63 (blocks downward!)
+                                        3 => 17, // top_slab at y=63 (passes downward!)
+                                        4 => 4,  // leaves at y=63
+                                        _ => 0,  // air
+                                    };
+                                    c.set(lx, 63, lz, top_block);
+                                }
+                            }
+                            c.set(8, 62, 8, 16);
+                            c.set(4, 62, 4, 4);
+                        }
+                        c
+                    })
+                })
+                .collect();
+            // Also test center chunk uniform META_ALL_BLOCKED at top in a second pass
+            let full: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+            assert_bit_exact_parity("world_top_mixed", &full, &t, true, &mut old_s, &mut new_s);
+
+            // Missing neighbor masks on world-top region
+            let masks: [(&str, [[bool; 3]; 3]); 3] = [
+                (
+                    "world_top_center_only",
+                    [
+                        [false, false, false],
+                        [false, true, false],
+                        [false, false, false],
+                    ],
+                ),
+                (
+                    "world_top_corners_missing",
+                    [
+                        [false, true, false],
+                        [true, true, true],
+                        [false, true, false],
+                    ],
+                ),
+                (
+                    "world_top_west_missing",
+                    [
+                        [false, true, true],
+                        [false, true, true],
+                        [false, true, true],
+                    ],
+                ),
+            ];
+            for (name, mask) in masks {
+                let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+                    std::array::from_fn(|dx| mask[dz][dx].then_some(&chunks[dz * 3 + dx]))
+                });
+                assert_bit_exact_parity(name, &region, &t, true, &mut old_s, &mut new_s);
+            }
+
+            // Replace center top section with uniform META_ALL_BLOCKED
+            chunks[4].sections[3] = uniform_section(2);
+            let full2: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+            assert_bit_exact_parity(
+                "world_top_uniform_blocked",
+                &full2,
+                &t,
+                true,
+                &mut old_s,
+                &mut new_s,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn photon_swar_parity_randomized_dense_and_global_palette() {
+        let mut old_s = BaselineScratch::new();
+        let mut new_s = LightScratch::new();
+
+        // Part A: Randomized dense 3×3 chunks across 12 diverse seeds (compact & uncompacted 2-entry
+        // uniform sections, sky/no-sky, missing neighbors, all block categories).
+        {
+            let t = parity_tables();
+            let layout = ColumnLayout::new(0, 96).unwrap(); // 6 sections: fast & dense
+            let mut rng = 0x9E37_79B9_7F4A_7C15_u64;
+            let mut next = |max: usize| -> usize {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng as usize) % max
+            };
+
+            for seed in 0..12 {
+                let sky_light = seed % 3 != 2;
+                let include_shaped = seed % 2 == 0;
+                let include_mid_damp = seed % 3 == 0;
+                let mut chunks = Vec::with_capacity(9);
+                for cz in -1..=1 {
+                    for cx in -1..=1 {
+                        let mut c = Chunk::with_layout(cx, cz, layout);
+                        // Create an uncompacted 2-entry uniform section on seed%4==1
+                        if seed % 4 == 1 && cx == 0 && cz == 0 {
+                            c.set(0, 0, 0, 1);
+                            c.set(0, 0, 0, 0);
+                        }
+                        let base_y = 16 + next(28) as i32;
+                        for y in 0..base_y {
+                            for i in 0..256 {
+                                if next(12) != 0 {
+                                    c.set(i & 15, y, i >> 4, 1);
+                                }
+                            }
+                        }
+                        // Scatter rich dense features across y=base_y-8..95
+                        for _ in 0..260 {
+                            let lx = next(16) as i32;
+                            let lz = next(16) as i32;
+                            let lo = (base_y - 8).max(0);
+                            let y = lo + next((96 - lo) as usize) as i32;
+                            let state = match next(16) {
+                                0..=2 => 0,
+                                3 => 1,
+                                4 => 2,
+                                5 => 3,
+                                6 => 4,
+                                7 if include_mid_damp => [5, 6, 7][next(3)],
+                                8 => 8,
+                                9 => 9,
+                                10 => 10,
+                                11 => [11, 12, 13, 14, 15][next(5)],
+                                12..=15 if include_shaped => [16, 17, 18, 19, 20, 21][next(6)],
+                                _ => 1,
+                            };
+                            c.set(lx, y, lz, state);
+                        }
+                        if seed % 2 == 0 {
+                            for s in &mut c.sections {
+                                Arc::make_mut(s).compact();
+                            }
+                        }
+                        chunks.push(c);
+                    }
+                }
+
+                let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+                    std::array::from_fn(|dx| {
+                        let keep = (dz == 1 && dx == 1) || seed < 6 || next(10) < 7;
+                        keep.then_some(&chunks[dz * 3 + dx])
+                    })
+                });
+                assert_bit_exact_parity(
+                    &format!("random_dense_seed_{seed}"),
+                    &region,
+                    &t,
+                    sky_light,
+                    &mut old_s,
+                    &mut new_s,
+                );
+            }
+        }
+
+        // Part B: Global palette (>256 distinct block states in one section, `palette() == None`),
+        // exercising global-palette unpack, shaped lookup, mid-damp detection, and sky-ray!
+        {
+            let cell = |dampening, emission, faces: [u16; 6]| Cell {
+                dampening,
+                emission,
+                dynamic: false,
+                shaped: faces.iter().any(|f| *f != EMPTY),
+                faces,
+            };
+            let mut cells = Vec::with_capacity(300);
+            cells.push(cell(0, 0, [EMPTY; 6])); // 0 = air
+            for id in 1..300u32 {
+                let c = match id % 9 {
+                    0 => cell(0, 0, [EMPTY; 6]),
+                    1 => cell(15, 0, [EMPTY; 6]),
+                    2 => cell(15, 0, [FULL; 6]),
+                    3 => cell(1, 0, [EMPTY; 6]),
+                    4 => cell(3, 0, [EMPTY; 6]),
+                    5 => cell(0, 14, [EMPTY; 6]),
+                    6 => cell(15, 11, [EMPTY; 6]),
+                    7 => cell(0, 0, [FULL, EMPTY, 2, 2, 2, 2]),
+                    _ => cell(0, 0, [EMPTY, FULL, 3, 3, 3, 3]),
+                };
+                cells.push(c);
+            }
+            let global_t = LightTables::from_parts(
+                cells,
+                vec![
+                    false, true, false, false, true, true, true, true, false, true, false, true,
+                    false, true, true, false,
+                ],
+                4,
+            );
+            let layout = ColumnLayout::new(0, 64).unwrap();
+            let mut chunks: Vec<Chunk> = (-1..=1)
+                .flat_map(|cz| (-1..=1).map(move |cx| Chunk::with_layout(cx, cz, layout)))
+                .collect();
+            // Fill section 1 (y=16..32) in centre chunk with 290 distinct states -> forces global palette!
+            let mut blocks = [0u32; 4096];
+            for (i, slot) in blocks.iter_mut().enumerate() {
+                *slot = if i < 290 {
+                    i as u32
+                } else if i % 11 == 0 {
+                    ((i * 13) % 290) as u32
+                } else {
+                    0
+                };
+            }
+            let global_sec = Section {
+                blocks: Section::from_blocks(&blocks),
+                ..Default::default()
+            };
+            assert!(
+                global_sec.blocks.is_global(),
+                "expected global palette for 290 distinct states"
+            );
+            chunks[4].sections[1] = Arc::new(global_sec);
+            chunks[3].set(15, 24, 8, 5); // neighbor emitter spilling into global-palette section
+            let region: [[Option<&Chunk>; 3]; 3] =
+                std::array::from_fn(|dz| std::array::from_fn(|dx| Some(&chunks[dz * 3 + dx])));
+            assert_bit_exact_parity(
+                "global_palette_sky",
+                &region,
+                &global_t,
+                true,
+                &mut old_s,
+                &mut new_s,
+            );
+            assert_bit_exact_parity(
+                "global_palette_nosky",
+                &region,
+                &global_t,
+                false,
+                &mut old_s,
+                &mut new_s,
+            );
         }
     }
 

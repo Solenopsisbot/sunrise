@@ -267,6 +267,11 @@ impl PalettedContainer {
     pub fn bits(&self) -> u8 {
         self.bits
     }
+    /// The packed `SimpleBitStorage` words (empty when `bits() == 0`).
+    #[inline]
+    pub fn words(&self) -> &[u64] {
+        &self.words
+    }
     /// What the stored ids stand for — the values of the list palette, `None`
     /// for a single value (`uniform()`) and for the global palette, whose
     /// stored ids are the values.
@@ -586,6 +591,95 @@ impl PalettedContainer {
                     return;
                 }
                 if self.bits == 4 {
+                    #[inline(always)]
+                    fn pack_nibbles16(lanes: u64) -> u64 {
+                        let b = (lanes | (lanes >> 3)) & 0x0303_0303_0303_0303;
+                        let c = (b | (b >> 6)) & 0x000F_000F_000F_000F;
+                        let e = (c | (c >> 12)) & 0x0000_00FF_0000_00FF;
+                        (e | (e >> 24)) & 0xFFFF
+                    }
+                    const LO: u64 = 0x1111_1111_1111_1111;
+                    // SWAR fast paths: test all 16 4-bit nibbles of a word in parallel
+                    // when 1–2 palette ids match (e.g. emitters) or 1–2 ids are excluded
+                    // (e.g. non-air opacity masks).
+                    let non_matches = list.len() - matches;
+                    if matches == 1 {
+                        let pat = u64::from(mask64.trailing_zeros()) * LO;
+                        for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
+                            let mut acc = 0u64;
+                            for (wi, &w) in group.iter().enumerate() {
+                                let d = w ^ pat;
+                                let eq = ((d | (d >> 1) | (d >> 2) | (d >> 3)) & LO) ^ LO;
+                                if eq != 0 {
+                                    acc |= pack_nibbles16(eq) << (wi * 16);
+                                }
+                            }
+                            *dst = acc;
+                        }
+                        return;
+                    }
+                    if non_matches == 1 {
+                        let inv = (!mask64) & ((1u64 << list.len()) - 1);
+                        let pat = u64::from(inv.trailing_zeros()) * LO;
+                        for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
+                            let mut acc = 0u64;
+                            for (wi, &w) in group.iter().enumerate() {
+                                let d = w ^ pat;
+                                let ne = (d | (d >> 1) | (d >> 2) | (d >> 3)) & LO;
+                                if ne != 0 {
+                                    let bits16 = if ne == LO { 0xFFFF } else { pack_nibbles16(ne) };
+                                    acc |= bits16 << (wi * 16);
+                                }
+                            }
+                            *dst = acc;
+                        }
+                        return;
+                    }
+                    if matches == 2 {
+                        let id0 = mask64.trailing_zeros();
+                        let id1 = (mask64 & (mask64 - 1)).trailing_zeros();
+                        let pat0 = u64::from(id0) * LO;
+                        let pat1 = u64::from(id1) * LO;
+                        for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
+                            let mut acc = 0u64;
+                            for (wi, &w) in group.iter().enumerate() {
+                                let d0 = w ^ pat0;
+                                let d1 = w ^ pat1;
+                                let eq = (((d0 | (d0 >> 1) | (d0 >> 2) | (d0 >> 3))
+                                    & (d1 | (d1 >> 1) | (d1 >> 2) | (d1 >> 3)))
+                                    & LO)
+                                    ^ LO;
+                                if eq != 0 {
+                                    acc |= pack_nibbles16(eq) << (wi * 16);
+                                }
+                            }
+                            *dst = acc;
+                        }
+                        return;
+                    }
+                    if non_matches == 2 {
+                        let inv = (!mask64) & ((1u64 << list.len()) - 1);
+                        let id0 = inv.trailing_zeros();
+                        let id1 = (inv & (inv - 1)).trailing_zeros();
+                        let pat0 = u64::from(id0) * LO;
+                        let pat1 = u64::from(id1) * LO;
+                        for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
+                            let mut acc = 0u64;
+                            for (wi, &w) in group.iter().enumerate() {
+                                let d0 = w ^ pat0;
+                                let d1 = w ^ pat1;
+                                let ne = (d0 | (d0 >> 1) | (d0 >> 2) | (d0 >> 3))
+                                    & (d1 | (d1 >> 1) | (d1 >> 2) | (d1 >> 3))
+                                    & LO;
+                                if ne != 0 {
+                                    let bits16 = if ne == LO { 0xFFFF } else { pack_nibbles16(ne) };
+                                    acc |= bits16 << (wi * 16);
+                                }
+                            }
+                            *dst = acc;
+                        }
+                        return;
+                    }
                     for (dst, group) in out.iter_mut().zip(self.words.as_chunks::<4>().0) {
                         let mut acc = 0u64;
                         for (wi, &w) in group.iter().enumerate() {
@@ -1930,7 +2024,7 @@ mod tests {
     fn candidate_bits_matches_entrywise_across_all_widths_and_predicates() {
         for (strategy, distinct_counts) in [
             (Strategy::biomes(16), &[1usize, 2, 4, 8, 20][..]),
-            (BLOCKS, &[1usize, 2, 16, 20, 40, 100, 200, 300][..]),
+            (BLOCKS, &[1usize, 2, 3, 5, 16, 20, 40, 100, 200, 300][..]),
         ] {
             let entries = strategy.entries();
             for &distinct in distinct_counts {
@@ -1938,11 +2032,15 @@ mod tests {
                     .map(|i| ((i * 37 + 11) % distinct) as u32)
                     .collect();
                 let container = PalettedContainer::from_values(strategy, &values);
-                for mode in 0..3 {
+                for mode in 0..7 {
                     let pred = |v: u32| match mode {
                         0 => false,
                         1 => true,
-                        _ => v.is_multiple_of(3),
+                        2 => v.is_multiple_of(3),
+                        3 => v == 0,
+                        4 => v != 0,
+                        5 => v == 0 || v == 1,
+                        _ => v != 0 && v != 1,
                     };
                     let mut expected = vec![0u64; entries / 64];
                     for (i, &v) in values.iter().enumerate() {
