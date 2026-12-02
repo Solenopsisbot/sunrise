@@ -74,18 +74,41 @@ impl sunrise_world::holder_set::HolderLookup for RegistryLookup<'_> {
     }
 }
 
-/// Both sets read the same canonical form; a named tag compares by its name and
-/// a direct list preserves order and duplicates.
+/// Named sets compare by registry tag identity; direct lists preserve order and duplicates.
 pub fn holder_set_equal(a: &Tag, b: &Tag) -> bool {
-    fn canonical(tag: &Tag) -> Option<serde_json::Value> {
-        let json = sunrise_core::json_nbt::tag_to_json(tag).ok()?;
-        sunrise_world::holder_set::normalize(
-            &json,
-            &sunrise_world::holder_set::HolderSetKinds::installed(),
-        )
-        .ok()
+    enum HolderSet<'a> {
+        Named(resolvable::Identifier<'a>),
+        Direct(&'a [Tag]),
     }
-    matches!((canonical(a), canonical(b)), (Some(a), Some(b)) if a == b)
+
+    fn holders(value: &Tag) -> Option<HolderSet<'_>> {
+        match value {
+            Tag::String(name) if name.0.first() == Some(&u16::from(b'#')) => {
+                resolvable::identifier_units(&name.0[1..]).map(HolderSet::Named)
+            }
+            value @ Tag::String(_) => Some(HolderSet::Direct(std::slice::from_ref(value))),
+            Tag::List(values) => Some(HolderSet::Direct(values)),
+            _ => None,
+        }
+    }
+
+    match (holders(a), holders(b)) {
+        (Some(HolderSet::Named(a)), Some(HolderSet::Named(b))) => a == b,
+        (Some(HolderSet::Direct(a)), Some(HolderSet::Direct(b))) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    match (canonical_identifier(Some(a)), canonical_identifier(Some(b))) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => false,
+                    }
+                })
+        }
+        _ => false,
+    }
+}
+
+fn canonical_identifier(value: Option<&Tag>) -> Option<Tag> {
+    value.and_then(resolvable::identifier).map(resolvable::Identifier::to_tag)
 }
 
 /// `DamageResistant.CODEC` has one required field and ignores unknown record fields.
