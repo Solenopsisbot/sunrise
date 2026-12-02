@@ -57,9 +57,8 @@ pub fn fire_starter_pitch(fire_charge: bool, random: &mut impl RandomSource) -> 
 
 #[derive(Clone, Debug)]
 pub struct ToolRule {
-    /// The rule's `blocks` as the holder-set decoder canonicalised it: an id, a
-    /// `#tag`, a list, or a `neoforge:any`/`and`/`or`/`not` object. Keeping the
-    /// written set rather than a flattened list lets `any` stay a constant.
+    /// The rule's `blocks` as the vanilla holder-set decoder canonicalised it:
+    /// an id, a `#tag`, or a direct list.
     pub blocks: Value,
     pub speed: Option<f32>,
     pub correct: Option<bool>,
@@ -910,8 +909,7 @@ pub struct Items {
     pub enchantments: Arc<crate::enchant::Enchantments>,
 }
 /// The block registry as the shared holder-set predicate asks it: one written id
-/// and whether a tag names the block asked about. `any` never calls this, and a
-/// `#tag` costs the table's lookup instead of materializing the tag.
+/// and whether a tag names the block asked about.
 struct BlockLookup<'a>(&'a Items);
 impl sunrise_world::holder_set::HolderLookup for BlockLookup<'_> {
     type Id = String;
