@@ -196,3 +196,4 @@ sunrise-world level::tick::fire_tick_tests::age_fifteen_rechecks_below_at_its_to
 sunrise-world level::tick::fire_tick_tests::each_burn_roll_asks_its_target_and_notifies_before_replacement lib daily resources
 sunrise-world level::tick::fire_tick_tests::odds_boundaries_and_maximum_spread_speed_do_not_overflow lib daily resources
 sunrise-world level::tick::fire_tick_tests::survival_shape_and_spread_ask_the_neighbours_position_and_inward_face lib daily resources
+sunrise-world level::growth_tests::placed_feature_placement_takes_the_callers_random_and_top_feature lib daily resources

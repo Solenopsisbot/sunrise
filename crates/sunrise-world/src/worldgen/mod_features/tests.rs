@@ -265,7 +265,7 @@ fn modifiers_feed_the_feature_in_vanilla_order() {
         let mut world = World::default();
         assert!(
             placed
-                .place(&mut world, &mut random, [16, 4, 32], blocks())
+                .place(&mut world, &mut random, [16, 4, 32], blocks(), None)
                 .unwrap()
         );
         assert_eq!(*log.lock().unwrap(), [([27, 4, 32], 0), ([16, 4, 36], 0)]);
@@ -287,7 +287,13 @@ fn a_duplicate_final_position_is_placed_twice() {
         // The first call placed, so the placement did.
         assert!(
             placed
-                .place(&mut world, &mut LegacyRandom::new(1), [3, 4, 3], blocks())
+                .place(
+                    &mut world,
+                    &mut LegacyRandom::new(1),
+                    [3, 4, 3],
+                    blocks(),
+                    None
+                )
                 .unwrap()
         );
         assert_eq!(*log.lock().unwrap(), [([3, 4, 3], 0), ([3, 4, 3], 0)]);

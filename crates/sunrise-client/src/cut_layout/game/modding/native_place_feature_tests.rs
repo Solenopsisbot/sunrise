@@ -1,7 +1,7 @@
 //! `level.place_feature` through the public handle: a tree placed as `/place feature` places it,
 //! a feature with no room, and a literal test for each refusal.
 
-use mod_api::{LevelRef, PlaceFeatureRefusal, WorldEpoch};
+use mod_api::{LevelRef, PlaceFeatureRefusal, PlacedFeaturePlacement, WorldEpoch};
 use std::sync::Arc;
 use sunrise_gameplay::game::native_entity_refs::tests::with_game;
 use sunrise_level::chunk::Chunk;
@@ -34,6 +34,12 @@ fn ground(game: &mut sunrise_gameplay::game::ServerGame<'_>, buried: bool) {
 
 /// The middle of chunk (100, 100), one above the floor.
 const AT: [i32; 3] = [1608, 64, 1608];
+
+/// Direct placement with the level's own random and no top feature: what the call did before it
+/// took a placement.
+fn level_random() -> PlacedFeaturePlacement<'static> {
+    PlacedFeaturePlacement::new(None, None)
+}
 
 fn stale(level: LevelRef) -> LevelRef {
     LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension())
@@ -139,7 +145,7 @@ fn a_placed_feature_runs_its_modifiers_before_the_feature() {
         ground(game, false);
         let level = game.level(game.dim.id()).unwrap();
         assert_eq!(
-            level.place_placed_feature(game, "minecraft:oak_checked", AT),
+            level.place_placed_feature(game, "minecraft:oak_checked", AT, level_random()),
             Ok(true)
         );
         let log = game.world.block(AT[0], AT[1], AT[2]);
@@ -150,7 +156,7 @@ fn a_placed_feature_runs_its_modifiers_before_the_feature() {
         let level = game.level(game.dim.id()).unwrap();
         let before = game.world.block(AT[0], AT[1], AT[2]);
         assert_eq!(
-            level.place_placed_feature(game, "minecraft:oak_checked", AT),
+            level.place_placed_feature(game, "minecraft:oak_checked", AT, level_random()),
             Ok(false)
         );
         assert_eq!(game.world.block(AT[0], AT[1], AT[2]), before);
@@ -170,7 +176,7 @@ fn a_biome_filter_refuses_only_when_reached() {
             *game.world.random = LegacyRandom::new(seed);
             let before = game.world.chunks.clone();
             assert_eq!(
-                level.place_placed_feature(game, "minecraft:iceberg_blue", AT),
+                level.place_placed_feature(game, "minecraft:iceberg_blue", AT, level_random()),
                 if reached {
                     Err(PlaceFeatureRefusal::BiomeFilter)
                 } else {
@@ -206,6 +212,82 @@ fn a_biome_filter_refuses_only_when_reached() {
     }
 }
 
+/// A caller's random is the stream the modifiers draw from: the same draws `iceberg_blue` makes
+/// from the level random happen on the caller's, and the level's own stream is left untouched.
+#[test]
+#[ignore = "daily"]
+fn a_caller_random_places_instead_of_the_level_stream() {
+    use mod_api::LegacyRandomSource;
+    use sunrise_core::random::{LegacyRandom, RandomSource};
+    with_game(|game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        // Seed 5133 passes `rarity_filter` and draws the two `in_square` offsets, then reaches
+        // the biome filter.
+        *game.world.random = LegacyRandom::new(5133);
+        let level_before = <(u64, Option<f64>)>::from(&*game.world.random);
+        let mut caller = LegacyRandomSource::new(5133);
+        assert_eq!(
+            level.place_placed_feature(
+                game,
+                "minecraft:iceberg_blue",
+                AT,
+                PlacedFeaturePlacement::new(Some(&mut caller), None),
+            ),
+            Err(PlaceFeatureRefusal::BiomeFilter)
+        );
+        let mut expected = LegacyRandom::new(5133);
+        assert!(expected.next_float() < 1.0 / 200.0);
+        expected.next_int_bound(16).unwrap();
+        expected.next_int_bound(16).unwrap();
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&caller),
+            <(u64, Option<f64>)>::from(&expected)
+        );
+        assert_eq!(
+            <(u64, Option<f64>)>::from(&*game.world.random),
+            level_before
+        );
+    });
+}
+
+/// A named top feature turns the reached biome filter into a membership check: `iceberg_blue`
+/// then either places on a biome that lists it or leaves no position, and never refuses. A top
+/// feature the registry lacks is `UnknownFeature`, as is a placed feature id that is not one.
+#[test]
+#[ignore = "daily"]
+fn a_top_feature_is_checked_against_the_biome() {
+    with_game(|game| {
+        ground(game, false);
+        let level = game.level(game.dim.id()).unwrap();
+        assert!(
+            level
+                .place_placed_feature(
+                    game,
+                    "minecraft:iceberg_blue",
+                    AT,
+                    PlacedFeaturePlacement::new(None, Some("minecraft:iceberg_blue")),
+                )
+                .is_ok()
+        );
+        for (placed, top) in [
+            ("minecraft:iceberg_blue", "mymod:no_such_feature"),
+            ("minecraft:iceberg_blue", "minecraft:oak"),
+        ] {
+            assert_eq!(
+                level.place_placed_feature(
+                    game,
+                    placed,
+                    AT,
+                    PlacedFeaturePlacement::new(None, Some(top)),
+                ),
+                Err(PlaceFeatureRefusal::UnknownFeature),
+                "{top}"
+            );
+        }
+    });
+}
+
 /// Registry-exclusive feature ids must not resolve through the other registry.
 #[test]
 #[ignore = "daily"]
@@ -215,7 +297,7 @@ fn a_placed_feature_id_is_checked_in_its_own_registry() {
         let level = game.level(game.dim.id()).unwrap();
         for id in ["mymod:no_such_tree", "oak_checked", "minecraft:azalea_tree"] {
             assert_eq!(
-                level.place_placed_feature(game, id, AT),
+                level.place_placed_feature(game, id, AT, level_random()),
                 Err(PlaceFeatureRefusal::UnknownFeature),
                 "{id}"
             );
