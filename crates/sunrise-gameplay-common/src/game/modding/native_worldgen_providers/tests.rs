@@ -88,8 +88,6 @@ fn mod_int_and_height_providers_drive_placed_feature_count_and_height_range() {
     int_types.insert(
         "example:constant".to_owned(),
         Arc::new(IntProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:constant".to_owned(),
             inner: Arc::new(ExampleConstantType),
         }),
     );
@@ -98,8 +96,6 @@ fn mod_int_and_height_providers_drive_placed_feature_count_and_height_range() {
     height_types.insert(
         "example:configurable".to_owned(),
         Arc::new(HeightProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:configurable".to_owned(),
             inner: Arc::new(ConfigurableBandHeightType {
                 band_height: band_height.clone(),
             }),
@@ -230,16 +226,12 @@ fn nested_vanilla_and_mod_providers_compose_and_downcast() {
     int_types.insert(
         "example:constant".to_owned(),
         Arc::new(IntProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:constant".to_owned(),
             inner: Arc::new(ExampleConstantType),
         }),
     );
     int_types.insert(
         "example:doubled".to_owned(),
         Arc::new(IntProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:doubled".to_owned(),
             inner: Arc::new(DoubledIntType),
         }),
     );
@@ -248,8 +240,6 @@ fn nested_vanilla_and_mod_providers_compose_and_downcast() {
     height_types.insert(
         "example:offset".to_owned(),
         Arc::new(HeightProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:offset".to_owned(),
             inner: Arc::new(OffsetHeightType),
         }),
     );
@@ -341,16 +331,12 @@ fn unknown_invalid_or_out_of_bounds_provider_fails_decode_cleanly() {
     int_types.insert(
         "example:constant".to_owned(),
         Arc::new(IntProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:constant".to_owned(),
             inner: Arc::new(ExampleConstantType),
         }),
     );
     int_types.insert(
         "example:inverted".to_owned(),
         Arc::new(IntProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:inverted".to_owned(),
             inner: Arc::new(InvertedBoundsType),
         }),
     );
@@ -358,8 +344,6 @@ fn unknown_invalid_or_out_of_bounds_provider_fails_decode_cleanly() {
     height_types.insert(
         "example:panic".to_owned(),
         Arc::new(HeightProviderTypeAdapter {
-            mod_id: "example",
-            type_id: "example:panic".to_owned(),
             inner: Arc::new(PanickingHeightType),
         }),
     );

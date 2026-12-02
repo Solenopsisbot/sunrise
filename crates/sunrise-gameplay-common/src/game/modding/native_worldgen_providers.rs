@@ -11,6 +11,7 @@ use mod_api::{
     IntProviderRef, IntProviderType, RandomSource, VerticalAnchor as ApiVerticalAnchor,
     WorldGenerationContext as ApiWorldGenerationContext,
 };
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 use sunrise_core::nbt::Tag;
