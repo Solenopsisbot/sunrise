@@ -402,6 +402,50 @@ fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent)
 }
 ```
 
+## Per-position block tint data
+
+A block whose world colour comes from its block entity rather than its block state (a dyed chest,
+tinted glass, a painted pipe) publishes per-position `u32` values on the client with
+`host.set_block_tint_data(pos, &values)` and reads them inside its `BlockTintSource` (or
+`SectionGeometry`) callback with `level.block_tint_data(pos)`:
+
+```rust,ignore
+use mod_api::{BlockAndTintGetter, BlockMetadata, BlockState, BlockTintSource, ClientHost};
+
+// On the client thread (e.g. block_entity_data_received, client_chunk_load or a payload):
+host.set_block_tint_data(pos, &[rgb])?;
+
+// In the block's BlockTintSource (runs on meshing workers, no block-entity access needed):
+struct DyedChestTint;
+impl BlockTintSource for DyedChestTint {
+    fn color(&self, _: &BlockState, _: &dyn BlockMetadata) -> u32 {
+        0xFF_FFFF
+    }
+
+    fn color_in_world(
+        &self,
+        _: &BlockState,
+        _: &dyn BlockMetadata,
+        level: &dyn BlockAndTintGetter,
+        pos: [i32; 3],
+    ) -> u32 {
+        level.block_tint_data(pos).first().copied().unwrap_or(0xFF_FFFF)
+    }
+}
+```
+
+- `data` replaces the position's previous values; an empty slice clears them. The section is
+  meshed again only when the values change, so update them when the block's colour changes, not
+  every frame.
+- `NotLoaded` means the position is outside a resident column or the level's height; a refused
+  call changes nothing. The reload and setup contexts do not expose this setter.
+- Values are client-only, never saved or sent, and need no block entity. A resend of a resident
+  column preserves tint data at unchanged cells; unloading the column clears it. A block state or
+  level change also clears the affected cells.
+- `level.block_tint_data(pos)` returns an empty slice when no data was set for `pos` or when
+  `pos` is outside the mesher's 3×3 chunk region. `ClientHost::block_tint_color` and
+  `BlockTintSource::color_as_terrain_particle` read the same per-position values.
+
 ## Persistent groups
 
 Group methods take either the live client host or the scoped client setup or published

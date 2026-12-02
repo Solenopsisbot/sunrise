@@ -16,6 +16,7 @@ Use biome content, region declarations and level handles to control biome genera
 | Place a feature (a tree, a patch, an ore vein) | `LevelRef::place_feature`, as `/place feature` does ([placing a template](placing-a-template.md#placing-a-feature)) | Server |
 | Add a feature type of my own (my tree's shape) | `Registrar::register_feature_type`, named by a configured feature's `"type"` ([feature types](feature-types.md)) | Both |
 | Read a position's blended biome tint | [`ClientHost::biome_tint(pos, resolver)`](#read-blended-biome-tints-on-the-client), or `BlockAndTintGetter::block_tint(pos, resolver)` in `BlockTintSource` callbacks | Client |
+| Tint a block from per-position client data (e.g. a block entity's colour) | [`ClientHost::set_block_tint_data(pos, data)`](../client/model-drawing.md#per-position-block-tint-data) and `BlockAndTintGetter::block_tint_data(pos)` | Client |
 | Tint foliage, grass or water by biome | The `register_color_resolvers` hook for new colour resolvers, and the `biome_colors` hook to change a biome's own colours | Client |
 
 Code and file modifiers support features, spawns, spawn costs, carvers, climate and effects. They apply additions,

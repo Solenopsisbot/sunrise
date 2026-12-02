@@ -15,6 +15,7 @@ use sunrise_world::registry::BlockStateId;
 mod extra_models;
 mod path_type_cache;
 mod pending_entity;
+mod tint_data;
 pub use pending_entity::{EntityLoadReason, PendingEntity};
 
 mod modified;

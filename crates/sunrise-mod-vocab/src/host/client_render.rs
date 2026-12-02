@@ -212,6 +212,30 @@ pub trait ClientRenderClientHost {
         models: &[ModelRef],
     ) -> Result<(), BlockExtraModelsError>;
     /// Side: client.
+    /// Per-position values (typically one or a few `u32` colours or flags) for the block at
+    /// `pos` in this client's level, read by [`BlockTintSource`](crate::BlockTintSource) and
+    /// [`SectionGeometry`](crate::SectionGeometry) through
+    /// [`BlockAndTintGetter::block_tint_data`](crate::BlockAndTintGetter::block_tint_data) on
+    /// the meshing workers, without touching block entities from workers.
+    ///
+    /// `data` replaces the list the position had; an empty slice clears it. The section is
+    /// meshed again when the list changes. The list is the client's own, never saved or sent:
+    /// it is cleared when the block state at `pos` or the player's level changes. A resend of
+    /// a resident column preserves tint data at unchanged cells; unloading the column clears
+    /// it. A block entity is not needed.
+    ///
+    /// The reload and setup contexts do not expose this setter; set tint data from a live
+    /// client callback (such as `block_entity_data_received`, `client_chunk_load`, a payload
+    /// handler or `client_tick_pre`).
+    ///
+    /// A refused call changes nothing: `NotLoaded` means the position is outside a resident
+    /// column or the level height.
+    fn set_block_tint_data(
+        &mut self,
+        pos: [i32; 3],
+        data: &[u32],
+    ) -> Result<(), BlockTintDataError>;
+    /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: what each resolved block state draws on its six sides, preserving
     /// its properties without reparsing names. Resolve states once at load. Each face's sprite (array and

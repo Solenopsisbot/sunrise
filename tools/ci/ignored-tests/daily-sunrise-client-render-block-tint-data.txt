@@ -1,0 +1,2 @@
+# Tint-data fixture loads prepared resources and writes the process-wide block tables.
+sunrise-client-render mesher::mod_tint_tests::a_block_tint_source_reads_per_position_tint_data lib daily child-process

@@ -862,6 +862,11 @@ pub struct Chunk {
     /// draws them after the block's own models. A change of the cell's state drops its list;
     /// dropped with the chunk, never saved or sent.
     pub extra_models: crate::fast_hash::FxHashMap<u32, Arc<[mod_api::ModelRef]>>,
+    /// Per-position tint values a client mod attaches to a cell's block
+    /// (`ClientRenderClientHost::set_block_tint_data`), by [`Self::dynamic_cell`]: read by
+    /// `BlockAndTintGetter::block_tint_data` on the meshing workers. A change of the cell's
+    /// state drops its values; dropped with the chunk, never saved or sent.
+    pub tint_data: crate::fast_hash::FxHashMap<u32, Arc<[u32]>>,
 }
 impl Chunk {
     /// An all-air chunk in the current `layout`.
@@ -902,6 +907,7 @@ impl Chunk {
             dynamic_pending: false,
             connection_groups: Default::default(),
             extra_models: Default::default(),
+            tint_data: Default::default(),
         }
     }
     /// The [`Self::dynamic_emission`] / [`Self::connection_groups`] key of the cell at `y`
@@ -1073,9 +1079,12 @@ impl Chunk {
             if !self.dynamic_emission.is_empty() {
                 self.dynamic_emission.remove(&cell);
             }
-            // So are the models a mod drew with it.
+            // So are the models and tint data a mod attached to it.
             if !self.extra_models.is_empty() {
                 self.extra_models.remove(&cell);
+            }
+            if !self.tint_data.is_empty() {
+                self.tint_data.remove(&cell);
             }
             for map in [&mut self.surface, &mut self.motion_blocking] {
                 map.write(column(x, z), y);
@@ -1086,7 +1095,7 @@ impl Chunk {
     /// Section `s`'s block states replaced whole (a bulk edit): its storage
     /// compacted, and the heightmaps built again on their next read.
     pub fn replace_blocks(&mut self, s: usize, values: &[u32; 4096]) {
-        // The parts' answers and the mods' models of the cells whose state changes go with it.
+        // The parts' answers and the mods' models and tint data of the cells whose state changes go with it.
         let old = &self.sections[s];
         let kept = |&cell: &u32| {
             let i = (cell & 4095) as usize;
@@ -1094,6 +1103,7 @@ impl Chunk {
         };
         self.dynamic_emission.retain(|cell, _| kept(cell));
         self.extra_models.retain(|cell, _| kept(cell));
+        self.tint_data.retain(|cell, _| kept(cell));
         let section = Arc::make_mut(&mut self.sections[s]);
         section.blocks = Section::from_blocks(values);
         section.compact();
