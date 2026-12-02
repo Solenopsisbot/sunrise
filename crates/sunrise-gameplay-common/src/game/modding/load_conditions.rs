@@ -416,18 +416,22 @@ pub fn conditions_for_mods(
         let enabled = sources.code_owner_enabled(owner.id());
         let owner = owner.clone();
         let handler = handler.clone();
-        (name.clone(), move |args: &serde_json::Value| {
-            if !enabled {
-                return Ok(false);
-            }
-            // The evaluator passes the arguments without the key that named the condition.
-            owner
-                .call("load condition", "test_load_condition", || {
-                    handler.test(args)
-                })
-                .map_err(|reason| format!("condition {name}: {reason}"))?
-                .map_err(|error| format!("condition {name}: mod {}: {error}", owner.id()))
-        })
+        (
+            name.clone(),
+            move |args: &serde_json::Value, conditions: &dyn mod_api::LoadConditionContext| {
+                if !enabled {
+                    return Ok(false);
+                }
+                // The evaluator passes the arguments without the key that named the condition,
+                // and lends the load's own evaluator for a nested condition in them.
+                owner
+                    .call("load condition", "test_load_condition", || {
+                        handler.test(args, conditions)
+                    })
+                    .map_err(|reason| format!("condition {name}: {reason}"))?
+                    .map_err(|error| format!("condition {name}: mod {}: {error}", owner.id()))
+            },
+        )
     }))
 }
 

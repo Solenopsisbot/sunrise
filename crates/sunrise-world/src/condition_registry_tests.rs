@@ -1,4 +1,5 @@
 use super::*;
+use mod_api::LoadConditionContext;
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -8,7 +9,7 @@ use std::sync::{
 fn registered(count: Arc<AtomicUsize>) -> LoadConditions {
     LoadConditions::new(["testmod", "othermod"]).with_lookup([(
         "testmod:flag",
-        move |args: &Value| {
+        move |args: &Value, _: &dyn mod_api::LoadConditionContext| {
             count.fetch_add(1, Ordering::SeqCst);
             args["value"]
                 .as_bool()
@@ -102,7 +103,7 @@ fn only_typed_context_reads_partition_cached_conditions() {
     let count = Arc::new(AtomicUsize::new(0));
     let load = LoadConditions::new([]).with_lookup([("test:flag", {
         let count = count.clone();
-        move |args: &Value| {
+        move |args: &Value, _: &dyn mod_api::LoadConditionContext| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(args["value"] == "neoforge:registered")
         }
@@ -230,4 +231,66 @@ fn inventory_partitions_are_shared_by_readers_of_the_same_candidate() {
     assert!(one.allows_file(&file, "shared.json"));
     assert!(two.allows_file(&file, "shared.json"));
     assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// A handler's nested condition is tested by the load's own evaluator, so it answers as the
+/// same condition in the file's own list does.
+#[test]
+fn a_handler_tests_a_nested_condition_as_the_files_own_list_does() {
+    let conditions = LoadConditions::new(["present"]).with_lookup([(
+        "test:exists",
+        |args: &Value, nested: &dyn LoadConditionContext| {
+            nested
+                .test(&args["condition"])
+                .map_err(|error| error.message)
+        },
+    )]);
+    for (modid, expected) in [("present", true), ("absent", false)] {
+        let nested = json!({"type":"neoforge:mod_loaded","modid":modid});
+        let own = json!({"neoforge:conditions":[nested.clone()]});
+        let through_handler =
+            json!({"neoforge:conditions":[{"type":"test:exists","condition":nested}]});
+        assert_eq!(
+            conditions.allows_file_isolated(&own, "own.json"),
+            Ok(expected),
+            "{modid}"
+        );
+        assert_eq!(
+            conditions.allows_file_isolated(&through_handler, "nested.json"),
+            Ok(expected),
+            "{modid}"
+        );
+    }
+}
+
+/// A nested unknown type is the file's error, and a nested condition this load cannot
+/// answer omits the file instead of letting a handler negate the unavailable answer.
+#[test]
+fn nested_unknown_types_error_and_unavailable_context_still_omits_the_file() {
+    let conditions = LoadConditions::new([]).with_lookup([(
+        "test:exists",
+        |args: &Value, nested: &dyn LoadConditionContext| {
+            let answer = nested
+                .test(&args["condition"])
+                .map_err(|error| error.message)?;
+            Ok(if args["negate"] == true {
+                !answer
+            } else {
+                answer
+            })
+        },
+    )]);
+    let unknown = json!({"neoforge:conditions":[
+        {"type":"test:exists","condition":{"type":"test:missing"}}
+    ]});
+    assert_eq!(
+        conditions.allows_file_isolated(&unknown, "unknown.json"),
+        Err("unknown load conditions [test:missing]".into())
+    );
+    let unbound = json!({"neoforge:conditions":[
+        {"type":"test:exists","negate":true,
+         "condition":{"type":"neoforge:tag_empty","tag":"test:x"}}
+    ]});
+    assert!(!conditions.allows_file(&unbound, "unbound.json"));
+    assert_eq!(conditions.check_errors(), Ok(()));
 }
