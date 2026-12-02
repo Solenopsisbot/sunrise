@@ -715,10 +715,10 @@ impl<'load> DecodedFileConditions<'load> {
                 ConditionProgress::Complete(allowed) => Ok(allowed),
                 ConditionProgress::NeedsRegistry(_) => unreachable!("no pending registries"),
             };
-            Ok((verdict, evaluation.nested_context_used.get()))
+            (verdict, evaluation.nested_context_used.get())
         };
         if !self.load.has_registered() {
-            return evaluate().map(|(verdict, _)| verdict);
+            return evaluate().0;
         }
         let path = path();
         let path = if path.starts_with("data/") {
