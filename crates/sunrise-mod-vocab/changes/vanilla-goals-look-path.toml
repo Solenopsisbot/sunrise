@@ -1,0 +1,3 @@
+ids = ["handle:GoalRegistrar::vanilla_goal", "handle:GoalRegistrar::vanilla_target_goal", "handle:GoalContext::can_path_to", "handle:GoalContext::look_at_with", "handle:GoalContext::look_at_entity", "handle:GoalContext::snap_to"]
+why = "Mob goal parts can register vanilla goals and use vanilla look, snap, and path probes."
+migrate = "Rebuild against this SDK and use the vanilla goal and MobHost methods exposed by the new surface."
