@@ -1586,7 +1586,7 @@ impl Items {
                         &r["blocks"],
                         &sunrise_world::holder_set::HolderSetKinds::installed(),
                     )
-                    .map_err(|error| {
+                    .map_err(|error| -> Box<dyn std::error::Error> {
                         format!(
                             "item {name}: minecraft:tool rule blocks cannot be decoded: {error}"
                         )
