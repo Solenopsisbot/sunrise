@@ -1,0 +1,7 @@
+ids = [
+    "handle:ParticleProviders::register_special_item",
+    "handle:ParticleProviderRegistry::into_providers",
+    "type:ParticleProviderTable",
+]
+why = "`register_particle_providers` can bind a mod's own registered particle type to vanilla's item-fragment provider (NeoForge's `registerSpecial(type, new BreakingItemParticle.Provider())` over `ItemParticleOption`): every spawn draws one small tumbling crumb of the stack the type's `ItemStack` value carries, with the client's packs and that stack's components choosing the sprites, and no `particles/<path>.json` needed. `ParticleProviderRegistry::into_providers` now returns the finished `ParticleProviderTable` (each type's sprite-set factory, and the item-fragment types) instead of the factory map alone, and a later sprite-set or item-fragment registration for a type replaces the earlier binding. Vanilla's `ParticleOptions::item_stack` over such a key carries the stack as the type's value through its own stream codec, and refuses a key with no registered type."
+migrate = "Nothing to migrate: `register_particle_providers` and `register_sprite_set` keep their meaning. Pass the whole value `ParticleProviderRegistry::into_providers` returns to `register_particle_providers` (it no longer returns a bare factory map), or read `providers()` from it. To shed a stack's crumbs under your own key, register a `ParticleType<ItemStack>` with `ParticleStreamCodec::wire()`, call `event.providers.register_special_item(ty)`, and spawn `ty.options(stack)`."

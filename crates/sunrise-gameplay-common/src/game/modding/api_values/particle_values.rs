@@ -13,6 +13,8 @@ pub enum ParticleValueError {
     /// An item crumb's colour has a component outside `0.0..=1.0`.
     ColorRange,
     InvalidStack,
+    /// `item_stack` named a particle key with no registered type to carry the stack.
+    ItemStackUnregistered,
 }
 
 fn finite(options: &ApiOptions) -> bool {
@@ -55,15 +57,29 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
         if let Some(value) = self.typed() {
             return EngineOptions::typed(value.clone()).ok_or(ParticleValueError::UnknownProvider);
         }
+        let kind = mod_api::__private::particle_kind(self.key())
+            .ok_or(ParticleValueError::UnknownProvider)?;
+        // Vanilla's item-stack option over a mod's own key: the stack is the registered type's
+        // value, so it travels through that type's codec and the client draws its crumbs.
+        if let Some(stack) = &self.item_stack
+            && kind == ParticleKind::Custom
+        {
+            if mod_api::__private::particle_override_limiter(self.key()).is_none() {
+                return Err(ParticleValueError::ItemStackUnregistered);
+            }
+            return EngineOptions::typed(mod_api::__private::item_stack_value(
+                self.key(),
+                stack.clone(),
+            ))
+            .ok_or(ParticleValueError::UnknownProvider);
+        }
         if mod_api::__private::particle_override_limiter(self.key()).is_some() {
             return Err(ParticleValueError::UnknownProvider);
         }
         if !finite(self) {
             return Err(ParticleValueError::NonFinite);
         }
-        let (ty, custom) = match mod_api::__private::particle_kind(self.key())
-            .ok_or(ParticleValueError::UnknownProvider)?
-        {
+        let (ty, custom) = match kind {
             ParticleKind::Vanilla(index) => (
                 *ParticleType::ALL
                     .get(index as usize)
@@ -301,6 +317,69 @@ mod tests {
                 .unwrap()
                 .color,
             [1.5, 0.0, 0.0, 1.0]
+        );
+    }
+
+    /// Vanilla's item-stack option over a mod's own key becomes that registered type's value, so
+    /// the stack travels through the type's codec; a key with no registered type is refused.
+    #[test]
+    fn an_item_stack_over_a_mod_key_is_that_registered_types_value() {
+        struct Register;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Register {
+            fn register(
+                &self,
+                registrar: &mut dyn mod_api::Registrar,
+                _: &mod_api::RegistrationContext,
+            ) {
+                registrar.register_particle_type::<mod_api::ItemStack>(
+                    "crumb",
+                    false,
+                    mod_api::ParticleMapCodec::new(
+                        |_, _| Err("no structured item crumbs here".into()),
+                        |_, _| Err("no structured item crumbs here".into()),
+                    ),
+                    mod_api::ParticleStreamCodec::wire(),
+                );
+            }
+        }
+        let entries = [mod_api::ModEntry::new("test", Box::new(Register))];
+        mod_platform::__private::part_tests::install_parts_fixture(&entries).unwrap();
+        crate::game::api_values::resolve_stack_boundary_test_items();
+        mod_api::__private::resolve_particles(
+            ["minecraft:item", "test:crumb", "test:asset"],
+            |id| {
+                if id == "test:crumb" || id == "test:asset" {
+                    Some(ParticleKind::Custom)
+                } else {
+                    ParticleType::from_name(id).map(|ty| ParticleKind::Vanilla(ty as u32))
+                }
+            },
+        )
+        .unwrap();
+        let stack =
+            mod_api::ItemStack::of(mod_api::__private::item_key("minecraft:stick").unwrap());
+        let key = mod_api::__private::particle_named_key("test:crumb").unwrap();
+        let engine = ApiOptions::item_stack(key, stack.clone())
+            .try_into_engine(&())
+            .unwrap();
+        let (value, _) = engine
+            .typed_particle
+            .expect("the stack is the type's value");
+        assert_eq!(value.key(), key);
+        assert_eq!(engine.mod_particle.as_deref(), Some("test:crumb"));
+        assert_eq!(engine.item_stack, None, "the stack does not stay an option");
+        assert_eq!(
+            mod_api::__private::item_stack_of(&value),
+            Some(stack.clone())
+        );
+        // An asset-only type has no codec to carry a stack.
+        let asset = mod_api::__private::particle_named_key("test:asset").unwrap();
+        assert_eq!(
+            ApiOptions::item_stack(asset, stack.clone())
+                .try_into_engine(&())
+                .map(|_| ()),
+            Err(ParticleValueError::ItemStackUnregistered)
         );
     }
 }
