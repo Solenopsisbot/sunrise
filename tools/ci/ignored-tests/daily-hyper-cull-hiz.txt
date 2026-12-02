@@ -1,0 +1,4 @@
+sunrise-client-render gfx::cull::tests::hiz_occlusion_sets_phase2_instance_counts_and_results lib daily gpu
+sunrise-client-render gfx::gpu_culling::tests::benchmark_hyper_cull_gpu lib daily gpu
+sunrise-client-render gfx::gpu_culling::tests::two_phase_hiz_occlusion_culls_behind_wall_and_reveals_on_turn lib daily gpu
+sunrise-client-render gfx::hiz::tests::gpu_hiz_spd_and_fallback_match_cpu_bit_exact lib daily gpu

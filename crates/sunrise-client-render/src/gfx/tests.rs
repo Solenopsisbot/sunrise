@@ -147,9 +147,10 @@ fn translucent_batching_is_offered_with_indirect_multi_draws_except_on_opengl() 
 /// shaders with storage buffers enough, where Translucent Batching is (indirect
 /// multi-draws that aren't OpenGL's) and vanilla frames are never drawn flat, and never
 /// on Intel Gen11/Gen12's Vulkan driver, whose draws read instance-rate origins from the
-/// wrong first instance, even with flat draws off there, nor on DX12 with flat page
-/// groups, whose count draws leave the base vertex out of the pulled pipelines'
-/// `vertex_index`.
+/// GPU culling is offered where compute shaders, 8 storage buffers, and indirect
+/// multi-draws with `first_instance` work and vanilla never draws flat (neither on Intel
+/// Gen11/Gen12 Vulkan drivers nor OpenGL). Devices without `MULTI_DRAW_INDIRECT_COUNT`,
+/// or DX12 with flat page groups, use the portable `ZeroedInstances` indirect fallback.
 #[test]
 fn gpu_culling_is_offered_where_counts_are_drawn_and_vanilla_never_draws_flat() {
     let vulkan = adapter(wgpu::DeviceType::DiscreteGpu);
@@ -178,22 +179,24 @@ fn gpu_culling_is_offered_where_counts_are_drawn_and_vanilla_never_draws_flat() 
     // No flat draws, or flat draws for a shader pack's terrain alone.
     assert!(offered(&vulkan, counts, compute, 8, true, None));
     assert!(offered(&vulkan, counts, compute, 8, true, Some(usize::MAX)));
+    // Portable fallback works without MULTI_DRAW_INDIRECT_COUNT too.
+    let none = wgpu::Features::empty();
+    assert!(offered(&vulkan, none, compute, 8, true, None));
     // Vanilla frames drawn flat past MIN_SECTIONS (Metal), or all of them.
     let min = super::flat::MIN_SECTIONS;
     assert!(!offered(&vulkan, counts, compute, 8, true, Some(min)));
     assert!(!offered(&vulkan, counts, compute, 8, true, Some(0)));
-    let none = wgpu::Features::empty();
-    assert!(!offered(&vulkan, none, compute, 8, true, None));
     let no_compute = wgpu::DownlevelFlags::empty();
     assert!(!offered(&vulkan, counts, no_compute, 8, true, None));
     assert!(!offered(&vulkan, counts, compute, 7, true, None));
     assert!(!offered(&vulkan, counts, compute, 8, false, None));
     assert!(!offered(&gl, counts, compute, 8, true, None));
     assert!(!offered(&intel, counts, compute, 8, true, None));
+    // DX12 is supported both with Count (no flat page groups) and ZeroedInstances (flat page groups).
     assert!(offered(&dx12, counts, compute, 8, true, None));
-    assert!(!offered(&dx12, counts, compute, 8, true, Some(usize::MAX)));
+    assert!(offered(&dx12, counts, compute, 8, true, Some(usize::MAX)));
     // The settings offer it there, but not on a software adapter (WARP, lavapipe),
-    // whose pass would run on the CPU, and they say why not on DX12 with flat page groups.
+    // whose pass would run on the CPU.
     use crate::graphics::GpuCullingOffer as O;
     let offer = super::gpu_culling::offer;
     assert_eq!(offer(&vulkan, true, true), O::Offered);
@@ -211,6 +214,7 @@ fn gpu_culling_is_offered_where_counts_are_drawn_and_vanilla_never_draws_flat() 
         O::Unsupported
     );
     assert_eq!(offer(&dx12, true, false), O::Offered);
+    assert_eq!(offer(&dx12, true, true), O::Offered);
     assert_eq!(offer(&dx12, false, true), O::Dx12);
 }
 
@@ -812,10 +816,13 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "oit.wgsl" || name == "gpu_occlusion.wgsl" || name == "hdr_light.wgsl" {
-            // The shared maths: it needs the file it is appended to. GPU culling's
-            // occlusion test is appended to gpu_culling.wgsl, on Vulkan alone.
+        if name == "oit.wgsl" || name == "hdr_light.wgsl" {
+            // The shared maths: it needs the file it is appended to.
             continue;
+        } else if name == "gpu_culling_scan_portable.wgsl" {
+            sources.push((path, super::gpu_culling::culling_shader_source(false)));
+        } else if name == "gpu_culling_scan_subgroup.wgsl" {
+            sources.push((path, super::gpu_culling::culling_shader_source(true)));
         } else if name == "rt_unpack.wgsl" {
             // Appended to terrain.wgsl (`ray_scene`'s `Unpacker`), on ray tracing devices.
             continue;
@@ -945,9 +952,16 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
             )
             .unwrap();
             let mut hlsl = String::new();
+            let mut hlsl_opts = naga::back::hlsl::Options::default();
+            if text.contains("subgroup_")
+                || text.contains("subgroupShuffle")
+                || text.contains("subgroupAdd")
+            {
+                hlsl_opts.shader_model = naga::back::hlsl::ShaderModel::V6_0;
+            }
             naga::back::hlsl::Writer::new(
                 &mut hlsl,
-                &naga::back::hlsl::Options::default(),
+                &hlsl_opts,
                 &naga::back::hlsl::PipelineOptions {
                     entry_point: Some((entry.stage, entry.name.clone())),
                 },

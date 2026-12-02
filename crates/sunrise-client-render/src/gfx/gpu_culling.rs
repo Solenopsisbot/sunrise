@@ -1,75 +1,20 @@
-//! GPU culling: the frame's near solid sections culled and their draws listed
-//! by a compute pass, and drawn with one `multi_draw_indexed_indirect_count`
-//! per arena page, where the device can draw a count the GPU wrote
-//! (`MULTI_DRAW_INDIRECT_COUNT`: DX12, Vulkan 1.2 or
-//! `VK_KHR_draw_indirect_count`). Walking those sections on the CPU, listing a
-//! few draws per section by the sides it shows the eye and grouping them by
-//! page costs the render thread time in proportion to the sections in view.
+//! GPU culling: the frame's near solid sections culled, depth-bucketed front-to-back,
+//! and listed by a compute pass, drawn with `multi_draw_indexed_indirect_count` where
+//! available or a portable `multi_draw_indexed_indirect` fallback with zeroed
+//! `instance_count` otherwise.
 //!
-//! Every resident section with solid quads has a record here, under an id it
-//! keeps for as long as it stays (`SectionGpu::gpu_id`; resident slots move on
-//! every removal). The pass keeps the sections whose column is within the
-//! render distance (`streaming::in_view_distance`), that cave culling's graph
-//! reaches and whose box is in the frustum, and draws the runs of each one's
-//! solid quads that can face the eye (gfx.rs `facing_runs`), with the origin
-//! the walk would give it: `resident::origin`'s f32 bits, copied, never
-//! computed on the GPU. Within the render distance the CPU's walk then lists
-//! only the sections whose translucent quads it draws, that have no record, or
-//! that fade (`Resident::walk`); past it, it lists every section as before. A
-//! section whose instance carries a fade, fading in or out, has its record
-//! flagged (`FADING`, gfx.rs `mark_fades`) until it is whole: the pass leaves
-//! it out, and the CPU draws it with its fade.
+//! Two-phase occlusion culling uses a single-pass subgroup SPD Hi-Z depth pyramid
+//! (`gfx/hiz.rs`) and compute AABB testing (`gpu_hiz_test.wgsl`), replacing 36-vertex
+//! bounding-box rasterization and working across Vulkan, Adreno, DX12, and Metal without
+//! requiring `SHADER_EARLY_DEPTH_TEST`.
 //!
-//! The graph is the one the walk reads that frame (`occlusion::Reach`). Its
-//! search keeps the cells it reached as bits too, and `Occlusion` a generation
-//! that changes whenever an answer of its `contains` may: the pass keeps a copy
-//! of the bits, sent through the staging belt when the generation moves, and
-//! the shader's `reached` answers as `contains` does, the sky band above a
-//! clamped box included.
-//!
-//! The integer frustum test (`tables`, `rounded_box`) keeps every section the
-//! walk's would and a thin shell more, alike on every backend; a frame whose
-//! sums could leave i32 is drawn by the CPU (`Prepared::Cpu`).
-//!
-//! Its statistics, the sections the pass kept and their draws (`counts[0]`,
-//! `counts[1]`), are copied after the pass into one of `READBACKS` small
-//! buffers with the CPU's part of the same frame (`copy_stats`), mapped once the
-//! frame is submitted (`submitted`, from the frame's after-submit hook) and
-//! taken in a frame or a few later (`collect`); nothing waits for them.
-//!
-//! A record also holds where its section's buckets of solid quads by the side
-//! they face end, and what `mesher::Sides::visible_from` compares the eye with
-//! for each, its margin in (`Sides::thresholds`); the tables hold the eye less
-//! each origin, the CPU's own f32 difference. Both are keys that order as their
-//! floats do (`order_key`), so the shader only compares integers and finds the
-//! CPU's runs on every backend, a GPU that flushes subnormal floats too. The
-//! buckets that can face the eye lie in at most `RUNS` runs: a draw each.
-//!
-//! The pass `apply`s the records that changed, then `cull` keeps the sections
-//! in view, writes their runs and counts their draws per page and block of ids,
-//! `scan` turns the counts into where each block's draws start, and `scatter`
-//! writes every block's draws there in id order, each section's in its runs'.
-//! Appended with atomics alone, a page's draws would come in the order the GPU
-//! happens to schedule them, and where faces of two sections meet at exactly
-//! the same depth the later draw keeps the pixel, so such pixels would flicker;
-//! in id order they differ from the CPU's front-to-back order only there, and
-//! stay put.
-//!
-//! This is not `cull` (occlusion culling, `SUNRISE_GPU_CULL`), which tests the
-//! CPU's lists against phase 1's depth: frames drawn from here leave it off.
-//!
-//! wgpu checks a count draw only against the size of its buffers, never draw by
-//! draw, so every draw here is in bounds by construction: it draws a run of its
-//! section's own solid quads (a record's buckets end within them), so its index
-//! count is at most theirs times 6, which the quad index buffer covers (it grows
-//! before a larger mesh uploads), and its base vertex lies in its section's own
-//! range of the page it is drawn from; its first instance is an id below the
-//! table's end, which `origins` holds; and each page's count is clamped to its
-//! region, which `scatter` never writes past. A region has room for `RUNS` draws
-//! of every record of its page, the most a section has, so nothing is clamped.
+//! Draws on every arena page are ordered front-to-back across 16 logarithmic radial
+//! distance buckets (`DEPTH_BUCKETS`) and deterministically by `(section id, run)` within
+//! each bucket so Early-Z rejects occluded far sections while coplanar faces never flicker.
 use super::{
     Frustum, SectionKey,
     arena::{Arena, Grown, try_create},
+    hiz::HizPyramid,
     occlusion::Reach,
     pack_timing::{PassTiming, compute_parts},
     resident,
@@ -284,13 +229,77 @@ pub(super) struct Params {
 /// Counts before the pages' (the shader's `STATS`): the sections `cull` kept,
 /// the draws (fewer only where a region was short), then occlusion's: the
 /// quads of the sections with runs and of the tested boxes not seen (the
-/// gate's share), the box draw (its instances: the boxes tested), and the
-/// boxes not seen.
+/// gate's share), reserved, tested box count (`BOX + 1`), indirect compute
+/// dispatch args for `hiz_test` (`HIZ_DISPATCH..+3`), boxes not seen, phase 2's
+/// draws, and a spare.
 const STATS: u64 = 12;
 const QUADS: usize = 2;
 const HIDDEN_QUADS: usize = 3;
 const BOX: u64 = 4;
+const HIZ_DISPATCH: u64 = 6;
 const HIDDEN: usize = 9;
+/// Logarithmic front-to-back radial distance buckets per arena page (`gpu_culling.wgsl`).
+pub(super) const DEPTH_BUCKETS: u32 = 16;
+
+/// CPU mirror of `gpu_culling.wgsl`'s `depth_bucket`: 4-bit logarithmic radial
+/// distance bucket `0..DEPTH_BUCKETS` (front-to-back) for a camera-relative section origin.
+#[cfg(test)]
+pub(super) fn depth_bucket(origin: Vec3) -> u32 {
+    let c = origin + Vec3::splat(8.0);
+    let d2 = c.dot(c);
+    if d2.is_nan() || d2 < 1.0 {
+        return 0;
+    }
+    let d2_u = d2.min(4_294_967_040.0) as u32;
+    let msb = 31u32 - d2_u.max(1).leading_zeros();
+    (msb.max(7) - 7).min(DEPTH_BUCKETS - 1)
+}
+
+/// Composed WGSL source for GPU culling: subgroup-accelerated scan/scatter when `subgroups`,
+/// portable workgroup fallback otherwise.
+pub(super) fn culling_shader_source(subgroups: bool) -> String {
+    if subgroups {
+        [
+            include_str!("gpu_culling.wgsl"),
+            include_str!("gpu_culling_scan_subgroup.wgsl"),
+        ]
+        .concat()
+    } else {
+        [
+            include_str!("gpu_culling.wgsl"),
+            include_str!("gpu_culling_scan_portable.wgsl"),
+        ]
+        .concat()
+    }
+}
+
+/// How `GpuCulling::draw` submits each page's indirect draw list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndirectMode {
+    /// Hardware `multi_draw_indexed_indirect_count` (Vulkan 1.2 / `VK_KHR_draw_indirect_count`,
+    /// DX12 without pulled flat page groups).
+    Count,
+    /// Portable fallback: zero unused indirect slots (`instance_count = 0`) and draw via
+    /// `multi_draw_indexed_indirect`. Works without `MULTI_DRAW_INDIRECT_COUNT` and on DX12
+    /// with pulled flat page groups (where count draws drop `base_vertex`).
+    ZeroedInstances,
+}
+
+/// Selects `IndirectMode::Count` when the device supports `MULTI_DRAW_INDIRECT_COUNT` and
+/// preserves `base_vertex`, otherwise falls back to `IndirectMode::ZeroedInstances`.
+pub(crate) fn indirect_mode(
+    info: &wgpu::AdapterInfo,
+    features: wgpu::Features,
+    flat_page_groups: bool,
+) -> IndirectMode {
+    if features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        && !loses_base_vertex(info, flat_page_groups)
+    {
+        IndirectMode::Count
+    } else {
+        IndirectMode::ZeroedInstances
+    }
+}
 /// Statistics on their way back at once, a frame or a few late so the CPU never
 /// waits (as `cull`'s results).
 const READBACKS: usize = 3;
@@ -665,17 +674,14 @@ pub(super) fn keeps(params: &Params, words: &[u32], record: &Record) -> bool {
     in_frustum(params, words, c, test_box)
 }
 
-/// Whether GPU culling is offered: where the device draws a count the GPU wrote
-/// and runs compute shaders, where its multi-draws offset instance-rate origins
-/// by each draw's first instance (`multi_draw`; Intel Gen11/Gen12's Vulkan
-/// driver gets that wrong, `flat::is_broken_intel_vulkan`, tested here too for
-/// when flat draws are off), where Translucent Batching is
-/// (`translucent_batchable`), and where vanilla frames never draw flat (flat
-/// draws off, or for a shader pack's terrain alone): flat draws copy the CPU's
-/// lists.
+/// Whether GPU culling is offered: where the device runs compute shaders and indirect
+/// multi-draws with `first_instance` (`translucent_batchable`), vanilla frames never draw flat,
+/// and the Vulkan Intel Gen11/Gen12 `first_instance` bug is absent. Devices without
+/// `MULTI_DRAW_INDIRECT_COUNT` (or DX12 with pulled flat page groups, where count draws drop
+/// `base_vertex`) use the portable `IndirectMode::ZeroedInstances` fallback.
 pub(super) fn supported(
     info: &wgpu::AdapterInfo,
-    features: wgpu::Features,
+    _features: wgpu::Features,
     downlevel: wgpu::DownlevelFlags,
     limits: &wgpu::Limits,
     multi_draw: bool,
@@ -683,12 +689,10 @@ pub(super) fn supported(
 ) -> bool {
     super::translucent_batchable(info, multi_draw)
         && flat_min_sections.is_none_or(|min| min == usize::MAX)
-        && features.contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
         && downlevel.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
         // The pass binds 8, the last cave culling's graph.
         && limits.max_storage_buffers_per_shader_stage >= 8
         && !super::flat::is_broken_intel_vulkan(info)
-        && !loses_base_vertex(info, flat_min_sections.is_some())
 }
 
 /// DX12's count draws leave each draw's base vertex out of `vertex_index`, by which the
@@ -900,28 +904,28 @@ struct Readback {
     occluded: bool,
 }
 
-/// The occlusion test (`gpu_occlusion.wgsl`): its boxes' pipeline and bind
-/// group, and phase 2's passes (count2, scan2, scatter2).
-struct BoxTest {
-    pipeline: wgpu::RenderPipeline,
+/// Compute Hi-Z occlusion test (`gpu_hiz_test.wgsl`) and phase 2 compaction passes
+/// (`count2`, `scan_buckets2`, `scan_pages2`, `scatter2`).
+struct HizTest {
+    pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    group: Option<wgpu::BindGroup>,
-    phase2: [wgpu::ComputePipeline; 3],
+    group: Option<(u64, wgpu::BindGroup)>,
+    phase2: [wgpu::ComputePipeline; 4],
 }
 
-impl BoxTest {
-    /// `color`: the world pass's colour format. `None` when the device fails to
-    /// make the pipelines: GPU culling then runs without the test.
+impl HizTest {
+    /// Builds the compute Hi-Z AABB occlusion test pipeline and phase 2 compaction pipelines.
+    /// `None` if shader compilation fails: GPU culling then runs without occlusion culling.
     fn new(
         device: &wgpu::Device,
-        color: wgpu::TextureFormat,
         compute: &wgpu::BindGroupLayout,
+        main_module: &wgpu::ShaderModule,
     ) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility,
+            visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
                 ty,
                 has_dynamic_offset: false,
@@ -929,67 +933,35 @@ impl BoxTest {
             },
             count: None,
         };
-        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
-        use wgpu::ShaderStages as S;
+        let storage =
+            |binding, read_only| entry(binding, wgpu::BufferBindingType::Storage { read_only });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("GPU culling occlusion test"),
+            label: Some("GPU culling Hi-Z test"),
             entries: &[
-                entry(0, S::VERTEX_FRAGMENT, wgpu::BufferBindingType::Uniform),
-                entry(9, S::VERTEX, storage(true)),
-                entry(10, S::VERTEX, storage(true)),
-                entry(11, S::FRAGMENT, storage(false)),
-                entry(12, S::VERTEX, storage(true)),
+                entry(0, wgpu::BufferBindingType::Uniform),
+                storage(1, true),
+                storage(2, true),
+                storage(3, false),
+                storage(4, true),
+                entry(5, wgpu::BufferBindingType::Uniform),
+                storage(6, true),
             ],
         });
-        let source = [
-            include_str!("gpu_culling.wgsl"),
-            include_str!("gpu_occlusion.wgsl"),
-        ]
-        .concat();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("GPU culling occlusion test"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+        let hiz_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("GPU culling Hi-Z test"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("gpu_hiz_test.wgsl").into()),
         });
-        let layouts = [Some(&layout)];
-        let box_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("GPU culling occlusion test"),
-            bind_group_layouts: &layouts,
+        let hiz_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("GPU culling Hi-Z test"),
+            bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        // cull.rs's `Early` pipeline: front faces against the world pass's
-        // reversed depth, without writes.
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("GPU culling occlusion test"),
-            layout: Some(&box_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_box"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_box"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: color,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::empty(),
-                })],
-            }),
-            multiview_mask: None,
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("GPU culling Hi-Z test"),
+            layout: Some(&hiz_pl),
+            module: &hiz_module,
+            entry_point: Some("hiz_test"),
+            compilation_options: Default::default(),
             cache: None,
         });
         let compute_layouts = [Some(compute)];
@@ -998,19 +970,19 @@ impl BoxTest {
             bind_group_layouts: &compute_layouts,
             ..Default::default()
         });
-        let phase2 = ["count2", "scan2", "scatter2"].map(|entry| {
+        let phase2 = ["count2", "scan_buckets2", "scan_pages2", "scatter2"].map(|ep| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("GPU culling phase 2"),
                 layout: Some(&compute_layout),
-                module: &module,
-                entry_point: Some(entry),
+                module: main_module,
+                entry_point: Some(ep),
                 compilation_options: Default::default(),
                 cache: None,
             })
         });
         let internal = pollster::block_on(internal.pop());
         if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
-            log::warn!("Sunrise renderer: GPU culling's occlusion test unavailable ({e})");
+            log::warn!("Sunrise renderer: GPU culling's Hi-Z occlusion test unavailable ({e})");
             return None;
         }
         Some(Self {
@@ -1021,20 +993,17 @@ impl BoxTest {
         })
     }
 
-    /// Its bind group: the parameters, then the test list (`counts`), the
-    /// origins, the stamps (`runs`) and the records.
-    fn bind(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 5]) -> wgpu::BindGroup {
-        let entries = [0, 9, 10, 11, 12]
-            .into_iter()
-            .zip(buffers)
-            .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                binding,
-                resource: buffer.as_entire_binding(),
+    /// Binds params, counts (box_list), origins, runs, sections, hiz_params, and hiz_pyramid.
+    fn bind(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 7]) -> wgpu::BindGroup {
+        let entries: [wgpu::BindGroupEntry<'_>; 7] =
+            std::array::from_fn(|i| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: buffers[i].as_entire_binding(),
             });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("GPU culling occlusion test"),
+            label: Some("GPU culling Hi-Z test"),
             layout: &self.layout,
-            entries: &entries.collect::<Vec<_>>(),
+            entries: &entries,
         })
     }
 }
@@ -1044,8 +1013,8 @@ impl BoxTest {
 pub(crate) struct GpuCulling {
     /// What its pass's timing is called.
     label: &'static str,
-    /// `gpu_culling.wgsl`'s entry points: apply, cull, scan, scatter.
-    pipelines: [wgpu::ComputePipeline; 4],
+    /// Entry points: apply, cull, scan_buckets, scan_pages, scatter.
+    pipelines: [wgpu::ComputePipeline; 5],
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     sections: Grown,
@@ -1072,11 +1041,14 @@ pub(crate) struct GpuCulling {
     /// This frame's pages with records: (page, first draw of its region, the
     /// region's size).
     pages: Vec<(u32, u32, u32)>,
-    /// This frame's ids to test, records to `apply`, and pages the counts
-    /// cover (at least one).
+    /// This frame's ids to test, records to `apply`, pages the counts cover,
+    /// and total draw slots across all pages.
     ids: u32,
     n_updates: u32,
     pass_pages: u32,
+    total_draws: u32,
+    /// Hardware count draws vs portable zeroed-instance indirect draws.
+    indirect_mode: IndirectMode,
     /// This frame's updates and table words, kept for their room.
     scratch: Vec<Update>,
     words: Vec<u32>,
@@ -1085,9 +1057,8 @@ pub(crate) struct GpuCulling {
     readbacks: Vec<Readback>,
     next: usize,
     current: Option<usize>,
-    /// The occlusion test, where the device can run it (Vulkan, with cull.rs's
-    /// test forced early: `Cull::early`).
-    test: Option<BoxTest>,
+    /// Compute Hi-Z occlusion test and phase 2 compaction pipelines.
+    test: Option<HizTest>,
     /// Advanced by every frame that may occlude (never 0); the newest share of
     /// quads the test hid, with its frame; whether this frame occludes; and the
     /// newest result's boxes not seen and tested.
@@ -1099,9 +1070,25 @@ pub(crate) struct GpuCulling {
 
 impl GpuCulling {
     /// `None` when the device fails to make the pipelines or the memory for the
-    /// buffers is missing (caught, not raised: raised errors are fatal). `test`:
-    /// the world pass's colour format, where frames can run the occlusion test.
-    pub fn new(device: &wgpu::Device, test: Option<wgpu::TextureFormat>) -> Option<Self> {
+    /// buffers is missing (caught, not raised: raised errors are fatal).
+    /// `hiz_enabled`: whether two-phase Hi-Z occlusion testing is enabled.
+    /// `indirect_mode`: hardware count draws (`Count`) or portable fallback (`ZeroedInstances`).
+    pub fn new(
+        device: &wgpu::Device,
+        hiz_enabled: bool,
+        indirect_mode: IndirectMode,
+    ) -> Option<Self> {
+        let subgroups = device.features().contains(wgpu::Features::SUBGROUP)
+            && std::env::var("SUNRISE_GPU_CULL_PORTABLE").as_deref() != Ok("1");
+        Self::new_with_options(device, hiz_enabled, indirect_mode, subgroups)
+    }
+
+    pub(crate) fn new_with_options(
+        device: &wgpu::Device,
+        hiz_enabled: bool,
+        indirect_mode: IndirectMode,
+        subgroups: bool,
+    ) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -1130,21 +1117,22 @@ impl GpuCulling {
                 storage(8, true),
             ],
         });
+        let source = culling_shader_source(subgroups);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU culling"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gpu_culling.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU culling"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipelines = ["apply", "cull", "scan", "scatter"].map(|entry| {
+        let pipelines = ["apply", "cull", "scan_buckets", "scan_pages", "scatter"].map(|ep| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("GPU culling"),
                 layout: Some(&pipeline_layout),
                 module: &module,
-                entry_point: Some(entry),
+                entry_point: Some(ep),
                 compilation_options: Default::default(),
                 cache: None,
             })
@@ -1154,15 +1142,18 @@ impl GpuCulling {
             log::warn!("Sunrise renderer: GPU culling unavailable ({e})");
             return None;
         }
-        let test = test.and_then(|color| BoxTest::new(device, color, &layout));
-        Self::with_buffers(device, pipelines, layout, test)
+        let test = hiz_enabled
+            .then(|| HizTest::new(device, &layout, &module))
+            .flatten();
+        Self::with_buffers(device, pipelines, layout, test, indirect_mode)
     }
 
     fn with_buffers(
         device: &wgpu::Device,
-        pipelines: [wgpu::ComputePipeline; 4],
+        pipelines: [wgpu::ComputePipeline; 5],
         layout: wgpu::BindGroupLayout,
-        test: Option<BoxTest>,
+        test: Option<HizTest>,
+        indirect_mode: IndirectMode,
     ) -> Option<Self> {
         use wgpu::BufferUsages as U;
         let readbacks = (0..READBACKS)
@@ -1212,15 +1203,17 @@ impl GpuCulling {
             counts: Grown::new(
                 device,
                 "GPU culling counts",
-                (STATS + 64) * 4,
-                // The counts are copied out for the statistics (`copy_stats`).
+                (STATS + 256) * 4,
+                // The counts are copied out for the statistics (`copy_stats`) and used
+                // for both indirect count draws and `hiz_test` indirect compute dispatch.
                 U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
             )?,
             draws: Grown::new(
                 device,
                 "GPU culling draws",
                 4096 * 20,
-                U::STORAGE | U::INDIRECT | TEST_READ,
+                // COPY_DST supports zeroing unused indirect slots in `ZeroedInstances` mode.
+                U::STORAGE | U::INDIRECT | U::COPY_DST | TEST_READ,
             )?,
             origins: Grown::new(
                 device,
@@ -1250,6 +1243,8 @@ impl GpuCulling {
             ids: 0,
             n_updates: 0,
             pass_pages: 1,
+            total_draws: 0,
+            indirect_mode,
             scratch: Vec::new(),
             words: Vec::new(),
             readbacks,
@@ -1283,6 +1278,7 @@ impl GpuCulling {
         self.pages.clear();
         self.ids = 0;
         self.n_updates = 0;
+        self.total_draws = 0;
         self.occluding = false;
         self.prepare_buffers(device, queue, uploads, encoder, input, timing)
             .unwrap_or(Prepared::OutOfMemory)
@@ -1297,9 +1293,6 @@ impl GpuCulling {
         input: &FrameInputs<'_>,
         mut timing: Option<&mut PassTiming>,
     ) -> Option<Prepared> {
-        // Every buffer grows before anything is written. One made anew drops
-        // the bind group at once, and a new section table needs every record:
-        // a failure later, or a frame the CPU draws, keeps both for the next.
         let ids = self.records.ids();
         if self
             .sections
@@ -1308,8 +1301,6 @@ impl GpuCulling {
             self.group = None;
             self.records.all_dirty = true;
         }
-        // The changed records, each once; ids past the end left with the
-        // records they held.
         self.scratch.clear();
         if !self.records.all_dirty {
             let Records { records, dirty, .. } = &mut self.records;
@@ -1321,18 +1312,16 @@ impl GpuCulling {
                 record: records[id as usize],
             }));
         }
-        // The table words: the origins, the frustum planes' terms and the eye's
-        // keys (`tables`), then each page's region.
         let planes = tables(input, &mut self.words);
         let regions = self.words.len() as u32;
         let pass_pages = self.records.page_sections.len().max(1) as u32;
-        // A region has room for every draw of every record on its page.
         let total = RUNS * self.records.page_sections.iter().sum::<u32>();
-        // The statistics, each page's count in both phases, each block's per
-        // page in both phases, then where the test exists the boxes to test.
         let blocks = u64::from(ids.div_ceil(WORKGROUP));
-        let phase1_end = STATS + u64::from(pass_pages) * (2 + blocks);
-        let tests_at = phase1_end + u64::from(pass_pages) * blocks;
+        let buckets = u64::from(DEPTH_BUCKETS);
+        let header_words = STATS + 2 * u64::from(pass_pages) * (1 + buckets);
+        let phase_block_words = blocks * u64::from(pass_pages) * buckets;
+        let phase1_end = header_words + phase_block_words;
+        let tests_at = phase1_end + phase_block_words;
         let count_words = match self.test {
             Some(_) => tests_at + u64::from(ids),
             None => phase1_end,
@@ -1354,20 +1343,15 @@ impl GpuCulling {
         {
             self.group = None;
         }
-        // A copy of the graph made anew holds none.
         if let Some(r) = &input.reach
             && self.reach.reserve(device, r.bits.len() as u64 * 4)?
         {
             self.group = None;
             self.reach_generation = None;
         }
-        // The planes past what the test's integers hold, or an eye no key
-        // orders: the CPU draws the frame, and the records that changed wait
-        // for the next.
         let Some(params) = planes else {
             return Some(Prepared::Cpu);
         };
-        // Occlusion, by cull.rs's gate over the share the newest test hid.
         let mut occl = 0;
         if self.test.is_some() && input.occlude {
             self.stamp = self.stamp.wrapping_add(1).max(1);
@@ -1381,11 +1365,6 @@ impl GpuCulling {
             .as_mut()
             .and_then(|t| t.encoder_begin(encoder, "GPU culling uploads"));
         if self.records.all_dirty {
-            // The whole table, after it grew or more records changed than
-            // updates take (GPU culling switched on in a loaded world, a
-            // teleport). Through the queue, which waits for the frame on the
-            // submit thread once, rather than the belt, which would keep a
-            // staging buffer this large for good.
             if ids > 0 {
                 queue.write_buffer(
                     &self.sections.buffer,
@@ -1430,9 +1409,6 @@ impl GpuCulling {
         params.flags |= occl;
         if let Some(r) = &input.reach {
             if self.reach_generation != Some(r.generation) {
-                // Through the belt: a search lands every few frames while the
-                // camera moves or sections load, and a write through the queue
-                // waits for the submit thread.
                 uploads.buffer(encoder, &self.reach.buffer, 0, bytemuck::cast_slice(r.bits));
                 self.reach_generation = Some(r.generation);
             }
@@ -1441,31 +1417,24 @@ impl GpuCulling {
             params.flags |= REACH;
         }
         uploads.buffer(encoder, &self.params, 0, bytemuck::bytes_of(&params));
-        // A frame that occludes reads phase 2's blocks too; the boxes to test
-        // are written before they are read.
         let cleared = if self.occluding { tests_at } else { phase1_end };
         encoder.clear_buffer(&self.counts.buffer, 0, Some(cleared * 4));
+        if self.indirect_mode == IndirectMode::ZeroedInstances && total > 0 {
+            encoder.clear_buffer(&self.draws.buffer, 0, Some(u64::from(total) * 20));
+        }
         if let Some(t) = timing {
             t.encoder_end(encoder, uploading);
         }
         if self.group.is_none() {
             self.group = Some(self.bind(device));
             if let Some(test) = &mut self.test {
-                test.group = Some(test.bind(
-                    device,
-                    [
-                        &self.params,
-                        &self.counts.buffer,
-                        &self.origins.buffer,
-                        &self.runs.buffer,
-                        &self.sections.buffer,
-                    ],
-                ));
+                test.group = None;
             }
         }
         self.ids = ids;
         self.n_updates = params.updates;
         self.pass_pages = pass_pages;
+        self.total_draws = total;
         Some(Prepared::Gpu)
     }
 
@@ -1494,18 +1463,27 @@ impl GpuCulling {
     }
 
     /// The pass, after `prepare`: the changed records into the table, then the
-    /// draws of the sections it keeps.
+    /// front-to-back depth-bucketed draws of the sections it keeps.
     pub fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, timing: Option<&mut PassTiming>) {
         let Some(group) = self.group.as_ref().filter(|_| self.ids > 0) else {
             return;
         };
-        let [apply, cull, scan, scatter] = &self.pipelines;
+        let [apply, cull, scan_buckets, scan_pages, scatter] = &self.pipelines;
         let blocks = self.ids.div_ceil(WORKGROUP);
         let rows = [blocks.min(ROW), blocks.div_ceil(ROW)];
         let updates = [self.n_updates.div_ceil(WORKGROUP), 1];
         let (mut apply, mut cull) = (step(group, apply, updates), step(group, cull, rows));
-        let pages = [self.pass_pages, 1];
-        let (mut scan, mut scatter) = (step(group, scan, pages), step(group, scatter, rows));
+        let pass_pages = self.pass_pages;
+        let mut scan = |pass: &mut wgpu::ComputePass<'_>| {
+            if pass_pages > 0 {
+                pass.set_bind_group(0, group, &[]);
+                pass.set_pipeline(scan_buckets);
+                pass.dispatch_workgroups(pass_pages, DEPTH_BUCKETS, 1);
+                pass.set_pipeline(scan_pages);
+                pass.dispatch_workgroups(pass_pages, 1, 1);
+            }
+        };
+        let mut scatter = step(group, scatter, rows);
         compute_parts(
             encoder,
             timing,
@@ -1519,9 +1497,9 @@ impl GpuCulling {
         );
     }
 
-    /// The kept sections' solid draws, a count draw per page, with the quad
-    /// indices bound. Leaves the origins at vertex slot 1. `group`: the page's group 1 for
-    /// pipelines that read the page themselves (`Flat::page_group`), else none.
+    /// The kept sections' solid draws, a draw per page, with the quad indices
+    /// bound. Leaves the origins at vertex slot 1. `group`: the page's group 1
+    /// for pipelines that read the page themselves (`Flat::page_group`), else none.
     /// `phase`: 0, or 1 after `compact` in a frame that occludes.
     pub fn draw<'a>(
         &self,
@@ -1539,13 +1517,20 @@ impl GpuCulling {
             if let Some(group) = group(page) {
                 pass.set_bind_group(1, group, &[]);
             }
-            pass.multi_draw_indexed_indirect_count(
-                &self.draws.buffer,
-                u64::from(first) * 20,
-                &self.counts.buffer,
-                (STATS + phase * u64::from(self.pass_pages) + u64::from(page)) * 4,
-                size,
-            );
+            match self.indirect_mode {
+                IndirectMode::Count => pass.multi_draw_indexed_indirect_count(
+                    &self.draws.buffer,
+                    u64::from(first) * 20,
+                    &self.counts.buffer,
+                    (STATS + phase * u64::from(self.pass_pages) + u64::from(page)) * 4,
+                    size,
+                ),
+                IndirectMode::ZeroedInstances => pass.multi_draw_indexed_indirect(
+                    &self.draws.buffer,
+                    u64::from(first) * 20,
+                    size,
+                ),
+            }
         }
     }
 
@@ -1554,8 +1539,8 @@ impl GpuCulling {
         self.pages.len()
     }
 
-    /// Whether the frame occludes (`prepare`): phase 1's `draw`, then `test` in
-    /// its pass, `compact` after it, and phase 2's `draw` in the next pass.
+    /// Whether the frame occludes (`prepare`): phase 1's `draw`, then Hi-Z pyramid
+    /// build + `test_hiz`, `compact`, and phase 2's `draw` in the next pass.
     pub fn occluding(&self) -> bool {
         self.occluding
     }
@@ -1566,24 +1551,55 @@ impl GpuCulling {
         self.hidden.map(|h| (h, self.share.1))
     }
 
-    /// In the world pass after phase 1's draws: the listed boxes against its
-    /// depth. Leaves the pass's pipeline and group 0 changed.
-    pub fn test(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some(BoxTest {
-            pipeline,
-            group: Some(group),
-            ..
-        }) = &self.test
-            && self.occluding
-        {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.draw_indirect(&self.counts.buffer, BOX * 4);
+    /// Between the world passes, after `hiz.build(...)`: tests every queued section
+    /// AABB against Phase 1's conservative Hi-Z pyramid in compute via indirect dispatch.
+    pub fn test_hiz(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        hiz: &HizPyramid,
+        timing: Option<&mut PassTiming>,
+    ) {
+        if !self.occluding {
+            return;
         }
+        let Some(test) = &mut self.test else {
+            return;
+        };
+        let hiz_gen = hiz.generation();
+        if test.group.as_ref().is_none_or(|(g, _)| *g != hiz_gen) {
+            let group = test.bind(
+                device,
+                [
+                    &self.params,
+                    &self.counts.buffer,
+                    &self.origins.buffer,
+                    &self.runs.buffer,
+                    &self.sections.buffer,
+                    hiz.params_buffer(),
+                    hiz.pyramid_buffer(),
+                ],
+            );
+            test.group = Some((hiz_gen, group));
+        }
+        let (_, group) = test.group.as_ref().expect("Hi-Z test bind group");
+        let pipeline = &test.pipeline;
+        let counts = &self.counts.buffer;
+        let mut run = |pass: &mut wgpu::ComputePass<'_>| {
+            pass.set_bind_group(0, group, &[]);
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups_indirect(counts, HIZ_DISPATCH * 4);
+        };
+        compute_parts(
+            encoder,
+            timing,
+            "GPU culling Hi-Z",
+            &mut [("hiz_test", &mut run)],
+        );
     }
 
-    /// Between the world passes: phase 2's draws, of the sections the test saw,
-    /// into the regions phase 1 drew from.
+    /// Between the world passes, after `test_hiz`: phase 2's depth-bucketed draws,
+    /// of the sections Hi-Z saw, into the regions phase 1 drew from.
     pub fn compact(&self, encoder: &mut wgpu::CommandEncoder, timing: Option<&mut PassTiming>) {
         let (Some(test), Some(group)) = (&self.test, &self.group) else {
             return;
@@ -1591,12 +1607,27 @@ impl GpuCulling {
         if !self.occluding {
             return;
         }
-        let [count2, scan2, scatter2] = &test.phase2;
+        if self.indirect_mode == IndirectMode::ZeroedInstances && self.total_draws > 0 {
+            encoder.clear_buffer(
+                &self.draws.buffer,
+                0,
+                Some(u64::from(self.total_draws) * 20),
+            );
+        }
+        let [count2, scan_buckets2, scan_pages2, scatter2] = &test.phase2;
         let blocks = self.ids.div_ceil(WORKGROUP);
         let rows = [blocks.min(ROW), blocks.div_ceil(ROW)];
-        let pages = [self.pass_pages, 1];
+        let pass_pages = self.pass_pages;
         let (mut count, mut scatter) = (step(group, count2, rows), step(group, scatter2, rows));
-        let mut scan = step(group, scan2, pages);
+        let mut scan = |pass: &mut wgpu::ComputePass<'_>| {
+            if pass_pages > 0 {
+                pass.set_bind_group(0, group, &[]);
+                pass.set_pipeline(scan_buckets2);
+                pass.dispatch_workgroups(pass_pages, DEPTH_BUCKETS, 1);
+                pass.set_pipeline(scan_pages2);
+                pass.dispatch_workgroups(pass_pages, 1, 1);
+            }
+        };
         compute_parts(
             encoder,
             timing,
@@ -1885,20 +1916,184 @@ pub(super) mod tests {
         runs
     }
 
-    /// The pass's module validates without the early depth test, and the
-    /// occlusion test's (the pass's with `gpu_occlusion.wgsl`) with it.
+    /// The portable culling module, the subgroup culling module, and the compute Hi-Z
+    /// test module all parse, validate, and translate cleanly to SPIR-V, HLSL, and MSL
+    /// without requiring `EARLY_DEPTH_TEST`.
     #[test]
     fn the_shaders_validate() {
         let _gpu = crate::gfx::test_gpu::lock();
         use naga::valid::Capabilities as C;
-        let pass = include_str!("gpu_culling.wgsl");
-        let test = [pass, include_str!("gpu_occlusion.wgsl")].concat();
-        for (source, capabilities) in [(pass, C::all() - C::EARLY_DEPTH_TEST), (&test, C::all())] {
-            let module = naga::front::wgsl::parse_str(source).unwrap();
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
-                .validate(&module)
-                .unwrap();
+        let portable_caps = C::all() - C::EARLY_DEPTH_TEST - C::SUBGROUP - C::SUBGROUP_BARRIER;
+        let subgroup_caps = C::all() - C::EARLY_DEPTH_TEST;
+        let portable_src = culling_shader_source(false);
+        let subgroup_src = culling_shader_source(true);
+        let hiz_src = include_str!("gpu_hiz_test.wgsl");
+        for (name, source, capabilities, needs_sm6) in [
+            (
+                "gpu_culling (portable)",
+                portable_src.as_str(),
+                portable_caps,
+                false,
+            ),
+            (
+                "gpu_culling (subgroup)",
+                subgroup_src.as_str(),
+                subgroup_caps,
+                true,
+            ),
+            ("gpu_hiz_test.wgsl", hiz_src, portable_caps, false),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{name} parse: {e}"));
+            let info =
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{name} validate: {e:?}"));
+
+            let mut spv_opts = naga::back::spv::Options::default();
+            if needs_sm6 {
+                spv_opts.lang_version = (1, 3);
+            }
+            let spv = naga::back::spv::write_vec(&module, &info, &spv_opts, None)
+                .unwrap_or_else(|e| panic!("{name} SPIR-V: {e}"));
+            assert!(!spv.is_empty(), "{name}: empty SPIR-V");
+
+            for entry in &module.entry_points {
+                let mut hlsl = String::new();
+                let mut hlsl_opts = naga::back::hlsl::Options::default();
+                if needs_sm6 {
+                    hlsl_opts.shader_model = naga::back::hlsl::ShaderModel::V6_0;
+                }
+                naga::back::hlsl::Writer::new(
+                    &mut hlsl,
+                    &hlsl_opts,
+                    &naga::back::hlsl::PipelineOptions {
+                        entry_point: Some((entry.stage, entry.name.clone())),
+                    },
+                )
+                .write(&module, &info, None)
+                .unwrap_or_else(|e| panic!("{name} HLSL {}: {e}", entry.name));
+                assert!(!hlsl.is_empty(), "{name} {}: empty HLSL", entry.name);
+            }
+
+            let msl_opts = naga::back::msl::Options {
+                lang_version: if needs_sm6 { (2, 4) } else { (2, 1) },
+                ..Default::default()
+            };
+            let (msl, _) = naga::back::msl::write_string(
+                &module,
+                &info,
+                &msl_opts,
+                &naga::back::msl::PipelineOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{name} MSL: {e}"));
+            assert!(!msl.is_empty(), "{name}: empty MSL");
         }
+    }
+
+    /// Front-to-back depth buckets are monotonic in camera distance, cover render distances
+    /// from 0 to 4096+ blocks across all 16 buckets, and clamp non-finite inputs safely.
+    #[test]
+    fn depth_buckets_are_monotonic_and_cover_render_distance_range() {
+        let mut prev = 0u32;
+        for dist in 0..=6000 {
+            // Section center is origin + 8; place section along +X.
+            let origin = Vec3::new(dist as f32 - 8.0, -8.0, -8.0);
+            let b = depth_bucket(origin);
+            assert!(b < DEPTH_BUCKETS, "dist {dist}: bucket {b} out of range");
+            assert!(b >= prev, "dist {dist}: bucket {b} regressed below {prev}");
+            prev = b;
+        }
+        assert_eq!(
+            depth_bucket(Vec3::new(-8.0, -8.0, -8.0)),
+            0,
+            "camera inside -> bucket 0"
+        );
+        assert_eq!(
+            depth_bucket(Vec3::new(7.0, -8.0, -8.0)),
+            0,
+            "15 blocks away -> bucket 0"
+        );
+        assert_eq!(
+            depth_bucket(Vec3::new(8.0, -8.0, -8.0)),
+            1,
+            "16 blocks away -> bucket 1"
+        );
+        assert_eq!(
+            depth_bucket(Vec3::new(24.0, -8.0, -8.0)),
+            3,
+            "32 blocks away -> bucket 3"
+        );
+        assert_eq!(
+            depth_bucket(Vec3::new(4096.0, -8.0, -8.0)),
+            DEPTH_BUCKETS - 1,
+            "far -> last bucket"
+        );
+        // Symmetric across octants.
+        assert_eq!(
+            depth_bucket(Vec3::new(100.0 - 8.0, -8.0, -8.0)),
+            depth_bucket(Vec3::new(-100.0 - 8.0, -8.0, -8.0))
+        );
+        // Non-finite origins safely map inside 0..DEPTH_BUCKETS.
+        assert_eq!(depth_bucket(Vec3::new(f32::NAN, 0.0, 0.0)), 0);
+        assert_eq!(
+            depth_bucket(Vec3::new(f32::INFINITY, 0.0, 0.0)),
+            DEPTH_BUCKETS - 1
+        );
+    }
+
+    /// `indirect_mode` chooses `Count` where `MULTI_DRAW_INDIRECT_COUNT` works with pulled
+    /// page groups, and falls back to `ZeroedInstances` on DX12 pulled pages or devices
+    /// lacking `MULTI_DRAW_INDIRECT_COUNT`.
+    #[test]
+    fn indirect_mode_selects_count_or_zeroed_fallback() {
+        let vk = wgpu::AdapterInfo {
+            name: "Test Vulkan".into(),
+            vendor: 0x10DE,
+            device: 0,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::Vulkan,
+            device_pci_bus_id: String::new(),
+            subgroup_min_size: 32,
+            subgroup_max_size: 32,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        };
+        let dx12 = wgpu::AdapterInfo {
+            backend: wgpu::Backend::Dx12,
+            ..vk.clone()
+        };
+        let metal = wgpu::AdapterInfo {
+            backend: wgpu::Backend::Metal,
+            ..vk.clone()
+        };
+        let count_feats =
+            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let no_count_feats = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+
+        assert_eq!(indirect_mode(&vk, count_feats, true), IndirectMode::Count);
+        assert_eq!(
+            indirect_mode(&vk, no_count_feats, true),
+            IndirectMode::ZeroedInstances
+        );
+        assert_eq!(
+            indirect_mode(&dx12, count_feats, false),
+            IndirectMode::Count
+        );
+        assert_eq!(
+            indirect_mode(&dx12, count_feats, true),
+            IndirectMode::ZeroedInstances
+        );
+        assert_eq!(
+            indirect_mode(&dx12, no_count_feats, true),
+            IndirectMode::ZeroedInstances
+        );
+        assert_eq!(
+            indirect_mode(&metal, no_count_feats, false),
+            IndirectMode::ZeroedInstances
+        );
     }
 
     /// Ids, page counts, flags and changes against a plain list of what each id
@@ -2191,11 +2386,35 @@ pub(super) mod tests {
             ("EYE", u64::from(EYE)),
             ("TREE", u64::from(TREE)),
             ("RUN_WORDS", RUN_WORDS),
+            ("DEPTH_BUCKETS", u64::from(DEPTH_BUCKETS)),
+            ("HIZ_DISPATCH", HIZ_DISPATCH),
         ] {
             assert_eq!(constant(name), value, "{name}");
         }
-        // A section's draws fit below its page in its first `runs` word.
-        assert!(u64::from(RUNS) < 1 << constant("PAGE_SHIFT"));
+        // A section's draws + occlusion flags fit below its bucket, and bucket below page.
+        assert!(u64::from(RUNS) < 1 << constant("BUCKET_SHIFT"));
+        assert!(
+            u64::from(DEPTH_BUCKETS) <= 1 << (constant("PAGE_SHIFT") - constant("BUCKET_SHIFT"))
+        );
+
+        // `gpu_hiz_test.wgsl` matches `Params`, `Record`, and `HizParams` layouts.
+        let hiz_mod = naga::front::wgsl::parse_str(include_str!("gpu_hiz_test.wgsl")).unwrap();
+        let mut hiz_layouter = naga::proc::Layouter::default();
+        hiz_layouter.update(hiz_mod.to_ctx()).unwrap();
+        let hiz_size = |name: &str| {
+            let (handle, _) = hiz_mod
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("gpu_hiz_test.wgsl: {name}"));
+            hiz_layouter[handle].size as usize
+        };
+        assert_eq!(hiz_size("Params"), size_of::<Params>());
+        assert_eq!(hiz_size("Section"), size_of::<Record>());
+        assert_eq!(
+            hiz_size("HizParams"),
+            size_of::<super::super::hiz::HizParams>()
+        );
     }
 
     /// The shader's `near` is `in_view_distance`, on every column out to 140
@@ -2811,18 +3030,24 @@ pub(super) mod tests {
         );
     }
 
-    /// A device on `adapter` that draws counts with first instances, if it
-    /// can. Not Intel's Gen11 and Gen12 Vulkan driver, which gets first
-    /// instances wrong and is never offered GPU culling (`supported`).
+    /// A device on `adapter` that draws indirect multi-draws with first instances,
+    /// requesting `MULTI_DRAW_INDIRECT_COUNT`, `SUBGROUP`, and timestamp queries
+    /// when offered. Excludes Intel Gen11/Gen12 Vulkan drivers (`supported`).
     fn device(adapter: &wgpu::Adapter, name: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-        let needed =
-            wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
-        let timing = adapter.features()
-            & (wgpu::Features::TIMESTAMP_QUERY
+        let needed = wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let optional = adapter.features()
+            & (wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+                | wgpu::Features::SUBGROUP
+                | wgpu::Features::SHADER_EARLY_DEPTH_TEST
+                | wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
-                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                | wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
         if !adapter.features().contains(needed)
+            || !adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            || adapter.limits().max_storage_buffers_per_shader_stage < 8
             || super::super::flat::is_broken_intel_vulkan(&adapter.get_info())
         {
             return None;
@@ -2831,14 +3056,13 @@ pub(super) mod tests {
         crate::gfx::test_gpu::optional_device_with(
             adapter,
             &wgpu::DeviceDescriptor {
-                required_features: needed | timing,
+                required_features: needed | optional,
                 ..Default::default()
             },
         )
     }
 
-    /// `test` on each device here that draws counts with first instances
-    /// (`test_gpu::each_adapter`).
+    /// `test` on each device here that can run GPU culling (`test_gpu::each_adapter`).
     pub(in crate::gfx) fn on_each_device(test: impl Fn(&wgpu::Device, &Queue)) {
         let mut tested = false;
         for (adapter, name) in crate::gfx::test_gpu::each_adapter() {
@@ -2848,7 +3072,7 @@ pub(super) mod tests {
             }
         }
         if !tested {
-            crate::gfx::test_gpu::missing_adapter("no GPU with indirect count draws");
+            crate::gfx::test_gpu::missing_adapter("no GPU capable of GPU culling");
         }
     }
 
@@ -2874,43 +3098,46 @@ pub(super) mod tests {
     /// quads that can face the eye, the runs a CPU frame draws
     /// (`facing_runs`), or of all of them where a frame has no eye, from its
     /// page and the run's first vertex, with the instance the CPU path gives a
-    /// whole section, every page's draws in id order and each section's in its
-    /// runs' order. Its buckets by facing side are drawn at random; one case
-    /// puts the camera on a section's corner, its eye a subnormal float past it
-    /// along x and on +0 and -0 along y and z, with a quad in each of its side
-    /// buckets and every threshold 0: a CPU frame draws the +X one alone, and
-    /// so must a GPU, including one that flushes subnormal floats or compares a
-    /// bucket's keys loosely. One table serves
-    /// every case, changed between them as sections come, go and move (ids
-    /// reused, records written as updates and whole), cleared once as for
-    /// another world, and kept through a frame the CPU draws; in frusta of every
-    /// shape, one with a plane that is not finite, with boxes of every kind,
-    /// and from cameras near the world's origin and 20 million blocks out. Most
-    /// cases have a cave-culling graph, its box as wide as the walk's,
-    /// narrower, or a column wider, full height or clamped, its sky band
-    /// reached or not: the pass reads the copy it holds when a frame brings the
-    /// same graph (once through a bind group made anew), sends a new one after
-    /// a frame the CPU draws, and makes its copy anew for one too large for its
-    /// room. A fifth of the sections fade, flagged anew before each case
-    /// (`FADING`, sent as updates or with the whole table): the pass leaves
-    /// them to the CPU.
+    /// whole section, every page's draws ordered front-to-back by depth bucket
+    /// and then deterministically by `(id, base_vertex)`. Tests both the
+    /// portable non-subgroup path and (when supported) the subgroup path,
+    /// verifying bit-exact identical draw lists.
     #[test]
     #[ignore = "daily"]
     fn the_gpu_draws_what_the_integer_test_keeps() {
         let _gpu = crate::gfx::test_gpu::lock();
-        on_each_device(draws_match);
+        on_each_device(|device, queue| {
+            let portable = draws_match(device, queue, false);
+            if device.features().contains(wgpu::Features::SUBGROUP) {
+                let subgroup = draws_match(device, queue, true);
+                assert_eq!(
+                    subgroup, portable,
+                    "subgroup and portable GPU culling must emit identical ordered draw lists"
+                );
+            }
+        });
     }
 
-    fn draws_match(device: &wgpu::Device, queue: &Queue) {
+    fn draws_match(device: &wgpu::Device, queue: &Queue, use_subgroups: bool) -> Vec<Vec<u32>> {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         // The flags have their own sequence: the cases are otherwise as before.
         let mut flags = Rng(0x9E37_79B9_7F4A_7C15);
         // So have the sections' buckets and whether a frame has an eye.
         let mut shapes = Rng(0x3C6E_F372_FE94_F82B);
         let (min_y, height) = (-64, 24);
-        let mut gpu = GpuCulling::new(device, None).expect("the pass");
+        let mode = if device
+            .features()
+            .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+        {
+            IndirectMode::Count
+        } else {
+            IndirectMode::ZeroedInstances
+        };
+        let mut gpu =
+            GpuCulling::new_with_options(device, false, mode, use_subgroups).expect("the pass");
         let mut uploads = Uploads::new(device);
         let mut held: BTreeMap<u32, (Placed, Sides)> = BTreeMap::new();
+        let mut ordered_draws = Vec::new();
         // Fading sections the frustum and the graph keep, left to the CPU.
         let (mut camera, mut compared, mut culled, mut faded) = (DVec3::ZERO, 0, 0, 0);
         let mut words = Vec::new();
@@ -3171,6 +3398,7 @@ pub(super) mod tests {
             let draws = read(device, queue, &gpu.draws.buffer, gpu.draws.bytes);
             let origins = read(device, queue, &gpu.origins.buffer, u64::from(gpu.ids) * 16);
             let mut got = Vec::new();
+            let mut case_stream = Vec::new();
             for &(page, first, size) in &gpu.pages {
                 let count = counts[(STATS + u64::from(page)) as usize];
                 assert!(
@@ -3179,19 +3407,29 @@ pub(super) mod tests {
                 );
                 let mut last = None;
                 for d in draws[first as usize * 5..][..count as usize * 5].chunks(5) {
-                    // In id order and each section's in its runs' order, the
-                    // same every frame.
-                    assert!(
-                        last < Some((d[4], d[3])),
-                        "case {case}, page {page}: out of order"
-                    );
-                    last = Some((d[4], d[3]));
-                    assert_eq!([d[1], d[2]], [1, 0], "case {case}: one instance, index 0");
                     let instance = &origins[d[4] as usize * 4..][..4];
                     let instance: [u32; 4] = instance.try_into().unwrap();
+                    let origin = Vec3::new(
+                        f32::from_bits(instance[0]),
+                        f32::from_bits(instance[1]),
+                        f32::from_bits(instance[2]),
+                    );
+                    let bucket = depth_bucket(origin);
+                    // Front-to-back by depth bucket, then in id order and each section's
+                    // runs' order — deterministic every frame.
+                    assert!(
+                        last < Some((bucket, d[4], d[3])),
+                        "case {case}, page {page}: out of order (last={last:?}, cur=({bucket}, {}, {}))",
+                        d[4],
+                        d[3]
+                    );
+                    last = Some((bucket, d[4], d[3]));
+                    assert_eq!([d[1], d[2]], [1, 0], "case {case}: one instance, index 0");
                     got.push((page, d[3], d[0], instance));
+                    case_stream.extend_from_slice(d);
                 }
             }
+            ordered_draws.push(case_stream);
             let draw_count = expected.len() as u32;
             expected.sort_unstable();
             got.sort_unstable();
@@ -3241,9 +3479,10 @@ pub(super) mod tests {
             unreached * 10 > graphed && unreached < graphed,
             "{unreached} of {graphed} in view unreached"
         );
+        ordered_draws
     }
 
-    /// Detail times both phases and the uploads and leaves counts and draws as an untimed frame's.
+    /// Detail times both phases, Hi-Z build/test, and uploads, leaving counts and draws as an untimed frame's.
     #[test]
     #[ignore = "daily"]
     fn detail_times_both_phases_and_leaves_the_draws_alone() {
@@ -3264,19 +3503,38 @@ pub(super) mod tests {
                 })
                 .collect();
             let mut timing = PassTiming::new(device, queue);
-            let early = device
-                .features()
-                .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
-            let Some(t) = timing.as_mut().filter(|_| early) else {
-                crate::gfx::test_gpu::skip_or_fail(
-                    "GPU culling timing needs timestamps and early depth testing",
-                );
+            let Some(t) = timing.as_mut() else {
+                crate::gfx::test_gpu::skip_or_fail("GPU culling timing needs timestamps");
                 return;
             };
             t.set_detail(true);
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("timing depth"),
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&Default::default());
+            let mode = if device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            {
+                IndirectMode::Count
+            } else {
+                IndirectMode::ZeroedInstances
+            };
             let run = |timing: &mut Option<PassTiming>| {
-                let mut gpu = GpuCulling::new(device, Some(wgpu::TextureFormat::Rgba8Unorm))
-                    .expect("the pass");
+                let mut gpu = GpuCulling::new(device, true, mode).expect("the pass");
+                let mut hiz = HizPyramid::new(device).expect("Hi-Z pyramid");
                 let mut uploads = Uploads::new(device);
                 for r in &records {
                     gpu.records.insert(*r);
@@ -3293,6 +3551,23 @@ pub(super) mod tests {
                         .unwrap();
                     }
                     let mut encoder = device.create_command_encoder(&Default::default());
+                    {
+                        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: None,
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(0.0),
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            ..Default::default()
+                        });
+                    }
                     let input = FrameInputs::new(DVec3::new(0.5, 70.0, 0.5), -64, 24, 5, &frustum)
                         .with_occlude(true);
                     let prepared = gpu.prepare(
@@ -3306,6 +3581,14 @@ pub(super) mod tests {
                     assert_eq!(prepared, Prepared::Gpu, "frame {frame}");
                     assert!(gpu.occluding(), "frame {frame}: phase 2 runs");
                     gpu.dispatch(&mut encoder, timing.as_mut());
+                    hiz.build(
+                        device,
+                        &mut uploads,
+                        &mut encoder,
+                        &depth_view,
+                        timing.as_mut(),
+                    );
+                    gpu.test_hiz(device, &mut encoder, &hiz, timing.as_mut());
                     gpu.compact(&mut encoder, timing.as_mut());
                     uploads.finish(&encoder);
                     queue.submit([encoder.finish()]);
@@ -3333,6 +3616,11 @@ pub(super) mod tests {
             assert_eq!(
                 names("GPU culling"),
                 Some(vec!["apply", "cull", "scan", "scatter"]),
+                "{parts:?}"
+            );
+            assert_eq!(
+                names("GPU culling Hi-Z"),
+                Some(vec!["hiz_test"]),
                 "{parts:?}"
             );
             assert_eq!(
@@ -3366,7 +3654,8 @@ pub(super) mod tests {
         on_each_device(|device, queue| {
             for threaded in [false, true] {
                 let queue = Queue::new((**queue).clone(), threaded);
-                let mut gpu = GpuCulling::new(device, None).expect("the pass");
+                let mut gpu = GpuCulling::new(device, false, IndirectMode::ZeroedInstances)
+                    .expect("the pass");
                 // As if the pass kept 5 sections and drew 7 times.
                 queue.write_buffer(&gpu.counts.buffer, 0, bytemuck::cast_slice(&[5_u32, 7]));
                 // Whether the frame's statistics went out.
@@ -3443,7 +3732,16 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn the_count_draws_draw_each_kept_section_with_its_origin() {
         let _gpu = crate::gfx::test_gpu::lock();
-        on_each_device(draws_land);
+        on_each_device(|device, queue| {
+            if device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            {
+                draws_land(device, queue, IndirectMode::Count);
+            }
+            // Always verify the portable zeroed-instance indirect fallback too.
+            draws_land(device, queue, IndirectMode::ZeroedInstances);
+        });
     }
 
     /// `draws_land`'s shaders: a quad's corners put it on its pixel, which
@@ -3461,7 +3759,7 @@ struct Quad {
 }
 ";
 
-    fn draws_land(device: &wgpu::Device, queue: &Queue) {
+    fn draws_land(device: &wgpu::Device, queue: &Queue, mode: IndirectMode) {
         use crate::mesher::TerrainVertex;
         // Section i's quad q covers pixel (4 * (i % 16) + q, i / 16). The
         // sections take turns on pages 0, 1 and 3, a grain each: page 2 has none.
@@ -3473,7 +3771,7 @@ struct Quad {
         for _ in 0..4 {
             assert!(arena.open_page(device, u64::from(SECTIONS / 3) * grain));
         }
-        let mut gpu = GpuCulling::new(device, None).expect("the pass");
+        let mut gpu = GpuCulling::new(device, false, mode).expect("the pass");
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         // The sections' buckets by facing side have their own sequence.
         let mut shapes = Rng(0xA54F_F53A_5F1D_36F1);
@@ -3802,5 +4100,596 @@ struct Quad {
                 assert_eq!(got, want, "{label}: pixel {p}");
             }
         }
+    }
+
+    /// Two-phase Hi-Z occlusion culling against a real reversed-Z depth buffer:
+    /// - Camera-inside-AABB and `UNBOUNDED` sections bypass occlusion and draw in phase 1.
+    /// - Sections strictly in front of or touching (within 1-block pad) an occluding wall
+    ///   at z=24 pass Hi-Z and draw in phase 2.
+    /// - Sections strictly behind the wall are culled (`HIDDEN == 4`).
+    /// - When the occluder disappears on the very next frame (simulating an instantaneous
+    ///   camera turn), all 4 previously hidden sections immediately draw in phase 2 on the
+    ///   same frame (zero pop-in).
+    ///
+    /// Verified for both single-pass subgroup SPD and portable fallback Hi-Z builders.
+    #[test]
+    #[ignore = "daily"]
+    fn two_phase_hiz_occlusion_culls_behind_wall_and_reveals_on_turn() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        on_each_device(|device, queue| {
+            let modes: &[bool] = if device.features().contains(wgpu::Features::SUBGROUP) {
+                &[false, true]
+            } else {
+                &[true]
+            };
+            let camera = DVec3::new(8.0, 8.0, 8.0);
+            let (min_y, levels, radius) = (-64, 24, 8);
+            let vp = super::super::world_projection(70.0, 1.0, 512.0)
+                * crate::camera::view_matrix(0.0, 0.0);
+            let frustum = Frustum::from_planes(super::super::frustum(vp));
+            let wall_p = vp * Vec4::new(0.0, 0.0, 24.0, 1.0);
+            assert!(wall_p.w > 0.0, "view_matrix(0, 0) faces +Z");
+            let wall_z = wall_p.z / wall_p.w;
+            assert!(
+                wall_z > 0.0 && wall_z < 0.5,
+                "reversed-Z wall depth {wall_z}"
+            );
+
+            let (w, h) = (256u32, 256u32);
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Hi-Z test depth"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&Default::default());
+
+            // Fullscreen depth-only wall at reversed-Z `wall_z`.
+            let wall_wgsl = format!(
+                "@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{\n\
+                 var pos = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));\n\
+                 return vec4<f32>(pos[v], {wall_z:?}, 1.0);\n\
+                 }}\n"
+            );
+            let wall_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Hi-Z test wall"),
+                source: wgpu::ShaderSource::Wgsl(wall_wgsl.into()),
+            });
+            let wall_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Hi-Z test wall"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &wall_mod,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            });
+
+            let indirect = if device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            {
+                IndirectMode::Count
+            } else {
+                IndirectMode::ZeroedInstances
+            };
+
+            for &force_fallback in modes {
+                let mut hiz =
+                    HizPyramid::new_with_mode(device, force_fallback).expect("Hi-Z pyramid");
+                let mut gpu = GpuCulling::new_with_options(device, true, indirect, !force_fallback)
+                    .expect("GPU culling");
+                let mut uploads = Uploads::new(device);
+
+                let specs: [(SectionKey, u32); 8] = [
+                    ((0, 4, 0), FULL_SECTION_BOX), // id 0: camera inside AABB -> phase 1
+                    ((0, 4, 4), UNBOUNDED),        // id 1: UNBOUNDED -> phase 1
+                    ((0, 4, 1), FULL_SECTION_BOX), // id 2: z=[8..24] in front of wall -> phase 2 visible
+                    ((0, 4, 2), FULL_SECTION_BOX), // id 3: z=[24..40] padded z=23 touches wall -> phase 2 visible
+                    ((0, 4, 3), FULL_SECTION_BOX), // id 4: z=[40..56] behind wall -> culled
+                    ((0, 4, 4), FULL_SECTION_BOX), // id 5: z=[56..72] behind wall -> culled
+                    ((0, 4, 5), FULL_SECTION_BOX), // id 6: z=[72..88] behind wall -> culled
+                    ((0, 4, 6), FULL_SECTION_BOX), // id 7: z=[88..104] behind wall -> culled
+                ];
+                for (i, &(key, boxed)) in specs.iter().enumerate() {
+                    let id = gpu
+                        .records
+                        .insert(Record::new(key, 0, i as u64 * 256, 10, boxed));
+                    assert_eq!(id, i as u32);
+                }
+
+                let run_frame = |gpu: &mut GpuCulling,
+                                 hiz: &mut HizPyramid,
+                                 uploads: &mut Uploads,
+                                 draw_wall: bool|
+                 -> (Vec<u32>, Vec<u32>, u32) {
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    let input = FrameInputs::new(camera, min_y, levels, radius, &frustum)
+                        .with_view_proj(vp)
+                        .with_occlude(true);
+                    let prepared = gpu.prepare(device, queue, uploads, &mut encoder, &input, None);
+                    assert_eq!(prepared, Prepared::Gpu);
+                    assert!(gpu.occluding());
+                    gpu.dispatch(&mut encoder, None);
+                    // Read Phase 1 draw ids before Phase 2 overwrites `draws`.
+                    uploads.finish(&encoder);
+                    queue.submit([encoder.finish()]);
+                    let counts1 = read(device, queue, &gpu.counts.buffer, (STATS + 1) * 4);
+                    let p1_count = counts1[STATS as usize] as usize;
+                    let draws1 = read(device, queue, &gpu.draws.buffer, gpu.draws.bytes);
+                    let mut p1_ids: Vec<u32> =
+                        draws1[..p1_count * 5].chunks(5).map(|d| d[4]).collect();
+                    p1_ids.sort_unstable();
+
+                    // Render Phase 1 depth (wall or empty sky), build Hi-Z, test, compact Phase 2.
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Hi-Z test depth pass"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &depth_view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(0.0),
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            ..Default::default()
+                        });
+                        if draw_wall {
+                            pass.set_pipeline(&wall_pipe);
+                            pass.draw(0..3, 0..1);
+                        }
+                    }
+                    hiz.build(device, uploads, &mut encoder, &depth_view, None);
+                    gpu.test_hiz(device, &mut encoder, hiz, None);
+                    gpu.compact(&mut encoder, None);
+                    uploads.finish(&encoder);
+                    queue.submit([encoder.finish()]);
+
+                    let counts2 = read(device, queue, &gpu.counts.buffer, (STATS + 2) * 4);
+                    let p2_count = counts2[STATS as usize + 1] as usize;
+                    let hidden = counts2[HIDDEN];
+                    let draws2 = read(device, queue, &gpu.draws.buffer, gpu.draws.bytes);
+                    let mut p2_ids: Vec<u32> =
+                        draws2[..p2_count * 5].chunks(5).map(|d| d[4]).collect();
+                    p2_ids.sort_unstable();
+                    (p1_ids, p2_ids, hidden)
+                };
+
+                // Frame 1: solid wall at z=24 occludes ids 4..=7.
+                let (p1, p2, hidden) = run_frame(&mut gpu, &mut hiz, &mut uploads, true);
+                assert_eq!(
+                    p1,
+                    vec![0, 1],
+                    "fallback={force_fallback}: camera-inside and UNBOUNDED draw in phase 1"
+                );
+                assert_eq!(
+                    p2,
+                    vec![2, 3],
+                    "fallback={force_fallback}: in-front and padded-touching sections draw in phase 2"
+                );
+                assert_eq!(
+                    hidden, 4,
+                    "fallback={force_fallback}: all 4 behind-wall sections occluded"
+                );
+
+                // Frame 2: wall disappears (instantaneous turn to open sky) -> zero pop-in!
+                let (p1, p2, hidden) = run_frame(&mut gpu, &mut hiz, &mut uploads, false);
+                assert_eq!(
+                    p1,
+                    vec![0, 1, 2, 3],
+                    "fallback={force_fallback}: previously visible sections draw in phase 1"
+                );
+                assert_eq!(
+                    p2,
+                    vec![4, 5, 6, 7],
+                    "fallback={force_fallback}: all 4 previously hidden sections immediately recover in phase 2"
+                );
+                assert_eq!(
+                    hidden, 0,
+                    "fallback={force_fallback}: zero sections hidden against open sky"
+                );
+            }
+        });
+    }
+
+    /// Hardware GPU microbenchmark comparing:
+    /// 1. Hi-Z pyramid build at 1080p and 4K: single-pass subgroup SPD vs portable fallback.
+    /// 2. GPU culling depth-bucketed scan/scatter at RD 16 (6,144 sections) and RD 32 (24,576):
+    ///    subgroup vs portable.
+    /// 3. Occlusion testing 4,096 sections at 1080p: legacy 36-vertex raster boxes (`Early` &
+    ///    `InShader`) vs compute Hi-Z (`HizPyramid::build` + `Cull` `DepthTest::HiZ` /
+    ///    `GpuCulling::test_hiz`).
+    #[test]
+    #[ignore = "daily"]
+    fn benchmark_hyper_cull_gpu() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        on_each_device(|device, queue| {
+            let has_subgroup = device.features().contains(wgpu::Features::SUBGROUP);
+            let has_early = device
+                .features()
+                .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+            let Some(probe) = PassTiming::new(device, queue) else {
+                eprintln!("Skipping benchmark: GPU timestamp queries unavailable");
+                return;
+            };
+            drop(probe);
+
+            let make_depth = |w: u32, h: u32| {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bench depth"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth32Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                (tex, view)
+            };
+
+            let make_color = |w: u32, h: u32| {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bench color"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                (tex, view)
+            };
+
+            let begin_timing = |t: &mut PassTiming| {
+                t.begin(
+                    device,
+                    queue,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    super::super::in_flight::poll_live,
+                )
+                .unwrap();
+            };
+
+            let iters: usize = std::env::var("SUNRISE_BENCH_ITERS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(4);
+            eprintln!(
+                "=== HYPER-CULL GPU Benchmark (subgroups={has_subgroup}, early_z={has_early}, iters={iters}) ==="
+            );
+
+            // 1. Hi-Z pyramid build: SPD vs portable fallback at 1080p and 4K.
+            for (label, w, h) in [("1080p", 1920u32, 1080u32), ("4K", 3840u32, 2160u32)] {
+                let (_dtex, dview) = make_depth(w, h);
+                {
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &dview,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.05),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    queue.submit([enc.finish()]);
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                }
+
+                let mut res = Vec::new();
+                for (name, force_fallback) in [("SPD", false), ("Fallback", true)] {
+                    if !force_fallback && !has_subgroup {
+                        continue;
+                    }
+                    let mut hiz = HizPyramid::new_with_mode(device, force_fallback).unwrap();
+                    let mut uploads = Uploads::new(device);
+                    let mut timing = PassTiming::new(device, queue).unwrap();
+                    timing.set_detail(true);
+                    for _ in 0..iters {
+                        begin_timing(&mut timing);
+                        let mut enc = device.create_command_encoder(&Default::default());
+                        hiz.build(device, &mut uploads, &mut enc, &dview, Some(&mut timing));
+                        uploads.finish(&enc);
+                        queue.submit([enc.finish()]);
+                        timing.submitted(queue);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    }
+                    let us = timing
+                        .medians()
+                        .into_iter()
+                        .find(|(k, _)| k == "Hi-Z")
+                        .map(|(_, ms)| ms * 1000.0)
+                        .unwrap_or(0.0);
+                    res.push((name, us));
+                }
+                eprintln!("[Hi-Z {label} ({w}x{h})] {res:?} us");
+            }
+
+            // 2. GPU culling scan/scatter: subgroup vs portable at RD 16 & RD 32.
+            let vp = super::super::world_projection(70.0, 16.0 / 9.0, 1024.0)
+                * crate::camera::view_matrix(35.0, -10.0);
+            let (frustum, eye) = through(vp);
+            let mode = if device
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            {
+                IndirectMode::Count
+            } else {
+                IndirectMode::ZeroedInstances
+            };
+            for (label, radius, n_sections) in
+                [("RD16", 16i32, 6_144u32), ("RD32", 32i32, 24_576u32)]
+            {
+                let mut rng = Rng(0xA1B2_C3D4_E5F6_0718);
+                let mut records = Vec::with_capacity(n_sections as usize);
+                for i in 0..n_sections {
+                    let key = (
+                        rng.range(-radius, radius),
+                        rng.range(0, 23),
+                        rng.range(-radius, radius),
+                    );
+                    let sides = sides_of(&mut rng, 128);
+                    records.push(
+                        Record::new(key, i % 4, u64::from(i) * 512, 128, FULL_SECTION_BOX)
+                            .facing(&sides),
+                    );
+                }
+                for (name, use_sg) in [("Subgroup", true), ("Portable", false)] {
+                    if use_sg && !has_subgroup {
+                        continue;
+                    }
+                    let mut gpu =
+                        GpuCulling::new_with_options(device, false, mode, use_sg).unwrap();
+                    for &r in &records {
+                        gpu.records.insert(r);
+                    }
+                    let mut uploads = Uploads::new(device);
+                    let mut timing = PassTiming::new(device, queue).unwrap();
+                    timing.set_detail(true);
+                    let camera = DVec3::new(8.0, 80.0, 8.0);
+                    let input = FrameInputs::new(camera, -64, 24, radius, &frustum)
+                        .with_eye(Some(eye))
+                        .with_view_proj(vp);
+                    // Upload records once before timing steady-state per-frame culling.
+                    {
+                        let mut enc = device.create_command_encoder(&Default::default());
+                        assert_eq!(
+                            gpu.prepare(device, queue, &mut uploads, &mut enc, &input, None),
+                            Prepared::Gpu
+                        );
+                        gpu.dispatch(&mut enc, None);
+                        uploads.finish(&enc);
+                        queue.submit([enc.finish()]);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    }
+                    for _ in 0..iters {
+                        begin_timing(&mut timing);
+                        let mut enc = device.create_command_encoder(&Default::default());
+                        assert_eq!(
+                            gpu.prepare(
+                                device,
+                                queue,
+                                &mut uploads,
+                                &mut enc,
+                                &input,
+                                Some(&mut timing)
+                            ),
+                            Prepared::Gpu
+                        );
+                        gpu.dispatch(&mut enc, Some(&mut timing));
+                        uploads.finish(&enc);
+                        queue.submit([enc.finish()]);
+                        timing.submitted(queue);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    }
+                    let total_us = timing
+                        .medians()
+                        .into_iter()
+                        .find(|(k, _)| k == "GPU culling")
+                        .map(|(_, ms)| ms * 1000.0)
+                        .unwrap_or(0.0);
+                    let parts: Vec<(String, f32)> = timing
+                        .part_medians()
+                        .into_iter()
+                        .find(|(k, _)| k == "GPU culling")
+                        .map(|(_, v)| v.into_iter().map(|(p, ms)| (p, ms * 1000.0)).collect())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "[GPU culling {label} ({n_sections} sections) {name}] total={total_us:.1} us, parts={parts:?}"
+                    );
+                }
+            }
+
+            // 3. Occlusion test on 4,096 sections at 1080p:
+            //    Legacy raster boxes (Early / InShader) vs Compute Hi-Z (HizPyramid + Cull::HiZ).
+            const N_TEST: u32 = 4_096;
+            let (_dtex, dview) = make_depth(1920, 1080);
+            let (_ctex, cview) = make_color(1920, 1080);
+            let wall_p = vp * Vec4::new(0.0, 0.0, 32.0, 1.0);
+            let wall_z = (wall_p.z / wall_p.w).clamp(0.0001, 0.49);
+            {
+                let mut enc = device.create_command_encoder(&Default::default());
+                let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &cview,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &dview,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wall_z),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                queue.submit([enc.finish()]);
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            }
+
+            let mut rng = Rng(0xDEAD_BEEF_CAFE_BABE);
+            let origins_data: Vec<[f32; 4]> = (0..N_TEST)
+                .map(|_| {
+                    [
+                        rng.range(-200, 200) as f32,
+                        rng.range(-48, 80) as f32,
+                        rng.range(16, 400) as f32,
+                        1.0,
+                    ]
+                })
+                .collect();
+            let origins_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bench origins"),
+                size: (origins_data.len() * 16) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&origins_buf, 0, bytemuck::cast_slice(&origins_data));
+            let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("bench globals"),
+                size: 64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&vp.to_cols_array()));
+            let phase2_data = vec![[6u32, 0, 0, 0, 0]; N_TEST as usize];
+
+            use super::super::cull::{Cull, DepthTest, SECTION_BOX};
+            for (name, dt) in [
+                ("Legacy Early-Z 36-vert boxes", DepthTest::Early),
+                ("Legacy InShader 36-vert boxes", DepthTest::InShader),
+                ("HYPER-CULL Compute Hi-Z (SPD)", DepthTest::HiZ),
+            ] {
+                if dt == DepthTest::Early && !has_early {
+                    continue;
+                }
+                let mut cull = Cull::new(device, wgpu::TextureFormat::Rgba8Unorm, dt);
+                cull.always = true;
+                let mut hiz = HizPyramid::new(device).unwrap();
+                let mut uploads = Uploads::new(device);
+                let mut timing = PassTiming::new(device, queue).unwrap();
+                timing.set_detail(true);
+                cull.bind_depth(device, &dview);
+
+                for _ in 0..iters {
+                    cull.begin();
+                    for i in 0..N_TEST {
+                        let t = cull.deferred(i as usize, i, 1, 60, SECTION_BOX).unwrap();
+                        cull.place(t, 0, i, 1);
+                    }
+                    begin_timing(&mut timing);
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    cull.upload(
+                        device,
+                        &mut uploads,
+                        &mut enc,
+                        &phase2_data,
+                        &origins_buf,
+                        &globals_buf,
+                    );
+                    match dt {
+                        DepthTest::HiZ => {
+                            hiz.build(device, &mut uploads, &mut enc, &dview, Some(&mut timing));
+                            cull.test_hiz(device, &mut enc, &hiz, Some(&mut timing));
+                        }
+                        DepthTest::InShader => {
+                            cull.test_pass(&mut enc, Some(&mut timing));
+                        }
+                        DepthTest::Early => {
+                            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Early-Z boxes"),
+                                timestamp_writes: timing.writes("Occlusion test"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &cview,
+                                    resolve_target: None,
+                                    depth_slice: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: Some(
+                                    wgpu::RenderPassDepthStencilAttachment {
+                                        view: &dview,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: wgpu::LoadOp::Load,
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                        stencil_ops: None,
+                                    },
+                                ),
+                                ..Default::default()
+                            });
+                            cull.test(&mut pass);
+                        }
+                    }
+                    uploads.finish(&enc);
+                    queue.submit([enc.finish()]);
+                    timing.submitted(queue);
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                }
+                let meds: Vec<(String, f32)> = timing
+                    .medians()
+                    .into_iter()
+                    .map(|(k, ms)| (k, ms * 1000.0))
+                    .collect();
+                let sum_us: f32 = meds.iter().map(|(_, us)| *us).sum();
+                eprintln!(
+                    "[Occlusion {N_TEST} sections @ 1080p | {name}] total={sum_us:.1} us, passes={meds:?}"
+                );
+            }
+        });
     }
 }

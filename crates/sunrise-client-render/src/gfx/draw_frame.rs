@@ -2303,7 +2303,7 @@ impl Renderer {
             cull.bind_depth(&self.device, world_depth);
         }
         let oit = self.oit.as_ref().filter(|_| oit_on);
-        let cull = self.cull.as_ref().filter(|_| culling && solid_draws > 0);
+        let cull_active = self.cull.is_some() && culling && solid_draws > 0;
         // The hand draws at the end of the world pass, after a depth reset, when nothing runs
         // between them (a scaled world's post pass, HDR's world copy, a native mod's
         // `world_drawn`): one render pass fewer, ~10 µs of wgpu's encoding a frame.
@@ -2366,7 +2366,7 @@ impl Renderer {
                         load: wgpu::LoadOp::Clear(0.0),
                         // The visibility buffer's passes, and those after an occlusion test,
                         // draw on after it.
-                        store: if cull.is_some() || gpu_occluding || keep_depth || vis_frame {
+                        store: if cull_active || gpu_occluding || keep_depth || vis_frame {
                             wgpu::StoreOp::Store
                         } else {
                             wgpu::StoreOp::Discard
@@ -2461,15 +2461,38 @@ impl Renderer {
                     ids.set_bind_group(0, &self.group, &[]);
                     vis.draw_ids(&mut ids, flat, vertices);
                     drop(ids);
-                    if let Some(cull) = cull {
-                        // The test's pipeline draws into the world's colour.
-                        let test =
-                            after_culling_pass(&mut encoder, world_view, world_depth, true, None);
-                        let mut test = pack_timing::CountedPass::plain(test);
-                        test.set_bind_group(0, &self.group, &[]);
-                        cull.test(&mut test);
-                        drop(test);
-                        cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                    if cull_active && let Some(cull) = &mut self.cull {
+                        if cull.uses_hiz() {
+                            if let Some(hiz) = &mut self.hiz {
+                                hiz.build(
+                                    &self.device,
+                                    &mut self.uploads,
+                                    &mut encoder,
+                                    world_depth,
+                                    self.own_timing.as_mut(),
+                                );
+                                cull.test_hiz(
+                                    &self.device,
+                                    &mut encoder,
+                                    hiz,
+                                    self.own_timing.as_mut(),
+                                );
+                            }
+                        } else {
+                            // The legacy raster test draws into the world's colour.
+                            let test = after_culling_pass(
+                                &mut encoder,
+                                world_view,
+                                world_depth,
+                                true,
+                                None,
+                            );
+                            let mut test = pack_timing::CountedPass::plain(test);
+                            test.set_bind_group(0, &self.group, &[]);
+                            cull.test(&mut test);
+                            drop(test);
+                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                        }
                         flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
                         let mut ids =
                             vis.id_pass(&mut encoder, world_depth, false, self.own_timing.as_mut());
@@ -2525,35 +2548,53 @@ impl Renderer {
                         }
                     };
                     pass.stage(self.own_timing.as_mut(), "solid terrain");
-                    match cull {
+                    if cull_active && let Some(cull) = &mut self.cull {
                         // As below: phase 1, the test, then phase 2's draws
                         // that the test saw, copied after it.
-                        Some(cull) => {
-                            draw(&mut pass);
+                        draw(&mut pass);
+                        if cull.uses_hiz() {
+                            drop(pass);
+                            if let Some(hiz) = &mut self.hiz {
+                                hiz.build(
+                                    &self.device,
+                                    &mut self.uploads,
+                                    &mut encoder,
+                                    world_depth,
+                                    self.own_timing.as_mut(),
+                                );
+                                cull.test_hiz(
+                                    &self.device,
+                                    &mut encoder,
+                                    hiz,
+                                    self.own_timing.as_mut(),
+                                );
+                            }
+                        } else {
                             pass.split(self.own_timing.as_mut(), "occlusion boxes");
                             pass.stage(self.own_timing.as_mut(), "occlusion boxes");
                             cull.test(&mut pass);
                             drop(pass);
                             cull.test_pass(&mut encoder, self.own_timing.as_mut());
-                            flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
-                            pass = world_pass_after_culling(
-                                &mut encoder,
-                                world_view,
-                                world_depth,
-                                keep_depth,
-                                self.own_timing.as_mut(),
-                                "World after culling",
-                                world_pixels,
-                            );
-                            pass.set_bind_group(0, &self.group, &[]);
-                            pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
-                            for (pipeline, _, calls) in passes {
-                                pass.set_pipeline(pipeline);
-                                flat.draw_phase2(&mut pass, calls.clone(), vertices);
-                            }
                         }
+                        flat.flatten_phase2(&mut encoder, self.own_timing.as_mut());
+                        pass = world_pass_after_culling(
+                            &mut encoder,
+                            world_view,
+                            world_depth,
+                            keep_depth,
+                            self.own_timing.as_mut(),
+                            "World after culling",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                        for (pipeline, _, calls) in passes {
+                            pass.set_pipeline(pipeline);
+                            flat.draw_phase2(&mut pass, calls.clone(), vertices);
+                        }
+                    } else {
                         // Without culling, phase 1 is all the solid calls.
-                        None => draw(&mut pass),
+                        draw(&mut pass);
                     }
                     pass.set_bind_group(0, &self.group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2584,14 +2625,91 @@ impl Renderer {
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_vertex_buffer(1, self.instances.slice(..));
                     pass.stage(self.own_timing.as_mut(), "solid terrain");
-                    match cull {
-                        Some(cull) => {
-                            // Phase 1 and the boxes against its depth (in
-                            // its pass, or one of their own on Metal), then
-                            // what they found in sight, in a pass that loads
-                            // both targets (it reads the test's results).
-                            for (pipeline, draws, _) in passes {
-                                pass.set_pipeline(pipeline);
+                    if cull_active {
+                        // Phase 1 and the occlusion test (compute Hi-Z, or legacy boxes
+                        // against phase 1's depth), then what it found in sight, in a pass
+                        // that loads both targets (it reads the test's results).
+                        for (pipeline, draws, _) in passes {
+                            pass.set_pipeline(pipeline);
+                            self.draw_sections_from(
+                                &mut pass,
+                                &self.indirect,
+                                0,
+                                draws.start,
+                                draws.len() as u32,
+                                pulled,
+                            );
+                        }
+                        let uses_hiz = self.cull.as_ref().is_some_and(|c| c.uses_hiz());
+                        if uses_hiz {
+                            drop(pass);
+                            if let (Some(cull), Some(hiz)) = (&mut self.cull, &mut self.hiz) {
+                                hiz.build(
+                                    &self.device,
+                                    &mut self.uploads,
+                                    &mut encoder,
+                                    world_depth,
+                                    self.own_timing.as_mut(),
+                                );
+                                cull.test_hiz(
+                                    &self.device,
+                                    &mut encoder,
+                                    hiz,
+                                    self.own_timing.as_mut(),
+                                );
+                            }
+                        } else {
+                            pass.split(self.own_timing.as_mut(), "occlusion boxes");
+                            pass.stage(self.own_timing.as_mut(), "occlusion boxes");
+                            if let Some(cull) = &self.cull {
+                                cull.test(&mut pass);
+                            }
+                            drop(pass);
+                            if let Some(cull) = &self.cull {
+                                cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                            }
+                        }
+                        pass = world_pass_after_culling(
+                            &mut encoder,
+                            world_view,
+                            world_depth,
+                            keep_depth,
+                            self.own_timing.as_mut(),
+                            "World after culling",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_vertex_buffer(1, self.instances.slice(..));
+                        pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
+                        let phase2 = &self.cull.as_ref().expect("cull active").phase2;
+                        for (pipeline, _, draws) in passes {
+                            pass.set_pipeline(pipeline);
+                            self.draw_sections_from(
+                                &mut pass,
+                                phase2,
+                                phase1_draws,
+                                draws.start,
+                                draws.len() as u32,
+                                pulled,
+                            );
+                        }
+                    } else {
+                        // Without CPU cull, phase 1 is all the solid draws; GPU culling's
+                        // own Hi-Z test (`GpuCulling::occluding`) leaves the CPU's to phase 2.
+                        let gpu = self.gpu_culling.as_ref().filter(|_| gpu_frame);
+                        let occluding = gpu.is_some_and(|g| g.occluding());
+                        let flat_ref = self.flat.as_ref();
+                        let page_group =
+                            |page: u32| pulled.then(|| flat_ref?.page_group(page)).flatten();
+                        for (pipeline, draws, _) in passes {
+                            pass.set_pipeline(pipeline);
+                            // GPU culling's draws first, all within the render distance.
+                            if let Some(gpu) = gpu {
+                                gpu.draw(&mut pass, &self.arena, page_group, 0);
+                                pass.set_vertex_buffer(1, self.instances.slice(..));
+                            }
+                            if !occluding {
                                 self.draw_sections_from(
                                     &mut pass,
                                     &self.indirect,
@@ -2601,11 +2719,27 @@ impl Renderer {
                                     pulled,
                                 );
                             }
-                            pass.split(self.own_timing.as_mut(), "occlusion boxes");
-                            pass.stage(self.own_timing.as_mut(), "occlusion boxes");
-                            cull.test(&mut pass);
+                        }
+                        // Compute Hi-Z pyramid + AABB test against phase 1's depth, then
+                        // phase 2 and the CPU's draws in a pass that loads both targets.
+                        if occluding {
                             drop(pass);
-                            cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                            if let (Some(gpu), Some(hiz)) = (&mut self.gpu_culling, &mut self.hiz) {
+                                hiz.build(
+                                    &self.device,
+                                    &mut self.uploads,
+                                    &mut encoder,
+                                    world_depth,
+                                    self.own_timing.as_mut(),
+                                );
+                                gpu.test_hiz(
+                                    &self.device,
+                                    &mut encoder,
+                                    hiz,
+                                    self.own_timing.as_mut(),
+                                );
+                                gpu.compact(&mut encoder, self.own_timing.as_mut());
+                            }
                             pass = world_pass_after_culling(
                                 &mut encoder,
                                 world_view,
@@ -2620,84 +2754,25 @@ impl Renderer {
                                 self.indices.slice(..),
                                 wgpu::IndexFormat::Uint32,
                             );
-                            pass.set_vertex_buffer(1, self.instances.slice(..));
                             pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
-                            for (pipeline, _, draws) in passes {
+                            let gpu = self.gpu_culling.as_ref().filter(|_| gpu_frame);
+                            let flat_ref = self.flat.as_ref();
+                            let page_group =
+                                |page: u32| pulled.then(|| flat_ref?.page_group(page)).flatten();
+                            for (pipeline, draws, _) in passes {
                                 pass.set_pipeline(pipeline);
+                                if let Some(gpu) = gpu {
+                                    gpu.draw(&mut pass, &self.arena, page_group, 1);
+                                }
+                                pass.set_vertex_buffer(1, self.instances.slice(..));
                                 self.draw_sections_from(
                                     &mut pass,
-                                    &cull.phase2,
-                                    phase1_draws,
+                                    &self.indirect,
+                                    0,
                                     draws.start,
                                     draws.len() as u32,
                                     pulled,
                                 );
-                            }
-                        }
-                        // Without culling, phase 1 is all the solid draws; GPU culling's
-                        // own test (`GpuCulling::occluding`) leaves the CPU's to phase 2.
-                        None => {
-                            let gpu = self.gpu_culling.as_ref().filter(|_| gpu_frame);
-                            let occluding = gpu.is_some_and(|g| g.occluding());
-                            let page_group = |page: u32| {
-                                pulled
-                                    .then(|| self.flat.as_ref()?.page_group(page))
-                                    .flatten()
-                            };
-                            for (pipeline, draws, _) in passes {
-                                pass.set_pipeline(pipeline);
-                                // GPU culling's draws first, all within the render distance.
-                                if let Some(gpu) = gpu {
-                                    gpu.draw(&mut pass, &self.arena, page_group, 0);
-                                    pass.set_vertex_buffer(1, self.instances.slice(..));
-                                }
-                                if !occluding {
-                                    self.draw_sections_from(
-                                        &mut pass,
-                                        &self.indirect,
-                                        0,
-                                        draws.start,
-                                        draws.len() as u32,
-                                        pulled,
-                                    );
-                                }
-                            }
-                            // As cull.rs's arm: the boxes against phase 1's depth, then
-                            // phase 2 and the CPU's draws in a pass that loads both targets.
-                            if let Some(gpu) = gpu.filter(|_| occluding) {
-                                pass.split(self.own_timing.as_mut(), "occlusion boxes");
-                                pass.stage(self.own_timing.as_mut(), "occlusion boxes");
-                                gpu.test(&mut pass);
-                                drop(pass);
-                                gpu.compact(&mut encoder, self.own_timing.as_mut());
-                                pass = world_pass_after_culling(
-                                    &mut encoder,
-                                    world_view,
-                                    world_depth,
-                                    keep_depth,
-                                    self.own_timing.as_mut(),
-                                    "World after culling",
-                                    world_pixels,
-                                );
-                                pass.set_bind_group(0, &self.group, &[]);
-                                pass.set_index_buffer(
-                                    self.indices.slice(..),
-                                    wgpu::IndexFormat::Uint32,
-                                );
-                                pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
-                                for (pipeline, draws, _) in passes {
-                                    pass.set_pipeline(pipeline);
-                                    gpu.draw(&mut pass, &self.arena, page_group, 1);
-                                    pass.set_vertex_buffer(1, self.instances.slice(..));
-                                    self.draw_sections_from(
-                                        &mut pass,
-                                        &self.indirect,
-                                        0,
-                                        draws.start,
-                                        draws.len() as u32,
-                                        pulled,
-                                    );
-                                }
                             }
                         }
                     }

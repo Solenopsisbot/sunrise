@@ -75,8 +75,10 @@ pub struct Renderer {
     /// `flat` draws this frame's sections (off: the per-section draws).
     pub(crate) flat_on: bool,
     /// Occlusion culling of solid section draws, where the GPU's instance
-    /// counts reach a multi-draw's entries (Vulkan, Metal).
+    /// counts reach a multi-draw's entries (Vulkan, Metal, DirectX 12).
     pub(crate) cull: Option<cull::Cull>,
+    /// Shared reversed-Z min-depth Hi-Z pyramid (`gfx/hiz.rs`) for `cull` and `gpu_culling`.
+    pub(crate) hiz: Option<hiz::HizPyramid>,
     pub(crate) cull_on: bool,
     /// Solid quads facing away from the eye are left out (`mesher::Sides`).
     pub(crate) sides_on: bool,

@@ -226,6 +226,7 @@ mod hdr;
 mod hdr_icc;
 mod hdr_start;
 mod hdr_stats;
+mod hiz;
 pub(crate) mod hud_coverage;
 mod in_flight;
 mod material_animation;

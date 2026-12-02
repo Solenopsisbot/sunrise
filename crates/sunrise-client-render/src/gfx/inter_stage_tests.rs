@@ -118,9 +118,14 @@ fn composed() -> Vec<(&'static str, Vec<&'static str>, String)> {
         ),
         ("entity", vec!["entity.wgsl"], entity.clone()),
         (
-            "GPU culling occlusion test",
-            vec!["gpu_culling.wgsl", "gpu_occlusion.wgsl"],
-            include_str!("gpu_culling.wgsl").to_owned() + include_str!("gpu_occlusion.wgsl"),
+            "GPU culling (portable)",
+            vec!["gpu_culling.wgsl", "gpu_culling_scan_portable.wgsl"],
+            super::gpu_culling::culling_shader_source(false),
+        ),
+        (
+            "GPU culling (subgroup)",
+            vec!["gpu_culling.wgsl", "gpu_culling_scan_subgroup.wgsl"],
+            super::gpu_culling::culling_shader_source(true),
         ),
         (
             "static entity",

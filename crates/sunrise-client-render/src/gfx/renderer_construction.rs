@@ -2217,16 +2217,38 @@ impl Renderer {
             },
             mapped_at_creation: false,
         });
+        let hiz = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            .then(|| hiz::HizPyramid::new(&device))
+            .flatten();
         // SUNRISE_GPU_CULL=0 turns occlusion culling off, `all` culls every
         // frame however few its draws and little it hides, `shader` tests in
-        // the shader as on Metal (A/B checks).
+        // the shader (`InShader`), `early` forces early-Z boxes (`Early`),
+        // and default uses compute Hi-Z where available (`HiZ`) for A/B checks.
         let cull_env = std::env::var("SUNRISE_GPU_CULL");
         let adapter_info = adapter.get_info();
         let cull = cull::Cull::supported(&adapter, &device)
             .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
-            .map(|depth_test| match cull_env.as_deref() {
-                Ok("shader") => cull::DepthTest::InShader,
-                _ => depth_test,
+            .and_then(|depth_test| match cull_env.as_deref() {
+                Ok("shader") => Some(cull::DepthTest::InShader),
+                Ok("early")
+                    if device
+                        .features()
+                        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) =>
+                {
+                    Some(cull::DepthTest::Early)
+                }
+                _ if depth_test == cull::DepthTest::HiZ && hiz.is_none() => adapter
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(
+                        wgpu::DownlevelFlags::VERTEX_STORAGE
+                            | wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE,
+                    )
+                    .then_some(cull::DepthTest::InShader),
+                _ => Some(depth_test),
             })
             .map(|depth_test| {
                 let mut cull = cull::Cull::new(&device, frame_format, depth_test);
@@ -2342,6 +2364,7 @@ impl Renderer {
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
+            hiz,
             flat,
             visbuf,
             sky,

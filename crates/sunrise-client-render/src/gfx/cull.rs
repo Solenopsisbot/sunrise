@@ -106,7 +106,8 @@ const TEST_BYTES: u64 = std::mem::size_of::<Test>() as u64;
 struct Params {
     stamp: u32,
     big: f32,
-    pad: [u32; 2],
+    test_count: u32,
+    pad: u32,
 }
 
 /// One frame's results on their way back.
@@ -132,10 +133,13 @@ struct Group {
 /// Where the boxes' depth test runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DepthTest {
-    /// Forced before the fragment shader, in phase 1's pass (Vulkan).
+    /// Compute Hi-Z conservative AABB occlusion against Phase 1's depth pyramid
+    /// (default on Vulkan/Adreno/DX12/Metal when compute shaders are available).
+    HiZ,
+    /// Forced before the fragment shader, in phase 1's pass (legacy Vulkan/GL or A/B).
     Early,
     /// In the fragment shader, against phase 1's depth read as a texture,
-    /// in a pass of its own (Metal).
+    /// in a pass of its own (legacy Metal/DX12/Adreno fallback or A/B).
     InShader,
 }
 
@@ -156,13 +160,20 @@ struct DepthGroup {
     group: wgpu::BindGroup,
 }
 
+enum Pipeline {
+    Render(wgpu::RenderPipeline),
+    Compute(wgpu::ComputePipeline),
+}
+
 pub struct Cull {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Pipeline,
     layout: wgpu::BindGroupLayout,
     group: Option<Group>,
     depth_test: DepthTest,
     depth_layout: Option<wgpu::BindGroupLayout>,
     depth_group: Option<DepthGroup>,
+    hiz_layout: Option<wgpu::BindGroupLayout>,
+    hiz_group: Option<(u64, wgpu::BindGroup)>,
     params: wgpu::Buffer,
     /// Phase 2's draws: the solid draws after phase 1's in the frame's list.
     pub phase2: wgpu::Buffer,
@@ -208,9 +219,16 @@ fn buffer(
     })
 }
 
-const PHASE2_USAGE: wgpu::BufferUsages = wgpu::BufferUsages::INDIRECT
-    .union(wgpu::BufferUsages::STORAGE)
-    .union(wgpu::BufferUsages::COPY_DST);
+const PHASE2_USAGE: wgpu::BufferUsages = if cfg!(test) {
+    wgpu::BufferUsages::INDIRECT
+        .union(wgpu::BufferUsages::STORAGE)
+        .union(wgpu::BufferUsages::COPY_DST)
+        .union(wgpu::BufferUsages::COPY_SRC)
+} else {
+    wgpu::BufferUsages::INDIRECT
+        .union(wgpu::BufferUsages::STORAGE)
+        .union(wgpu::BufferUsages::COPY_DST)
+};
 const TESTS_USAGE: wgpu::BufferUsages =
     wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST);
 const RESULTS_USAGE: wgpu::BufferUsages =
@@ -242,13 +260,27 @@ impl Cull {
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
         adapter.features() & wgpu::Features::SHADER_EARLY_DEPTH_TEST
     }
-    /// Where the device can run the test, if it can: Vulkan with early
-    /// depth tests (Adreno's in the shader), or Metal and DirectX 12 with the
-    /// test in the shader, all drawing an indirect multi-draw's entries with
-    /// the instance counts the GPU wrote, with fragment shaders that write
-    /// storage.
+    /// Where the device can run the test, if it can: compute Hi-Z on Vulkan (including
+    /// Adreno), DirectX 12, and Metal when compute shaders and 5 storage buffers are
+    /// available; otherwise legacy rasterized box testing (`Early` or `InShader`) where
+    /// indirect multi-draws and fragment writable storage are supported.
     pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<DepthTest> {
+        if !device
+            .features()
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        {
+            return None;
+        }
         let info = adapter.get_info();
+        let downlevel = adapter.get_downlevel_capabilities().flags;
+        if matches!(
+            info.backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12 | wgpu::Backend::Metal
+        ) && downlevel.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            && adapter.limits().max_storage_buffers_per_shader_stage >= 5
+        {
+            return Some(DepthTest::HiZ);
+        }
         let depth_test = match info.backend {
             // Adreno's Vulkan driver (the AYANEO Pocket DS's Adreno 740, build 0676.41) now and
             // then leaves sections out with the early test, the world flashing black or
@@ -266,19 +298,16 @@ impl Cull {
             wgpu::Backend::Metal | wgpu::Backend::Dx12 => DepthTest::InShader,
             _ => return None,
         };
-        (device
-            .features()
-            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
-            && adapter.get_downlevel_capabilities().flags.contains(
+        downlevel
+            .contains(
                 wgpu::DownlevelFlags::VERTEX_STORAGE
                     | wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE,
-            ))
-        .then_some(depth_test)
+            )
+            .then_some(depth_test)
     }
-    /// Its test runs in phase 1's pass, the depth test forced early (Vulkan):
-    /// GPU culling's frames can run it too.
-    pub fn early(&self) -> bool {
-        self.depth_test == DepthTest::Early
+    /// Its test runs as a compute Hi-Z pass between phase 1 and phase 2.
+    pub fn uses_hiz(&self) -> bool {
+        self.depth_test == DepthTest::HiZ
     }
     /// `color` is the world pass's colour format.
     pub fn new(device: &wgpu::Device, color: wgpu::TextureFormat, depth_test: DepthTest) -> Self {
@@ -298,90 +327,135 @@ impl Cull {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let vertex = wgpu::ShaderStages::VERTEX;
-        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let (stage_tests, stage_rw, stage_origins, stage_globals, stage_params) = match depth_test {
+            DepthTest::HiZ => (
+                wgpu::ShaderStages::COMPUTE,
+                wgpu::ShaderStages::COMPUTE,
+                wgpu::ShaderStages::COMPUTE,
+                wgpu::ShaderStages::COMPUTE,
+                wgpu::ShaderStages::COMPUTE,
+            ),
+            DepthTest::Early | DepthTest::InShader => (
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ),
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Section culling"),
             entries: &[
-                entry(0, both, storage(true)),
-                entry(1, fragment, storage(false)),
-                entry(2, fragment, storage(false)),
-                entry(3, vertex, storage(true)),
-                entry(4, vertex, uniform),
-                entry(5, both, uniform),
+                entry(0, stage_tests, storage(true)),
+                entry(1, stage_rw, storage(false)),
+                entry(2, stage_rw, storage(false)),
+                entry(3, stage_origins, storage(true)),
+                entry(4, stage_globals, uniform),
+                entry(5, stage_params, uniform),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Section culling"),
             source: wgpu::ShaderSource::Wgsl(source(depth_test).into()),
         });
-        let depth_layout = (depth_test == DepthTest::InShader).then(|| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Section culling depth"),
-                entries: &[entry(
-                    0,
-                    fragment,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let (pipeline, depth_layout, hiz_layout) = match depth_test {
+            DepthTest::HiZ => {
+                let hiz_layout =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("Section culling Hi-Z"),
+                        entries: &[
+                            entry(0, wgpu::ShaderStages::COMPUTE, uniform),
+                            entry(1, wgpu::ShaderStages::COMPUTE, storage(true)),
+                        ],
+                    });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Section culling Hi-Z"),
+                        bind_group_layouts: &[Some(&layout), Some(&hiz_layout)],
+                        ..Default::default()
+                    });
+                let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Section culling Hi-Z"),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some("cull_hiz"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                (Pipeline::Compute(compute), None, Some(hiz_layout))
+            }
+            DepthTest::Early | DepthTest::InShader => {
+                let depth_layout = (depth_test == DepthTest::InShader).then(|| {
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("Section culling depth"),
+                        entries: &[entry(
+                            0,
+                            wgpu::ShaderStages::FRAGMENT,
+                            wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                        )],
+                    })
+                });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Section culling"),
+                        bind_group_layouts: &[Some(&layout), depth_layout.as_ref()],
+                        ..Default::default()
+                    });
+                // In the shader (`InShader`): no colour target, and the depth
+                // attached read only (a pass needs an attachment), its test left to
+                // the shader.
+                let color_target = [Some(wgpu::ColorTargetState {
+                    format: color,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })];
+                let (fragment_entry, targets, depth_compare) = match depth_test {
+                    DepthTest::Early => (
+                        "fs_box_early",
+                        &color_target[..],
+                        wgpu::CompareFunction::GreaterEqual,
+                    ),
+                    DepthTest::InShader => ("fs_box", &[][..], wgpu::CompareFunction::Always),
+                    DepthTest::HiZ => unreachable!(),
+                };
+                let render = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("Section culling"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vs_box"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
                     },
-                )],
-            })
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Section culling"),
-            bind_group_layouts: &[Some(&layout), depth_layout.as_ref()],
-            ..Default::default()
-        });
-        // In the shader (`InShader`): no colour target, and the depth
-        // attached read only (a pass needs an attachment), its test left to
-        // the shader.
-        let color_target = [Some(wgpu::ColorTargetState {
-            format: color,
-            blend: None,
-            write_mask: wgpu::ColorWrites::empty(),
-        })];
-        let (fragment_entry, targets, depth_compare) = match depth_test {
-            DepthTest::Early => (
-                "fs_box_early",
-                &color_target[..],
-                wgpu::CompareFunction::GreaterEqual,
-            ),
-            DepthTest::InShader => ("fs_box", &[][..], wgpu::CompareFunction::Always),
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    // The world pass's reversed depth test, without writes.
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(depth_compare),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment_entry),
+                        compilation_options: Default::default(),
+                        targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                (Pipeline::Render(render), depth_layout, None)
+            }
         };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Section culling"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_box"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            // The world pass's reversed depth test, without writes.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(depth_compare),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(fragment_entry),
-                compilation_options: Default::default(),
-                targets,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
         Self {
             pipeline,
             layout,
@@ -389,6 +463,8 @@ impl Cull {
             depth_test,
             depth_layout,
             depth_group: None,
+            hiz_layout,
+            hiz_group: None,
             params: buffer(
                 device,
                 "Section culling parameters",
@@ -586,7 +662,8 @@ impl Cull {
         let params = Params {
             stamp: self.stamp,
             big: BIG,
-            pad: [0; 2],
+            test_count: self.test_data.len() as u32,
+            pad: 0,
         };
         uploads.buffer(encoder, &self.params, 0, bytemuck::bytes_of(&params));
         if !self
@@ -601,15 +678,68 @@ impl Cull {
     /// In the world pass after phase 1 (`Early`): draw the tested boxes
     /// against its depth. Leaves the pass's pipeline and group 0 changed.
     pub fn test(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let Some(Group { group, .. }) = &self.group else {
+        let (Some(Group { group, .. }), Pipeline::Render(pipeline)) = (&self.group, &self.pipeline)
+        else {
             return;
         };
         if self.depth_test != DepthTest::Early || self.test_data.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..36, 0..self.test_data.len() as u32);
+    }
+
+    /// Between phase 1 and phase 2 (`HiZ`): test every queued section's padded AABB
+    /// against Phase 1's conservative reversed-Z min-depth Hi-Z pyramid in a compute pass.
+    pub(crate) fn test_hiz(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        hiz: &super::hiz::HizPyramid,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        let (Some(Group { group, .. }), Pipeline::Compute(pipeline), Some(hiz_layout)) =
+            (&self.group, &self.pipeline, &self.hiz_layout)
+        else {
+            return;
+        };
+        if self.depth_test != DepthTest::HiZ || self.test_data.is_empty() {
+            return;
+        }
+        let hiz_gen = hiz.generation();
+        if self.hiz_group.as_ref().is_none_or(|(g, _)| *g != hiz_gen) {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Section culling Hi-Z"),
+                layout: hiz_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: hiz.params_buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: hiz.pyramid_buffer().as_entire_binding(),
+                    },
+                ],
+            });
+            self.hiz_group = Some((hiz_gen, bg));
+        }
+        let (_, hiz_group) = self.hiz_group.as_ref().expect("Hi-Z bind group");
+        let blocks = (self.test_data.len() as u32).div_ceil(64);
+        let [gx, gy] = [blocks.min(65535), blocks.div_ceil(65535)];
+        let mut run = |pass: &mut wgpu::ComputePass<'_>| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(1, hiz_group, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        };
+        super::pack_timing::compute_parts(
+            encoder,
+            timing,
+            "Occlusion test",
+            &mut [("hiz", &mut run)],
+        );
     }
 
     /// Before the world pass (`InShader`): the binding of the depth the
@@ -640,12 +770,15 @@ impl Cull {
         encoder: &mut wgpu::CommandEncoder,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let (Some(Group { group, .. }), Some(DepthGroup { view, group: depth })) =
-            (&self.group, &self.depth_group)
+        let (
+            Some(Group { group, .. }),
+            Some(DepthGroup { view, group: depth }),
+            Pipeline::Render(pipeline),
+        ) = (&self.group, &self.depth_group, &self.pipeline)
         else {
             return;
         };
-        if self.test_data.is_empty() {
+        if self.depth_test != DepthTest::InShader || self.test_data.is_empty() {
             return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -659,7 +792,7 @@ impl Cull {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.set_bind_group(1, depth, &[]);
         pass.draw(0..36, 0..self.test_data.len() as u32);
@@ -756,6 +889,7 @@ impl Cull {
 fn source(depth_test: DepthTest) -> String {
     let common = include_str!("cull.wgsl");
     match depth_test {
+        DepthTest::HiZ => include_str!("cull_hiz.wgsl").to_owned(),
         DepthTest::Early => format!("{common}{EARLY_TEST}"),
         DepthTest::InShader => common.to_owned(),
     }
@@ -785,22 +919,59 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
+        use naga::valid::Capabilities as C;
         for (depth_test, capabilities) in [
-            (DepthTest::Early, naga::valid::Capabilities::all()),
-            // What wgpu's Metal backend allows: no early depth test.
             (
-                DepthTest::InShader,
-                naga::valid::Capabilities::all() - naga::valid::Capabilities::EARLY_DEPTH_TEST,
+                DepthTest::HiZ,
+                C::all() - C::EARLY_DEPTH_TEST - C::SUBGROUP - C::SUBGROUP_BARRIER,
             ),
+            (DepthTest::Early, C::all()),
+            // What wgpu's Metal backend allows: no early depth test.
+            (DepthTest::InShader, C::all() - C::EARLY_DEPTH_TEST),
         ] {
-            let module = naga::front::wgsl::parse_str(&source(depth_test)).unwrap();
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
-                .validate(&module)
-                .unwrap_or_else(|e| panic!("{depth_test:?}: {e:?}"));
+            let src = source(depth_test);
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{depth_test:?} parse: {e}"));
+            let info =
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{depth_test:?}: {e:?}"));
+
+            if depth_test == DepthTest::HiZ {
+                let spv = naga::back::spv::write_vec(
+                    &module,
+                    &info,
+                    &naga::back::spv::Options::default(),
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("HiZ SPIR-V: {e}"));
+                assert!(!spv.is_empty());
+
+                let mut hlsl = String::new();
+                naga::back::hlsl::Writer::new(
+                    &mut hlsl,
+                    &naga::back::hlsl::Options::default(),
+                    &naga::back::hlsl::PipelineOptions {
+                        entry_point: Some((naga::ShaderStage::Compute, "cull_hiz".into())),
+                    },
+                )
+                .write(&module, &info, None)
+                .unwrap_or_else(|e| panic!("HiZ HLSL: {e}"));
+                assert!(!hlsl.is_empty());
+
+                let (msl, _) = naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &naga::back::msl::Options::default(),
+                    &naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("HiZ MSL: {e}"));
+                assert!(!msl.is_empty());
+            }
         }
     }
 
-    /// The box's 12 triangles, as cull.wgsl and gpu_occlusion.wgsl draw them: two per face,
+    /// The box's 12 triangles, as `cull.wgsl` draws them: two per face,
     /// counter-clockwise seen from outside, corners by bit (x 1, y 2, z 4).
     #[test]
     fn the_packed_box_corners_are_the_box_triangles() {
@@ -808,11 +979,163 @@ mod tests {
             0, 6, 2, 0, 4, 6, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 7, 3, 2, 6, 7, 0, 3, 1, 0, 2,
             3, 4, 5, 7, 4, 7, 6,
         ];
-        for source in [
-            include_str!("cull.wgsl"),
-            include_str!("gpu_occlusion.wgsl"),
-        ] {
-            assert_eq!(packed_lookup(source, "box_triangle_corner", 36), triangles);
-        }
+        assert_eq!(
+            packed_lookup(include_str!("cull.wgsl"), "box_triangle_corner", 36),
+            triangles
+        );
+    }
+
+    /// Compute Hi-Z occlusion in `Cull` (`DepthTest::HiZ`) stamps `results` and sets
+    /// `phase2` pass-0, pass-1, and translucent draw `instance_count = 1` for visible
+    /// and camera-inside sections, while keeping occluded behind-wall sections at `0`.
+    #[test]
+    #[ignore = "daily"]
+    fn hiz_occlusion_sets_phase2_instance_counts_and_results() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        super::super::gpu_culling::tests::on_each_device(|device, queue| {
+            let vp = super::super::world_projection(70.0, 1.0, 512.0)
+                * crate::camera::view_matrix(0.0, 0.0);
+            let wall_p = vp * glam::Vec4::new(0.0, 0.0, 24.0, 1.0);
+            let wall_z = wall_p.z / wall_p.w;
+            assert!(wall_p.w > 0.0 && wall_z > 0.0 && wall_z < 0.5);
+
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("cull Hi-Z depth"),
+                size: wgpu::Extent3d {
+                    width: 128,
+                    height: 128,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&Default::default());
+
+            let wall_wgsl = format!(
+                "@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{\n\
+                 var pos = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));\n\
+                 return vec4<f32>(pos[v], {wall_z:?}, 1.0);\n\
+                 }}\n"
+            );
+            let wall_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(wall_wgsl.into()),
+            });
+            let wall_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &wall_mod,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            });
+
+            let mut hiz = super::super::hiz::HizPyramid::new(device).expect("Hi-Z pyramid");
+            let mut cull = Cull::new(device, wgpu::TextureFormat::Rgba8Unorm, DepthTest::HiZ);
+            assert!(cull.uses_hiz());
+            assert!(cull.begin());
+
+            // 3 sections:
+            // 0: camera inside [-8..8]^3 -> visible
+            // 1: z=[8..24] in front of wall at z=24 -> visible
+            // 2: z=[48..64] strictly behind wall at z=24 -> occluded
+            let origins_data: [[f32; 4]; 3] = [
+                [-8.0, -8.0, -8.0, 1.0],
+                [-8.0, -8.0, 8.0, 1.0],
+                [-8.0, -8.0, 48.0, 1.0],
+            ];
+            let origins_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cull test origins"),
+                size: std::mem::size_of_val(&origins_data) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&origins_buf, 0, bytemuck::cast_slice(&origins_data));
+
+            let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cull test globals"),
+                size: 64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&globals_buf, 0, bytemuck::bytes_of(&vp.to_cols_array()));
+
+            // 3 draws per test: pass0, pass1, translucent (9 draws total, all instance_count = 0).
+            let phase2_data = [[6u32, 0, 0, 0, 0]; 9];
+            for i in 0..3u32 {
+                let t = cull
+                    .deferred(i as usize, i, 2, 60, SECTION_BOX)
+                    .expect("test queued");
+                cull.place(t, 0, i * 3, 1);
+                cull.place(t, 1, i * 3 + 1, 1);
+                cull.place_translucent(t, i * 3 + 2);
+            }
+
+            let mut uploads = super::super::upload::Uploads::new(device);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            cull.upload(
+                device,
+                &mut uploads,
+                &mut encoder,
+                &phase2_data,
+                &origins_buf,
+                &globals_buf,
+            );
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&wall_pipe);
+                pass.draw(0..3, 0..1);
+            }
+            hiz.build(device, &mut uploads, &mut encoder, &depth_view, None);
+            cull.test_hiz(device, &mut encoder, &hiz, None);
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+
+            let results =
+                super::super::gpu_culling::tests::read(device, queue, &cull.results, 3 * 4);
+            let phase2 =
+                super::super::gpu_culling::tests::read(device, queue, &cull.phase2, 9 * 20);
+            let stamp = cull.stamp;
+            assert_eq!(results[0], stamp, "camera-inside section must be visible");
+            assert_eq!(results[1], stamp, "in-front section must be visible");
+            assert_ne!(results[2], stamp, "behind-wall section must be occluded");
+            let instances: Vec<u32> = phase2.chunks(5).map(|d| d[1]).collect();
+            assert_eq!(
+                instances,
+                vec![1, 1, 1, 1, 1, 1, 0, 0, 0],
+                "pass0, pass1, translucent instance counts must match visibility"
+            );
+        });
     }
 }

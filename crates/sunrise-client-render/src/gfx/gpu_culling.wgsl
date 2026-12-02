@@ -1,25 +1,25 @@
-// GPU culling (gfx/gpu_culling.rs). `apply` writes the records that changed.
+// GPU culling core (gfx/gpu_culling.rs), composed with either
+// `gpu_culling_scan_subgroup.wgsl` (when `wgpu::Features::SUBGROUP` is enabled) or
+// `gpu_culling_scan_portable.wgsl`.
+//
+// `apply` writes the records that changed.
 // `cull`: one invocation per section id keeps the sections whose column is
-// within the render distance, that cave culling's graph reaches (occlusion.rs)
-// and whose box is in the frustum, writes each one's origin and the runs of its
-// solid quads that can face the eye, a draw each, and counts them in its page,
-// per block of 64 ids. `scan`: one workgroup per page turns the blocks' counts
-// into where each block's draws start, and the page's count. `scatter`: each
-// block writes its sections' draws there, in id order and each section's in its
-// runs' order, so a page's draws come in the same order every frame (atomics
-// alone would order them as the GPU schedules, and where faces of two sections
-// meet at the same depth the later draw keeps the pixel). Nothing here computes
-// with floats: the origins are the CPU's bits, copied, the frustum test adds
-// integers the CPU computed, and facing compares keys that order as the floats
-// the CPU compares. `cull` leaves sections fading in or out to the CPU
-// (`FADING`).
-// Frames that occlude (`OCCLUDE`, gpu_occlusion.wgsl) draw in two phases, each
-// in id order: `cull` leaves to phase 2 the sections whose box the last test
-// did not see and lists the boxes to test; after the test, `count2`, `scan2`
-// and `scatter2` write the draws of those it saw into the same regions. Which
-// boxes count as seen untested (`near_or_big`) is float arithmetic of the
-// shader's own: it only sorts sections between the phases, and doubt counts as
-// seen.
+// within the render distance, that cave culling's graph reaches (occlusion.rs),
+// and whose box is in the frustum; writes each one's origin, facing runs, and
+// 4-bit logarithmic radial depth bucket (`0..16`, front-to-back); and counts
+// its draws per `(block, page, depth_bucket)`.
+// `scan_buckets` + `scan_pages`: turns block counts into per-`(page, bucket)`
+// draw ranges ordered front-to-back across buckets and deterministically by
+// `id` inside each bucket.
+// `scatter`: writes every block's draws there in `(depth_bucket, id, run)` order.
+//
+// Frames that occlude (`OCCLUDE`, gpu_hiz_test.wgsl) draw in two phases, each
+// front-to-back depth-bucketed: `cull` leaves to phase 2 the sections whose box
+// the last Hi-Z test did not see and lists the boxes to test; after phase 1's
+// depth is reduced by `hiz_spd.wgsl` / `hiz_fallback.wgsl`, `hiz_test` tests
+// every queued AABB in compute (4 f32 reads per box); then `count2`,
+// `scan_buckets2`, `scan_pages2`, and `scatter2` emit phase 2's newly visible
+// draws into the same regions.
 
 struct Params {
     // Ids to test, records `apply` writes, the arena pages the counts and
@@ -59,7 +59,7 @@ struct Params {
 // gpu_culling.rs `Record`.
 struct Section {
     // Section x, y (from the level's bottom), z, and its arena page (-1: a
-    // free id). In the second table, a cell's corner in sections.
+    // free id).
     key: vec4<i32>,
     // The first vertex of its solid quads, its solid quads (where its last
     // bucket by facing side ends), its box (gpu_culling.rs `rounded_box`), then
@@ -81,46 +81,43 @@ struct Update {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> sections: array<Section>;
-// gpu_culling.rs `tables`: the origins' f32 bits along x, y and z (n of them);
-// per frustum plane its terms for those origins, n each; per plane and axis its
-// terms for the 32 box codes; with an eye (`EYE`), the keys of the eye less
-// each origin, n of them; then each page's region of `draws` (its first draw
-// and its size).
 @group(0) @binding(2) var<storage, read> tables: array<u32>;
 @group(0) @binding(3) var<storage, read> updates: array<Update>;
-// The statistics (`STATS`), each page's draws in phase 1 and in phase 2, then
-// per block of ids and page its draws in each phase (`cull`, `count2`), turned
-// into where they start (`scan`, `scan2`), then the boxes to test (`cull`).
+// Layout of `counts`:
+//   [0..STATS): global stats + indirect dispatch args for `hiz_test`
+//   [STATS .. STATS + 2*P): per-page draw counts (phase 0, phase 1)
+//   [STATS + 2*P .. STATS + 2*P*(1 + DEPTH_BUCKETS)): per-(page, bucket) totals -> bases
+//   [STATS + 2*P*(1 + DEPTH_BUCKETS) .. + 2*blocks*P*DEPTH_BUCKETS): per-(page, bucket, block)
+//   [params.occl.y ..): queued section ids for `hiz_test`
 @group(0) @binding(4) var<storage, read_write> counts: array<atomic<u32>>;
 // DrawIndexedIndirectArgs, five words each.
 @group(0) @binding(5) var<storage, read_write> draws: array<u32>;
 // Per id the instance it is drawn with: origin and UV step, as f32 bits.
 @group(0) @binding(6) var<storage, read_write> origins: array<vec4<u32>>;
-// Per id `RUN_WORDS`: its page << PAGE_SHIFT | TESTED | PHASE2 | its draws when
-// it is drawn this frame, else 0; then each draw's first quad and quads; then
-// the stamps of the frames whose test last saw its box and last tested it,
-// kept from frame to frame.
+// Per id `RUN_WORDS`: `(page << PAGE_SHIFT) | (bucket << BUCKET_SHIFT) | TESTED | PHASE2 | n`
+// when drawn this frame, else 0; then each draw's first quad and quads; then
+// the stamps of the frames whose test last saw its box and last tested it.
 @group(0) @binding(7) var<storage, read_write> runs: array<u32>;
-// occlusion.rs `Reach::bits`: whether the search reached each cell of its box,
-// a bit each (32 a word, lowest first).
+// occlusion.rs `Reach::bits`: whether the search reached each cell of its box.
 @group(0) @binding(8) var<storage, read> reached_cells: array<u32>;
 
 // Workgroups along x when the ids need more than one row of them.
 const ROW: u32 = 65535u;
 // Ids per block.
 const BLOCK: u32 = 64u;
-// Counts before the pages': sections kept and draws, then occlusion's: the
-// quads of the sections with runs and those of the tested boxes not seen, the
-// box draw (four words and a spare), those boxes, phase 2's draws, a spare.
+// Logarithmic front-to-back radial distance buckets per arena page.
+const DEPTH_BUCKETS: u32 = 16u;
+// Counts before the pages': sections kept, draws, quads, hidden_quads,
+// box_reserved, num_boxes, hiz_dispatch_{x,y,z}, hidden, drawn2, spare.
 const STATS: u32 = 12u;
 const DRAWS: u32 = 1u;
 const QUADS: u32 = 2u;
 const HIDDEN_QUADS: u32 = 3u;
 const BOX: u32 = 4u;
+const HIZ_DISPATCH: u32 = 6u;
 const HIDDEN: u32 = 9u;
 const DRAWN2: u32 = 10u;
-// gpu_culling.rs `rounded_box` for a box past what its codes hold: no plane
-// rejects it.
+// gpu_culling.rs `rounded_box` for a box past what its codes hold: no plane rejects it.
 const UNBOUNDED: u32 = 0x80000000u;
 // Packed full 16x16x16 section box (`[0, 0, 0]..[16, 16, 16]` with `CODE_OFFSET = 8`).
 const FULL_SECTION_BOX: u32 = 0x318C2108u;
@@ -128,13 +125,18 @@ const FULL_SECTION_BOX: u32 = 0x318C2108u;
 const REACH: u32 = 1u;
 // In a section's `a.w`: it fades in or out, and the CPU draws it with its fade.
 const FADING: u32 = 1u;
-// In `params.flags`: solid quads facing away from the eye are left out, its
-// keys in `tables` from `params.eyes`.
+// In `params.flags`: solid quads facing away from the eye are left out.
 const EYE: u32 = 4u;
-// Words per id in `runs`, and where its page starts in the first, its flags and
-// draws (at most 4: gpu_culling.rs `RUNS`) below.
+// Words per id in `runs`:
+//   bits 0..3: draw count n (0..=4)
+//   bit 3: PHASE2
+//   bit 4: TESTED
+//   bits 5..9: depth bucket (0..=15)
+//   bits 9..32: arena page
 const RUN_WORDS: u32 = 11u;
-const PAGE_SHIFT: u32 = 5u;
+const BUCKET_SHIFT: u32 = 5u;
+const BUCKET_MASK: u32 = 15u;
+const PAGE_SHIFT: u32 = 9u;
 // In its first word: its box is tested this frame; it waits for phase 2.
 const TESTED: u32 = 16u;
 const PHASE2: u32 = 8u;
@@ -146,9 +148,8 @@ const OCCLUDE: u32 = 8u;
 const PROBE: u32 = 16u;
 // In `params.flags`: outside-height octree branch decisions are in `tables` from `params.tree`.
 const TREE: u32 = 32u;
-// cull.rs `RETEST` and `BIG`.
+// cull.rs `RETEST`.
 const RETEST: u32 = 8u;
-const BIG: f32 = 0.25;
 // gpu_culling.rs `CODE_OFFSET`: the rounded box's codes hold -8..=23.
 const CODE_OFFSET: i32 = 8i;
 // Past the box, for rounding: far past what f32 moves a camera-relative corner.
@@ -157,20 +158,46 @@ const EPS: f32 = 0.015625;
 // the near plane and grows toward the eye; behind it, z > 0 >= w.
 const NEAR_DEPTH: f32 = 0.5;
 
-// `page`'s count draw in `phase` (0: the first world pass; 1: after the test).
+// `page`'s count draw in `phase` (0: the first world pass; 1: after Hi-Z test).
 fn page_count(page: u32, phase: u32) -> u32 {
     return STATS + phase * params.pages + page;
 }
 
-// The count of `block`'s draws in `page` and `phase` (`cull`, `count2`), then
-// where they start (`scan`): phase 1's slots, then phase 2's.
-fn block_count(block: u32, page: u32, phase: u32) -> u32 {
+// Per-(page, depth_bucket) total draw count (`scan_buckets`) turned into its
+// exclusive base draw slot within `page` (`scan_pages`).
+fn bucket_base(page: u32, bucket: u32, phase: u32) -> u32 {
+    return STATS + 2u * params.pages
+        + (phase * params.pages + page) * DEPTH_BUCKETS + bucket;
+}
+
+// Per-(page, depth_bucket, block) draw count (`cull`, `count2`) turned into its
+// exclusive block start slot within `(page, bucket)` (`scan_buckets`).
+// `block` is innermost so `scan_buckets` reads and writes stride-1 contiguously.
+fn block_bucket_count(block: u32, page: u32, bucket: u32, phase: u32) -> u32 {
     let blocks = (params.ids + BLOCK - 1u) / BLOCK;
-    return STATS + 2u * params.pages + (phase * blocks + block) * params.pages + page;
+    let base = STATS + 2u * params.pages * (1u + DEPTH_BUCKETS);
+    return base + ((phase * params.pages + page) * DEPTH_BUCKETS + bucket) * blocks + block;
+}
+
+// 4-bit logarithmic radial distance bucket `0..16` (front-to-back) from a
+// section's camera-relative origin.
+//   bucket 0: center distance < 16 blocks (dist_sq < 2^8)
+//   bucket k: dist_sq in [2^(k+7), 2^(k+8))  (sqrt(2) radial shells)
+//   bucket 15: center distance >= 2048 blocks (128+ chunks)
+// Non-finite / < 1 squared distances safely map to bucket 0.
+fn depth_bucket(origin: vec3<f32>) -> u32 {
+    let c = origin + vec3<f32>(8.0);
+    let d2 = dot(c, c);
+    if !(d2 >= 1.0) {
+        return 0u;
+    }
+    let d2_u = u32(min(d2, 4294967040.0));
+    let msb = 31u - countLeadingZeros(max(d2_u, 1u));
+    return min(max(msb, 7u) - 7u, DEPTH_BUCKETS - 1u);
 }
 
 // The id's first `runs` word, its flags cleared, if it draws in `phase` (in
-// phase 2, only once this frame's test saw its box); else 0.
+// phase 2, only once this frame's Hi-Z test saw its box); else 0.
 fn drawn_in(id: u32, phase: u32) -> u32 {
     if id >= params.ids {
         return 0u;
@@ -191,8 +218,7 @@ fn region(page: u32) -> vec2<u32> {
     return vec2<u32>(tables[at], tables[at + 1u]);
 }
 
-// streaming.rs `in_view_distance` around the camera's column. A gap at or past
-// the distance cannot pass, so testing it first keeps the squares in range.
+// streaming.rs `in_view_distance` around the camera's column.
 fn near(x: i32, z: i32) -> bool {
     let r = params.near;
     let gx = max(abs(x - params.cam_x) - 1, 0);
@@ -203,7 +229,7 @@ fn near(x: i32, z: i32) -> bool {
     return gx * gx + gz * gz < r * r;
 }
 
-// occlusion.rs `Occlusion::contains` (`Reach::contains`): true when cave culling is off or cell is reached.
+// occlusion.rs `Occlusion::contains` (`Reach::contains`).
 fn reached(key: vec3<i32>) -> bool {
     if (params.flags & REACH) == 0u {
         return true;
@@ -223,8 +249,7 @@ fn term(at: u32) -> i32 {
     return bitcast<i32>(tables[at]);
 }
 
-// gfx.rs `Frustum::intersects` for the box `b` of the section in cell `c` of the
-// tables, in integers (gpu_culling.rs `tables`): it keeps every box the CPU keeps.
+// gfx.rs `Frustum::intersects` in integers (gpu_culling.rs `tables`).
 fn in_frustum(c: vec3<u32>, b: u32) -> bool {
     if (b & UNBOUNDED) != 0u {
         return true;
@@ -233,7 +258,6 @@ fn in_frustum(c: vec3<u32>, b: u32) -> bool {
     let ny = params.cells.y;
     let n = nx + ny + params.cells.z;
     for (var j = 0u; j < 6u; j++) {
-        // The box's codes at the corner the plane looks at.
         let s = params.signs >> (3u * j);
         let kx = (b >> select(0u, 15u, (s & 1u) != 0u)) & 31u;
         let ky = (b >> select(5u, 20u, (s & 2u) != 0u)) & 31u;
@@ -251,8 +275,6 @@ fn in_frustum(c: vec3<u32>, b: u32) -> bool {
     return true;
 }
 
-// Where bucket `b` of section `id` ends (mesher/sides.rs `BUCKETS` order): its
-// solid quads for the last.
 fn bucket_end(id: u32, b: u32) -> u32 {
     if b == 6u {
         return sections[id].a.y;
@@ -260,10 +282,6 @@ fn bucket_end(id: u32, b: u32) -> u32 {
     return sections[id].ends[b];
 }
 
-// mesher/sides.rs `Sides::visible_from` for bucket `b` of section `id` (+X, +Z,
-// the other bucket, +Y, -Z, -X, -Y), with `eye` the keys of the eye less its
-// origin: whether its quads can face the eye. -Y compares the eye's own y, as a
-// GPU frame has no water mirror. The keys order as the floats the CPU compares.
 fn seen(id: u32, b: u32, eye: vec3<u32>) -> bool {
     if b == 2u {
         return true;
@@ -279,49 +297,55 @@ fn seen(id: u32, b: u32, eye: vec3<u32>) -> bool {
     }
 }
 
-// Corner `c` (bit 0: x, bit 1: y, bit 2: z) of the box tested for the section
-// at `o` whose rounded box is `b` (never UNBOUNDED here): cull.wgsl's box, the
-// cell grown by a block, grown further to the section's own bounds where they
-// reach past it, then by EPS.
-fn box_corner(o: vec3<f32>, b: u32, c: u32) -> vec3<f32> {
+// Camera-relative padded AABB low/high bounds for section at `o` with rounded box `b`
+// (never UNBOUNDED here): the cell grown by a block, grown further to the section's
+// own bounds where they reach past it, then by EPS.
+fn box_bounds(o: vec3<f32>, b: u32) -> array<vec3<f32>, 2> {
     let low = vec3<i32>(vec3<u32>(b, b >> 5u, b >> 10u) & vec3(31u)) - vec3(CODE_OFFSET);
     let high = vec3<i32>(vec3<u32>(b >> 15u, b >> 20u, b >> 25u) & vec3(31u)) - vec3(CODE_OFFSET);
-    let lo = min(vec3<f32>(low), vec3(-1.0)) - vec3(EPS);
-    let hi = max(vec3<f32>(high), vec3(17.0)) + vec3(EPS);
-    return o + select(lo, hi, (vec3(c) & vec3(1u, 2u, 4u)) != vec3(0u));
+    let lo = o + min(vec3<f32>(low), vec3(-1.0)) - vec3(EPS);
+    let hi = o + max(vec3<f32>(high), vec3(17.0)) + vec3(EPS);
+    return array<vec3<f32>, 2>(lo, hi);
 }
 
-// Boxes that count as seen untested: one with a corner within about twice the
-// near plane's distance, behind the eye, or NaN, whose front faces near
-// clipping could cut away; or, as in cull.wgsl, one over BIG of the screen.
-fn near_or_big(o: vec3<f32>, b: u32) -> bool {
-    var lo = vec2(1e30);
-    var hi = vec2(-1e30);
+// Boxes that count as seen untested: camera inside or within 1 block of the padded
+// AABB, or any corner within about twice the near plane's distance, behind the eye,
+// or NaN. Unlike box rasterization, large on-screen boxes are cheap (4 Hi-Z reads)
+// so they are still occlusion-tested.
+fn near_box(o: vec3<f32>, b: u32) -> bool {
+    let bounds = box_bounds(o, b);
+    let lo = bounds[0];
+    let hi = bounds[1];
+    if all(lo <= vec3<f32>(1.0)) && all(hi >= vec3<f32>(-1.0)) {
+        return true;
+    }
     for (var c = 0u; c < 8u; c++) {
-        let p = params.view_proj * vec4(box_corner(o, b, c), 1.0);
-        if !(p.z < NEAR_DEPTH * p.w) {
+        let corner = vec3<f32>(
+            select(lo.x, hi.x, (c & 1u) != 0u),
+            select(lo.y, hi.y, (c & 2u) != 0u),
+            select(lo.z, hi.z, (c & 4u) != 0u),
+        );
+        let p = params.view_proj * vec4<f32>(corner, 1.0);
+        if !(p.w > 1e-6) || !(p.z < NEAR_DEPTH * p.w) {
             return true;
         }
-        let q = p.xy / p.w;
-        lo = min(lo, q);
-        hi = max(hi, q);
     }
-    let size = max(min(hi, vec2(1.0)) - max(lo, vec2(-1.0)), vec2(0.0));
-    return size.x * size.y > BIG * 4.0;
+    return false;
 }
 
-// In frames that occlude, a kept section with runs: its flags (0: phase 1,
-// untested), its box listed when it is tested. Its last test saw it: phase 1,
-// retested every RETEST frames (every frame with PROBE). A box that counts as
-// seen: phase 1. Else phase 2, drawn if this frame's test sees its box.
+// Two-phase occlusion classification (zero pop-in):
+// - Seen in last test: drawn in phase 1, retested every RETEST frames (or PROBE).
+// - Near/camera-inside/UNBOUNDED: stamped seen and drawn in phase 1 untested.
+// - Unseen/new: queued for `hiz_test` and deferred to phase 2 (drawn same frame
+//   if Hi-Z sees it against phase 1's depth!).
 fn occlusion(id: u32, at: u32, o: vec3<f32>, b: u32) -> u32 {
     let stamp = params.occl.x;
-    let seen = runs[at + SEEN_WORD];
-    let passed = seen != 0u && seen == runs[at + TESTED_WORD];
+    let last_seen = runs[at + SEEN_WORD];
+    let passed = last_seen != 0u && last_seen == runs[at + TESTED_WORD];
     if passed && (params.flags & PROBE) == 0u && (id + stamp) % RETEST != 0u {
         return 0u;
     }
-    if (b & UNBOUNDED) != 0u || near_or_big(o, b) {
+    if (b & UNBOUNDED) != 0u || near_box(o, b) {
         runs[at + SEEN_WORD] = stamp;
         runs[at + TESTED_WORD] = stamp;
         return 0u;
@@ -344,11 +368,6 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.y * (ROW * BLOCK) + gid.x;
-    if id == 0u && (params.flags & OCCLUDE) != 0u {
-        // The box draw's vertices: the cube's corners (gpu_occlusion.wgsl).
-        atomicStore(&counts[BOX], 36u);
-    }
-    // Past the table's end the records are stale: the CPU never writes them free.
     if id >= params.ids {
         return;
     }
@@ -360,8 +379,6 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let page = u32(s.key.w);
-    // The tables hold every column within the distance; a key before their
-    // first wraps past their end.
     let c = vec3<u32>(s.key.xyz - params.first.xyz);
     if page >= params.pages || any(c >= params.cells.xyz) {
         return;
@@ -386,8 +403,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ny = params.cells.y;
     let origin = vec4<u32>(tables[c.x], tables[nx + c.y], tables[nx + ny + c.z], params.cells.w);
     origins[id] = origin;
-    // gfx.rs `facing_runs`: the runs of its buckets that can face the eye, an
-    // empty bucket breaking none, a draw each; without an eye, its solid quads.
+
     var n = 0u;
     if (params.flags & EYE) == 0u {
         runs[at + 1u] = 0u;
@@ -425,108 +441,56 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if n == 0u {
         return;
     }
+    let origin_f = bitcast<vec3<f32>>(origin.xyz);
+    let bucket = depth_bucket(origin_f);
     var flags = 0u;
     if (params.flags & OCCLUDE) != 0u {
-        flags = occlusion(id, at, bitcast<vec3<f32>>(origin.xyz), s.a.z);
+        flags = occlusion(id, at, origin_f, s.a.z);
     }
-    runs[at] = (page << PAGE_SHIFT) | flags | n;
+    runs[at] = (page << PAGE_SHIFT) | (bucket << BUCKET_SHIFT) | flags | n;
     if (flags & PHASE2) == 0u {
-        atomicAdd(&counts[block_count(id / BLOCK, page, 0u)], n);
+        atomicAdd(&counts[block_bucket_count(id / BLOCK, page, bucket, 0u)], n);
     }
 }
 
-var<workgroup> partial: array<u32, 256>;
+var<workgroup> tally: array<atomic<u32>, 3>;
 
-// One workgroup per page: each lane sums a stretch of blocks, the lanes'
-// sums are scanned, and each block's sum becomes where its draws start, in
-// `phase` (`scan`, gpu_occlusion.wgsl `scan2`).
-fn scan_page(page: u32, lane: u32, phase: u32) {
-    let blocks = (params.ids + BLOCK - 1u) / BLOCK;
-    let stretch = (blocks + 255u) / 256u;
-    let first = min(lane * stretch, blocks);
-    let last = min(first + stretch, blocks);
-    var sum = 0u;
-    for (var b = first; b < last; b++) {
-        sum += atomicLoad(&counts[block_count(b, page, phase)]);
-    }
-    partial[lane] = sum;
-    workgroupBarrier();
-    for (var step = 1u; step < 256u; step <<= 1u) {
-        var before = 0u;
-        if lane >= step {
-            before = partial[lane - step];
-        }
-        workgroupBarrier();
-        partial[lane] += before;
-        workgroupBarrier();
-    }
-    var start = 0u;
-    if lane > 0u {
-        start = partial[lane - 1u];
-    }
-    for (var b = first; b < last; b++) {
-        let count = atomicLoad(&counts[block_count(b, page, phase)]);
-        atomicStore(&counts[block_count(b, page, phase)], start);
-        start += count;
-    }
-    if lane == 255u {
-        // A region has room for every draw of its page's records; were one
-        // short, its draws past it go.
-        let total = min(partial[255], region(page).y);
-        atomicStore(&counts[page_count(page, phase)], total);
-        atomicAdd(&counts[DRAWS], total);
-        if phase == 1u {
-            atomicAdd(&counts[DRAWN2], total);
-        }
-    }
-}
-
-@compute @workgroup_size(256)
-fn scan(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    scan_page(group.x, lane, 0u);
-}
-
-var<workgroup> held: array<u32, 64>;
-
-// One workgroup per block of ids: each section's draws go after those of the
-// block's earlier sections in its page, in its runs' order, in `phase`
-// (`scatter`, gpu_occlusion.wgsl `scatter2`).
-fn scatter_block(block: u32, lane: u32, phase: u32) {
-    let id = block * BLOCK + lane;
-    let mine = drawn_in(id, phase);
-    held[lane] = mine;
-    workgroupBarrier();
-    // Its draws below PAGE_SHIFT, its page above.
-    let n = mine & 7u;
-    if n == 0u {
-        return;
-    }
-    let page = mine >> PAGE_SHIFT;
-    var slot = atomicLoad(&counts[block_count(block, page, phase)]);
-    for (var other = 0u; other < lane; other++) {
-        // A section not drawn holds 0: no draws.
-        if (held[other] >> PAGE_SHIFT) == page {
-            slot += held[other] & 7u;
-        }
-    }
-    let r = region(page);
-    let at = id * RUN_WORDS;
-    let base = sections[id].a.x;
-    for (var k = 0u; k < n; k++) {
-        if slot + k >= r.y {
-            return;
-        }
-        // A run of its solid quads, from its first vertex, with its origin.
-        let d = (r.x + slot + k) * 5u;
-        draws[d] = runs[at + 2u + 2u * k] * 6u;
-        draws[d + 1u] = 1u;
-        draws[d + 2u] = 0u;
-        draws[d + 3u] = base + runs[at + 1u + 2u * k] * 4u;
-        draws[d + 4u] = id;
-    }
-}
-
+// After `hiz_test`, one workgroup per block of ids: tallies total & hidden
+// quads and counts phase 2 draws per `(block, page, depth_bucket)`.
 @compute @workgroup_size(64)
-fn scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    scatter_block(group.y * ROW + group.x, lane, 0u);
+fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    if lane < 3u {
+        atomicStore(&tally[lane], 0u);
+    }
+    workgroupBarrier();
+    let block = group.y * ROW + group.x;
+    let id = block * BLOCK + lane;
+    if id < params.ids {
+        let at = id * RUN_WORDS;
+        let w = runs[at];
+        let n = w & 7u;
+        if n > 0u {
+            var quads = 0u;
+            for (var k = 0u; k < n; k++) {
+                quads += runs[at + 2u + 2u * k];
+            }
+            atomicAdd(&tally[0], quads);
+            let saw = runs[at + SEEN_WORD] == params.occl.x;
+            if (w & TESTED) != 0u && !saw {
+                atomicAdd(&tally[1], 1u);
+                atomicAdd(&tally[2], quads);
+            }
+            if (w & PHASE2) != 0u && saw {
+                let page = w >> PAGE_SHIFT;
+                let bucket = (w >> BUCKET_SHIFT) & BUCKET_MASK;
+                atomicAdd(&counts[block_bucket_count(block, page, bucket, 1u)], n);
+            }
+        }
+    }
+    workgroupBarrier();
+    if lane == 0u {
+        atomicAdd(&counts[QUADS], atomicLoad(&tally[0]));
+        atomicAdd(&counts[HIDDEN], atomicLoad(&tally[1]));
+        atomicAdd(&counts[HIDDEN_QUADS], atomicLoad(&tally[2]));
+    }
 }

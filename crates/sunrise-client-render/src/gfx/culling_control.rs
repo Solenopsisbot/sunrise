@@ -93,12 +93,11 @@ impl Renderer {
         if let Some(why) = self.gpu_culling_offer.reason() {
             return Err(why.into());
         }
-        let test = self
-            .cull
-            .as_ref()
-            .filter(|c| c.early())
-            .map(|_| self.output.frame.format);
-        let Some(mut gpu) = gpu_culling::GpuCulling::new(&self.device, test) else {
+        let hiz_enabled = self.hiz.is_some();
+        let indirect =
+            gpu_culling::indirect_mode(&self.info, self.device.features(), self.flat.is_some());
+        let Some(mut gpu) = gpu_culling::GpuCulling::new(&self.device, hiz_enabled, indirect)
+        else {
             // Not offered from now on: its switch greys out.
             self.offer_gpu_culling(crate::graphics::GpuCullingOffer::Unsupported);
             return Err("GPU culling could not be set up on this device".into());
