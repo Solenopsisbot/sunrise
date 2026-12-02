@@ -11,9 +11,7 @@ use mod_api::{
     IntProviderRef, IntProviderType, RandomSource, VerticalAnchor as ApiVerticalAnchor,
     WorldGenerationContext as ApiWorldGenerationContext,
 };
-use std::any::Any;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use sunrise_core::nbt::Tag;
 use sunrise_world::worldgen::anchor::{
@@ -26,29 +24,6 @@ use sunrise_world::worldgen::mod_providers::{
     sample_int_provider,
 };
 use sunrise_world::worldgen::value_provider::IntProvider as EngineIntProvider;
-
-fn panic_detail(payload: Box<dyn Any + Send>) -> Option<String> {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        Some((*s).to_owned())
-    } else {
-        payload.downcast::<String>().ok().map(|s| *s)
-    }
-}
-
-fn format_panic(
-    kind: &str,
-    mod_id: &str,
-    type_id: &str,
-    phase: &str,
-    payload: Box<dyn Any + Send>,
-) -> String {
-    match panic_detail(payload) {
-        Some(detail) if !detail.is_empty() => {
-            format!("mod {mod_id}: {kind} {type_id} panicked during {phase}: {detail}")
-        }
-        _ => format!("mod {mod_id}: {kind} {type_id} panicked during {phase}"),
-    }
-}
 
 fn config_to_tag(config: &serde_json::Value) -> Result<Tag, String> {
     match sunrise_core::json_nbt::json_to_tag(config) {
@@ -161,8 +136,6 @@ impl HeightProviderDecodeContext for ProviderDecoding<'_> {
 }
 
 struct IntProviderTypeAdapter {
-    mod_id: &'static str,
-    type_id: String,
     inner: Arc<dyn IntProviderType>,
 }
 impl ModIntProviderType for IntProviderTypeAdapter {
@@ -173,16 +146,9 @@ impl ModIntProviderType for IntProviderTypeAdapter {
     ) -> Result<Arc<dyn ModIntProvider>, String> {
         let tag = config_to_tag(config)?;
         let context = ProviderDecoding { scope };
-        let decoded = catch_unwind(AssertUnwindSafe(|| self.inner.decode(&context, &tag)))
-            .map_err(|payload| {
-                format_panic(
-                    "int provider",
-                    self.mod_id,
-                    &self.type_id,
-                    "decode",
-                    payload,
-                )
-            })?
+        let decoded = self
+            .inner
+            .decode(&context, &tag)
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(ModIntAdapter {
             inner: decoded,
@@ -215,8 +181,6 @@ impl ModIntProvider for ModIntAdapter {
 }
 
 struct HeightProviderTypeAdapter {
-    mod_id: &'static str,
-    type_id: String,
     inner: Arc<dyn HeightProviderType>,
 }
 impl ModHeightProviderType for HeightProviderTypeAdapter {
@@ -227,16 +191,9 @@ impl ModHeightProviderType for HeightProviderTypeAdapter {
     ) -> Result<Arc<dyn ModHeightProvider>, String> {
         let tag = config_to_tag(config)?;
         let context = ProviderDecoding { scope };
-        let decoded = catch_unwind(AssertUnwindSafe(|| self.inner.decode(&context, &tag)))
-            .map_err(|payload| {
-                format_panic(
-                    "height provider",
-                    self.mod_id,
-                    &self.type_id,
-                    "decode",
-                    payload,
-                )
-            })?
+        let decoded = self
+            .inner
+            .decode(&context, &tag)
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(ModHeightAdapter { inner: decoded }))
     }
@@ -260,12 +217,8 @@ mod tests;
 pub fn installed_int_provider_types() -> ModIntProviderTypes {
     mod_api::__private::int_provider_type_declarations()
         .into_iter()
-        .map(|(id, mod_id, inner)| {
-            let ty: Arc<dyn ModIntProviderType> = Arc::new(IntProviderTypeAdapter {
-                mod_id,
-                type_id: id.clone(),
-                inner,
-            });
+        .map(|(id, _mod_id, inner)| {
+            let ty: Arc<dyn ModIntProviderType> = Arc::new(IntProviderTypeAdapter { inner });
             (id, ty)
         })
         .collect()
@@ -275,12 +228,8 @@ pub fn installed_int_provider_types() -> ModIntProviderTypes {
 pub fn installed_height_provider_types() -> ModHeightProviderTypes {
     mod_api::__private::height_provider_type_declarations()
         .into_iter()
-        .map(|(id, mod_id, inner)| {
-            let ty: Arc<dyn ModHeightProviderType> = Arc::new(HeightProviderTypeAdapter {
-                mod_id,
-                type_id: id.clone(),
-                inner,
-            });
+        .map(|(id, _mod_id, inner)| {
+            let ty: Arc<dyn ModHeightProviderType> = Arc::new(HeightProviderTypeAdapter { inner });
             (id, ty)
         })
         .collect()

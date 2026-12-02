@@ -76,7 +76,7 @@ pub mod tests {
             crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
             crate::RuntimeEnvironment::new(
                 crate::Dist::Client,
-                "26.3".into(),
+                sunrise_core::version::VERSION_ID.into(),
                 "test".into(),
                 false,
             ),
@@ -289,7 +289,7 @@ pub mod tests {
             crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
             crate::RuntimeEnvironment::new(
                 crate::Dist::Client,
-                "26.3".into(),
+                sunrise_core::version::VERSION_ID.into(),
                 "test".into(),
                 false,
             ),
