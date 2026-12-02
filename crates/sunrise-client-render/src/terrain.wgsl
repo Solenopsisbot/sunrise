@@ -200,6 +200,12 @@ struct TerrainOut {
     // The camera-relative height, for the water mirror's cut at the plane.
     height: f32,
     emissive_layer: u32,
+    // Camera-relative position, section fade-in factor, and greedy UV tile span
+    // (`u_len | (v_len << 8u)`, 0 for non-tiled quads); packed into existing unused
+    // components of `TerrainWire` (`b.xyz`, `d.w`, `e.z`) with zero extra locations.
+    world_pos: vec3<f32>,
+    inst_vis: f32,
+    tile: u32,
 }
 // `TerrainOut` in 5 interpolant locations instead of 12. A GPU's vertex stage pays for each
 // location it exports (AMD's parameter cache gives one a whole slot, however few of its four
@@ -210,37 +216,40 @@ struct TerrainWire {
     @builtin(position) clip: vec4<f32>,
     // The colour.
     @location(0) a: vec4<f32>,
-    // `visibility` in w.
+    // Camera-relative `world_pos` in xyz, `visibility` in w.
     @location(1) b: vec4<f32>,
     // `uv` and `scene`.
     @location(2) c: vec4<f32>,
-    // `spherical`, `cylindrical` and `height`.
+    // `spherical`, `cylindrical`, `height` and `inst_vis`.
     @location(3) d: vec4<f32>,
-    // `layer`, `emission` and `emissive_layer`.
+    // `layer`, `emission`, `tile` and `emissive_layer`.
     @location(4) @interpolate(flat) e: vec4<u32>,
 }
 fn to_wire(o: TerrainOut) -> TerrainWire {
     var w: TerrainWire;
     w.clip = o.clip;
     w.a = o.color;
-    w.b = vec4(0.0, 0.0, 0.0, o.visibility);
+    w.b = vec4(o.world_pos, o.visibility);
     w.c = vec4(o.uv, o.scene);
-    w.d = vec4(o.spherical, o.cylindrical, o.height, 0.0);
-    w.e = vec4(o.layer, o.emission, 0u, o.emissive_layer);
+    w.d = vec4(o.spherical, o.cylindrical, o.height, o.inst_vis);
+    w.e = vec4(o.layer, o.emission, o.tile, o.emissive_layer);
     return w;
 }
 fn from_wire(w: TerrainWire) -> TerrainOut {
     var o: TerrainOut;
     o.clip = w.clip;
     o.color = w.a;
+    o.world_pos = w.b.xyz;
     o.visibility = w.b.w;
     o.uv = w.c.xy;
     o.scene = w.c.zw;
     o.spherical = w.d.x;
     o.cylindrical = w.d.y;
     o.height = w.d.z;
+    o.inst_vis = w.d.w;
     o.layer = w.e.x;
     o.emission = w.e.y;
+    o.tile = w.e.z;
     o.emissive_layer = w.e.w;
     return o;
 }
@@ -430,14 +439,53 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
 }
 // A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 256
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
+// `GREEDY_RECORD` (`packed::GREEDY`): uniform opaque full-cube faces merged into a `w x h`
+// rectangle with exact unwrapped `uv` and packed tile span `tile`.
+const GREEDY_RECORD: u32 = 0x40000000u;
 struct SectionCorner {
     c: ArenaCorner,
     slot: u32,
     packed: bool,
+    uv: vec2<f32>,
+    tile: u32,
+    has_uv: bool,
+}
+// `packed::greedy_vertex`: corner `corner` of a `GREEDY` record (`lo`: words 0..2, `hi`: 3..5).
+fn greedy_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32, slot: u32) -> SectionCorner {
+    let orient = (hi.z >> 12u) & 0x3ffffu;
+    let block = vec3(orient & 15u, (orient >> 4u) & 15u, (orient >> 8u) & 15u);
+    let axis = (orient >> 12u) & 3u;
+    let side = (orient >> 14u) & 1u;
+    let start = (orient >> 15u) & 3u;
+    let dir = (orient >> 17u) & 1u;
+    let w = (lo.z & 15u) + 1u;
+    let h = ((lo.z >> 4u) & 15u) + 1u;
+    let sel = (lo.z >> 8u) & 255u;
+    let uv_swapped = ((lo.z >> 16u) & 1u) != 0u;
+    let step = (start + select(corner, 4u - corner, dir == 1u)) & 3u;
+    let du = select(0u, w, step == 1u || step == 2u);
+    let dw = select(0u, h, step >= 2u);
+    let offset = vec3(
+        corner_offset((3u - axis) % 3u, side, du, dw),
+        corner_offset((4u - axis) % 3u, side, du, dw),
+        corner_offset((5u - axis) % 3u, side, du, dw),
+    );
+    let pos = block + offset;
+    let us = (sel >> (2u * corner)) & 1u;
+    let vs = (sel >> (2u * corner + 1u)) & 1u;
+    let u_len = select(w, h, uv_swapped);
+    let v_len = select(h, w, uv_swapped);
+    let uv_f = vec2<f32>(f32(us * u_len), f32(vs * v_len));
+    let tile = select(u_len | (v_len << 8u), 0u, u_len == 1u && v_len == 1u);
+    let ac = ArenaCorner(
+        bitcast<vec3<u32>>(vec3<f32>(pos)),
+        vec3((us << 15u) | (vs << 31u), lo.y, lo.x),
+    );
+    return SectionCorner(ac, slot, true, uv_f, tile, true);
 }
 fn section_corner(vertex: u32) -> SectionCorner {
     if vertex < PACKED_BASE {
-        return SectionCorner(arena_vertex(vertex), vertex, false);
+        return SectionCorner(arena_vertex(vertex), vertex, false, vec2(0.0), 0u, false);
     }
     let slot = (vertex - PACKED_BASE) >> 2u;
     let corner = vertex & 3u;
@@ -446,10 +494,13 @@ fn section_corner(vertex: u32) -> SectionCorner {
     let c = arena_page[slot * 3u + 2u];
     // `packed::FULL`: the quad's four vertices, word 0 slots on.
     if (c.y & 0x80000000u) != 0u {
-        return SectionCorner(arena_vertex(slot + a.x + corner), slot, true);
+        return SectionCorner(arena_vertex(slot + a.x + corner), slot, true, vec2(0.0), 0u, false);
+    }
+    if (c.y & GREEDY_RECORD) != 0u {
+        return greedy_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), corner, slot);
     }
     return SectionCorner(packed_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), corner), slot,
-        true);
+        true, vec2(0.0), 0u, false);
 }
 // The colour as the vertex fetch converts a Unorm8x4 attribute, bit for bit (Apple's M1:
 // times 1/255; `unpack4x8unorm` and the correctly rounded c / 255 each differ from it for
@@ -473,46 +524,51 @@ fn corner_inputs(c: ArenaCorner) -> CornerInputs {
     return CornerInputs(bitcast<vec3<f32>>(c.p), vec2(c.r.x & 0xffffu, c.r.x >> 16u),
         corner_layer(c), unorm8x4(c.r.z), vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u));
 }
-fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
-    let i = corner_inputs(c);
-    return terrain_vertex(i.position, terrain_uv(i.uv, origin.w), i.layer, i.color, i.light,
-        origin.xyz, origin.w);
+fn section_vertex(s: SectionCorner, origin: vec4<f32>) -> TerrainOut {
+    let i = corner_inputs(s.c);
+    let uv = select(terrain_uv(i.uv, origin.w), s.uv, s.has_uv);
+    return terrain_vertex_tiled(i.position, uv, i.layer, i.color, i.light,
+        origin.xyz, origin.w, s.tile);
 }
 @vertex fn vs_section(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> TerrainWire {
-    return to_wire(corner_vertex(section_corner(vertex).c, origin));
+    return to_wire(section_vertex(section_corner(vertex), origin));
 }
 @vertex fn vs_section_opaque(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> TerrainWire {
     let s = section_corner(vertex);
     if !opaque_quad(corner_layer(s.c)) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    return to_wire(section_vertex(s, origin));
 }
 @vertex fn vs_section_cutout(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> TerrainWire {
     let s = section_corner(vertex);
     if opaque_quad(corner_layer(s.c)) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    return to_wire(section_vertex(s, origin));
 }
 @vertex fn vs_section_flat(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 8u]];
-    return to_wire(corner_vertex(s.c, origin));
+    return to_wire(section_vertex(s, origin));
 }
 @vertex fn vs_section_flat_opaque(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 8u]];
     if !opaque_quad(corner_layer(s.c)) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    return to_wire(section_vertex(s, origin));
 }
 @vertex fn vs_section_flat_cutout(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
     let origin = slot_origins[block_slots[s.slot >> 8u]];
     if opaque_quad(corner_layer(s.c)) { return to_wire(left_out()); }
-    return to_wire(corner_vertex(s.c, origin));
+    return to_wire(section_vertex(s, origin));
 }
 fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
     light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {
+    return terrain_vertex_tiled(position, uv, layer, color, light, origin, w, 0u);
+}
+fn terrain_vertex_tiled(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
+    light: vec2<u32>, origin: vec3<f32>, w: f32, tile: u32) -> TerrainOut {
     let pos = position + origin;
     var out: TerrainOut;
     out.clip = globals.view_proj * vec4(pos, 1.0);
@@ -531,21 +587,68 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f3
             break;
         }
     }
-    let block = max(f32(light.y), dynamic_block_light(pos));
-    out.color = vec4(color.rgb, 1.0) * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
-    out.scene = vec2(block / 16.0, f32(light.x) / 16.0);
-    if globals.colored_count.x > 0u {
-        out.color = vec4(min(out.color.rgb + color.rgb * native_colored_light(pos), vec3(1.0)), out.color.a);
+    let has_dyn = globals.time.z > 0.0 || globals.colored_count.x > 0u;
+    if tile != 0u && has_dyn {
+        // Greedy quads evaluate dynamic/colored light per fragment so distance attenuation
+        // never linearly interpolates across multi-block spans.
+        out.color = vec4(color.rgb, 1.0);
+        out.scene = vec2(f32(light.y) / 16.0, f32(light.x) / 16.0);
+    } else {
+        let block = max(f32(light.y), dynamic_block_light(pos));
+        out.color = vec4(color.rgb, 1.0) * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+        out.scene = vec2(block / 16.0, f32(light.x) / 16.0);
+        if globals.colored_count.x > 0u {
+            out.color = vec4(min(out.color.rgb + color.rgb * native_colored_light(pos), vec3(1.0)), out.color.a);
+        }
     }
     out.emission = 15u - (u32(round(color.a * 255.0)) & 15u);
     out.height = pos.y;
+    out.world_pos = pos;
+    let inst_vis = instance_visibility(w);
+    out.inst_vis = inst_vis;
+    out.tile = tile;
     let eye = pos - globals.view_origin.xyz;
     out.spherical = length(eye);
     out.cylindrical = max(length(eye.xz), abs(eye.y));
     const CHUNK_FULLY_VISIBLE_RANGE: f32 = 16.0;
-    out.visibility = mix(1.0, instance_visibility(w),
+    out.visibility = mix(1.0, inst_vis,
         clamp((length(pos) - CHUNK_FULLY_VISIBLE_RANGE) / CHUNK_FULLY_VISIBLE_RANGE, 0.0, 1.0));
     return out;
+}
+// Wraps a greedy quad's unwrapped UV `[0..span]` back into `[0, 1]` per tile while clamping
+// outer quad boundaries so interpolation rounding at `0` or `span` never wraps to the opposite edge.
+fn wrap_tiled_uv(uv: vec2<f32>, tile: u32) -> vec2<f32> {
+    if tile == 0u {
+        return uv;
+    }
+    let span = vec2<f32>(f32(tile & 255u), f32((tile >> 8u) & 255u));
+    let clamped = clamp(uv, vec2(0.0), span);
+    return select(fract(clamped), vec2(1.0), clamped >= span);
+}
+// Evaluates per-fragment tiled UV wrapping, fog distances, chunk fade-in, and active
+// dynamic/colored lighting for greedy-merged quads (`tile != 0u`). Non-tiled quads pass through
+// completely untouched.
+fn resolve_tiled(in: TerrainOut) -> TerrainOut {
+    if in.tile == 0u {
+        return in;
+    }
+    var cur = in;
+    cur.uv = wrap_tiled_uv(cur.uv, cur.tile);
+    let eye = cur.world_pos - globals.view_origin.xyz;
+    cur.spherical = length(eye);
+    cur.cylindrical = max(length(eye.xz), abs(eye.y));
+    const CHUNK_FULLY_VISIBLE_RANGE: f32 = 16.0;
+    cur.visibility = mix(1.0, cur.inst_vis,
+        clamp((length(cur.world_pos) - CHUNK_FULLY_VISIBLE_RANGE) / CHUNK_FULLY_VISIBLE_RANGE, 0.0, 1.0));
+    if globals.time.z > 0.0 || globals.colored_count.x > 0u {
+        let dyn_block = max(cur.scene.x * 16.0, dynamic_block_light(cur.world_pos));
+        var lit = vec4(cur.color.rgb, 1.0) * sample_lightmap(cur.scene.y, dyn_block / 16.0);
+        if globals.colored_count.x > 0u {
+            lit = vec4(min(lit.rgb + cur.color.rgb * native_colored_light(cur.world_pos), vec3(1.0)), lit.a);
+        }
+        cur.color = lit;
+    }
+    return cur;
 }
 fn linear_fog(d: f32, start: f32, end: f32) -> f32 {
     if d <= start { return 0.0; }
@@ -578,10 +681,13 @@ fn hdr_mark(tier: u32, y: f32) -> f32 {
 // `fs_solid` for the opaque pass (`opaque_quad`): no fade, no cutout, no discard.
 @fragment fn fs_opaque(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
-    let texel = sprite(in.uv, in.layer & 0x7fffu);
-    var color = texel * in.color;
-    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
-    return solid_finish(in, texel, color);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let cur = resolve_tiled(in);
+    let texel = sprite_at(cur.uv, cur.layer & 0x7fffu, du, dv);
+    var color = texel * cur.color;
+    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, cur.visibility);
+    return solid_light(solid_finish_at(cur, texel, color, du, dv));
 }
 // The water mirror (gfx.rs's reflection pass): what lies below the water plane
 // (`fog_ends.w`, camera-relative) would show above it in the mirror, so it is cut away.
@@ -591,17 +697,17 @@ fn hdr_mark(tier: u32, y: f32) -> f32 {
     return solid_color(in);
 }
 fn solid_color(in: TerrainOut) -> vec4<f32> {
+    // Compute derivatives on unwrapped UV before `resolve_tiled` wraps greedy UVs.
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let cur = resolve_tiled(in);
     // Bit 15 of the layer marks opaque leaves (forceOpaque): no alpha cutout.
-    let texel = sprite(in.uv, in.layer & 0x7fffu);
-    var color = texel * in.color;
+    let texel = sprite_at(cur.uv, cur.layer & 0x7fffu, du, dv);
+    var color = texel * cur.color;
     // terrain.fsh: the fade-in mixes toward the fog colour.
-    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
-    if color.a < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
-    return solid_finish(in, texel, color);
-}
-// The rest of a solid pixel's colour once it is kept: emission and fog.
-fn solid_finish(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>) -> vec4<f32> {
-    return solid_light(solid_finish_at(in, texel, color, dpdx(in.uv), dpdy(in.uv)));
+    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, cur.visibility);
+    if color.a < 0.5 && (cur.layer & 0x8000u) == 0u { discard; }
+    return solid_light(solid_finish_at(cur, texel, color, du, dv));
 }
 // A finished solid pixel as the frame keeps it: on the float frame its colour, alpha 1, lit by
 // HDR's gain where it applies (`hdr_light.w`); else its mark in alpha.

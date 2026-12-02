@@ -139,7 +139,11 @@ pub(super) fn solid_sources(
     mesh: &SectionMesh,
     packed: bool,
 ) -> (arena::QuadSlots, &[crate::mesher::TerrainSource]) {
-    let quads = mesh.solid.len() as u64 / 4;
+    let quads = if packed {
+        u64::from(mesh.packed_quads)
+    } else {
+        mesh.solid.len() as u64 / 4
+    };
     let names = if packed {
         arena::QuadSlots::records(quads)
     } else {
@@ -177,9 +181,13 @@ pub(super) fn normals_binding_in<'a>(
 
 impl Renderer {
     /// Whether `upload_mesh` puts `mesh`'s solid quads in the compact layout: where the
-    /// mesher made it and the passes read it (`packed_quads`).
+    /// mesher made it and the passes read it (`packed_quads`). Never feeds greedy records to a
+    /// shader pack's terrain programs (`pack_atlas::PULL_CORNERS`).
     fn uploads_packed(&self, mesh: &SectionMesh) -> bool {
-        self.packed_quads && !mesh.packed.is_empty() && mesh.solid.len() >= 4
+        self.packed_quads
+            && !mesh.packed.is_empty()
+            && mesh.packed_quads > 0
+            && !(self.pack_draws_sections() && mesh.packed_greedy)
     }
     /// The bytes `upload` copies for `mesh`, for the player's upload budget: its vertices at
     /// their own size (`TerrainVertex`, as the budget has always counted them, compact records
@@ -247,7 +255,12 @@ impl Renderer {
         }
     }
     pub(super) fn upload_mesh(&mut self, mesh: &SectionMesh) -> Option<SectionGpu> {
-        let solid = (mesh.solid.len() / 4) as u32;
+        let packed = self.uploads_packed(mesh);
+        let solid = if packed {
+            mesh.packed_quads
+        } else {
+            (mesh.solid.len() / 4) as u32
+        };
         let translucent = (mesh.translucent.len() / 4) as u32;
         if solid + translucent == 0 {
             return None;
@@ -257,7 +270,6 @@ impl Renderer {
             self.index_quads = max.next_power_of_two();
             self.indices = Self::quad_indices(&self.device, self.index_quads);
         }
-        let packed = self.uploads_packed(mesh);
         let encoder = self.section_copies.get_or_insert_with(|| {
             self.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -427,6 +439,11 @@ impl Renderer {
         }
         let animated_layers =
             collect_animated_layers(mesh, |layer| self.animations.is_animated(layer));
+        let mesh_sides = if packed {
+            mesh.packed_sides
+        } else {
+            mesh.sides
+        };
         Some(SectionGpu {
             page,
             start,
@@ -434,8 +451,8 @@ impl Renderer {
             solid,
             solid_slots,
             packed,
-            sides: if mesh.sides.quads() == solid {
-                mesh.sides
+            sides: if mesh_sides.quads() == solid {
+                mesh_sides
             } else {
                 Sides::unsorted(solid)
             },
@@ -1094,17 +1111,22 @@ impl Renderer {
         let pack = self.pack_pending().is_some()
             || self.pack_post.as_ref().and_then(|p| p.1.as_ref()).is_some();
         let want = self.flat.is_some() && (!pack || self.pack_terrain_flat) && self.packed_on;
-        if want == self.packed_quads {
+        let want_greedy = want && !pack && self.greedy_on;
+        if want == self.packed_quads && want_greedy == self.greedy_quads {
             return;
         }
         log::info!(
-            "Sunrise: compact solid terrain {}",
-            if want { "on" } else { "off" }
+            "Sunrise: compact solid terrain {} (greedy {})",
+            if want { "on" } else { "off" },
+            if want_greedy { "on" } else { "off" }
         );
+        let was_greedy = self.greedy_quads;
         self.packed_quads = want;
+        self.greedy_quads = want_greedy;
         packed::pack_quads(want);
+        packed::greedy_quads(want_greedy);
         let laid_out = self.sections.values().any(|s| s.packed);
-        if !want && laid_out {
+        if (!want || (was_greedy && !want_greedy && self.pack_draws_sections())) && laid_out {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }

@@ -44,6 +44,8 @@ impl Renderer {
             index_quads,
             packed_on,
             packed_quads,
+            greedy_on,
+            greedy_quads,
             detail_columns,
             block_entities,
             block_entity_section_revisions,
@@ -55,6 +57,7 @@ impl Renderer {
         );
         // The mesher makes the layout the sections are uploaded in.
         crate::mesher::packed::pack_quads(self.packed_quads);
+        crate::mesher::packed::greedy_quads(self.greedy_quads);
         if let (Some(flat), Some(old)) = (&mut self.flat, &mut from.flat) {
             flat.take_tables(old);
         }

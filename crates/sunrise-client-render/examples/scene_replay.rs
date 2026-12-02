@@ -308,7 +308,7 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
         if near(x, z) {
             let mesh = remeshed.remove(&[x, y, z]).unwrap_or(captured);
             quads += mesh.solid.len() / 4;
-            packed_quads += packed::packed_quads(&mesh.packed, mesh.solid.len() / 4);
+            packed_quads += packed::packed_quads(&mesh.packed, mesh.packed_quads as usize);
             leaf_quads += mesh
                 .solid
                 .iter()

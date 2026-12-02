@@ -2139,7 +2139,10 @@ impl Renderer {
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
+        let greedy_on = greedy_wanted();
+        let greedy_quads = packed_quads && !pack_starts_wide && greedy_on;
         packed::pack_quads(packed_quads);
+        packed::greedy_quads(greedy_quads);
         let visbuf = flat
             .as_ref()
             .filter(|_| visbuffer::wanted(&device))
@@ -2333,7 +2336,9 @@ impl Renderer {
             translucent_mark,
             flat_on: flat.is_some(),
             packed_quads,
+            greedy_quads,
             packed_on: packed_wanted(),
+            greedy_on,
             cull_on: cull.is_some(),
             sides_on: true,
             gpu_culling: None,

@@ -116,7 +116,7 @@ struct VisCutoutOut {
     let pos = position + origin.xyz;
     out.clip = globals.view_proj * vec4(pos, 1.0);
     out.id = vis_id(page, s);
-    out.uv = terrain_uv(uv, origin.w);
+    out.uv = select(terrain_uv(uv, origin.w), s.uv, s.has_uv);
     out.layer = layer;
     let block = max(f32(light.y), dynamic_block_light(pos));
     out.alpha = sample_lightmap(f32(light.x) / 16.0, block / 16.0).a;
@@ -263,14 +263,15 @@ fn vis_rows(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> mat3x3<f32> {
     return mat3x3(cross(b, c), cross(c, a), cross(a, b));
 }
 
-// A corner's `terrain_vertex` from its six words: position, UV, layer and light, colour (the
+// A corner's `terrain_vertex_tiled` from its six words: position, UV, layer and light, colour (the
 // vertex attributes `TERRAIN_ATTRIBUTES` in gfx.rs give: Float32x3, Uint16x2, Uint16, Uint8x2
-// with sky in the low byte, Unorm8x4).
-fn vis_corner(position: vec3<u32>, rest: vec3<u32>, origin: vec4<f32>) -> TerrainOut {
-    let uv = vec2(rest.x & 0xffffu, rest.x >> 16u);
+// with sky in the low byte, Unorm8x4), or an unwrapped `GREEDY_RECORD` UV and tile span.
+fn vis_corner(position: vec3<u32>, rest: vec3<u32>, uv_f: vec2<f32>, has_uv: bool, tile: u32,
+              origin: vec4<f32>) -> TerrainOut {
+    let uv = select(terrain_uv(vec2(rest.x & 0xffffu, rest.x >> 16u), origin.w), uv_f, has_uv);
     let light = vec2((rest.y >> 16u) & 0xffu, rest.y >> 24u);
-    return terrain_vertex(bitcast<vec3<f32>>(position), terrain_uv(uv, origin.w),
-        rest.y & 0xffffu, unpack4x8unorm(rest.z), light, origin.xyz, origin.w);
+    return terrain_vertex_tiled(bitcast<vec3<f32>>(position), uv,
+        rest.y & 0xffffu, unpack4x8unorm(rest.z), light, origin.xyz, origin.w, tile);
 }
 
 @fragment fn fs_vis_resolve(in: VisResolveOut) -> @location(0) vec4<f32> {
@@ -313,19 +314,46 @@ fn vis_corner(position: vec3<u32>, rest: vec3<u32>, origin: vec4<f32>) -> Terrai
     var r2: vec3<u32>;
     var p3: vec3<u32>;
     var r3: vec3<u32>;
+    var uv0 = vec2(0.0);
+    var uv1 = vec2(0.0);
+    var uv2 = vec2(0.0);
+    var uv3 = vec2(0.0);
+    var has_uv = false;
+    var tile = 0u;
     if record {
-        let c0 = packed_corner(lo, hi, 0u);
-        let c1 = packed_corner(lo, hi, 1u);
-        let c2 = packed_corner(lo, hi, 2u);
-        let c3 = packed_corner(lo, hi, 3u);
-        p0 = c0.p;
-        r0 = c0.r;
-        p1 = c1.p;
-        r1 = c1.r;
-        p2 = c2.p;
-        r2 = c2.r;
-        p3 = c3.p;
-        r3 = c3.r;
+        if (hi.z & GREEDY_RECORD) != 0u {
+            let g0 = greedy_corner(lo, hi, 0u, index);
+            let g1 = greedy_corner(lo, hi, 1u, index);
+            let g2 = greedy_corner(lo, hi, 2u, index);
+            let g3 = greedy_corner(lo, hi, 3u, index);
+            p0 = g0.c.p;
+            r0 = g0.c.r;
+            uv0 = g0.uv;
+            p1 = g1.c.p;
+            r1 = g1.c.r;
+            uv1 = g1.uv;
+            p2 = g2.c.p;
+            r2 = g2.c.r;
+            uv2 = g2.uv;
+            p3 = g3.c.p;
+            r3 = g3.c.r;
+            uv3 = g3.uv;
+            has_uv = true;
+            tile = g0.tile;
+        } else {
+            let c0 = packed_corner(lo, hi, 0u);
+            let c1 = packed_corner(lo, hi, 1u);
+            let c2 = packed_corner(lo, hi, 2u);
+            let c3 = packed_corner(lo, hi, 3u);
+            p0 = c0.p;
+            r0 = c0.r;
+            p1 = c1.p;
+            r1 = c1.r;
+            p2 = c2.p;
+            r2 = c2.r;
+            p3 = c3.p;
+            r3 = c3.r;
+        }
     } else {
         // Corner k is words 6k to 6k + 5 of the quad's 24.
         let words = vis_quad(slot, 6u * (first >> 2u)).q;
@@ -370,36 +398,42 @@ fn vis_corner(position: vec3<u32>, rest: vec3<u32>, origin: vec4<f32>) -> Terrai
     // `terrain_vertex` on the triangle's corners, one at a time into the sums, so that only
     // one corner's outputs are held at once; the first is the provoking one, whose flat
     // outputs (layer, emission, fade, emissive layer) the rasteriser keeps.
-    var t = vis_corner(p0, r0, origin);
-    let uv0 = t.uv;
-    t.uv = b.x * uv0;
-    var uv_x = bx.x * uv0;
-    var uv_y = by.x * uv0;
+    var t = vis_corner(p0, r0, uv0, has_uv, tile, origin);
+    let uv_base = t.uv;
+    t.uv = b.x * uv_base;
+    var uv_x = bx.x * uv_base;
+    var uv_y = by.x * uv_base;
     t.color = b.x * t.color;
+    t.world_pos = b.x * t.world_pos;
     t.spherical = b.x * t.spherical;
     t.cylindrical = b.x * t.cylindrical;
     t.visibility = b.x * t.visibility;
-    let t1 = vis_corner(select(p1, p2, second), select(r1, r2, second), origin);
+    let t1 = vis_corner(select(p1, p2, second), select(r1, r2, second),
+        select(uv1, uv2, second), has_uv, tile, origin);
     t.uv += b.y * t1.uv;
     uv_x += bx.y * t1.uv;
     uv_y += by.y * t1.uv;
     t.color += b.y * t1.color;
+    t.world_pos += b.y * t1.world_pos;
     t.spherical += b.y * t1.spherical;
     t.cylindrical += b.y * t1.cylindrical;
     t.visibility += b.y * t1.visibility;
-    let t2 = vis_corner(select(p2, p3, second), select(r2, r3, second), origin);
+    let t2 = vis_corner(select(p2, p3, second), select(r2, r3, second),
+        select(uv2, uv3, second), has_uv, tile, origin);
     t.uv += b.z * t2.uv;
     uv_x += bx.z * t2.uv;
     uv_y += by.z * t2.uv;
     t.color += b.z * t2.color;
+    t.world_pos += b.z * t2.world_pos;
     t.spherical += b.z * t2.spherical;
     t.cylindrical += b.z * t2.cylindrical;
     t.visibility += b.z * t2.visibility;
     let du = (uv_x - t.uv) * toward.x;
     let dv = (uv_y - t.uv) * toward.y;
+    let cur = resolve_tiled(t);
     // `fs_opaque` and `solid_color` past their discards, which pass 1 already made.
-    let texel = vis_sprite(t.uv, t.layer & 0x7fffu, du, dv);
-    var color = texel * t.color;
-    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, t.visibility);
-    return solid_light(solid_finish_at(t, texel, color, du, dv));
+    let texel = vis_sprite(cur.uv, cur.layer & 0x7fffu, du, dv);
+    var color = texel * cur.color;
+    color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, cur.visibility);
+    return solid_light(solid_finish_at(cur, texel, color, du, dv));
 }

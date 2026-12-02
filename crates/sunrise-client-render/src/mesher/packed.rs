@@ -17,7 +17,17 @@
 //!   corner 1's alpha code (`ALPHA_STEP` times it; 0: word 0's alpha);
 //! - word 4: corners 1 and 2's light, and corners 2 and 3's alpha codes;
 //! - word 5: corner 3's light, the face (block x, y, z, the axis it faces along, which side
-//!   of the block, and where and which way its corners go round), and `FULL` clear.
+//!   of the block, and where and which way its corners go round), and `FULL`/`GREEDY` clear.
+//!
+//! Uniform opaque full-cube faces merged by 2D bit-plane greedy meshing (`mesher::greedy`)
+//! use a `GREEDY` record (`GREEDY` set, `FULL` clear) in the same 24-byte slot:
+//!
+//! - word 0: exact RGBA8 vertex colour (tint × shade × uniform AO, with HDR emission in alpha);
+//! - word 1: `layer` (bits 0..15, `OPAQUE_LAYER` set) and exact raw `light` (bits 16..31);
+//! - word 2: `(w - 1)` (bits 0..3), `(h - 1)` (bits 4..7), per-corner UV edge selection
+//!   (bits 8..15), and `uv_swapped` (bit 16: U varies along `w` instead of `u`);
+//! - words 3..4: reserved (0);
+//! - word 5: `orient` (bits 12..29, identical to a unit-face record), `GREEDY` set, `FULL` clear.
 use super::TerrainVertex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,6 +38,8 @@ pub const WHITE: u32 = 0xFF_FFFF;
 /// Word 5's bit of a quad kept as four vertices; word 0 is then the slots from the record
 /// to its first vertex.
 pub const FULL: u32 = 1 << 31;
+/// Word 5's bit of a greedy-merged uniform opaque face record (`mesher::greedy`).
+pub const GREEDY: u32 = 1 << 30;
 /// The step of a corner's own alpha (words 3 and 4's codes): 255 / 5.
 pub const ALPHA_STEP: u32 = 51;
 /// The draws' base vertex of a compact mesh: `PACKED_BASE + 4 * slot + corner` is a corner of
@@ -37,6 +49,9 @@ pub const PACKED_BASE: u32 = 1 << 28;
 /// Whether meshes sorted from now on get the compact layout: set by the renderer while its
 /// passes read it (no shader pack).
 static PACK: AtomicBool = AtomicBool::new(false);
+/// Whether compact solid meshes run 2D bit-plane greedy merging on uniform opaque full faces.
+/// Enabled alongside `PACK` when no terrain-drawing shader pack is active.
+static GREEDY_ON: AtomicBool = AtomicBool::new(true);
 
 pub fn pack_quads(on: bool) {
     PACK.store(on, Ordering::Relaxed);
@@ -44,6 +59,14 @@ pub fn pack_quads(on: bool) {
 
 pub fn packing() -> bool {
     PACK.load(Ordering::Relaxed)
+}
+
+pub fn greedy_quads(on: bool) {
+    GREEDY_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn greedy() -> bool {
+    GREEDY_ON.load(Ordering::Relaxed)
 }
 
 /// The order corners go round a face: (du, dw) of each step.
@@ -298,12 +321,72 @@ pub fn place_into(
     }
 }
 
-/// Quads `layout` gave a record of their own.
+/// Expanded corner of a `GREEDY` record (`terrain.wgsl`'s `greedy_corner`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GreedyCorner {
+    pub pos: [f32; 3],
+    /// Unwrapped sprite UV in `[0..u_len] x [0..v_len]`.
+    pub uv: [f32; 2],
+    /// Packed tile span `u_len | (v_len << 8)`, or `0` for 1x1 faces.
+    pub tile: u32,
+    pub layer: u16,
+    pub light: u16,
+    pub color: u32,
+}
+
+/// Corner `corner` of a `GREEDY` record, mirroring `terrain.wgsl`'s `greedy_corner`.
+pub fn greedy_vertex(words: &[u32; 6], corner: usize) -> GreedyCorner {
+    let [w0, w1, w2, _w3, _w4, w5] = *words;
+    debug_assert!(w5 & FULL == 0 && w5 & GREEDY != 0);
+    let orient = w5 >> 12 & 0x3_FFFF;
+    let block = [orient & 15, orient >> 4 & 15, orient >> 8 & 15];
+    let axis = (orient >> 12 & 3) as usize;
+    let side = orient >> 14 & 1;
+    let (start, dir) = (orient >> 15 & 3, orient >> 17 & 1);
+    let w = (w2 & 15) + 1;
+    let h = (w2 >> 4 & 15) + 1;
+    let sel = w2 >> 8 & 255;
+    let uv_swapped = (w2 >> 16 & 1) != 0;
+    let i = corner as u32;
+    let step = (start + if dir == 1 { 4 - i } else { i }) & 3;
+    let [du_bit, dw_bit] = ROUND[step as usize];
+    let mut pos = block;
+    pos[axis] += side;
+    pos[(axis + 1) % 3] += du_bit * w;
+    pos[(axis + 2) % 3] += dw_bit * h;
+    let us = sel >> (2 * i) & 1;
+    let vs = sel >> (2 * i + 1) & 1;
+    let (u_len, v_len) = if uv_swapped { (h, w) } else { (w, h) };
+    let tile = if u_len == 1 && v_len == 1 {
+        0
+    } else {
+        u_len | (v_len << 8)
+    };
+    GreedyCorner {
+        pos: pos.map(|c| c as f32),
+        uv: [(us * u_len) as f32, (vs * v_len) as f32],
+        tile,
+        layer: (w1 & 0xFFFF) as u16,
+        light: (w1 >> 16) as u16,
+        color: w0,
+    }
+}
+
+/// Quads `layout` gave a record of their own (unit packed or greedy merged).
 pub fn packed_quads(layout: &[[u32; 6]], quads: usize) -> usize {
     layout
         .iter()
         .take(quads)
         .filter(|w| w[5] & FULL == 0)
+        .count()
+}
+
+/// Quads `layout` stored as `GREEDY` records.
+pub fn greedy_record_count(layout: &[[u32; 6]], quads: usize) -> usize {
+    layout
+        .iter()
+        .take(quads)
+        .filter(|w| w[5] & (FULL | GREEDY) == GREEDY)
         .count()
 }
 

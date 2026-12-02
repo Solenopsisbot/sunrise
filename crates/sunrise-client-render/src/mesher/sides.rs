@@ -64,13 +64,24 @@ pub fn group_parts(on: bool) {
 
 /// The bucket and whether it holds cutout quads of the `n`th part of a
 /// mesh, in mesh order.
-fn slot(grouped: bool, n: usize) -> (usize, bool) {
+pub(super) fn slot(grouped: bool, n: usize) -> (usize, bool) {
     if grouped {
         (n % 7, n >= 7)
     } else {
         (n / 2, n % 2 == 1)
     }
 }
+
+/// Axis and sign for each bucket in [`BUCKETS`] order (`None` for [`OTHER`]).
+pub(super) const BUCKET_AXES: [Option<(usize, bool)>; 7] = [
+    Some((0, true)),
+    Some((2, true)),
+    None,
+    Some((1, true)),
+    Some((2, false)),
+    Some((0, false)),
+    Some((1, false)),
+];
 
 /// Where each part of each bucket of a mesh's solid quads ends, and the
 /// planes that tell whether a bucket can face the eye.
@@ -106,6 +117,27 @@ impl Sides {
     /// A sort with these parts' `ends` and `planes`, for tests.
     #[cfg(test)]
     pub(crate) fn from_parts(
+        ends: [u32; 14],
+        grouped: bool,
+        split: bool,
+        planes: [f32; 7],
+    ) -> Self {
+        Self {
+            ends,
+            grouped,
+            split,
+            planes,
+        }
+    }
+
+    /// Raw part boundaries, flags, and plane thresholds for compact greedy layout packing.
+    pub(super) fn raw_parts(&self) -> ([u32; 14], bool, bool, [f32; 7]) {
+        (self.ends, self.grouped, self.split, self.planes)
+    }
+
+    /// Reconstructs `Sides` after greedy merging reduced per-part quad counts while preserving
+    /// every bucket's planes and ordering flags.
+    pub(super) fn from_packed_parts(
         ends: [u32; 14],
         grouped: bool,
         split: bool,
@@ -257,10 +289,18 @@ pub(super) fn sort_sourced(
     tints: &mut Vec<u32>,
     sources: &mut Vec<TerrainSource>,
 ) -> Sides {
+    sort_sourced_grouped(solid, tints, sources, GROUPED.load(Ordering::Relaxed))
+}
+
+pub(super) fn sort_sourced_grouped(
+    solid: &mut Vec<TerrainVertex>,
+    tints: &mut Vec<u32>,
+    sources: &mut Vec<TerrainSource>,
+    grouped: bool,
+) -> Sides {
     if !sources.is_empty() {
         sources.resize(solid.len() / 4, TerrainSource::default());
     }
-    let grouped = GROUPED.load(Ordering::Relaxed);
     SORT_SCRATCH.with_borrow_mut(|scratch| sort_with(solid, tints, sources, grouped, scratch))
 }
 

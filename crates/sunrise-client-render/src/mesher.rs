@@ -8,6 +8,7 @@ pub use mod_api::client::mesher::TintSource;
 mod extra_models;
 pub(crate) use extra_models::AttachedTintScratch;
 mod fluid;
+mod greedy;
 mod leaf_culling;
 mod lighting;
 mod mod_geometry;
@@ -23,6 +24,9 @@ pub use visibility_plan::{
     plan_section,
 };
 pub(crate) use visibility_plan::{MAX_RESIDENT_VISIBILITY_BYTES, capture_input};
+#[cfg(test)]
+#[path = "mesher/greedy_tests.rs"]
+mod greedy_tests;
 #[cfg(test)]
 #[path = "mesher/source_tests.rs"]
 pub(crate) mod source_tests;
@@ -52,6 +56,7 @@ pub use sides::{Part, Sides, group_parts};
 pub fn release_thread_scratch() {
     sides::release_sort_scratch();
     packed::release_records_scratch();
+    greedy::release_greedy_scratch();
 }
 use std::sync::Arc;
 use sunrise_assets::model::Direction as ModelDirection;
@@ -449,6 +454,14 @@ pub struct SectionMesh {
     /// `solid` in the compact layout (`packed`), when the renderer reads it and it is
     /// smaller; empty otherwise. Made by `sort_solid`.
     pub packed: Vec<[u32; 6]>,
+    /// The facing buckets for `packed` (may hold fewer quads than `sides` when bit-plane
+    /// greedy merging is active); matches `sides` when unmerged.
+    pub packed_sides: Sides,
+    /// Logical solid quad count stored in `packed` (`packed_sides.quads()`).
+    pub packed_quads: u32,
+    /// Whether `packed` holds `packed::GREEDY` records (only when no terrain shader pack
+    /// reads per-block `TerrainSource`s).
+    pub packed_greedy: bool,
     /// The tint of each solid quad as the mesher multiplied it (`packed::UNKNOWN_TINT` where
     /// it does not say), for `packed`; dropped once that is made.
     pub(crate) solid_tints: Vec<u32>,
@@ -479,6 +492,9 @@ impl Default for SectionMesh {
             translucent: Vec::new(),
             translucent_sources: Vec::new(),
             packed: Vec::new(),
+            packed_sides: Sides::default(),
+            packed_quads: 0,
+            packed_greedy: false,
             solid_tints: Vec::new(),
             visibility: ALL_VISIBLE,
             block_entities: Vec::new(),
@@ -515,6 +531,9 @@ impl SectionMesh {
         self.translucent.clear();
         self.translucent_sources.clear();
         self.packed.clear();
+        self.packed_sides = Sides::default();
+        self.packed_quads = 0;
+        self.packed_greedy = false;
         self.solid_tints.clear();
         self.block_entities.clear();
         self.lights.clear();
@@ -544,19 +563,53 @@ impl SectionMesh {
 
     /// `sort_solid`, then the compact layout only when `compact`.
     pub(crate) fn sort_solid_as(&mut self, compact: bool) {
+        self.sort_solid_inner(compact, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sort_solid_with(&mut self, compact: bool, grouped: bool) {
+        self.sort_solid_inner(compact, Some(grouped));
+    }
+
+    fn sort_solid_inner(&mut self, compact: bool, grouped: Option<bool>) {
         let quads = self.solid.len() / 4;
         if !self.solid_tints.is_empty() {
             self.solid_tints.resize(quads, packed::UNKNOWN_TINT);
         }
-        self.sides = sides::sort_sourced(
-            &mut self.solid,
-            &mut self.solid_tints,
-            &mut self.solid_sources,
-        );
+        self.sides = match grouped {
+            Some(g) => sides::sort_sourced_grouped(
+                &mut self.solid,
+                &mut self.solid_tints,
+                &mut self.solid_sources,
+                g,
+            ),
+            None => sides::sort_sourced(
+                &mut self.solid,
+                &mut self.solid_tints,
+                &mut self.solid_sources,
+            ),
+        };
         self.bounds = self.compute_bounds();
         self.packed.clear();
+        self.packed_sides = self.sides;
+        self.packed_quads = quads as u32;
+        self.packed_greedy = false;
         if compact && quads > 0 && self.solid_tints.len() == quads {
-            packed::layout_into(&self.solid, &self.solid_tints, &mut self.packed);
+            if self.solid_sources.is_empty() && packed::greedy() {
+                let layout = greedy::pack_greedy_into(
+                    &self.solid,
+                    &self.solid_tints,
+                    &self.sides,
+                    &mut self.packed,
+                );
+                if !self.packed.is_empty() {
+                    self.packed_sides = layout.sides;
+                    self.packed_quads = layout.quads;
+                    self.packed_greedy = layout.greedy;
+                }
+            } else {
+                packed::layout_into(&self.solid, &self.solid_tints, &mut self.packed);
+            }
         }
         self.solid_tints.clear();
     }

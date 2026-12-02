@@ -38,7 +38,7 @@ fn light_marks(format: wgpu::TextureFormat, hdr: bool) -> bool {
     hdr && format != LINEAR_FRAME
 }
 
-fn terrain_shader() -> String {
+pub(crate) fn terrain_shader() -> String {
     include_str!("hdr_light.wgsl").to_owned() + include_str!("terrain.wgsl")
 }
 
@@ -192,6 +192,11 @@ fn translucent_split(
 /// The compact layout of solid quads, unless `SUNRISE_PACKED_QUADS=0` (A/B checks).
 fn packed_wanted() -> bool {
     std::env::var("SUNRISE_PACKED_QUADS").as_deref() != Ok("0")
+}
+
+/// 2D bit-plane greedy merging of uniform opaque solid quads, unless `SUNRISE_GREEDY_MESH=0`.
+fn greedy_wanted() -> bool {
+    std::env::var("SUNRISE_GREEDY_MESH").as_deref() != Ok("0")
 }
 
 pub(crate) mod animate;

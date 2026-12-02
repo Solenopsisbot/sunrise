@@ -65,10 +65,14 @@ pub struct Renderer {
     /// Sections upload their solid quads in the compact layout (`mesher::packed`): the solid
     /// passes read the arena themselves (`flat`) and no shader pack reads it as vertices.
     pub(crate) packed_quads: bool,
+    /// Compact solid meshes currently merge uniform opaque full-cube runs (`mesher::greedy`).
+    pub(crate) greedy_quads: bool,
     /// The terrain's acceleration structures, with ray tracing on (`ray_scene`).
     pub(crate) ray_scene: Option<surface_setup::ray_query::ray_scene::RayScene>,
     /// The compact layout is allowed (`SUNRISE_PACKED_QUADS`, `set_packed_layout`).
     pub(crate) packed_on: bool,
+    /// Bit-plane greedy merging is allowed (`SUNRISE_GREEDY_MESH`).
+    pub(crate) greedy_on: bool,
     /// The visibility buffer for flat frames' solid terrain (`visbuffer`,
     /// `SUNRISE_VISBUFFER=1`).
     pub(crate) visbuf: Option<visbuffer::Visbuffer>,
