@@ -113,9 +113,11 @@ pub(in crate::game) struct StandaloneGeometry {
     grass_color: u32,
     translucent: Vec<bool>,
     bounds: Vec<[[f32; 3]; 2]>,
-    /// What each fluid draws as in a `fluid_box`, by fluid slot, resolved on its first box of
+    /// What each fluid draws as in a `fluid_box` and answers from
+    /// `ClientRenderClientHost::fluid_look`, by fluid slot, resolved on its first access of
     /// this generation (the table is rebuilt with the resources, so a reload resolves anew).
-    fluid_looks: std::cell::RefCell<Vec<Option<Option<super::native_fluid_render::FluidBoxLook>>>>,
+    fluid_looks:
+        std::cell::RefCell<Vec<Option<Option<super::native_fluid_render::ResolvedFluidLook>>>>,
     /// The first slot past the baked store's: block state `n` is slot `states_from + n`.
     states_from: u32,
     /// Flat pool of selected catalog model slots for every block state at `BLOCK_MODEL_SEED`.
@@ -520,18 +522,21 @@ impl StandaloneGeometry {
         self.slots.get(slot as usize)?.as_deref()
     }
 
-    /// The `fluid_box` look of fluid `slot`, from `resolve` the first time.
-    pub(in crate::game::client_side) fn fluid_look(
+    /// The `fluid_box` / `ClientRenderClientHost::fluid_look` entry of fluid `slot`, resolved
+    /// once per resource generation and borrowed by `read` without per-call allocation.
+    pub(in crate::game::client_side) fn with_fluid_look<R>(
         &self,
         slot: u32,
-        resolve: impl FnOnce() -> Option<super::native_fluid_render::FluidBoxLook>,
-    ) -> Option<super::native_fluid_render::FluidBoxLook> {
+        resolve: impl FnOnce() -> Option<super::native_fluid_render::ResolvedFluidLook>,
+        read: impl FnOnce(Option<&super::native_fluid_render::ResolvedFluidLook>) -> R,
+    ) -> R {
         let mut looks = self.fluid_looks.borrow_mut();
         let at = slot as usize;
         if looks.len() <= at {
-            looks.resize(at + 1, None);
+            looks.resize_with(at + 1, || None);
         }
-        *looks[at].get_or_insert_with(resolve)
+        let entry = looks[at].get_or_insert_with(resolve);
+        read(entry.as_ref())
     }
 
     pub(in crate::game::client_side) fn generation(&self) -> u64 {

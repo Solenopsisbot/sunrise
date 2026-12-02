@@ -36,6 +36,9 @@ impl ClientReloadHost for ClientGame<'_> {
     fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion> {
         <Self as prelude::ClientRenderClientHost>::gui_sprite(self, sprite)
     }
+    fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook> {
+        <Self as prelude::ClientRenderClientHost>::fluid_look(self, fluid)
+    }
     fn block_sprites_version(&self) -> u64 {
         <Self as prelude::ClientRenderClientHost>::block_sprites_version(self)
     }

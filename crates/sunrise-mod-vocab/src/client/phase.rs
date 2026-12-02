@@ -146,6 +146,11 @@ pub trait ClientReloadHost:
     fn gui_sprite(&self, _sprite: &crate::Identifier) -> Option<crate::AtlasRegion> {
         None
     }
+    /// Resolved still-fluid appearance (`sprite`, `tint`, `light`) for `fluid`, matching
+    /// [`crate::BlockEntityDrawContext::fluid_box`]; `None` for an empty or unresolved fluid.
+    fn fluid_look(&self, _fluid: &crate::FluidStack) -> Option<crate::FluidLook> {
+        None
+    }
     /// Monotonic version of the published block-sprites table.
     fn block_sprites_version(&self) -> u64 {
         0
