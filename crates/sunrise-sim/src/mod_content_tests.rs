@@ -12,6 +12,42 @@ mod jar_tests;
 #[path = "mod_content_waterlogged_tests.rs"]
 mod waterlogged_tests;
 
+/// A living type a code mod declared reaches the root as a template-less row: its
+/// base, box, category and attribute bases, with no vanilla template and a muted
+/// ambient slot (`Mob.getAmbientSound` is null).
+#[test]
+fn a_declared_living_type_row_carries_its_base_box_and_muted_ambient() {
+    let declaration = mod_api::__private::LivingEntityTypeDeclaration {
+        mod_id: "mymod".into(),
+        id: "mymod:robit".into(),
+        declaration: mod_api::LivingEntityType {
+            base: mod_api::LivingEntityBase::PathfinderMob,
+            category: mod_api::MobCategory::Monster,
+            width: 0.8,
+            height: 1.6,
+            eye_height: 1.36,
+            attributes: vec![("minecraft:max_health".into(), 40.0)],
+            fire_immune: true,
+            allowed_in_peaceful: false,
+            tracking_chunks: 5,
+            update_interval: 3,
+        },
+    };
+    let text = serde_json::to_string(&living_entity_row(&declaration).unwrap()).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(row["base"], "pathfinder");
+    assert_eq!(row["category"], "monster");
+    assert_eq!(row["width"], 0.8);
+    assert_eq!(row["height"], 1.6);
+    assert_eq!(row["eye_height"], 1.36);
+    assert_eq!(row["attributes"]["minecraft:max_health"], 40.0);
+    assert_eq!(row["fire_immune"], true);
+    assert_eq!(row["allowed_in_peaceful"], false);
+    assert_eq!(row["sounds"]["ambient"], "none");
+    // A row with a template copies a vanilla class; this one must not have one.
+    assert!(row.get("template").is_none());
+}
+
 const CONTENT_PLAN_INPUTS: &[&str] = &["facts.json", "gameplay-facts.json", "items.json"];
 
 /// An absent original refuses publication before either the tables or the
@@ -791,6 +827,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         effects: Vec::new(),
         fluids: Vec::new(),
         entity_types: Vec::new(),
+        living_entity_types: &[],
         block_entity_types: Vec::new(),
         block_entity_factories: BTreeMap::new(),
         menu_types: Vec::new(),

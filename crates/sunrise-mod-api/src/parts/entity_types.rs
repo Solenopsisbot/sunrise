@@ -147,7 +147,7 @@ mod tests {
             crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
             crate::RuntimeEnvironment::new(
                 crate::Dist::Client,
-                "26.3".into(),
+                sunrise_core::VANILLA_VERSION.into(),
                 "test".into(),
                 false,
             ),
@@ -451,5 +451,241 @@ mod tests {
             registrar.general_entity_types[0].piston_push_reaction,
             PushReaction::IgnoreEntity
         );
+    }
+}
+
+impl LivingEntityTypesRegistrar for PartRegistrar {
+    fn declare_living_entity(
+        &mut self,
+        path: &str,
+        declaration: LivingEntityType,
+    ) -> Result<crate::EntityTypeKey, LivingEntityRegistrationError> {
+        use LivingEntityRegistrationError as Error;
+        // The registry freezes once startup registration closes: no declaration is accepted
+        // outside it.
+        if !crate::registration_open() {
+            self.refused.push(format!(
+                "mod {} declares a living entity type after the registry froze",
+                self.mod_id
+            ));
+            return Err(Error::Frozen);
+        }
+        let id = match self.declaration_id(path) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return Err(Error::InvalidId);
+            }
+        };
+        let id_for_log = id.clone();
+        let result = (|| {
+            if self.declaration_side_not_both(&id) {
+                return Err(Error::WrongSide);
+            }
+            if self
+                .living_entity_types
+                .iter()
+                .any(|declared| declared.id == id)
+                || self.has_builtin_entry("minecraft:entity_type", &id)
+            {
+                return Err(Error::Duplicate);
+            }
+            if [
+                declaration.width,
+                declaration.height,
+                declaration.eye_height,
+            ]
+            .into_iter()
+            .chain(declaration.attributes.iter().map(|(_, base)| *base))
+            .any(|value| !value.is_finite())
+            {
+                return Err(Error::NotFinite);
+            }
+            let mut seen = std::collections::HashSet::new();
+            for (attribute, _) in &declaration.attributes {
+                if !namespaced(attribute) || !seen.insert(attribute.as_str()) {
+                    return Err(Error::InvalidAttribute);
+                }
+            }
+            let key = self.entity_type_key(&id);
+            self.living_entity_types
+                .push(crate::__private::LivingEntityTypeDeclaration {
+                    mod_id: self.mod_id.to_owned(),
+                    id,
+                    declaration,
+                });
+            Ok(key)
+        })();
+        if let Err(error) = &result {
+            self.refused.push(format!(
+                "mod {} refuses living entity type {id_for_log:?}: {error:?}",
+                self.mod_id
+            ));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod living_entity_type_tests {
+    use super::*;
+    use crate::LivingEntityRegistrationError as Error;
+    use crate::__private::RegistrationGuard;
+
+    fn registrar() -> (RegistrationGuard, PartRegistrar) {
+        // Declarations are accepted only while startup registration is open.
+        let guard = RegistrationGuard::open();
+        (guard, PartRegistrar::new("mymod"))
+    }
+
+    fn pathfinder() -> LivingEntityType {
+        LivingEntityType {
+            category: crate::MobCategory::Monster,
+            width: 0.8,
+            height: 1.9,
+            eye_height: 1.615,
+            attributes: vec![
+                ("minecraft:max_health".to_owned(), 40.0),
+                ("minecraft:movement_speed".to_owned(), 0.3),
+            ],
+            ..LivingEntityType::default()
+        }
+    }
+
+    /// A living type takes its own id, keeps what the mod declared, and every
+    /// malformed field is refused by name instead of clamped.
+    #[test]
+    fn living_entity_type_declarations_validate() {
+        crate::__private::initialize().unwrap();
+        let data = mod_vocab::__private::RegistrationData::new(
+            [(
+                "minecraft:entity_type".into(),
+                vec!["minecraft:creeper".into()],
+            )]
+            .into(),
+            Default::default(),
+            crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
+            crate::RuntimeEnvironment::new(
+                crate::Dist::Client,
+                sunrise_core::VANILLA_VERSION.into(),
+                "test".into(),
+                false,
+            ),
+        );
+        crate::load_state::with_test_registration_data(data, || {
+            let (_phase, mut registrar) = registrar();
+            let robot = registrar
+                .declare_living_entity("robot", pathfinder())
+                .unwrap();
+            assert_eq!(robot, registrar.entity_type_key("mymod:robot"));
+            // Explicit namespaces are independent of the declaring package.
+            assert_eq!(
+                registrar
+                    .declare_living_entity("foreign:robot", LivingEntityType::default())
+                    .unwrap(),
+                registrar.entity_type_key("foreign:robot")
+            );
+            // A built-in entity type, and a living type declared twice, refuse.
+            assert_eq!(
+                registrar.declare_living_entity("minecraft:creeper", LivingEntityType::default()),
+                Err(Error::Duplicate)
+            );
+            assert_eq!(
+                registrar.declare_living_entity("robot", LivingEntityType::default()),
+                Err(Error::Duplicate)
+            );
+            assert_eq!(
+                registrar.declare_living_entity("Not An Id", LivingEntityType::default()),
+                Err(Error::InvalidId)
+            );
+            // A non-finite box or attribute base refuses.
+            for broken in [
+                LivingEntityType {
+                    width: f64::NAN,
+                    ..LivingEntityType::default()
+                },
+                LivingEntityType {
+                    eye_height: f64::INFINITY,
+                    ..LivingEntityType::default()
+                },
+                LivingEntityType {
+                    attributes: vec![("minecraft:max_health".to_owned(), f64::NAN)],
+                    ..LivingEntityType::default()
+                },
+            ] {
+                assert_eq!(
+                    registrar.declare_living_entity("wide", broken),
+                    Err(Error::NotFinite)
+                );
+            }
+            // An attribute id is a namespaced identifier, once per type.
+            for attributes in [
+                vec![("max_health".to_owned(), 20.0)],
+                vec![
+                    ("minecraft:max_health".to_owned(), 20.0),
+                    ("minecraft:max_health".to_owned(), 21.0),
+                ],
+            ] {
+                assert_eq!(
+                    registrar.declare_living_entity(
+                        "bad_attributes",
+                        LivingEntityType {
+                            attributes,
+                            ..LivingEntityType::default()
+                        }
+                    ),
+                    Err(Error::InvalidAttribute)
+                );
+            }
+            // The good declarations stand, exactly as asked, in registration order.
+            assert_eq!(registrar.living_entity_types.len(), 2);
+            let robot = &registrar.living_entity_types[0];
+            assert_eq!(
+                (robot.id.as_str(), robot.mod_id.as_str()),
+                ("mymod:robot", "mymod")
+            );
+            assert_eq!(robot.declaration.category, crate::MobCategory::Monster);
+            assert_eq!(robot.declaration.base, LivingEntityBase::PathfinderMob);
+            assert_eq!(robot.declaration.width, 0.8);
+            assert_eq!(robot.declaration.height, 1.9);
+            assert_eq!(robot.declaration.eye_height, 1.615);
+            assert_eq!(
+                robot.declaration.attributes,
+                vec![
+                    ("minecraft:max_health".to_owned(), 40.0),
+                    ("minecraft:movement_speed".to_owned(), 0.3),
+                ]
+            );
+            assert_eq!(registrar.living_entity_types[1].id, "foreign:robot");
+            // Every refusal was reported, and none of the good ones.
+            assert_eq!(registrar.refused.len(), 8);
+        });
+    }
+
+    /// The omitted fields are vanilla's `PathfinderMob` ones: the player-sized box
+    /// its base takes, the `creature` category, no attributes beyond the bare
+    /// `Mob`'s, and vanilla's default tracking.
+    #[test]
+    fn omitted_fields_are_a_bare_pathfinder_mob() {
+        let defaults = LivingEntityType::default();
+        assert_eq!(defaults.base, LivingEntityBase::PathfinderMob);
+        assert_eq!(defaults.category, crate::MobCategory::Creature);
+        assert!(defaults.attributes.is_empty());
+        assert!(!defaults.fire_immune);
+        assert!(defaults.allowed_in_peaceful);
+        assert_eq!((defaults.tracking_chunks, defaults.update_interval), (5, 3));
+        // `EntityDimensions.defaultEyeHeight` is `height * 0.85`.
+        assert_eq!(defaults.eye_height, defaults.height * 0.85);
+    }
+
+    #[test]
+    fn a_declaration_after_the_registry_froze_refuses() {
+        crate::__private::initialize().unwrap();
+        let mut registrar = PartRegistrar::new("mymod");
+        assert_eq!(
+            registrar.declare_living_entity("robot", LivingEntityType::default()),
+            Err(Error::Frozen)
+        );
+        assert!(registrar.living_entity_types.is_empty());
     }
 }
