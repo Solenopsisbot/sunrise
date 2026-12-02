@@ -113,10 +113,9 @@ impl fmt::Display for EntityRowError {
                     "entity {entity} has no attribute row to add to (a mod's type needs a declared set first)"
                 )
             }
-            Self::MissingMobSupplier => write!(
-                f,
-                "the attribute catalog has no vanilla mob supplier row"
-            ),
+            Self::MissingMobSupplier => {
+                write!(f, "the attribute catalog has no vanilla mob supplier row")
+            }
         }
     }
 }
