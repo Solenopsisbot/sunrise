@@ -301,10 +301,11 @@ pub(crate) mod fall_velocity_tests {
 
         // Tick 1: falls from air through the 2-deep water pool and lands on the stone floor.
         boat = game.tick_boat(boat, false);
-        let expected_last_yd = -2.2 - boat.get_gravity();
+        let expected_last_yd = -2.2 + (0.0 - boat.get_gravity());
         assert_eq!(boat.core.position.y, 64.0);
-        assert!(
-            (boat.last_yd - expected_last_yd).abs() < 1e-12,
+        assert_eq!(
+            boat.last_yd.to_bits(),
+            expected_last_yd.to_bits(),
             "last_yd {} against {}",
             boat.last_yd,
             expected_last_yd
@@ -320,8 +321,9 @@ pub(crate) mod fall_velocity_tests {
         boat = game.tick_boat(boat, false);
         let expected_surface_y = f64::from((65.0_f32 + 8.0_f32 / 9.0) - HEIGHT as f32) + 0.101;
         assert_eq!(boat.status, Status::InWater);
-        assert!(
-            (boat.core.position.y - expected_surface_y).abs() < 1e-12,
+        assert_eq!(
+            boat.core.position.y.to_bits(),
+            expected_surface_y.to_bits(),
             "snapped y {} against surface target {}",
             boat.core.position.y,
             expected_surface_y
