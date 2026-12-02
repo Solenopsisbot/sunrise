@@ -1,0 +1,2 @@
+# Daily row for #7684: LevelRef::collect_block_drops keeps the drops and the experience.
+sunrise-client cut_layout::game::server_side::native_entity_refs::tests::collect_block_drops_keeps_the_drops_and_experience lib daily resources

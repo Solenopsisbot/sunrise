@@ -602,19 +602,27 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
     pub fn drop_resources(&mut self, state: BlockStateId, pos: BlockPos) {
+        if let Some(state) = self.dropped_state(state, pos, false) {
+            self.emit(LevelEvent::DropResources { pos, state });
+        }
+    }
+    /// The state whose resources dropping at `pos` drops
+    /// (`Block.dropResources`): `state`, or, for a moving piston, the block it
+    /// carries. `None` when a moving piston's carried block is gone, and when
+    /// the `doTileDrops` rule stops them unless `ignore_do_tile_drops`.
+    pub fn dropped_state(
+        &mut self,
+        state: BlockStateId,
+        pos: BlockPos,
+        ignore_do_tile_drops: bool,
+    ) -> Option<BlockStateId> {
         // `MovingPistonBlock.getDrops`: a moving piston's loot is the loot of
         // the block it carries.
         // shortcut: the carried block's `spawnAfterBreak` experience comes with
         // it (vanilla spawns it for the moving piston, which gives none);
         // upgrade when a drop harness covers a moving piston.
-        let Some(state) =
-            super::pistons::dropped_state(self.b, &self.ticks.moving_pistons, state, pos)
-        else {
-            return;
-        };
-        if self.level.game_rules().block_drops {
-            self.emit(LevelEvent::DropResources { pos, state });
-        }
+        let state = super::pistons::dropped_state(self.b, &self.ticks.moving_pistons, state, pos)?;
+        (ignore_do_tile_drops || self.level.game_rules().block_drops).then_some(state)
     }
     /// `Block.updateOrDestroy`. A shape update that yields air destroys the block only on a server
     /// (`!level.isClientSide()`): a client's level keeps it, so a predicted break or a piston

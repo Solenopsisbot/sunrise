@@ -193,6 +193,50 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
         collected
     }
 
+    /// `Block.dropResources` of `old` at `pos` inside the transaction, rolled and kept instead of
+    /// popped: the stacks and the experience, with `doTileDrops` answered as if it were on when
+    /// `ignore_do_tile_drops`. The random draws and any container loot it consumes are journalled,
+    /// so an abort restores them; nothing spawns at commit.
+    pub(in crate::game::server_side) fn collect_block_drops(
+        &mut self,
+        pos: [i32; 3],
+        old: BlockStateId,
+        tool: Option<&sunrise_items::items::ItemStack>,
+        breaker: Option<mod_api::EntityRef>,
+        ignore_do_tile_drops: bool,
+    ) -> (Vec<sunrise_items::items::ItemStack>, u32) {
+        let [x, y, z] = pos;
+        if !ignore_do_tile_drops && !self.game.level_rules().block_drops {
+            return (Vec::new(), 0);
+        }
+        self.game.journal_block_loot_random();
+        // First access to container loot can fill the inventory and consume its loot table.
+        let key = (x, y, z);
+        if self.game.world.block_entities.contains_key(&key)
+            && self
+                .game
+                .world
+                .chunks
+                .get(&(x >> 4, z >> 4))
+                .and_then(|chunk| chunk.saved.as_ref())
+                .is_some_and(|saved| saved.pending_loot.contains_key(&key))
+        {
+            self.game
+                .journal_attachments(sunrise_mod_runtime::attachments::Holder::BlockEntity(pos));
+        }
+        self.game.ensure_stateful_entity_table();
+        let at = sunrise_core::position::BlockPos::new(x, y, z);
+        self.game.with_level_access(false, |b, level, ticks| {
+            level.drop_tool = Some((key, tool.cloned()));
+            level.drop_entity = breaker;
+            level.drop_breaker_at = breaker.map(|_| at);
+            let Some(state) = b.dropped_state(level, ticks, at, old, ignore_do_tile_drops) else {
+                return (Vec::new(), 0);
+            };
+            level.collect_drop_resources(at, state, ignore_do_tile_drops)
+        })
+    }
+
     fn queue(&mut self, write: PendingWrite) -> bool {
         self.game.after_commit(After::LevelWrite(Box::new(write)));
         true

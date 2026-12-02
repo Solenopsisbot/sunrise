@@ -329,6 +329,8 @@ pub trait LevelBlocksBackendMut {
     /// return the dropped stacks without spawning their item entities; otherwise return an empty
     /// list after spawning them. The one level drop path runs loot, block-drop hooks and
     /// experience once, in vanilla's random order. `drop` false suppresses resources entirely.
+    /// The experience is awarded at the block either way: [`LevelRef::collect_block_drops`] is the
+    /// one that hands it back instead.
     /// `Ok(None)` means nothing broke: air, a refused write, a stale or foreign `breaker`, a
     /// stale handle, a client, an unloaded/out-of-height position, or a parked level. In a
     /// transaction in the block's level, loot is prepared against the old block, the new state
@@ -367,6 +369,38 @@ pub trait LevelBlocksBackendMut {
         collect: bool,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError>;
     /// Side: server.
+    /// The block's resources rolled once and kept instead of spawned: everything
+    /// `drop_resources` drops — the loot rolled with `tool` (None is an empty hand) and `breaker`
+    /// as the loot's `this` entity, the block entity's contribution, the `block_drops` hook and
+    /// the block's experience (`Block.spawnAfterBreak`) — returned as its stacks and its
+    /// experience instead of item entities and orbs at the block. A machine that dismantles
+    /// itself into the breaker's inventory keeps the stacks and puts the experience where the
+    /// player is with `award_experience`.
+    ///
+    /// The stacks are `block_drops`'s and the amount is the one `drop_resources` would award:
+    /// the level random draws (the loot's, and each stack's position) are `drop_resources`'s, in
+    /// its order and its number, so the level is left where it would be. Nothing pops, no orb is
+    /// drawn or awarded, and the block stays in place.
+    ///
+    /// `doTileDrops` empties both, as it empties `drop_resources`'s, unless
+    /// `ignore_do_tile_drops` answers as if the rule were on: a caller that puts the drops in an
+    /// inventory never pops them into the level, so the rule that gates popping need not hide
+    /// them from it.
+    ///
+    /// `Ok(None)` for air, a stale or foreign `breaker`, a stale handle, a client, an unloaded or
+    /// out-of-height position, or a parked level. In a transaction in the block's level the loot
+    /// is rolled now and the answer is the same: the transaction journals the random it moves and
+    /// any container loot it consumes, so an abort restores them, and nothing waits for commit
+    /// because nothing spawns.
+    fn level_collect_block_drops(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        tool: Option<&ItemStack>,
+        breaker: Option<EntityRef>,
+        ignore_do_tile_drops: bool,
+    ) -> Result<Option<(Vec<ItemStack>, u32)>, StackWriteError>;
+    /// Side: server.
     /// What the block at `pos` would drop (`Block.getDrops(state, level, pos, blockEntity,
     /// entity, tool)`), without breaking it or spawning anything: its loot table rolled with
     /// `tool` (None is an empty hand) and `entity` as the breaker, with what its block entity
@@ -379,7 +413,8 @@ pub trait LevelBlocksBackendMut {
     /// tests fail where that position isn't loaded (`LocationPredicate.matches`).
     /// The roll draws from the table's random sequence, else the level random, as vanilla's
     /// does, so it moves later draws: that is why this is a write. No `block_drops` event,
-    /// item entity or experience: that is `destroy_block`. None for a refused write, a stale or
+    /// item entity or experience: that is `destroy_block`, or `collect_block_drops` when the
+    /// resources are wanted without breaking the block. None for a refused write, a stale or
     /// parked handle, a client, an unloaded or out-of-height position, and a stale `entity`.
     fn level_block_drops(
         &mut self,

@@ -13,6 +13,7 @@ use sunrise_core::random::LegacyRandom;
 use sunrise_gameplay::game::server_side::explosion::BlockInteraction;
 use sunrise_gameplay_common::game::GameGameExt1;
 use sunrise_gameplay_common::game::native_hooks::explosion_resistance::ExplosionResistanceGameExt1;
+use sunrise_gameplay_common::game::spill_common::BlockDropPolicy;
 
 #[derive(Clone)]
 struct Xp(Arc<AtomicI32>);
@@ -155,7 +156,10 @@ fn block_parts_xp_and_explosion_contract() {
                         tool,
                         block_entity,
                         Vec::new(),
-                        override_xp,
+                        BlockDropPolicy {
+                            experience: override_xp,
+                            ..Default::default()
+                        },
                     )
                 })
                 .experience
