@@ -92,3 +92,13 @@ let profile = GameProfileFixture::new(42, "Alex", [
 If the host stores the fixture as `self.profile`, its `PlayerSessionBackend::player_profile`
 returns `Some(self.profile.profile())` for the matching player, borrowing the fixture instead of
 rebuilding `GameProfile<'_>` on each call.
+
+Three reads answer from the fake's own tables rather than a window or a running game. An item's
+`ItemResource::creator_mod_id` is the item id's namespace once `host.registries.resolve_items` has taken the item
+(`test:osmium` answers `test`), as the game answers before any item `creator_mod_id` Part names another mod; the
+fake asks no Part. `host.players.set_profile(uuid, name)` notes an account the user cache knows, and
+`Players::profile_by_uuid` and `Players::profile_by_name` answer it and every player online, by name in any case,
+with no login properties; an account neither knows answers none. `host.client` holds the input a screen or input
+callback reads: `set_cursor`, `set_millis` and `set_modifiers` answer `ClientHost::cursor`, `millis` and
+`modifiers`, and a read the test did not set answers the state before any input. Every other client input read
+keeps its panic.
