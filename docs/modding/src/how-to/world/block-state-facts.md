@@ -91,9 +91,10 @@ thread of your own, such as one rendering a region to an image. The tables never
 registry is loaded.
 
 The conductor query uses the same exported predicate as redstone, not render solidity. It returns
-`None` for shulker boxes because their collision bounds depend on the live block entity. To query a
-placed block, use `LevelRef::is_redstone_conductor(host, pos)` (server side, `None` for an unloaded
-position).
+`None` for shulker boxes because their collision bounds depend on the live block entity. A declared
+block's answer is already in it: its `redstone_conductor` (`false` or `true` for every state), else
+its full declared collision shape. To query a placed block, use
+`LevelRef::is_redstone_conductor(host, pos)` (server side, `None` for an unloaded position).
 
 `is_suffocating` returns `None` where vanilla's predicate reads the level: a shulker box asks its
 `ShulkerBoxBlockEntity` whether it is closed, and a block whose collision shape a block entity

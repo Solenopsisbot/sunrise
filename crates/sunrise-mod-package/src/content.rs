@@ -230,6 +230,11 @@ pub struct BlockProperties {
     /// `dynamic_light` block's cell light and an outline declared over the template's do not
     /// reach it (see [`SpawnRule::Default`]).
     pub spawn_rule: Option<SpawnRule>,
+    /// `false`: every state of the block passes no redstone through it, as
+    /// `BlockBehaviour.Properties.isRedstoneConductor` answering false for every state; `true`:
+    /// every state conducts. Unset keeps vanilla's rule over the declared collision shape (the
+    /// full cube conducts, #7154), else the template's answer.
+    pub redstone_conductor: Option<bool>,
     /// Opt into `VegetationBlock` survival independently of the template.
     #[serde(default)]
     pub vegetation: bool,

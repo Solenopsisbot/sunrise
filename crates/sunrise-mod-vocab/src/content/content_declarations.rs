@@ -107,6 +107,11 @@ pub struct BlockProperties {
     /// Which mobs may spawn on the block (`BlockBehaviour.Properties.isValidSpawn`), the same
     /// `spawn_rule` key a content file's `properties` take; unset keeps the template block's rule.
     pub spawn_rule: Option<SpawnRule>,
+    /// `redstone_conductor`: `false` makes every state of the block pass no redstone through it,
+    /// as `BlockBehaviour.Properties.isRedstoneConductor` answering false for every state; `true`
+    /// makes every state conduct. Unset keeps vanilla's rule over the declared collision shape
+    /// (the full cube conducts, #7154), else the template's answer.
+    pub redstone_conductor: Option<bool>,
     /// Opt into `VegetationBlock` survival and neighbour checks independently of the
     /// template. Templates that already inherit `VegetationBlock` keep their rules.
     /// Otherwise the default support is `minecraft:supports_vegetation`.

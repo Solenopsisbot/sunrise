@@ -868,6 +868,29 @@ impl<'a> Plan<'a> {
                     };
                     *flags = J::Num(((mask & !spawn) | allowed).into());
                 }
+                if name == "mob-data.json"
+                    && let Some(conductor) = b.decl.properties.redstone_conductor
+                {
+                    let J::Arr(columns) = &mut row else {
+                        return Err(format!("{name}: missing state row {id}").into());
+                    };
+                    let flags = columns
+                        .get_mut(1)
+                        .ok_or("mob-data.json: missing state flags")?;
+                    let mask = flags.as_u32().ok_or("mob-data.json: invalid state flags")?;
+                    // The spawn tables keep their own copy of the conductor fact (mob-data flags
+                    // bit 6, `isRedstoneConductor` on an empty level), so a declared answer
+                    // reaches them beside the block-behaviours bit.
+                    *flags = J::Num(
+                        ((mask & !u32::from(REDSTONE_CONDUCTOR))
+                            | if conductor {
+                                u32::from(REDSTONE_CONDUCTOR)
+                            } else {
+                                0
+                            })
+                        .into(),
+                    );
+                }
                 if name == "gameplay-facts.json" {
                     row.set("id", J::Num(next.into()));
                     if let Some(item) = b.item_row() {
@@ -1142,24 +1165,32 @@ impl<'a> Plan<'a> {
 
     /// `BlockStateBase.calculateSolid` of every state that declares a collision shape, over the
     /// template's flag: the legacy solid bit (bit 0 of a state row's flags) follows the declared
-    /// shape unless the template forces it. The conductor bit (bit 2) follows it too: a state
-    /// conducts exactly when its declared collision shape is the full cube (#7154).
+    /// shape unless the template forces it. The conductor bit (bit 2) is answered here too:
+    /// vanilla's rule is the full collision shape (#7154), and a block's declared
+    /// `redstone_conductor` answers for every state whatever shape it has.
     fn declared_solid(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(rows)) = doc.at("states") else {
             return Ok(());
         };
         for b in &self.blocks {
-            let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) else {
+            let shapes = b.collision_shapes.as_ref().or(b.shapes.as_ref());
+            let declared = b.decl.properties.redstone_conductor;
+            if shapes.is_none() && declared.is_none() {
                 continue;
-            };
-            for (offset, shape) in shapes.iter().enumerate() {
+            }
+            for offset in 0..b.order.len() {
                 let Some(J::Arr(row)) = rows.get_mut(b.rename.first as usize + offset) else {
                     continue;
                 };
-                if let Some(J::Num(flags)) = row.get_mut(1) {
-                    let solid = with_solid_bit(flags.as_i64().unwrap_or(0), b.force_solid, shape);
-                    *flags = with_conductor_bit(solid, shape)?.into();
+                let Some(J::Num(flags)) = row.get_mut(1) else {
+                    continue;
+                };
+                let shape = shapes.and_then(|shapes| shapes.get(offset));
+                let mut value = flags.as_i64().unwrap_or(0);
+                if let Some(shape) = shape {
+                    value = with_solid_bit(value, b.force_solid, shape);
                 }
+                *flags = with_conductor_bit(value, declared, shape)?.into();
             }
         }
         Ok(())
