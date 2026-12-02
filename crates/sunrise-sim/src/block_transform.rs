@@ -1170,6 +1170,13 @@ impl Transformers {
         self
     }
 
+    /// Whether the registry holds transformer `id`: a base entry of its own, or data-map
+    /// appended rules (`neoforge:block_transform_appenders`). `Registries.BLOCK_TRANSFORMER`'s
+    /// `containsKey`, for a caller that names a transformer rather than reading one from an item.
+    pub fn is_registered(&self, id: &str) -> bool {
+        self.transformers.contains_key(id) || self.extra.contains_key(id)
+    }
+
     /// Fast O(1) load-time hint for HUD prompts: whether `id` has any rule that may act on
     /// `block_name`, without walking transformer lists, predicates, or block tags during draw.
     pub fn may_transform_hint(&self, id: &str, block_name: &str) -> bool {

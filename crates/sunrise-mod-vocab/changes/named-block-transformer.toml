@@ -1,0 +1,8 @@
+ids = [
+    "handle:LevelRef::block_transform_with",
+    "handle:LevelRef::block_transform_preview_with",
+    "type:BlockTransformOutcome",
+    "type:TransformError",
+]
+why = "A mod can apply or preview one named block transformer instead of only the held stack's own (#7781). LevelRef::block_transform_with runs BlockTransformer.transformBlock for a named transformation (minecraft:shovel, minecraft:axe, minecraft:hoe or a pack's own) with a stack that does not carry it: an item that is an axe and a shovel at once (a paxel) runs its axe click and then the shovel pass when the axe declines. The rules are the level's minecraft:block_transformer entries, read by the same code the held click uses; block_transform is now that pass with the stack's own transformer. LevelRef::block_transform_preview_with is the preview half, and LevelRef::block_transform is the same wrapper. A name the registry does not hold is TransformError::UnknownTransformer, not a silent no-op, and a transformer with no rule for the clicked block and face is Ok(None)."
+migrate = "Rebuild against the new SDK. LevelRef::block_transform keeps its signature and answers the stack's own pass; to run another transformer, call block_transform_with or block_transform_preview_with with its id."
