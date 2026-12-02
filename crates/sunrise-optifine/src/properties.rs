@@ -190,10 +190,12 @@ mod tests {
 
     #[test]
     fn continuation_run_parity_and_joining() {
+        // Expected entries and counts from java.util.Properties.load(Reader).
         // An even trailing run is an escaped backslash, not a continuation.
         let p = Properties::parse("a=1\\\\\nb=2\n");
         assert_eq!(p.get("a"), Some("1\\"));
         assert_eq!(p.get("b"), Some("2"));
+        assert_eq!(p.entries.len(), 2);
         // An odd run continues, and each all-backslash line extends the run it joins.
         let p = Properties::parse("k=v\\\n\\\n\\\nlast\n");
         assert_eq!(p.get("k"), Some("vlast"));
@@ -202,6 +204,7 @@ mod tests {
         let p = Properties::parse("k=v\\\n\\\\\nx=1\n");
         assert_eq!(p.get("k"), Some("v\\"));
         assert_eq!(p.get("x"), Some("1"));
+        assert_eq!(p.entries.len(), 2);
     }
 
     #[test]
