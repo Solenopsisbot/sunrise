@@ -246,6 +246,10 @@ impl mod_api::prelude::KeysHost for LiveSectionHost {
         None
     }
 
+    fn block_entity_types_of(&self, _: mod_api::BlockKey) -> Vec<mod_api::BlockEntityTypeKey> {
+        Vec::new()
+    }
+
     fn block_keys(&self) -> Vec<mod_api::BlockKey> {
         Vec::new()
     }

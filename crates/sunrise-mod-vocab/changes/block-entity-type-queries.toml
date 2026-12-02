@@ -1,0 +1,3 @@
+ids = ["method:prelude::KeysHost::block_entity_types_of", "method:Tags::block_entity_type_tags"]
+why = "Adds registry and tag queries for block entity types."
+migrate = "Rebuild against this SDK. Use the new KeysHost and Tags methods for block entity type membership and tags."
