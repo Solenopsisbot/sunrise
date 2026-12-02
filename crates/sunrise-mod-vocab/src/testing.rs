@@ -42,6 +42,9 @@ pub fn fresh_case_command(name: &str, flag: &str, case: &str) -> std::process::C
     command
 }
 
+#[path = "testing/client_input.rs"]
+mod client_input;
+
 // hidden: only the engine's test platform installs these fixture callbacks.
 #[doc(hidden)]
 #[path = "testing/engine_platform.rs"]
@@ -60,6 +63,8 @@ mod registries;
 mod scratch;
 #[path = "testing/services.rs"]
 mod services;
+
+pub use client_input::FakeClientInput;
 
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
@@ -289,12 +294,13 @@ pub struct FakeHost {
     /// The holders' attachments: a lone map answers for any holder, and is the map of the level
     /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
-    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
-    /// from these, so a test can tell one level's data from another's.
+    /// The levels not in place: each has its own attachment map.
     pub level_attachments:
         std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
     pub client_side: bool,
+    /// The input state a screen or input callback reads.
+    pub client: FakeClientInput,
     scratch: scratch::FakeScratch,
 }
 
@@ -756,7 +762,22 @@ impl crate::prelude::ServicesServerHost for FakeHost {
 }
 crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
 impl ClientHost for FakeHost {}
-crate::impl_client_host_areas!(FakeHost);
+crate::impl_client_host_areas!(FakeHost, except(client_input));
+
+/// The fake answers the pointer, the game clock and the held modifiers from
+/// [`FakeClientInput`], which a test sets; every other client input read keeps the area's
+/// panic, as the fake has no window or key mapping behind it.
+impl crate::prelude::ClientInputClientHost for FakeHost {
+    fn cursor(&self) -> [f32; 2] {
+        self.client.cursor()
+    }
+    fn millis(&self) -> u64 {
+        self.client.millis()
+    }
+    fn modifiers(&self) -> crate::ClientModifiers {
+        self.client.modifiers()
+    }
+}
 
 impl Backend for FakeHost {}
 impl crate::LevelHost for FakeHost {
@@ -874,6 +895,15 @@ impl crate::prelude::BlockEntitiesBackend for FakeHost {
     }
 }
 impl crate::prelude::ItemsBackend for FakeHost {
+    fn item_resource_creator_mod_id(&self, stack: &ItemStack) -> Option<String> {
+        // The game's answer starts at the item id's namespace; the fake has no item Parts to ask.
+        let id = FakeRegistries::resolved_item_id(stack.item())?;
+        Some(
+            id.split_once(':')
+                .map_or("minecraft", |(namespace, _)| namespace)
+                .to_owned(),
+        )
+    }
     fn container_kind_amount(&self, at: BlockSide, resource: &crate::ItemResource) -> Option<u64> {
         let Some(items) = self
             .level
@@ -1727,3 +1757,7 @@ mod handle_level_tests;
 #[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]
 mod player_authority_tests;
+
+#[cfg(test)]
+#[path = "testing/creator_profile_input_tests.rs"]
+mod creator_profile_input_tests;
