@@ -317,37 +317,112 @@ impl crate::game::ServerGame<'_> {
         if self.server.lan.is_none() {
             return Err(ActionRefused::Stale);
         }
-        let boat = self
+        enum NamedAttack {
+            Boat(usize),
+            Tnt(u32),
+            General(u32, &'static str),
+            Painting(usize),
+            Frame(usize),
+            ArmorStand(usize),
+            Cushion(usize),
+            Cart(usize),
+            DragonSpecial(u32),
+            Noop,
+        }
+        // A packet names its target already: `Player.attack(entity)` strikes that entity
+        // directly (after `handleAttack`'s border and `isWithinAttackRange` checks above)
+        // and never casts a crosshair ray or synthesizes a hit point/distance.
+        let target = if let Some(i) = self
             .common
             .entities
             .boats
             .iter()
-            .position(|boat| boat.core.id as i32 == id);
-        let tnt = self
+            .position(|boat| boat.core.id as i32 == id)
+        {
+            NamedAttack::Boat(i)
+        } else if let Some(tnt_id) = self
             .common
             .entities
             .tnts
             .iter()
             .find(|tnt| tnt.core.id as i32 == id)
-            .map(|tnt| tnt.core.id);
-        let general = match u32::try_from(id)
+            .map(|tnt| tnt.core.id)
+        {
+            NamedAttack::Tnt(tnt_id)
+        } else if let Some(row) = u32::try_from(id)
             .ok()
             .and_then(|id| self.common.general_row(id))
         {
-            Some(row) => {
-                let catalog = sunrise_gameplay_common::game::general::general_type_catalog();
-                if !catalog.pickable(row.type_slot) {
-                    return Ok(Struck::Stopped);
-                }
-                Some((row.core.id, catalog.key(row.type_slot)))
+            let catalog = sunrise_gameplay_common::game::general::general_type_catalog();
+            if !catalog.pickable(row.type_slot) {
+                return Ok(Struck::Stopped);
             }
-            None => None,
-        };
-        // A packet names its target already: `Player.attack(entity)` strikes that entity and
-        // never casts a new ray along the player's look.
-        if boat.is_none() && tnt.is_none() && general.is_none() && !self.has_attack_target(id) {
+            NamedAttack::General(row.core.id, catalog.key(row.type_slot))
+        } else if let Ok(uid) = u32::try_from(id) {
+            if let Some(i) = self
+                .common
+                .entities
+                .paintings
+                .iter()
+                .position(|p| p.id == uid)
+            {
+                NamedAttack::Painting(i)
+            } else if let Some(i) = self
+                .common
+                .entities
+                .item_frames
+                .iter()
+                .position(|f| f.id == uid)
+            {
+                NamedAttack::Frame(i)
+            } else if let Some(i) = self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .position(|a| !a.marker && a.core.id == uid)
+            {
+                NamedAttack::ArmorStand(i)
+            } else if let Some(i) = self
+                .common
+                .entities
+                .cushions
+                .iter()
+                .position(|c| c.id == uid)
+            {
+                NamedAttack::Cushion(i)
+            } else if let Some(i) = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == uid)
+            {
+                NamedAttack::Cart(i)
+            } else if let Some(part) = self
+                .common
+                .entities
+                .dragon
+                .as_ref()
+                .filter(|d| d.id != 0 && d.alive())
+                .and_then(|d| {
+                    sunrise_gameplay_common::game::dragon_common::dragon_part_index(d.id, uid)
+                })
+            {
+                NamedAttack::DragonSpecial(
+                    sunrise_gameplay_common::game::dragon_common::SPECIAL + part as u32,
+                )
+            } else if self.common.is_crystal_id(uid) {
+                NamedAttack::DragonSpecial(uid)
+            } else if self.has_attack_target(id) {
+                NamedAttack::Noop
+            } else {
+                return Err(ActionRefused::InvalidTarget);
+            }
+        } else {
             return Err(ActionRefused::InvalidTarget);
-        }
+        };
+        let spent_only = matches!(target, NamedAttack::Tnt(_) | NamedAttack::General(_, _));
         // A mace's smash sets the attacker's velocity and sends it at once, before the
         // Wind Burst's push (MaceItem.hurtEnemy, then the post-attack effects).
         let sent = self
@@ -357,19 +432,26 @@ impl crate::game::ServerGame<'_> {
                     .player
                     .as_mut()
                     .is_some_and(|p| std::mem::take(&mut p.health.sync_velocity));
-                if let Some(index) = boat {
-                    g.strike_boat(index);
-                    g.swing_arm();
-                } else if let Some(tnt_id) = tnt {
-                    g.strike_general_row(tnt_id, "minecraft:tnt");
-                } else if let Some((id, kind)) = general {
-                    g.strike_general_row(id, kind);
-                } else {
-                    // The named entity, with the player's real look untouched.
-                    let saved =
-                        std::mem::replace(&mut g.server.forced_attack, u32::try_from(id).ok());
-                    g.attack();
-                    g.server.forced_attack = saved;
+                match target {
+                    NamedAttack::Boat(index) => {
+                        g.strike_boat(index);
+                        g.swing_arm();
+                    }
+                    NamedAttack::Tnt(tnt_id) => {
+                        g.strike_general_row(tnt_id, "minecraft:tnt");
+                    }
+                    NamedAttack::General(id, kind) => {
+                        g.strike_general_row(id, kind);
+                    }
+                    NamedAttack::Painting(i) => g.attack_painting_at(i),
+                    NamedAttack::Frame(i) => g.attack_frame_at(i),
+                    NamedAttack::ArmorStand(i) => {
+                        g.attack_armor_stand_at(i);
+                    }
+                    NamedAttack::Cushion(i) => g.attack_cushion_at(i),
+                    NamedAttack::Cart(i) => g.attack_cart_at(i),
+                    NamedAttack::DragonSpecial(special_id) => g.attack_dragon_target(special_id),
+                    NamedAttack::Noop => {}
                 }
                 let p = g.common.player.as_mut()?;
                 let sent = std::mem::replace(&mut p.health.sync_velocity, marked);
@@ -378,7 +460,7 @@ impl crate::game::ServerGame<'_> {
             .ok()
             .flatten();
         self.send_guest_motion(conn, sent);
-        if tnt.is_some() || general.is_some() {
+        if spent_only {
             // Primed TNT and plain rows refuse damage, even though the attack spent its charge.
             return Ok(Struck::Spent);
         }

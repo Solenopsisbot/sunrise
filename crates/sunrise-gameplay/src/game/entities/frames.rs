@@ -292,6 +292,12 @@ impl crate::game::ServerGame<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.attack_frame_at(i);
+        true
+    }
+
+    /// `ItemFrame.hurtServer` on item frame `i` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_frame_at(&mut self, i: usize) {
         if self.common.entities.item_frames[i].fixed {
             // A fixed frame refuses the hit of a player who isn't in creative
             // (canHurtWhenFixed), so skipAttackInteraction is false and
@@ -299,7 +305,7 @@ impl crate::game::ServerGame<'_> {
             if !self.common.creative {
                 self.server.attack_ticks = 0;
             }
-            return true;
+            return;
         }
         // `isInvulnerableToBase`: a refused hit goes on to onAttack, as a fixed frame's does.
         if self.native_player_hit_invulnerable(
@@ -307,7 +313,7 @@ impl crate::game::ServerGame<'_> {
             self.common.entities.item_frames[i].kind(),
         ) {
             self.server.attack_ticks = 0;
-            return true;
+            return;
         }
         self.hit_frame_by(
             i,
@@ -316,7 +322,6 @@ impl crate::game::ServerGame<'_> {
             Some(super::commands::Target::Player),
             false,
         );
-        true
     }
     /// `ItemFrame.hurtServer` from a projectile with full source attribution.
     pub(in crate::game::server_side) fn projectile_hurts_frame_by(

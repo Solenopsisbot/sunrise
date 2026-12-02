@@ -75,10 +75,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.spectator() {
             return false;
         }
-        // A guest's packet names the entity, so its attack never consults the crosshair.
-        if self.server.forced_attack.is_none()
-            && let Some(hit) = self.server_crosshair_entity_hit()
-        {
+        if let Some(hit) = self.server_crosshair_entity_hit() {
             if self
                 .common
                 .entities
@@ -105,15 +102,7 @@ impl crate::game::ServerGame<'_> {
             && self.mob_hit().is_none_or(|m| d < m.1)
             && self.before_block(d)
         {
-            // `BlockAttachedEntity.hurtServer` refuses first through `isInvulnerableToBase`.
-            if self.native_player_hit_invulnerable(
-                self.common.entities.paintings[i].id,
-                "minecraft:painting",
-            ) {
-                self.server.attack_ticks = 0;
-            } else {
-                self.break_painting(i, true);
-            }
+            self.attack_painting_at(i);
             return true;
         }
         // A ghast's fireball or a wind charge in front: turned back.
@@ -133,9 +122,7 @@ impl crate::game::ServerGame<'_> {
         let Some((index, distance, _)) = self.mob_hit() else {
             return false;
         };
-        if !self.before_block(distance)
-            || (self.server.forced_attack.is_none() && !self.held_range_allows(distance))
-        {
+        if !self.before_block(distance) || !self.held_range_allows(distance) {
             return false;
         }
         self.attack_mob(index);
@@ -143,15 +130,24 @@ impl crate::game::ServerGame<'_> {
         self.swing_arm();
         true
     }
+
+    /// `BlockAttachedEntity.hurtServer` on painting `i` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_painting_at(&mut self, i: usize) {
+        // `BlockAttachedEntity.hurtServer` refuses first through `isInvulnerableToBase`.
+        if self.native_player_hit_invulnerable(
+            self.common.entities.paintings[i].id,
+            "minecraft:painting",
+        ) {
+            self.server.attack_ticks = 0;
+        } else {
+            self.break_painting(i, true);
+        }
+    }
 }
 
 impl crate::game::ServerGame<'_> {
     /// Whether the ray picked a general row and consumed the click.
     pub(in crate::game::server_side) fn attack_general_row(&mut self) -> bool {
-        // A named row is struck by its id before `attack()` runs, never by a fresh ray.
-        if self.server.forced_attack.is_some() {
-            return false;
-        }
         let Some((eye, direction)) = self.aim() else {
             return false;
         };

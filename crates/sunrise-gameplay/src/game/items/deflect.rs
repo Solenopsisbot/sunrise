@@ -36,10 +36,6 @@ pub(in crate::game::server_side) fn aim_deflect(
 impl ServerGame<'_> {
     /// The pickable projectile under the crosshair within entity reach.
     pub(in crate::game::server_side) fn redirectable_hit(&self) -> Option<(usize, f64)> {
-        // A guest's attack names one entity: no other projectile in view may turn instead.
-        if self.server.forced_attack.is_some() {
-            return None;
-        }
         let (eye, dir) = self.aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = super::pick_ray::pick_ray_segment(eye, dir, reach);

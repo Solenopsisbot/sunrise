@@ -25,15 +25,6 @@ use sunrise_gameplay_common::game::{
 impl crate::game::ServerGame<'_> {
     /// The cushion under the crosshair, its distance and the hit point.
     pub(in crate::game::server_side) fn cushion_hit(&self) -> Option<(usize, f64, [f64; 3])> {
-        if let Some(id) = self.server.forced_attack {
-            let i = self
-                .common
-                .entities
-                .cushions
-                .iter()
-                .position(|c| c.id == id)?;
-            return Some((i, 0.0, [0.0; 3]));
-        }
         let (eye, dir) = self.aim()?;
         let reach: f64 = self.common.entity_reach;
         let (from, to) = super::pick_ray::pick_ray_segment(eye, dir, reach);
@@ -159,14 +150,19 @@ impl crate::game::ServerGame<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.attack_cushion_at(i);
+        true
+    }
+
+    /// `Cushion.hurtServer` on cushion `i` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_cushion_at(&mut self, i: usize) {
         // `Cushion.hurtServer` refuses a player who may not build, so
         // skipAttackInteraction is false and Player.attack goes on to onAttack.
         if !self.may_build() {
             self.server.attack_ticks = 0;
-            return true;
+            return;
         }
         self.break_cushion(i, true);
-        true
     }
 
     /// `BlockAttachedEntity.hurtServer`: `kill` (the `entity_die` event), then

@@ -441,6 +441,11 @@ impl crate::game::ServerGame<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.attack_armor_stand_at(i)
+    }
+
+    /// `ArmorStand.hurtServer` on armor stand `i` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_armor_stand_at(&mut self, i: usize) -> bool {
         let ((_, scale, crit, magic), admitted) = self.melee_damage_with_admission(
             "minecraft:armor_stand",
             true,

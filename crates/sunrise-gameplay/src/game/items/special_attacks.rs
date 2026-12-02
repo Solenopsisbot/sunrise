@@ -26,6 +26,12 @@ impl crate::game::ServerGame<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.attack_dragon_target(id);
+        true
+    }
+
+    /// `Player.attack` on dragon part or end crystal `id` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_dragon_target(&mut self, id: u32) {
         // A dragon part is no LivingEntity: `canCriticalAttack` is false.
         let (amount, scale, _, _) = self.melee_damage(
             "minecraft:ender_dragon",
@@ -57,7 +63,6 @@ impl crate::game::ServerGame<'_> {
             self.special_attack_exhaustion();
         }
         self.server.attack_ticks = 0;
-        true
     }
     /// `VehicleEntity.hurtServer` from the player's attack.
     pub(in crate::game::server_side) fn attack_cart(&mut self) -> bool {
@@ -67,6 +72,12 @@ impl crate::game::ServerGame<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.attack_cart_at(i);
+        true
+    }
+
+    /// `VehicleEntity.hurtServer` on minecart `i` after the target is chosen.
+    pub(in crate::game::server_side) fn attack_cart_at(&mut self, i: usize) {
         let burning = self
             .common
             .held()
@@ -109,7 +120,6 @@ impl crate::game::ServerGame<'_> {
         // Player.onAttack: the hit starts the attack strength again.
         self.server.attack_ticks = 0;
         self.swing_arm();
-        true
     }
 }
 
