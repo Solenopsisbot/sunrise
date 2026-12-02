@@ -367,7 +367,7 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
                 if frame != 0 {
                     quad.rotation = [0.0, 0.0, 2.0, 0.0];
                 }
-                quad.half_size = if frame == 0 { 0.5 } else { 2.0 };
+                quad.half_extent = if frame == 0 { [0.5; 2] } else { [2.0, 2.0] };
                 quad.frame = u32::from(frame != 0);
                 quad.uv = [0.25, 0.0, 0.75, 0.5];
                 quad.color = 0xc9_12_45_67;
@@ -423,6 +423,122 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
 }
 
 #[test]
+fn square_quad_matches_vanilla_single_quad_vertex_order() {
+    let mut vertices = Vec::new();
+    let rotation = glam::Quat::from_xyzw(0.13, -0.27, 0.41, 0.83);
+    assert!(write_particle_quad::<true, true>(
+        &mut vertices,
+        FVec3::new(1.25, -2.5, 3.75),
+        rotation,
+        [0.37; 2],
+        [0.0, 0.0, 1.0, 1.0],
+        0,
+        0,
+        0,
+    ));
+
+    // SingleQuadParticle.renderVertex transforms each unit corner, multiplies the transformed
+    // vector by the size, then adds the camera-relative centre. These are the independently
+    // calculated f32 results of that vanilla 26.3 formula, including its operation order.
+    let expected = [
+        [
+            f32::from_bits(0x3fdc_ce41),
+            f32::from_bits(0xc01f_28df),
+            f32::from_bits(0x407e_0413),
+        ],
+        [
+            f32::from_bits(0x3f91_b1a7),
+            f32::from_bits(0xc002_4eb6),
+            f32::from_bits(0x407d_bc5e),
+        ],
+        [
+            f32::from_bits(0x3f46_637e),
+            f32::from_bits(0xc020_d721),
+            f32::from_bits(0x4061_fbed),
+        ],
+        [
+            f32::from_bits(0x3fae_4e59),
+            f32::from_bits(0xc03d_b14a),
+            f32::from_bits(0x4062_43a2),
+        ],
+    ];
+    assert_eq!(vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
+    use mod_api::{ParticleBlend, ParticleExtractView, ParticleQuad, QuadParticleRenderState};
+    let mut engine = engine();
+    let provider = Arc::new(Extract(
+        |_: &dyn ParticleView,
+         _: &ParticleExtractView,
+         output: &mut dyn QuadParticleRenderState| {
+            for (center, rotation) in [
+                ([0.0, 0.0, -5.0], [0.0, 0.0, 0.0, 1.0]),
+                (
+                    [4.0, 0.0, -8.0],
+                    glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_4).to_array(),
+                ),
+            ] {
+                let mut quad = ParticleQuad::default();
+                quad.layer = ParticleBlend::Opaque;
+                quad.center = center;
+                quad.rotation = rotation;
+                quad.half_extent = [2.0, 0.5];
+                output.add(quad);
+            }
+        },
+    ));
+    let mut particle = provided(&mut engine, provider);
+    particle.position = [14.0, 20.0, 25.0];
+    particle.previous = [14.0, 20.0, 25.0];
+    engine.particles.push(particle);
+    let camera = DVec3::new(10.0, 20.0, 30.0);
+    let cull = ParticleCullView::new(camera, [180.0, 0.0], [512, 512], 70.0, 70.0, 128.0);
+    let mut quads = ParticleQuads::default();
+    engine.render_world(
+        camera,
+        Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+        0.5,
+        Some((&cull, &mut quads)),
+        None,
+        &|_| 0,
+        &mut Vec::new(),
+    );
+    let vertices = quads.opaque;
+    assert_eq!(vertices.len(), 8);
+    // The unturned quad's corners, in submission order.
+    assert_eq!(
+        vertices[0..4].iter().map(|v| v.pos).collect::<Vec<_>>(),
+        [
+            [2.0, -0.5, -5.0],
+            [2.0, 0.5, -5.0],
+            [-2.0, 0.5, -5.0],
+            [-2.0, -0.5, -5.0]
+        ]
+    );
+    // A quarter turn about Z only moves the two half lengths; it never squashes one of them into
+    // the other, so both quads are 4 blocks along their own X and 1 block along their own Y.
+    for offset in [0, 4] {
+        let (v0, v1, v3) = (
+            &vertices[offset],
+            &vertices[offset + 1],
+            &vertices[offset + 3],
+        );
+        let along_x = FVec3::from(v3.pos) - FVec3::from(v0.pos);
+        let along_y = FVec3::from(v1.pos) - FVec3::from(v0.pos);
+        assert!(
+            (along_x.length() - 4.0).abs() < 1e-5 && (along_y.length() - 1.0).abs() < 1e-5,
+            "{offset}: {along_x:?} by {along_y:?}"
+        );
+        assert!(
+            along_x.dot(along_y).abs() < 1e-5,
+            "{offset}: the half extents must stay perpendicular"
+        );
+    }
+}
+
+#[test]
 fn provider_extracts_live_points_in_the_wider_cull_view_with_both_settings() {
     use crate::gfx::{Frustum, JoinedFrusta, world_projection};
     use mod_api::{ParticleExtractView, ParticleQuad, QuadParticleRenderState};
@@ -438,7 +554,7 @@ fn provider_extracts_live_points_in_the_wider_cull_view_with_both_settings() {
             out.add_default();
             let mut quad = ParticleQuad::default();
             quad.center = [0.0, 0.0, -10.0];
-            quad.half_size = 0.5;
+            quad.half_extent = [0.5; 2];
             out.add(quad);
         }
     }));
@@ -505,7 +621,7 @@ fn a_failed_extract_keeps_the_next_providers_quad_and_scene_draw_is_stock() {
          output: &mut dyn QuadParticleRenderState| {
             let mut quad = ParticleQuad::default();
             quad.center = [0.0, 0.0, 10.0];
-            quad.half_size = 1.0;
+            quad.half_extent = [1.0; 2];
             output.add(quad);
         },
     ));
@@ -548,7 +664,7 @@ fn bad_provider_quads_do_not_append_or_remove_neighboring_vertices() {
                 let mut quad = ParticleQuad::default();
                 quad.layer = ParticleBlend::Opaque;
                 quad.center = [x, 0.0, 0.0];
-                quad.half_size = 1.0;
+                quad.half_extent = [1.0; 2];
                 quad.frame = frame;
                 output.add(quad);
             }

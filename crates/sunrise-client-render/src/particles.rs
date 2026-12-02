@@ -4957,13 +4957,27 @@ impl ParticleQuadFrame<'_> {
         for rotation in rotations.into_iter().flatten() {
             if p.provided.is_some() {
                 if !write_particle_quad::<true, true>(
-                    target, center, rotation, size, uv, color, light, layer,
+                    target,
+                    center,
+                    rotation,
+                    [size, size],
+                    uv,
+                    color,
+                    light,
+                    layer,
                 ) {
                     log::warn!("Particle provider emitted non-finite default quad geometry or UVs");
                 }
             } else {
                 write_particle_quad::<false, false>(
-                    target, center, rotation, size, uv, color, light, layer,
+                    target,
+                    center,
+                    rotation,
+                    [size, size],
+                    uv,
+                    color,
+                    light,
+                    layer,
                 );
             }
         }
@@ -5012,7 +5026,7 @@ impl<const CULL: bool> mod_api::QuadParticleRenderState for ProviderQuadSink<'_,
             target,
             FVec3::from_array(quad.center),
             Quat::from_array(quad.rotation),
-            quad.half_size,
+            quad.half_extent,
             uv,
             u32::from_be_bytes([a, b, g, r]),
             quad_vertex_light(quad.light_coords),
@@ -5037,19 +5051,21 @@ fn quad_vertex_light(packed: u32) -> u32 {
     (packed >> 16 & 0xff) | (packed & 0xff) << 8
 }
 
-/// `QuadParticleRenderState.renderVertex`: rotate the four XY corners, then scale and translate.
+/// `QuadParticleRenderState.renderVertex`: vanilla rotates unit corners, then scales and
+/// translates. Rectangular provider quads scale each corner on its own axis before rotation.
 /// JOML also accepts a non-unit quaternion, as vanilla's `LOOKAT_Y` can supply.
 #[inline]
 fn write_particle_quad<const JOML: bool, const CHECK_OUTPUT: bool>(
     out: &mut Vec<Vertex>,
     center: FVec3,
     rotation: Quat,
-    size: f32,
+    half_extent: [f32; 2],
     [u0, v0, u1, v1]: [f32; 4],
     color: u32,
     light: u32,
     layer: u32,
 ) -> bool {
+    let [half_width, half_height] = half_extent;
     let vertices = [
         ((1.0, -1.0), [u1, v1]),
         ((1.0, 1.0), [u1, v0]),
@@ -5057,22 +5073,44 @@ fn write_particle_quad<const JOML: bool, const CHECK_OUTPUT: bool>(
         ((-1.0, -1.0), [u0, v1]),
     ]
     .map(|((x, y), uv)| {
-        let turned = if JOML {
-            FVec3::from(
-                crate::camera::joml::Quat {
-                    x: rotation.x,
-                    y: rotation.y,
-                    z: rotation.z,
-                    w: rotation.w,
-                }
-                .transform([x, y, 0.0]),
-            )
+        let turned = if half_width == half_height {
+            // SingleQuadParticle.renderVertex rotates the unit corner first, then multiplies each
+            // component by the quad size. Keep that order for every stock square quad.
+            let unit = if JOML {
+                FVec3::from(
+                    crate::camera::joml::Quat {
+                        x: rotation.x,
+                        y: rotation.y,
+                        z: rotation.z,
+                        w: rotation.w,
+                    }
+                    .transform([x, y, 0.0]),
+                )
+            } else {
+                rotation * FVec3::new(x, y, 0.0)
+            };
+            unit * half_width
         } else {
-            rotation * FVec3::new(x, y, 0.0)
+            // A rectangular provider quad scales its own axes before rotation, so it remains
+            // perpendicular with the requested half-width and half-height.
+            let corner = [x * half_width, y * half_height, 0.0];
+            if JOML {
+                FVec3::from(
+                    crate::camera::joml::Quat {
+                        x: rotation.x,
+                        y: rotation.y,
+                        z: rotation.z,
+                        w: rotation.w,
+                    }
+                    .transform(corner),
+                )
+            } else {
+                rotation * FVec3::from(corner)
+            }
         };
         Vertex {
             normal: [0; 4],
-            pos: (center + turned * size).to_array(),
+            pos: (center + turned).to_array(),
             uv,
             layer,
             color,
