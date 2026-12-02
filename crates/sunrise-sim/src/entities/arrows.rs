@@ -29,6 +29,7 @@ use sunrise_world::{
         FluidSections, FluidTagId,
     },
     entity_fluid_tick::{self, EntityFluidTickWorld},
+    entity_obstruction::EntityIdentity,
     fluid::{FluidHeightWorld, FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
     registry::BlockStateId,
@@ -94,6 +95,7 @@ impl ArrowScene<'_, '_> {
     /// `ClipContext.Block.COLLIDER` with `Fluid.NONE`: the first block hit.
     fn clip(
         &self,
+        projectile: EntityIdentity,
         from: Vec3,
         to: Vec3,
         ignored: Option<BlockPos>,
@@ -103,8 +105,10 @@ impl ArrowScene<'_, '_> {
             binding: self.collision,
             subject: None,
         };
-        // CollisionContext.of(arrow): scaffolding is open from below.
-        let context = sunrise_world::collision_context::CollisionContext::position(from.y);
+        // CollisionContext.of(arrow): scaffolding is open from below, and a block can tell
+        // that a projectile asks.
+        let context =
+            sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
         let hit = sunrise_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
             if Some(p) == ignored {
                 return None;

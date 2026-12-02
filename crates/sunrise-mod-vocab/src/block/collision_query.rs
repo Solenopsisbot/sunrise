@@ -3,11 +3,14 @@ use std::sync::Arc;
 
 /// The class of the entity a collision query was made for, as the context captures it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-// exhaustive: the four classes the game's context separates, as `ShapeEntityKind` has.
+// exhaustive: the classes the game's context separates; a mod matches the ones it knows.
 #[derive(sunrise_mod_api_macros::Wire)]
 pub enum CollisionEntityKind {
     /// An item entity.
     Item,
+    /// A projectile: `Projectile` and every subclass (arrows, tridents, snowballs, fireballs),
+    /// whatever else it is. A block that is solid only for projectiles reads this.
+    Projectile,
     /// A player.
     Player,
     /// Any other living entity.

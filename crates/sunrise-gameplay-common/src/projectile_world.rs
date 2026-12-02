@@ -10,6 +10,7 @@ use sunrise_sim::{
     mobs::MobWorld,
     projectiles::{ProjectileWorld, clip_including_border},
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 
 pub struct ProjWorld<'a, 'w> {
     pub w: &'a MobWorld<'w>,
@@ -17,6 +18,9 @@ pub struct ProjWorld<'a, 'w> {
     /// The world border's [minX, minZ, maxX, maxZ], which stops the ray as a
     /// block would (`clipIncludingBorder`); None: no border.
     pub border: Option<[f64; 4]>,
+    /// The projectile whose path this is: what a block's collision query sees
+    /// (`ClipContext` holds the entity it clips for).
+    pub projectile: EntityIdentity,
 }
 
 impl ProjectileWorld for ProjWorld<'_, '_> {
@@ -31,7 +35,8 @@ impl ProjectileWorld for ProjWorld<'_, '_> {
             binding: self.w.collision,
             subject: None,
         };
-        let context = sunrise_world::collision_context::CollisionContext::position(from.y);
+        let context =
+            sunrise_world::collision_context::CollisionContext::projectile(self.projectile, from.y);
         let r = traverse_blocks(from, to, 256, |p: BlockPos| {
             let state = self.w.world.block(p.x, p.y, p.z);
             if self.w.facts.is_air(state) {

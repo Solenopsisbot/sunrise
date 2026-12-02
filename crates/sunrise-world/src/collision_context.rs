@@ -31,11 +31,14 @@ impl CollisionItem<'_> {
 }
 
 /// Classification supplied by the caller that owns the actual entity, never inferred
-/// from its runtime ID. Living means a non-player living entity. None preserves
-/// defaults for entity-less queries and callers which have not captured a class.
+/// from its runtime ID. Living means a non-player living entity; Projectile is a
+/// projectile body, whatever else it is (an arrow, a trident, a snowball). None
+/// preserves defaults for entity-less queries and callers which have not captured a
+/// class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntityContextKind {
     Item,
+    Projectile,
     Player,
     Living,
     Other,
@@ -47,7 +50,9 @@ impl EntityContextKind {
             Self::Item => Some(0),
             Self::Player => Some(1),
             Self::Living => Some(2),
-            Self::Other => Some(3),
+            // A declared contextual shape names vanilla's four classes, and a projectile is
+            // a non-living entity there, so it reads the `Other` shape.
+            Self::Other | Self::Projectile => Some(3),
             Self::None => None,
         }
     }
@@ -103,6 +108,22 @@ impl<'a> CollisionContext<'a> {
             position_only: true,
             ..Self::empty(false)
         }
+    }
+
+    /// `CollisionContext.of(projectile)`: what a projectile's own path hands every shape it reads
+    /// (vanilla's `ClipContext`), carrying the projectile so a block can tell that one asks. Its
+    /// hand is empty, as `EntityCollisionContext` takes it for anything but a living entity.
+    pub fn projectile(identity: EntityIdentity, y: f64) -> Self {
+        Self::for_entity(
+            CollisionEntity {
+                identity,
+                kind: EntityContextKind::Projectile,
+                y,
+                descending: false,
+                main_hand: None,
+            },
+            false,
+        )
     }
 
     /// The same context for an entity that is (or is not) sneaking. Only block

@@ -11,6 +11,11 @@ use std::{
 use sunrise_client::{Result, arrows, assets::Assets, blocks::BlockFacts, collisions};
 use sunrise_core::geometry::Vec3;
 
+/// The projectile the clip is made for: the oracle spawns a trident, and a block that reads the
+/// querying entity's class sees a projectile. No vanilla shape depends on its id.
+const PROJECTILE: sunrise_world::entity_obstruction::EntityIdentity =
+    sunrise_world::entity_obstruction::EntityIdentity(1);
+
 fn number(v: &Value) -> f64 {
     f64::from_bits(u64::from_str_radix(v.as_str().unwrap(), 16).unwrap())
 }
@@ -93,9 +98,9 @@ pub fn main() -> Result<()> {
                     if in_ground {
                         continue;
                     }
-                    if let Some((stop, _, _)) =
-                        arrows::clip_block_stop(&scene, &facts, &binding, position, velocity)
-                    {
+                    if let Some((stop, _, _)) = arrows::clip_block_stop(
+                        PROJECTILE, &scene, &facts, &binding, position, velocity,
+                    ) {
                         // onHitBlock: pulled back, stopped, stuck, shaking 7 ticks.
                         position = stop;
                         velocity = Vec3::ZERO;

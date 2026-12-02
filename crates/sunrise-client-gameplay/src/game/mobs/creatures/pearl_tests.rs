@@ -129,6 +129,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
         w: &w,
         targets: &[],
         border: None,
+        projectile: sunrise_world::entity_obstruction::EntityIdentity(0),
     };
     let pearl = |x: f64, y: f64, velocity: Vec3| {
         let mut p = Projectile::new(ProjectileKind::EnderPearl, Vec3::new(x, y, 1.5), None);

@@ -36,44 +36,6 @@ pub fn native_collision_shape(
     crate::native_client_hooks::collision_shape(context, pos, state, query, shape);
 }
 
-/// Maps the world crate's entity context class to the mod API's [`CollisionEntityKind`].
-pub fn collision_entity_kind(kind: EntityContextKind) -> CollisionEntityKind {
-    match kind {
-        EntityContextKind::Item => CollisionEntityKind::Item,
-        EntityContextKind::Player => CollisionEntityKind::Player,
-        EntityContextKind::Living => CollisionEntityKind::Living,
-        EntityContextKind::Other | EntityContextKind::None => CollisionEntityKind::Other,
-    }
-}
-
-/// Builds a [`CollisionQuery`] from an engine [`CollisionContext`] and pre-shared string storage.
-pub fn collision_query(
-    context: &CollisionContext<'_>,
-    entity: u32,
-    held_item: Option<Arc<str>>,
-    dimension: Option<Arc<str>>,
-    standable: Option<Arc<[Arc<str>]>>,
-) -> CollisionQuery {
-    let mut query = CollisionQuery::new(
-        (entity != 0).then_some(entity),
-        collision_entity_kind(context.entity_kind()),
-        context.bottom(),
-    )
-    .with_descending(context.is_descending())
-    .with_placement(context.is_placement())
-    .with_always_collide_with_fluid(context.always_collide_with_fluid());
-    if let Some(item) = held_item {
-        query = query.with_held_item(item);
-    }
-    if let Some(dimension) = dimension {
-        query = query.with_dimension(dimension);
-    }
-    if let Some(fluids) = standable {
-        query = query.with_standable_fluids(fluids);
-    }
-    query
-}
-
 /// The entity a query is for: the context's own, else the one whose move the move gate is
 /// resolving; 0 for none.
 fn entity_of(context: &CollisionContext<'_>) -> u32 {
@@ -153,9 +115,27 @@ impl ModParts {
         held_item: Option<Arc<str>>,
         standable: Option<&'static [&'static str]>,
     ) -> CollisionQuery {
-        let standable = standable.map(|names| {
+        let kind = match context.entity_kind() {
+            EntityContextKind::Item => CollisionEntityKind::Item,
+            EntityContextKind::Projectile => CollisionEntityKind::Projectile,
+            EntityContextKind::Player => CollisionEntityKind::Player,
+            EntityContextKind::Living => CollisionEntityKind::Living,
+            EntityContextKind::Other | EntityContextKind::None => CollisionEntityKind::Other,
+        };
+        let mut query =
+            CollisionQuery::new((entity != 0).then_some(entity), kind, context.bottom())
+                .with_descending(context.is_descending())
+                .with_placement(context.is_placement())
+                .with_always_collide_with_fluid(context.always_collide_with_fluid());
+        if let Some(item) = held_item {
+            query = query.with_held_item(item);
+        }
+        if let Some(dimension) = &*self.dimension.borrow() {
+            query = query.with_dimension(Arc::clone(dimension));
+        }
+        if let Some(names) = standable {
             let mut fluids = self.fluids.borrow_mut();
-            match fluids.iter().find(|(known, _)| *known == names) {
+            let shared = match fluids.iter().find(|(known, _)| *known == names) {
                 Some((_, shared)) => Arc::clone(shared),
                 None => {
                     let shared: Arc<[Arc<str>]> =
@@ -163,15 +143,10 @@ impl ModParts {
                     fluids.push((names, Arc::clone(&shared)));
                     shared
                 }
-            }
-        });
-        collision_query(
-            context,
-            entity,
-            held_item,
-            self.dimension.borrow().as_ref().map(Arc::clone),
-            standable,
-        )
+            };
+            query = query.with_standable_fluids(shared);
+        }
+        query
     }
 }
 
@@ -370,6 +345,34 @@ mod tests {
             );
         });
         assert_eq!(seen.borrow().as_ref().unwrap().entity(), Some(11));
+    }
+
+    /// #7748: a projectile's own path asks with the projectile, so a block can be solid only for
+    /// arrows (vanilla's `ClipContext` hands `CollisionContext.of(projectile)`).
+    #[test]
+    fn a_projectiles_path_asks_as_a_projectile() {
+        let parts = parts();
+        let seen = Rc::new(std::cell::RefCell::new(None));
+        let record = Rc::clone(&seen);
+        COLLISION_ANSWER.with_borrow_mut(|answer| {
+            *answer = Some(Box::new(move |query| {
+                *record.borrow_mut() = Some(query.clone());
+                None
+            }));
+        });
+        parts.shape(
+            BlockStateId(1),
+            BlockPos::new(1, 64, 1),
+            &CollisionContext::projectile(EntityIdentity(12), 64.5),
+            &mut || &[],
+        );
+        let query = seen.borrow().clone().unwrap();
+        assert_eq!(query.kind(), CollisionEntityKind::Projectile);
+        assert_eq!(query.entity(), Some(12));
+        // The y the position context used to carry is still there: above the slab, not the block
+        // above it.
+        assert!(query.is_above(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]], [1, 64, 1], false));
+        assert!(!query.is_above(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]], [1, 65, 1], false));
     }
 }
 
