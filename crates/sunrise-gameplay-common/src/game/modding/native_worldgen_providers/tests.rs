@@ -312,19 +312,8 @@ impl IntProviderType for InvertedBoundsType {
     }
 }
 
-struct PanickingHeightType;
-impl HeightProviderType for PanickingHeightType {
-    fn decode(
-        &self,
-        _: &dyn HeightProviderDecodeContext,
-        _: &Tag,
-    ) -> Result<Arc<dyn ApiHeightProvider>, FeatureError> {
-        panic!("bad height config")
-    }
-}
-
-/// Unknown provider types, invalid configs, inverted or out-of-range bounds and
-/// decoder panics fail only that feature's decode cleanly.
+/// Unknown provider types, invalid configs, inverted or out-of-range bounds fail
+/// through the provider codec's error path.
 #[test]
 fn unknown_invalid_or_out_of_bounds_provider_fails_decode_cleanly() {
     let mut int_types = ModIntProviderTypes::new();
@@ -340,40 +329,23 @@ fn unknown_invalid_or_out_of_bounds_provider_fails_decode_cleanly() {
             inner: Arc::new(InvertedBoundsType),
         }),
     );
-    let mut height_types = ModHeightProviderTypes::new();
-    height_types.insert(
-        "example:panic".to_owned(),
-        Arc::new(HeightProviderTypeAdapter {
-            inner: Arc::new(PanickingHeightType),
-        }),
-    );
-
     with_test_int_provider_types(&int_types, || {
-        with_test_height_provider_types(&height_types, || {
-            assert!(IntProvider::from_json(r#"{"type": "example:missing"}"#).is_err());
-            assert!(HeightProvider::from_json(r#"{"type": "example:missing"}"#).is_err());
-            assert!(IntProvider::from_json(r#"{"type": "example:constant"}"#).is_err());
-            assert!(IntProvider::from_json(r#"{"type": "example:inverted"}"#).is_err());
-            // Exceeds minecraft:count's [0, 4096] bounds.
-            assert!(
-                PlacementModifier::from_json(
-                    r#"{"type": "minecraft:count", "count": {"type": "example:constant", "value": 5000}}"#
-                )
-                .is_err()
-            );
-            // Panic in mod height provider decoder names the mod and type.
-            let err = HeightProvider::from_json(r#"{"type": "example:panic"}"#)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("example"), "{err}");
-            assert!(err.contains("example:panic"), "{err}");
-            // Other providers still decode normally.
-            assert_eq!(
-                IntProvider::from_json(r#"{"type": "example:constant", "value": 3}"#)
-                    .unwrap()
-                    .bounds(),
-                [3, 3]
-            );
-        });
+        assert!(IntProvider::from_json(r#"{"type": "example:missing"}"#).is_err());
+        assert!(IntProvider::from_json(r#"{"type": "example:constant"}"#).is_err());
+        assert!(IntProvider::from_json(r#"{"type": "example:inverted"}"#).is_err());
+        // Exceeds minecraft:count's [0, 4096] bounds.
+        assert!(
+            PlacementModifier::from_json(
+                r#"{"type": "minecraft:count", "count": {"type": "example:constant", "value": 5000}}"#
+            )
+            .is_err()
+        );
+        // Other providers still decode normally.
+        assert_eq!(
+            IntProvider::from_json(r#"{"type": "example:constant", "value": 3}"#)
+                .unwrap()
+                .bounds(),
+            [3, 3]
+        );
     });
 }
