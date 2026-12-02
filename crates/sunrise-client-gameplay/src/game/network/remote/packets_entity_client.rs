@@ -145,7 +145,12 @@ impl crate::game::ClientGame<'_> {
             };
             if let Some((position, movement, width, support)) = hop {
                 let id = p.id as u32;
-                self.sprint_particle(position, movement, support, width, |game| {
+                let entity = self
+                    .common
+                    .native_lifecycle
+                    .epoch()
+                    .map(|epoch| mod_api::EntityRef::new(epoch, id));
+                self.sprint_particle(position, movement, support, width, entity, |game| {
                     // this.random: the rabbit's own, x then z.
                     game.common
                         .mob_index

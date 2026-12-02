@@ -1,0 +1,3 @@
+ids = ["hook:add_running_effects", "method:BlockPart::add_running_effects", "type:AddRunningEffectsEvent", "type:HookId.AddRunningEffects"]
+why = "Adds the client BlockPart hook add_running_effects, version 1: NeoForge's IBlockExtension.addRunningEffects, asked before vanilla's Entity.spawnSprintParticle invisible-state test for the state under a runner's feet, so a block Part can replace or omit the crumb behind a sprinting player, a moving golem or a hopping rabbit. HookId gains its variant."
+migrate = "Nothing to migrate. A mod that matches HookId exhaustively adds the new arm; one with a wildcard arm compiles unchanged."
