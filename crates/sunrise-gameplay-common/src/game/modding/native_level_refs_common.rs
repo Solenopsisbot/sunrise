@@ -1,7 +1,7 @@
 use core::ops::ControlFlow;
 use mod_api::{ChunkRef, LevelReadError, LevelRef, Vec3};
 use sunrise_core::position::BlockPos;
-use sunrise_level::{chunk_streamer::ChunkState, world::World};
+use sunrise_level::{biome::BiomeInfo, chunk_streamer::ChunkState, world::World};
 use sunrise_world::registry::BlockStateId;
 
 pub fn block_pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -14,9 +14,10 @@ pub fn horizontal_in_bounds(pos: [i32; 3]) -> bool {
 }
 
 pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
-    /// `LevelReader.getBiome`: the noise cell selected by this level's BiomeManager zoom.
-    /// Unlike a generating server query, an absent selected column returns None.
-    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+    /// `LevelReader.getBiome`: the noise cell selected by this level's BiomeManager zoom, as the
+    /// slot of the level's biome table. Unlike a generating server query, an absent selected
+    /// column returns None.
+    fn native_read_biome_id(&self, level: LevelRef, pos: [i32; 3]) -> Option<u16> {
         let world = self.native_level_read_world(level)?;
         let streaming = if level.dimension() == self.native_level_key() {
             crate::game::Side::streaming_state(self.side_state())
@@ -33,8 +34,13 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let min_qy = world.shape.min_y >> 2;
         let max_qy = (world.shape.max_y() - 1) >> 2;
         let y = qy.clamp(min_qy, max_qy) << 2;
-        let biome = chunk.biome(qx << 2, y, qz << 2);
-        Some(world_biomes!(self).get(biome).name.clone())
+        Some(chunk.biome(qx << 2, y, qz << 2))
+    }
+
+    /// `LevelReader.getBiome`: the name of the biome [`Self::native_read_biome_id`] selects.
+    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+        let biome = self.native_read_biome_id(level, pos)?;
+        Some(world_biomes!(self).name(biome).to_owned())
     }
 
     /// The client's current copy of `LevelReader.getBiome`, never an authoritative server read.
@@ -83,6 +89,38 @@ pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     ) -> Option<mod_api::BiomeProperties> {
         self.native_level_read_world(level)?;
         world_biomes!(self).properties(biome)
+    }
+
+    /// `Biome.getTemperature`: the temperature of the biome at `pos`, with vanilla's frozen
+    /// modifier and altitude drop applied there.
+    fn level_biome_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
+        let (biome, sea_level) = self.native_biome_climate(level, pos)?;
+        Some(biome.temperature_at(block_pos(pos), sea_level))
+    }
+
+    /// `Biome.getPrecipitationAt`, from the same temperature read.
+    fn level_biome_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<mod_api::Precipitation> {
+        let (biome, sea_level) = self.native_biome_climate(level, pos)?;
+        Some(biome.precipitation_at(block_pos(pos), sea_level))
+    }
+
+    /// The climate entry of the biome at `pos` and the sea level vanilla reads it with
+    /// (`Level.getSeaLevel`), or None as for `level_biome_at`.
+    fn native_biome_climate<'a>(
+        &'a self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<(&'a BiomeInfo, i32)>
+    where
+        '__sg: 'a,
+    {
+        let biome = self.native_read_biome_id(level, pos)?;
+        let sea_level = crate::game::Dim::sea_level_of_id(level.dimension_id());
+        Some((world_biomes!(self).get(biome), sea_level))
     }
 
     /// `ServerLevel.getLogicalHeight`: the dimension's logical height, not its build height.
