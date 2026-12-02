@@ -13,8 +13,8 @@ use sunrise_core::random::{
 pub trait RandomSource {
     /// `nextInt()`: any `i32`.
     fn next_int(&mut self) -> i32;
-    /// `nextInt(bound)`: an `i32` in `0..bound`. Returns 0, without drawing, for a bound below 1,
-    /// where vanilla throws.
+    /// `nextInt(bound)`: an `i32` in `0..bound`. Panics with `"bound must be positive"` for a
+    /// bound below 1, matching vanilla's `IllegalArgumentException`.
     fn next_int_bound(&mut self, bound: i32) -> i32;
     /// `nextLong()`.
     fn next_long(&mut self) -> i64;
@@ -227,7 +227,7 @@ impl RandomSource for WorldgenRandom {
         EngineRandom::next_int(&mut self.0)
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        EngineRandom::next_int_bound(&mut self.0, bound).unwrap_or(0)
+        EngineRandom::next_int_bound(&mut self.0, bound).unwrap_or_else(|error| panic!("{error}"))
     }
     fn next_long(&mut self) -> i64 {
         EngineRandom::next_long(&mut self.0)
@@ -277,7 +277,7 @@ impl RandomSource for BorrowedRandom<'_> {
         EngineRandom::next_int(self.0)
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        EngineRandom::next_int_bound(self.0, bound).unwrap_or(0)
+        EngineRandom::next_int_bound(self.0, bound).unwrap_or_else(|error| panic!("{error}"))
     }
     fn next_long(&mut self) -> i64 {
         EngineRandom::next_long(self.0)
@@ -319,13 +319,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_below_one_answers_zero_and_draws_nothing() {
+    #[should_panic(expected = "bound must be positive")]
+    fn a_bound_below_one_panics_like_vanilla() {
         let mut source = LegacyRandomSource::new(7);
         let random: &mut dyn RandomSource = &mut source;
-        assert_eq!(random.next_int_bound(0), 0);
-        assert_eq!(random.next_int_bound(i32::MIN), 0);
-        let mut fresh = LegacyRandom::new(7);
-        assert_eq!(random.next_long(), EngineRandom::next_long(&mut fresh));
+        random.next_int_bound(0);
     }
 
     #[test]
@@ -386,6 +384,14 @@ mod tests {
         assert!(!random.next_boolean());
         assert_eq!(random.next_float(), f32::from_bits(0x3f25_e803));
         assert_eq!(random.next_double(), 0.448_829_998_651_285_8);
+    }
+
+    #[test]
+    #[should_panic(expected = "bound must be positive")]
+    fn a_worldgen_bound_below_one_panics_like_vanilla() {
+        let mut source = WorldgenRandom::new(7);
+        let random: &mut dyn RandomSource = &mut source;
+        random.next_int_bound(0);
     }
 
     /// Vanilla's `setDecorationSeed(1234, 5, -7)` mixes the level seed with two odd longs it
