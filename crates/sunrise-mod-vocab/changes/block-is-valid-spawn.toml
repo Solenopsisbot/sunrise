@@ -1,0 +1,16 @@
+ids = ["hook:is_valid_spawn", "type:IsValidSpawnEvent", "type:HookId"]
+why = """
+A block's answer to BlockState.isValidSpawn can now depend on where it stands and on the entity type, instead of \
+the fixed `spawn_rule` constants alone. The declared rule stays the fast path and is what the hook arrives with; \
+only a block carrying a part that subscribes is asked. `BlockProperties::spawn_rule` keeps its four constants \
+and gains nothing: a position-dependent answer is a `BlockPart::is_valid_spawn`, asked where vanilla asks \
+`SpawnPlacements.isSpawnPositionOk` for a ground-standing spawn (natural spawning, chunk-generation packs, \
+patrols, village sieges, the built-in custom spawners, zombie reinforcements and the nether portal's zombified \
+piglin). The level is read-only, and BlockStates::is_valid_spawn still answers the declared rule, since it has \
+no position to give the hook."""
+migrate = """
+Nothing to migrate: `spawn_rule` and its four constants are unchanged. A block that must refuse spawning at \
+some positions, such as a formed multiblock, attaches a `BlockPart::is_valid_spawn` and writes \
+`event.spawnable`; keep `spawn_rule` for the answer that holds everywhere. A listener that already implements \
+`mob_spawn_placement_check` is answering a different moment (the entity's placement check), not this one. \
+Rebuild native mods against this SDK."""
