@@ -556,8 +556,8 @@ pub trait BlockEntityDrawContext {
     /// block entity program in a block entity's draw), with its texture bound as the entity
     /// texture.
     ///
-    /// It takes only a dynamic texture id: a render type made for any other id, such as a
-    /// texture in the resource packs, draws nothing and returns false.
+    /// It takes only a dynamic texture id: a render type made for any other id draws nothing and
+    /// returns false. A texture file is [`Self::textured_quad_file`]'s.
     ///
     /// Returns true when the quad's four vertices are appended to the current draw. Returns
     /// false, appending nothing, when `render_type` is not one of the three texture-taking
@@ -572,6 +572,41 @@ pub trait BlockEntityDrawContext {
         tint: u32,
     ) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_textured_quad")
+    }
+    /// Draws a quad of `corners` in blocks under `draw`'s pose, in `quad`'s corner order, showing
+    /// the mod's own texture file `texture` times the 0xRRGGBB `tint` (0xFFFFFF for none):
+    /// [`Self::textured_quad`] for a texture the mod ships rather than one it fills with
+    /// `create_dynamic_texture`, as a billboarded flame, a beam or a laser's flare that is not a
+    /// model. `texture` names a texture id the way [`Self::model_part`] takes it, its path under
+    /// `textures/` without the `.png` (`mymod:render/flame` is
+    /// `assets/mymod/textures/render/flame.png`, `entity/golem` vanilla's). Unlike an atlas
+    /// sprite it need not be listed in an atlas, so its folder, size, frames and `.png.mcmeta` are
+    /// the mod's own. `uv` is one texture coordinate per corner, in unit coordinates as
+    /// [`Self::textured_quad`]'s: 0 to 1 is the texture once, and it repeats beyond that. Vanilla's
+    /// counterpart is `RenderType.entityCutoutNoCull(texture)`.
+    ///
+    /// The image is read from the active pack stack, resource packs over it included, the first
+    /// frame a mod draws it in each resource load and again after every reload: that frame
+    /// appends nothing, and the next draws the file. The engine makes its mip chain for it
+    /// (`MipmapGenerator`, the file's `.mcmeta` `mipmap_strategy` and `alpha_cutoff_bias`
+    /// applied), and the quad is sampled nearest with repeat, two-sided (no culling) and depth
+    /// writing, with texels under alpha 0.1 discarded (`ALPHA_CUTOUT`) and alpha blended. Light
+    /// follows [`Self::quad`]: `set_light`, `level_light`, `unlit(true)` for full bright and no
+    /// directional shading, and `spin`. A file whose name the stack does not hold is never drawn
+    /// and is logged once per resource load, with the calling mod's name.
+    ///
+    /// Returns true when the quad's four vertices are appended to the current draw, false, with
+    /// nothing appended, for a texture this resource load does not hold, an image that cannot be
+    /// decoded or is larger than the device's texture size, a corner or UV that is not finite, a
+    /// first-person hand or arm draw, or a frame whose batch has no room for the quad.
+    fn textured_quad_file(
+        &mut self,
+        texture: &str,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::textured_quad_file")
     }
     /// Draws a box from `from` to `to` (texels of 16 per block, as a block
     /// model's element) under `draw`'s pose, with the faces given, by
