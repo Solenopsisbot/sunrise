@@ -47,6 +47,7 @@ mod tests {
             inputs: Vec::new(),
             crafting: None,
             links: None,
+            block_slots: Vec::new(),
         }
     }
     #[test]

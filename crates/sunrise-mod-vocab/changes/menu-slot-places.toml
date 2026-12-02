@@ -1,10 +1,14 @@
 ids = [
+    "type:MenuPlaceProvider",
+    "handle:MenuPlaceProvider::new",
+    "handle:MenuPlaceProvider::as_str",
     "type:MenuSlotPlace",
+    "type:MenuSlotPlace.Mod",
     "type:MenuSlotBackRefusal",
     "type:MenuSlotBacking",
     "type:MenuSlotBacking.Place",
     "handle:MenuSlotPlace::resolves",
     "handle:PlayerRef::back_mod_menu_slots",
 ]
-why = "A mod menu's slots can show a held item's contents or an entity's item handler, written through that handler (#3385). PlayerRef::back_mod_menu_slots says why it backed nothing with a MenuSlotBackRefusal (no player or window, an unsupported menu, too many places, a place that doesn't resolve)."
-migrate = "Existing MenuSlotBacking matches keep their non_exhaustive fallback. Rebuild against this SDK for the changed wire layout. To bind places, handle PlayerRef::back_mod_menu_slots returning Result<(), MenuSlotBackRefusal>; a refusal leaves the existing backing unchanged."
+why = "A mod menu's slots can show a held item's contents or an entity's item handler, written through that handler (#3385). PlayerRef::back_mod_menu_slots says why it backed nothing with a MenuSlotBackRefusal (no player or window, an unsupported menu, too many places, a place that doesn't resolve). A block-backed menu can also name its container slot for each menu slot, and a MenuSlotPlace::Mod can address a registered MenuPlaceProvider entry for a mod-owned slot."
+migrate = "Existing MenuSlotBacking matches keep their non_exhaustive fallback. Rebuild against this SDK for the changed wire layout. To bind places, handle PlayerRef::back_mod_menu_slots returning Result<(), MenuSlotBackRefusal>; a refusal leaves the existing backing unchanged. To add a provider-backed slot, construct MenuSlotPlace::Mod with MenuPlaceProvider::new and pass it through back_slots."

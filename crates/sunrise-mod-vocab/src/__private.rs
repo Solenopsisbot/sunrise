@@ -497,6 +497,14 @@ pub mod game {
         place.handler(host, player)
     }
 
+    /// The place a backed menu slot reads and writes, for the engine's own sync and probes.
+    pub fn menu_slot_place_item_place(
+        place: crate::MenuSlotPlace,
+        player: crate::PlayerRef,
+    ) -> crate::ItemPlace {
+        place.item_place(player)
+    }
+
     include!(concat!(env!("OUT_DIR"), "/mod_api_exports_private_game.rs"));
     use crate::*;
     use std::fmt::Debug;

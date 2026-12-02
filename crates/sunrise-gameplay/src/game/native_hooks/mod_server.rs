@@ -701,7 +701,7 @@ impl crate::game::ServerGame<'_> {
                     let n = c.slots;
                     c.menu = c
                         .menu
-                        .filter(|m| mod_menu(m).is_some_and(|(_, size)| size == n));
+                        .filter(|m| crate::game::native_hooks::menu_fits_container(m, n));
                     Arc::new(c)
                 })
             });
