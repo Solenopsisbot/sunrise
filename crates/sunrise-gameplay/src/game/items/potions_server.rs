@@ -632,7 +632,11 @@ impl crate::game::ServerGame<'_> {
                 };
                 let (block_clip, entity_hit) = {
                     use sunrise_sim::projectiles::{NearestHit, ProjectileWorld, compute_margin};
-                    let live = game.live_proj_world(query, &[]);
+                    let live = game.live_proj_world(
+                        query,
+                        &[],
+                        sunrise_world::entity_obstruction::EntityIdentity(u64::from(t.id)),
+                    );
                     let block_clip = live.clip(from, to);
                     let entity_end = block_clip.map_or(to, |(at, ..)| at);
                     let search_area = bounds_at(from)
