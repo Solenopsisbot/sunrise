@@ -108,7 +108,9 @@ pub fn holder_set_equal(a: &Tag, b: &Tag) -> bool {
 }
 
 fn canonical_identifier(value: Option<&Tag>) -> Option<Tag> {
-    value.and_then(resolvable::identifier).map(resolvable::Identifier::to_tag)
+    value
+        .and_then(resolvable::identifier)
+        .map(resolvable::Identifier::to_tag)
 }
 
 /// `DamageResistant.CODEC` has one required field and ignores unknown record fields.
