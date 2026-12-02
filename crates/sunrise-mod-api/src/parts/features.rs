@@ -115,8 +115,10 @@ pub mod tests {
         });
     }
 
+    /// A reference hidden under a map key is still a reference: a feature config decodes the
+    /// nested kinds (a map included) but resolves no reference, so registration refuses it.
     #[test]
-    fn a_nested_config_is_refused_without_adding_the_feature() {
+    fn a_reference_below_a_nested_kind_is_refused_without_adding_the_feature() {
         use mod_api::{DatapackField, DatapackFieldKind, DatapackKeyKind};
         let mut registrar = PartRegistrar::new("test");
         registrar.add_feature_type(
@@ -133,6 +135,7 @@ pub mod tests {
             Arc::new(Tree),
         );
         assert_eq!(registrar.refused.len(), 1);
+        assert!(registrar.refused[0].contains("holds a Reference"));
         assert!(registrar.feature_types.is_empty());
     }
 
@@ -341,6 +344,87 @@ pub mod tests {
     }
 }
 
+/// A configured feature's config decodes through the same schema machinery a datapack registry
+/// entry does, so lists, maps, records, optionals, dispatch and the vanilla value kinds
+/// (`IntProvider`, `BlockState`, `RuleTest`) all decode. Four kinds can't, because a feature runs
+/// on a worldgen worker with no `Host` and no level view of its own: a
+/// [`Reference`](crate::DatapackFieldKind::Reference) (a feature config is not a registry entry,
+/// so nothing resolves one), a [`HolderSet`](crate::DatapackFieldKind::HolderSet) (queried by
+/// block key through a `Host`), a
+/// [`BlockStateProvider`](crate::DatapackFieldKind::BlockStateProvider) and a
+/// [`BlockPredicate`](crate::DatapackFieldKind::BlockPredicate) (each evaluated against a level
+/// view). All four are refused at any depth, where a field's own nesting could hide one, and the
+/// refusal names the top-level field.
+fn feature_config_refusal(field: &crate::DatapackField) -> Option<String> {
+    let name = field.name.as_str();
+    let (what, at_depth) = unsupported_config_kind(&field.kind)?;
+    let holds = if at_depth { "holds a" } else { "is a" };
+    Some(match what {
+        UnsupportedConfigKind::Reference => format!(
+            "config field {name:?} {holds} Reference, which feature configs don't resolve; use Identifier"
+        ),
+        UnsupportedConfigKind::HolderSet => format!(
+            "config field {name:?} {holds} HolderSet, which needs a Host a feature doesn't have; test a block tag with FeatureContext::block_in_tag"
+        ),
+        UnsupportedConfigKind::BlockStateProvider => format!(
+            "config field {name:?} {holds} BlockStateProvider, which needs a level view a feature has no route to; use BlockState"
+        ),
+        UnsupportedConfigKind::BlockPredicate => format!(
+            "config field {name:?} {holds} BlockPredicate, which needs a level view a feature has no route to; use RuleTest"
+        ),
+    })
+}
+
+#[derive(Clone, Copy)]
+enum UnsupportedConfigKind {
+    Reference,
+    HolderSet,
+    BlockStateProvider,
+    BlockPredicate,
+}
+
+/// The first kind in `kind` a feature config can't decode, and whether it sits below the
+/// top-level field.
+fn unsupported_config_kind(
+    kind: &crate::DatapackFieldKind,
+) -> Option<(UnsupportedConfigKind, bool)> {
+    use crate::DatapackFieldKind;
+    let below = |found: Option<(UnsupportedConfigKind, bool)>| found.map(|(what, _)| (what, true));
+    match kind {
+        DatapackFieldKind::Reference { .. } => Some((UnsupportedConfigKind::Reference, false)),
+        DatapackFieldKind::HolderSet { .. } => Some((UnsupportedConfigKind::HolderSet, false)),
+        DatapackFieldKind::BlockStateProvider => {
+            Some((UnsupportedConfigKind::BlockStateProvider, false))
+        }
+        DatapackFieldKind::BlockPredicate => Some((UnsupportedConfigKind::BlockPredicate, false)),
+        DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
+            below(unsupported_config_kind(of))
+        }
+        DatapackFieldKind::Map { key, value } => {
+            if matches!(key, crate::DatapackKeyKind::Reference { .. }) {
+                Some((UnsupportedConfigKind::Reference, true))
+            } else {
+                below(unsupported_config_kind(value))
+            }
+        }
+        DatapackFieldKind::Record { fields } => below(
+            fields
+                .iter()
+                .find_map(|field| unsupported_config_kind(&field.kind)),
+        ),
+        DatapackFieldKind::Dispatch { variants, .. } => {
+            below(variants.iter().find_map(|variant| {
+                variant
+                    .fields
+                    .iter()
+                    .find_map(|field| unsupported_config_kind(&field.kind))
+            }))
+        }
+        _ => None,
+    }
+}
+
+
 const VANILLA_INT_PROVIDER_TYPES: &[&str] = &[
     "minecraft:biased_to_bottom",
     "minecraft:clamped",
@@ -360,6 +444,85 @@ const VANILLA_HEIGHT_PROVIDER_TYPES: &[&str] = &[
     "minecraft:very_biased_to_bottom",
     "minecraft:weighted_list",
 ];
+/// A configured feature's config decodes through the same schema machinery a datapack registry
+/// entry does, so lists, maps, records, optionals, dispatch and the vanilla value kinds
+/// (`IntProvider`, `BlockState`, `RuleTest`) all decode. Four kinds can't, because a feature runs
+/// on a worldgen worker with no `Host` and no level view of its own: a
+/// [`Reference`](crate::DatapackFieldKind::Reference) (a feature config is not a registry entry,
+/// so nothing resolves one), a [`HolderSet`](crate::DatapackFieldKind::HolderSet) (queried by
+/// block key through a `Host`), a
+/// [`BlockStateProvider`](crate::DatapackFieldKind::BlockStateProvider) and a
+/// [`BlockPredicate`](crate::DatapackFieldKind::BlockPredicate) (each evaluated against a level
+/// view). All four are refused at any depth, where a field's own nesting could hide one, and the
+/// refusal names the top-level field.
+fn feature_config_refusal(field: &crate::DatapackField) -> Option<String> {
+    let name = field.name.as_str();
+    let (what, at_depth) = unsupported_config_kind(&field.kind)?;
+    let holds = if at_depth { "holds a" } else { "is a" };
+    Some(match what {
+        UnsupportedConfigKind::Reference => format!(
+            "config field {name:?} {holds} Reference, which feature configs don't resolve; use Identifier"
+        ),
+        UnsupportedConfigKind::HolderSet => format!(
+            "config field {name:?} {holds} HolderSet, which needs a Host a feature doesn't have; test a block tag with FeatureContext::block_in_tag"
+        ),
+        UnsupportedConfigKind::BlockStateProvider => format!(
+            "config field {name:?} {holds} BlockStateProvider, which needs a level view a feature has no route to; use BlockState"
+        ),
+        UnsupportedConfigKind::BlockPredicate => format!(
+            "config field {name:?} {holds} BlockPredicate, which needs a level view a feature has no route to; use RuleTest"
+        ),
+    })
+}
+
+#[derive(Clone, Copy)]
+enum UnsupportedConfigKind {
+    Reference,
+    HolderSet,
+    BlockStateProvider,
+    BlockPredicate,
+}
+
+/// The first kind in `kind` a feature config can't decode, and whether it sits below the
+/// top-level field.
+fn unsupported_config_kind(
+    kind: &crate::DatapackFieldKind,
+) -> Option<(UnsupportedConfigKind, bool)> {
+    use crate::DatapackFieldKind;
+    let below = |found: Option<(UnsupportedConfigKind, bool)>| found.map(|(what, _)| (what, true));
+    match kind {
+        DatapackFieldKind::Reference { .. } => Some((UnsupportedConfigKind::Reference, false)),
+        DatapackFieldKind::HolderSet { .. } => Some((UnsupportedConfigKind::HolderSet, false)),
+        DatapackFieldKind::BlockStateProvider => {
+            Some((UnsupportedConfigKind::BlockStateProvider, false))
+        }
+        DatapackFieldKind::BlockPredicate => Some((UnsupportedConfigKind::BlockPredicate, false)),
+        DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
+            below(unsupported_config_kind(of))
+        }
+        DatapackFieldKind::Map { key, value } => {
+            if matches!(key, crate::DatapackKeyKind::Reference { .. }) {
+                Some((UnsupportedConfigKind::Reference, true))
+            } else {
+                below(unsupported_config_kind(value))
+            }
+        }
+        DatapackFieldKind::Record { fields } => below(
+            fields
+                .iter()
+                .find_map(|field| unsupported_config_kind(&field.kind)),
+        ),
+        DatapackFieldKind::Dispatch { variants, .. } => {
+            below(variants.iter().find_map(|variant| {
+                variant
+                    .fields
+                    .iter()
+                    .find_map(|field| unsupported_config_kind(&field.kind))
+            }))
+        }
+        _ => None,
+    }
+}
 
 impl FeaturesRegistrar for PartRegistrar {
     fn add_feature_type(
@@ -387,35 +550,8 @@ impl FeaturesRegistrar for PartRegistrar {
                 "{} registered built-in feature type {id}",
                 self.mod_id
             ))
-        } else if let Some(field) = config
-            .iter()
-            .find(|field| matches!(field.kind, crate::DatapackFieldKind::Reference { .. }))
-        {
-            Some(refuse(format!(
-                "config field {:?} is a Reference, which feature configs don't resolve; use Identifier",
-                field.name
-            )))
-        } else if let Some(field) = config.iter().find(|field| {
-            matches!(
-                field.kind,
-                crate::DatapackFieldKind::List { .. }
-                    | crate::DatapackFieldKind::Map { .. }
-                    | crate::DatapackFieldKind::Record { .. }
-                    | crate::DatapackFieldKind::Optional { .. }
-                    | crate::DatapackFieldKind::Dispatch { .. }
-                    | crate::DatapackFieldKind::IntProvider { .. }
-                    | crate::DatapackFieldKind::BlockStateProvider
-                    | crate::DatapackFieldKind::BlockPredicate
-                    | crate::DatapackFieldKind::HolderSet { .. }
-                    | crate::DatapackFieldKind::TextComponent
-            )
-        }) {
-            // A feature config is a flat record of scalars: nested kinds (and the references
-            // they could hide, a reference map key's included) are a datapack registry's.
-            Some(refuse(format!(
-                "config field {:?} is nested, and a feature config is a flat record of scalars",
-                field.name
-            )))
+        } else if let Some(refusal) = config.iter().find_map(feature_config_refusal) {
+            Some(refuse(refusal))
         } else {
             mod_vocab::__private::parts_installation::normalize_datapack_defaults(&mut config)
                 .and_then(|()| {

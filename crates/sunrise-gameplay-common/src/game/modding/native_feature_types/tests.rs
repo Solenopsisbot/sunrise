@@ -121,7 +121,7 @@ fn the_books_pillar_places_through_the_adapter_on_a_worker() {
     );
     let adapter = types["mymod:pillar"].ty.clone();
     std::thread::spawn(move || {
-        let config = |json: serde_json::Value| adapter.prepare_config(&json);
+        let config = |json: serde_json::Value| adapter.prepare_config(&json, None);
         let place = |origin: [i32; 3], config: &ModFeatureConfig| {
             let mut ground = Ground {
                 registry: Some(registry),
@@ -183,7 +183,7 @@ fn block_entity_data_must_fit_its_block_and_a_registry_is_required() {
     let adapter = installed_feature_types()["logmod:logged"].ty.clone();
     std::thread::spawn(move || {
         let config = adapter
-            .prepare_config(&serde_json::json!({"type": "logmod:logged"}))
+            .prepare_config(&serde_json::json!({"type": "logmod:logged"}), None)
             .unwrap();
         let log = [0, 64, 0];
         let chest = [1, 64, 0];
@@ -331,7 +331,7 @@ fn a_panicking_feature_preserves_its_work_and_disables_only_its_registration() {
             let mut random = Random(LegacyRandom::new(0));
             let mut place = |adapter: &dyn ModFeatureType, id, pos| {
                 let config = adapter
-                    .prepare_config(&serde_json::json!({"type": id}))
+                    .prepare_config(&serde_json::json!({"type": id}), None)
                     .unwrap();
                 adapter
                     .place(&mut ground, &mut random, pos, &*config)
@@ -409,7 +409,9 @@ fn a_feature_places_by_the_biome_it_reads() {
         }),
     };
     std::thread::spawn(move || {
-        let config = adapter.prepare_config(&serde_json::json!({})).unwrap();
+        let config = adapter
+            .prepare_config(&serde_json::json!({}), None)
+            .unwrap();
         let place = |origin: [i32; 3]| {
             let mut ground = Ground {
                 registry: Some(registry),
@@ -451,7 +453,7 @@ fn a_feature_reads_the_seed_and_the_dimension() {
     let adapter = installed_feature_types()["keyedmod:keyed"].ty.clone();
     std::thread::spawn(move || {
         let config = adapter
-            .prepare_config(&serde_json::json!({"type": "keyedmod:keyed"}))
+            .prepare_config(&serde_json::json!({"type": "keyedmod:keyed"}), None)
             .unwrap();
         let place = |seed, dimension| {
             let mut ground = Ground {
@@ -525,9 +527,161 @@ impl mod_api::Hooks for LoggedMod {
 fn registry(mods: &[mod_api::ModEntry]) -> &'static BlockRegistry {
     mod_platform::__private::part_tests::install_parts_fixture(mods).unwrap();
     let registry: &'static BlockRegistry = Box::leak(Box::new(
-        BlockRegistry::from_facts_json(br#"{"defaults":{"minecraft:air":0,"minecraft:dirt":1,"minecraft:oak_log":2,"minecraft:chest":5},"states":[["a",true,false,"","minecraft:air"],["s",false,false,"","minecraft:dirt"],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"y"}}],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"x"}}],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"z"}}],["s",false,false,"","minecraft:chest"]]}"#.as_slice())
+        BlockRegistry::from_facts_json(br#"{"defaults":{"minecraft:air":0,"minecraft:dirt":1,"minecraft:oak_log":2,"minecraft:chest":5,"minecraft:cave_air":6,"minecraft:void_air":7},"states":[["a",true,false,"","minecraft:air"],["s",false,false,"","minecraft:dirt"],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"y"}}],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"x"}}],["s",false,false,"",{"id":"minecraft:oak_log","properties":{"axis":"z"}}],["s",false,false,"","minecraft:chest"],["a",true,false,"","minecraft:cave_air"],["a",true,false,"","minecraft:void_air"]]}"#.as_slice())
             .unwrap(),
     ));
     crate::game::api_values::resolve_block_definitions(registry).unwrap();
     registry
+}
+
+/// #7733: vanilla's own ore config shape — a list of records, each a rule test and a block
+/// state, plus an int provider — decodes against a mod feature's schema, and its `place` reads
+/// the decoded values: the rule test matches the ground it stands on, the state it writes is the
+/// one the JSON named, and the provider samples in the caller's stream.
+struct OreShaped;
+impl FeatureType for OreShaped {
+    fn place(
+        &self,
+        context: &mut dyn FeatureContext,
+        origin: [i32; 3],
+    ) -> Result<bool, mod_api::FeatureError> {
+        // Read the config's handles out first: evaluating one borrows the context mutably.
+        let provider = context
+            .config()
+            .get("size")
+            .and_then(mod_api::DatapackValue::as_int_provider)
+            .ok_or_else(|| mod_api::FeatureError::new(std::io::Error::other("no size")))?;
+        let targets = context
+            .config()
+            .get("targets")
+            .and_then(mod_api::DatapackValue::as_list)
+            .unwrap_or_default()
+            .iter()
+            .map(|target| {
+                let rule = target
+                    .get("target")
+                    .and_then(mod_api::DatapackValue::as_rule_test)
+                    .ok_or_else(|| mod_api::FeatureError::new(std::io::Error::other("no rule")))?;
+                let state = target
+                    .get("state")
+                    .and_then(mod_api::DatapackValue::as_block_state)
+                    .ok_or_else(|| mod_api::FeatureError::new(std::io::Error::other("no state")))?;
+                Ok((rule, state))
+            })
+            .collect::<Result<Vec<_>, mod_api::FeatureError>>()?;
+        let size = context
+            .int_provider(provider)
+            .ok_or_else(|| mod_api::FeatureError::new(std::io::Error::other("no sample")))?;
+        assert!((1..=3).contains(&size), "size {size}");
+        let mut placed = false;
+        for (rule, state) in targets {
+            // The block at the origin, as `minecraft:ore` tests each target.
+            if context.rule_test(rule, origin) == Some(true) {
+                placed |= context.set_block(origin, state, mod_api::BlockUpdateFlags::CLIENTS);
+            }
+        }
+        Ok(placed)
+    }
+}
+struct OreMod;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for OreMod {
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        r.register_feature_type("ore", ore_schema(), OreShaped);
+    }
+}
+
+/// `targets: [{target: RuleTest, state: BlockState}]`, `size: IntProvider`, as vanilla's
+/// `OreConfiguration` writes them.
+fn ore_schema() -> Vec<mod_api::DatapackField> {
+    vec![
+        mod_api::DatapackField::required(
+            "targets",
+            mod_api::DatapackFieldKind::List {
+                of: Box::new(mod_api::DatapackFieldKind::Record {
+                    fields: vec![
+                        mod_api::DatapackField::required(
+                            "target",
+                            mod_api::DatapackFieldKind::RuleTest,
+                        ),
+                        mod_api::DatapackField::required(
+                            "state",
+                            mod_api::DatapackFieldKind::BlockState,
+                        ),
+                    ],
+                }),
+                min_len: 1,
+                max_len: None,
+            },
+        ),
+        mod_api::DatapackField::required(
+            "size",
+            mod_api::DatapackFieldKind::IntProvider { min: 0, max: 64 },
+        ),
+    ]
+}
+
+#[test]
+fn an_ore_shaped_config_decodes_and_its_place_reads_the_values() {
+    let registry = registry(&[mod_api::ModEntry::new("oremod", Box::new(OreMod))]);
+    let bindings = FeatureBlockBindings::new(registry, std::collections::BTreeSet::new()).unwrap();
+    let adapter = installed_feature_types()["oremod:ore"].ty.clone();
+    std::thread::spawn(move || {
+        let ore = serde_json::json!({
+            "type": "oremod:ore",
+            "targets": [
+                {
+                    "target": {"predicate_type": "block_match", "block": "minecraft:dirt"},
+                    "state": {"id": "minecraft:oak_log", "properties": {"axis": "y"}}
+                },
+                {
+                    "target": {"predicate_type": "block_match", "block": "minecraft:chest"},
+                    "state": {"id": "minecraft:chest"}
+                }
+            ],
+            "size": {"type": "minecraft:uniform", "min_inclusive": 1, "max_inclusive": 3}
+        });
+        let config = adapter.prepare_config(&ore, Some(&bindings)).unwrap();
+        // Dirt at y 63 matches the first target: oak log, axis y (state 2), flags CLIENTS (2).
+        let mut ground = Ground {
+            registry: Some(registry),
+            writes: Vec::new(),
+            entities: Vec::new(),
+            biomes: [None, None],
+            seed: None,
+            dimension: None,
+        };
+        let mut random = Random(LegacyRandom::new(0));
+        assert!(
+            adapter
+                .place(&mut ground, &mut random, [0, 63, 0], &*config)
+                .unwrap()
+        );
+        assert_eq!(ground.writes, [([0, 63, 0], BlockStateId(2), 2)]);
+        // The block at y 64 is air, which neither rule test matches: nothing written.
+        assert!(
+            !adapter
+                .place(&mut ground, &mut random, [0, 64, 0], &*config)
+                .unwrap()
+        );
+        assert_eq!(ground.writes.len(), 1);
+        // A state JSON this game has no state for refuses the definition, naming the field.
+        let unknown = serde_json::json!({
+            "type": "oremod:ore",
+            "targets": [
+                {
+                    "target": {"predicate_type": "always_true"},
+                    "state": {"id": "minecraft:not_a_block"}
+                }
+            ],
+            "size": {"type": "minecraft:constant", "value": 2}
+        });
+        let error = adapter
+            .prepare_config(&unknown, Some(&bindings))
+            .err()
+            .unwrap();
+        assert!(error.contains("targets[0].state"), "{error}");
+    })
+    .join()
+    .unwrap();
 }
