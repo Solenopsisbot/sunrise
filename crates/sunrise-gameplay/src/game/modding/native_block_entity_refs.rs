@@ -627,6 +627,12 @@ impl ServerGame<'_> {
             beacon: matches!(current, BlockEntity::Beacon(_)),
             gateway: matches!(current, BlockEntity::EndGateway(_)),
             had_shapes: matches!(current, BlockEntity::Mod(entity) if entity.shapes().is_some()),
+            removed_mod: match current {
+                BlockEntity::Mod(row) => {
+                    mod_api::__private::block_entity_type_key(row.id()).map(|kind| (kind, entity))
+                }
+                _ => None,
+            },
         };
         let deferred = self.journal_explicit_remove_block_entity(key, effects);
         // LevelChunk.removeBlockEntity (i) + (iv): remove from map, retire attachments and
@@ -661,6 +667,13 @@ impl ServerGame<'_> {
             ]);
         }
         let at = BlockPos::new(effects.pos.0, effects.pos.1, effects.pos.2);
+        // BlockEntity.setRemoved: the parts of a mod block entity hear the instance go,
+        // before the template's own removal effects below.
+        if let Some((kind, removed)) = effects.removed_mod
+            && mod_api::__private::has_part_hook(mod_api::HookId::SetRemoved)
+        {
+            self.with_level(|_, level, _| level.native_set_removed(kind, at, removed));
+        }
         // (iii) BlockEntity.setRemoved subclass effects: JukeboxBlockEntity stops its
         // song, BeaconBlockEntity plays its deactivation sound.
         if effects.jukebox {

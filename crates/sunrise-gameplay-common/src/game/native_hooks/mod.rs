@@ -603,6 +603,7 @@ pub mod section_visibility;
 pub mod server_chat;
 pub mod server_tick_rate_changed;
 pub mod set_placed_by;
+pub mod set_removed;
 pub mod should_cause_block_break_reset;
 pub mod should_cause_reequip_animation;
 pub mod should_check_weak_power;
