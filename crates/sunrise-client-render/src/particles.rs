@@ -5040,8 +5040,9 @@ fn quad_vertex_light(packed: u32) -> u32 {
     (packed >> 16 & 0xff) | (packed & 0xff) << 8
 }
 
-/// `QuadParticleRenderState.renderVertex`: scale the four XY corners of the half extent, then
-/// rotate and translate. JOML also accepts a non-unit quaternion, as vanilla's `LOOKAT_Y` can supply.
+/// `QuadParticleRenderState.renderVertex`: vanilla rotates unit corners, then scales and
+/// translates. Rectangular provider quads scale each corner on its own axis before rotation.
+/// JOML also accepts a non-unit quaternion, as vanilla's `LOOKAT_Y` can supply.
 #[inline]
 fn write_particle_quad<const JOML: bool, const CHECK_OUTPUT: bool>(
     out: &mut Vec<Vertex>,
@@ -5061,21 +5062,40 @@ fn write_particle_quad<const JOML: bool, const CHECK_OUTPUT: bool>(
         ((-1.0, -1.0), [u0, v1]),
     ]
     .map(|((x, y), uv)| {
-        // The extent scales the quad's own axes, so a turned quad is still the rectangle those
-        // two half lengths describe.
-        let corner = [x * half_width, y * half_height, 0.0];
-        let turned = if JOML {
-            FVec3::from(
-                crate::camera::joml::Quat {
-                    x: rotation.x,
-                    y: rotation.y,
-                    z: rotation.z,
-                    w: rotation.w,
-                }
-                .transform(corner),
-            )
+        let turned = if half_width == half_height {
+            // SingleQuadParticle.renderVertex rotates the unit corner first, then multiplies each
+            // component by the quad size. Keep that order for every stock square quad.
+            let unit = if JOML {
+                FVec3::from(
+                    crate::camera::joml::Quat {
+                        x: rotation.x,
+                        y: rotation.y,
+                        z: rotation.z,
+                        w: rotation.w,
+                    }
+                    .transform([x, y, 0.0]),
+                )
+            } else {
+                rotation * FVec3::new(x, y, 0.0)
+            };
+            unit * half_width
         } else {
-            rotation * FVec3::from(corner)
+            // A rectangular provider quad scales its own axes before rotation, so it remains
+            // perpendicular with the requested half-width and half-height.
+            let corner = [x * half_width, y * half_height, 0.0];
+            if JOML {
+                FVec3::from(
+                    crate::camera::joml::Quat {
+                        x: rotation.x,
+                        y: rotation.y,
+                        z: rotation.z,
+                        w: rotation.w,
+                    }
+                    .transform(corner),
+                )
+            } else {
+                rotation * FVec3::from(corner)
+            }
         };
         Vertex {
             normal: [0; 4],

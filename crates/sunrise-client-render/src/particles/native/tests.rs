@@ -423,6 +423,49 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
 }
 
 #[test]
+fn square_quad_matches_vanilla_single_quad_vertex_order() {
+    let mut vertices = Vec::new();
+    let rotation = glam::Quat::from_xyzw(0.13, -0.27, 0.41, 0.83);
+    assert!(write_particle_quad::<true, true>(
+        &mut vertices,
+        FVec3::new(1.25, -2.5, 3.75),
+        rotation,
+        [0.37; 2],
+        [0.0, 0.0, 1.0, 1.0],
+        0,
+        0,
+        0,
+    ));
+
+    // SingleQuadParticle.renderVertex transforms each unit corner, multiplies the transformed
+    // vector by the size, then adds the camera-relative centre. These are the independently
+    // calculated f32 results of that vanilla 26.3 formula, including its operation order.
+    let expected = [
+        [
+            f32::from_bits(0x3fdc_ce41),
+            f32::from_bits(0xc01f_28df),
+            f32::from_bits(0x407e_0413),
+        ],
+        [
+            f32::from_bits(0x3f91_b1a7),
+            f32::from_bits(0xc002_4eb6),
+            f32::from_bits(0x407d_bc5e),
+        ],
+        [
+            f32::from_bits(0x3f46_637e),
+            f32::from_bits(0xc020_d721),
+            f32::from_bits(0x4061_fbed),
+        ],
+        [
+            f32::from_bits(0x3fae_4e59),
+            f32::from_bits(0xc03d_b14a),
+            f32::from_bits(0x4062_43a2),
+        ],
+    ];
+    assert_eq!(vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
     use mod_api::{ParticleBlend, ParticleExtractView, ParticleQuad, QuadParticleRenderState};
     let mut engine = engine();
