@@ -1,16 +1,20 @@
-//! The random a mod draws from: one trait for every stream the game lends, and the owned
-//! generator a mod seeds itself.
-use sunrise_core::random::{LegacyRandom, RandomSource as EngineRandom};
+//! The random a mod draws from: one trait for every stream the game lends, and the two owned
+//! generators a mod seeds itself.
+use sunrise_core::random::{
+    LegacyRandom, RandomSource as EngineRandom, WorldgenRandom as EngineWorldgenRandom,
+    XoroshiroRandom,
+};
 
 /// A stream of random draws, with the names and values of vanilla's `RandomSource`.
 ///
 /// Every stream the game lends a mod is a `&mut dyn RandomSource`, and a draw moves the game's own
-/// stream in vanilla's order. A mod seeds its own with [`LegacyRandomSource`].
+/// stream in vanilla's order. A mod seeds its own with [`LegacyRandomSource`] (Java's `Random`) or
+/// [`WorldgenRandom`] (the stream world generation draws from).
 pub trait RandomSource {
     /// `nextInt()`: any `i32`.
     fn next_int(&mut self) -> i32;
-    /// `nextInt(bound)`: an `i32` in `0..bound`. Returns 0, without drawing, for a bound below 1,
-    /// where vanilla throws.
+    /// `nextInt(bound)`: an `i32` in `0..bound`. Panics with `"Bound must be positive"` for a
+    /// bound below 1, matching vanilla's `IllegalArgumentException`.
     fn next_int_bound(&mut self, bound: i32) -> i32;
     /// `nextLong()`.
     fn next_long(&mut self) -> i64;
@@ -167,6 +171,103 @@ impl RandomSource for LegacyRandomSource {
         BorrowedRandom(&mut self.0).next_gaussian()
     }
 }
+
+/// Vanilla's `WorldgenRandom` over a `XoroshiroRandomSource`: the Xoroshiro128++ stream the
+/// game's world generation draws from.
+///
+/// A generator, a placement and a structure start all run on this generator, re-seeded per
+/// chunk with [`set_decoration_seed`](Self::set_decoration_seed). Own one to reproduce that
+/// stream draw for draw; seeding a [`LegacyRandomSource`] from the same number gives a
+/// different sequence. It draws through the same [`RandomSource`] trait as every stream the
+/// game lends, so import that trait to call the draws on the concrete type.
+///
+/// The generator and its draws are the engine's own, so the values and the order the game
+/// draws them in are the ones this one produces.
+#[derive(Clone, Debug)]
+// no wire: a mod owns it and draws from it. It never crosses to the game or to another mod:
+// a hook that takes a random lends its own stream as a `&mut dyn RandomSource` instead.
+pub struct WorldgenRandom(EngineWorldgenRandom<XoroshiroRandom>);
+
+impl WorldgenRandom {
+    /// `new WorldgenRandom(new XoroshiroRandomSource(seed))`.
+    pub fn new(seed: i64) -> Self {
+        Self(EngineWorldgenRandom::new(XoroshiroRandom::new(seed)))
+    }
+    /// `new WorldgenRandom(new XoroshiroRandomSource(RandomSupport.generateUniqueSeed()))`:
+    /// a seed no other call hands out.
+    ///
+    /// The mod side keeps a uniquifier of its own, so taking a seed here neither reads nor moves
+    /// the count the game's own unseeded randoms come from. It steps as vanilla's does, from the
+    /// same start, but leaves out vanilla's `System.nanoTime()`, which a WebAssembly mod cannot
+    /// read: the same calls give the same seeds on both build targets, run after run.
+    pub fn unique() -> Self {
+        Self::new(next_unique_seed())
+    }
+    /// `WorldgenRandom.setDecorationSeed(levelSeed, chunkX, chunkZ)`: reseed for the chunk at
+    /// `chunkX` and `chunkZ` of the level whose seed is `levelSeed` (read it as
+    /// [`LevelRef::seed`](crate::LevelRef::seed) does), as a decoration pass does before it
+    /// places that chunk's features. Answers the decoration seed vanilla answers, the mixed
+    /// number [`set_feature_seed`](Self::set_feature_seed) takes. Two generators
+    /// decoration-seeded for the same level and chunk draw the same values.
+    pub fn set_decoration_seed(&mut self, level_seed: i64, chunk_x: i32, chunk_z: i32) -> i64 {
+        self.0.set_decoration_seed(level_seed, chunk_x, chunk_z)
+    }
+    /// `WorldgenRandom.setFeatureSeed(decorationSeed, index, step)`: reseed for one feature of a
+    /// chunk's decoration, `index` being the feature's index in that step and `step` the step's
+    /// number, as a decoration pass does before it places each feature of the chunk it just
+    /// decoration-seeded. `decorationSeed` is what
+    /// [`set_decoration_seed`](Self::set_decoration_seed) answered.
+    pub fn set_feature_seed(&mut self, decoration_seed: i64, index: i32, step: i32) {
+        self.0.set_feature_seed(decoration_seed, index, step);
+    }
+}
+
+impl RandomSource for WorldgenRandom {
+    fn next_int(&mut self) -> i32 {
+        EngineRandom::next_int(&mut self.0)
+    }
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        EngineRandom::next_int_bound(&mut self.0, bound)
+            .unwrap_or_else(|_| panic!("Bound must be positive"))
+    }
+    fn next_long(&mut self) -> i64 {
+        EngineRandom::next_long(&mut self.0)
+    }
+    fn next_boolean(&mut self) -> bool {
+        EngineRandom::next_boolean(&mut self.0)
+    }
+    fn next_float(&mut self) -> f32 {
+        EngineRandom::next_float(&mut self.0)
+    }
+    fn next_double(&mut self) -> f64 {
+        EngineRandom::next_double(&mut self.0)
+    }
+    fn next_gaussian(&mut self) -> f64 {
+        EngineRandom::next_gaussian(&mut self.0)
+    }
+}
+
+/// `RandomSupport.SEED_UNIQUIFIER`'s start and step.
+const UNIQUIFIER_START: i64 = 8_682_522_807_148_012;
+const UNIQUIFIER_STEP: i64 = 1_181_783_497_276_652_981;
+
+/// The mod side's count for [`WorldgenRandom::unique`], kept apart from the game's so a mod's
+/// generator never moves the seeds the game's own unseeded randoms take theirs from.
+static UNIQUIFIER: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(UNIQUIFIER_START);
+
+fn next_unique_seed() -> i64 {
+    use std::sync::atomic::Ordering;
+    let mut current = UNIQUIFIER.load(Ordering::Relaxed);
+    loop {
+        let next = current.wrapping_mul(UNIQUIFIER_STEP);
+        match UNIQUIFIER.compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => current = seen,
+        }
+    }
+}
+
 // no wire: borrowed RNG adapter used only when crossing into a native callback.
 // hidden: the renderer lends its provider RNG through the native callback.
 #[doc(hidden)]
@@ -177,7 +278,8 @@ impl RandomSource for BorrowedRandom<'_> {
         EngineRandom::next_int(self.0)
     }
     fn next_int_bound(&mut self, bound: i32) -> i32 {
-        EngineRandom::next_int_bound(self.0, bound).unwrap_or(0)
+        EngineRandom::next_int_bound(self.0, bound)
+            .unwrap_or_else(|_| panic!("Bound must be positive"))
     }
     fn next_long(&mut self) -> i64 {
         EngineRandom::next_long(self.0)
@@ -219,13 +321,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_below_one_answers_zero_and_draws_nothing() {
+    #[should_panic(expected = "Bound must be positive")]
+    fn a_bound_below_one_panics_like_vanilla() {
         let mut source = LegacyRandomSource::new(7);
         let random: &mut dyn RandomSource = &mut source;
-        assert_eq!(random.next_int_bound(0), 0);
-        assert_eq!(random.next_int_bound(i32::MIN), 0);
-        let mut fresh = LegacyRandom::new(7);
-        assert_eq!(random.next_long(), EngineRandom::next_long(&mut fresh));
+        random.next_int_bound(0);
     }
 
     #[test]
@@ -269,8 +369,71 @@ mod tests {
         assert_eq!(a.next_int_between_inclusive(i32::MAX, i32::MIN), i32::MAX);
         assert_eq!(a.next_int_range(8, 8), 8);
         assert_eq!(a.next_int_range(9, -9), 9);
-        assert_eq!(a.next_int_range(i32::MIN, i32::MAX), i32::MIN);
         assert_eq!(a.next_long(), b.next_long());
+    }
+
+    #[test]
+    #[should_panic(expected = "Bound must be positive")]
+    fn a_range_with_an_overflowing_bound_panics_like_vanilla() {
+        let mut source = LegacyRandomSource::new(3);
+        source.next_int_range(i32::MIN, i32::MAX);
+    }
+
+    /// Vanilla's `new WorldgenRandom(new XoroshiroRandomSource(42))` draws; the expected values
+    /// come from vanilla's Xoroshiro128++ seeding and its bit-sampling adapter, computed outside
+    /// this crate, so a change to the stream this hands a mod shows up here.
+    #[test]
+    fn the_worldgen_stream_draws_vanillas_xoroshiro_values() {
+        let mut source = WorldgenRandom::new(42);
+        let random: &mut dyn RandomSource = &mut source;
+        assert_eq!(random.next_int(), -1_093_360_684);
+        assert_eq!(random.next_int_bound(1000), 973);
+        assert_eq!(random.next_long(), -7_542_733_517_267_348_717);
+        assert!(!random.next_boolean());
+        assert_eq!(random.next_float(), f32::from_bits(0x3f25_e803));
+        assert_eq!(random.next_double(), 0.448_829_998_651_285_8);
+    }
+
+    #[test]
+    #[should_panic(expected = "Bound must be positive")]
+    fn a_worldgen_bound_below_one_panics_like_vanilla() {
+        let mut source = WorldgenRandom::new(7);
+        let random: &mut dyn RandomSource = &mut source;
+        random.next_int_bound(0);
+    }
+
+    /// Vanilla's `setDecorationSeed(1234, 5, -7)` mixes the level seed with two odd longs it
+    /// draws, answers that number and reseeds; the seed and the draws that follow are vanilla's,
+    /// computed from its algorithm outside this crate.
+    #[test]
+    fn decoration_seeding_answers_vanillas_seed_and_reseeds() {
+        let mut source = WorldgenRandom::new(0);
+        assert_eq!(
+            source.set_decoration_seed(1234, 5, -7),
+            -2_533_189_736_416_056_300
+        );
+        assert_eq!(source.next_long(), -50_941_414_902_489_611);
+        assert_eq!(source.next_int(), -43_138_325);
+    }
+
+    /// Vanilla's `setFeatureSeed(1234, 7, 2)` reseeds from the level seed, the index and the
+    /// step alone; the draws that follow are vanilla's, computed from its algorithm outside this
+    /// crate.
+    #[test]
+    fn feature_seeding_reseeds_one_feature_of_a_step() {
+        let mut source = WorldgenRandom::new(0);
+        source.set_feature_seed(1234, 7, 2);
+        assert_eq!(source.next_long(), 7_438_979_201_250_305_081);
+        assert_eq!(source.next_int(), 640_441_180);
+    }
+
+    /// `unique()` takes a seed no other call hands out, so generators built side by side never
+    /// draw the same stream.
+    #[test]
+    fn unique_seeds_do_not_repeat() {
+        let first: std::collections::HashSet<i64> =
+            (0..64).map(|_| WorldgenRandom::unique().next_long()).collect();
+        assert_eq!(first.len(), 64);
     }
 
     #[test]

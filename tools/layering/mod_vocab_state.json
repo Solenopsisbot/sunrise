@@ -239,6 +239,11 @@
     "category": "immutable cache",
     "reason": "Empty or set-once resolved registry lookup returned when no installed Parts inventory supplies one."
   },
+  "world/random.rs::UNIQUIFIER": {
+    "type": "std::sync::atomic::AtomicI64",
+    "category": "monotonic counter",
+    "reason": "The mod side's seed uniquifier under WorldgenRandom::unique: it steps vanilla's multiplier from the same start so a mod's own generator gets a fresh seed, and it is deliberately separate from the game's count so a mod never moves the seeds the game's unseeded randoms take."
+  },
   "world/scheduler.rs::allocate::NEXT_ID": {
     "type": "AtomicU64",
     "category": "monotonic counter",
