@@ -127,6 +127,9 @@ impl ModStateHost for BenchHost {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         self
     }
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead {
+        self
+    }
 }
 impl ServerHost for BenchHost {}
 mod_api::impl_server_host_areas!(BenchHost, except(mod_state));
@@ -159,6 +162,12 @@ impl AttachmentHost for BenchHost {
         self.maps
             .get_mut(id as usize)
             .ok_or(AttachmentError::MissingHolder)
+    }
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        let Holder::Entity(id) = holder else {
+            return Ok(None);
+        };
+        Ok(self.maps.get(id as usize))
     }
 }
 fn contribution(holder: AttachmentHolder, value: &u32) -> u64 {

@@ -671,6 +671,9 @@ impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
     }
+    fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        &self.attachments
+    }
 }
 impl crate::prelude::ModStateBackendMut for FakeHost {
     fn level_attachments(

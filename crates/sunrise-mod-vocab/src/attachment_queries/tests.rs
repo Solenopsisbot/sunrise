@@ -28,6 +28,9 @@ impl ModStateHost for Store {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         self
     }
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead {
+        self
+    }
 }
 impl ServerHost for Store {}
 crate::impl_server_host_areas!(Store, except(mod_state));
@@ -68,6 +71,9 @@ impl AttachmentHost for Store {
         self.maps
             .get_mut(&holder)
             .ok_or(AttachmentError::MissingHolder)
+    }
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(self.maps.get(&self.read_from.unwrap_or(holder)))
     }
 }
 

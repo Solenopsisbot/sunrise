@@ -1502,10 +1502,30 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
         )
     }
 
+    fn lent_attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        Ok(self
+            .client
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.attachments.get(&holder))
+            .map(|map| &**map))
+    }
+
     fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
             self,
         )
+    }
+}
+
+impl ClientGame<'_> {
+    /// The read-only door an issued key reads through (`AttachmentKey::read`), over
+    /// [`mod_api::AttachmentStoreRead`]: the copies the server synced.
+    pub fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        self
     }
 }
 

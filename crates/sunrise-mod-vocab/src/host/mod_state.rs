@@ -21,6 +21,11 @@ pub trait ModStateHost {
     /// one through an issued [`AttachmentKey`]. On a client it is the copy of
     /// what the server synced: `set` and `remove` change only the copy.
     fn attachments(&mut self) -> &mut dyn AttachmentStore;
+    /// Side: both.
+    /// The same holders for a read that cannot write, the door
+    /// [`AttachmentKey::read`] uses: the same maps and the same decoded-value cache,
+    /// never a default insertion and never a new holder map.
+    fn attachments_read(&self) -> &dyn AttachmentStoreRead;
 }
 
 /// The handles' writes of the `mod_state` area, implemented by the game and reached through [`BackendMut`].

@@ -129,6 +129,12 @@ pub enum AttachmentError {
     /// the type's callbacks run and write nothing. A `remove` of an absent value and a
     /// `sync_data` of an unsynced type stay the no-ops they are on any holder.
     ReadOnlyHolder,
+    /// The holder's first attachment access has to run its `entity_constructing` hook, which
+    /// needs a mutable host. A `&dyn Host` read answers from storage that already exists and
+    /// refuses this holder instead of skipping the hook. Read it once through a mutable host
+    /// (`get_existing` answers without inserting a default, `has` without decoding) and every
+    /// later read, borrowed or mutable, sees the same value.
+    NeedsMutableHost,
     /// This physical holder family has no attachment lifetime storage; retrying cannot help.
     /// Stable lowercase family names: mob, item, orb, projectile, armorstand,
     /// itemframe, painting, boat, minecart, other, fangs, crystal, dragon, tnt,
@@ -295,6 +301,23 @@ pub trait AttachmentHost {
     ) -> Result<Option<&Attachments>, AttachmentError> {
         self.attachments(holder, AttachmentAccess::Existing)
             .map(|map| Some(&*map))
+    }
+    /// Inspect an existing holder for a read that cannot write: `Ok(None)` when it keeps no
+    /// map, and a refusal where answering would mean creating that map first. None, the
+    /// default, for a host that lends no map this way.
+    fn lent_attachments(&self, _holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Err(AttachmentError::MissingHolder)
+    }
+    /// `holder`'s map as this host lends it for a read: a read-only holder's map, or its own.
+    fn attachment_map(&mut self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        // Decide before borrowing: a read-only holder's map is lent by `&self`, and the
+        // fallback needs `&mut self`, which cannot overlap that loan.
+        if self.read_only_attachments(holder).is_some() {
+            self.read_only_attachments(holder)
+                .expect("a read-only holder lends its map")
+        } else {
+            self.read_attachments(holder)
+        }
     }
     /// Record side effects of an accepted write or sync, after the map loan ends.
     fn attachment_changed(&mut self, _holder: Holder, _persist: bool, _sync: bool) {}
@@ -537,12 +560,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<bool, AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        if let Some(map) = self.read_only_attachments(holder) {
-            return Ok(map?.is_some_and(|map| map.holds(namespace, name)));
-        }
         Ok(self
-            .read_attachments(holder)?
-            .is_some_and(|map| Attachments::holds(map, namespace, name)))
+            .attachment_map(holder)?
+            .is_some_and(|map| map.holds(namespace, name)))
     }
     fn lend_decoded(
         &mut self,
@@ -552,11 +572,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<(), AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        let map = match self.read_only_attachments(holder) {
-            Some(map) => map?,
-            None => self.read_attachments(holder)?,
-        };
-        let value = match map {
+        let value = match self.attachment_map(holder)? {
             Some(map) => Attachments::decoded(map, namespace, name)?.map(|value| value.as_ref()),
             None => None,
         };
@@ -570,11 +586,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     ) -> Result<Option<AttachmentBinding>, AttachmentError> {
         self.validate_attachment_key(key)?;
         let (namespace, name) = key.id();
-        let map = match self.read_only_attachments(holder) {
-            Some(map) => map?,
-            None => self.read_attachments(holder)?,
-        };
-        Ok(match map {
+        Ok(match self.attachment_map(holder)? {
             Some(map) => map.entry(namespace, name)?.cloned().map(AttachmentBinding),
             None => None,
         })
@@ -669,6 +681,30 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             .record_sync(holder, (namespace.into(), name.into()), key.sync_release);
         self.attachment_changed(holder, false, true);
         Ok(())
+    }
+}
+
+/// Read-only access to a host's attachment maps: the door a borrowed host lends a read that
+/// cannot write. It sees the same maps and the same entry read cache the mutable path uses,
+/// decodes a saved or synced value once into that cache, and never materializes a holder or
+/// inserts a default.
+#[doc(hidden)]
+pub trait AttachmentStoreRead {
+    /// Read-only registry lookups for decoding saved or synced values on this host.
+    fn decode_context(&self) -> SharedCodecContext;
+    /// `holder`'s map as this host lends it for reading: `Ok(None)` when it keeps none.
+    fn attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError>;
+}
+
+impl<H: AttachmentHost + ?Sized> AttachmentStoreRead for H {
+    fn decode_context(&self) -> SharedCodecContext {
+        self.attachment_decode_context()
+    }
+    fn attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        match self.read_only_attachments(holder) {
+            Some(map) => map,
+            None => self.lent_attachments(holder),
+        }
     }
 }
 
@@ -1879,6 +1915,9 @@ impl AttachmentHost for Attachments {
         let _ = (namespace, name, sync);
         Ok(())
     }
+    fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(Some(self))
+    }
     fn attachments(
         &mut self,
         _: Holder,
@@ -2536,6 +2575,9 @@ mod tests {
             _: AttachmentAccess,
         ) -> Result<&mut Attachments, AttachmentError> {
             Err(AttachmentError::MissingHolder)
+        }
+        fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+            Ok(None)
         }
         fn read_only_attachments(
             &self,
@@ -3812,6 +3854,9 @@ mod tests {
                 _: AttachmentAccess,
             ) -> Result<&mut Attachments, AttachmentError> {
                 Ok(&mut self.0)
+            }
+            fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+                Ok(Some(&self.0))
             }
         }
         let mut host = One(Attachments::default());
