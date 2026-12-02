@@ -75,6 +75,13 @@ holding the same flag only when the running goal's `Goal::is_interruptable` retu
 object is per mob, built fresh at every construction, and its state is never saved: a goal that needs
 memory across loads keeps it in attachments. The goal wrapper and read view are created only where a mod goal runs.
 
+A part can give its mob vanilla's own goals too (#7779): `goals.vanilla_goal(priority, spec)` and
+`goals.vanilla_target_goal(priority, spec)` take a `GoalSpec` — the closed set of vanilla kinds a mob
+handle's `add_goal` takes — and the engine builds that goal for the mob. A mod mob gets
+`LookAtPlayerGoal`, `RandomLookAroundGoal`, `FloatGoal` or a stroll without a copy of it to drift; a kind
+the mob's class does not hold (a `BreedGoal` for a zombie) and numbers vanilla's constructor refuses are
+dropped at registration, and state of the mod's own still means the mod's `Goal`.
+
 A `Goal` reads and writes through its `GoalContext`: `mob()` is a fresh handle of the mob it runs on,
 `host()` the tick's read view, `random()` the mob's own random (`mob.getRandom()`, so a mod's draws
 keep the mob's stream in shape). The read view answers the ticking mob itself directly, the player the
@@ -97,6 +104,11 @@ Other writes include `look_at(pos)` (`LookControl`), `jump()`, and `set_target(O
 with its setter's side effects, and a brain-backed species refuses, since its target is a brain
 memory that `MobRef::set_brain_target` writes from a server host). Writes to other entities
 are not part of a goal; the write handles a `ServerHost` takes do not exist in a goal tick.
+`look_at_with(pos, yaw_speed, pitch_speed)` and `look_at_entity(entity, yaw_speed, pitch_speed)` are
+`LookControl.setLookAt` with the rates vanilla's own goals pass (the entity form wants the target's eye
+position), and `snap_to(pos, yaw, pitch)` is `Entity.snapTo` followed by `getNavigator().stop()`: one
+position update the section tracking sees, the facing set and the path ended, with a non-finite
+coordinate or angle refused and nothing changed.
 Clearing a fox's target ends defending without changing its trusted entities. An enderman's
 target controls its creepy flag and attacking speed modifier; clearing it also clears its stared-at
 flag. A zombified piglin schedules its first anger sound and next alert when it acquires a target
@@ -216,3 +228,14 @@ wishes from `entity_join`; the mob's own setup may set them again. Each setter
 changes only its flag and leaves any current path intact. Reads return `None`
 and writes return `false` for stale handles, clients, mobs held out of the level,
 and mobs without ground or flying navigation (including water and amphibious navigation).
+
+`mob.can_path_to(host, at, accuracy)` asks the same pathfinder before a mod commits
+(`PathNavigation.createPath(target, accuracy) != null`): `Some(true)` when a path to the block of `at`
+exists and `Some(false)` when none does, without starting it or replacing the path the mob follows. A
+probe keeps nothing of the search, so the navigation's recompute target, path, stuck check and speed
+stay as they were (a wall climber's climb target excepted, as vanilla's `createPath` records it). It is
+`None` for a stale or unavailable mob, a client, the dragon, a coordinate too large for the pathfinder's
+block arithmetic and a
+negative accuracy. It is server side and takes `&mut dyn ServerHost`; a goal asks the same question of
+its own mob with `GoalContext::can_path_to(at, accuracy)`, which answers `false` where the handle
+answers `None`.

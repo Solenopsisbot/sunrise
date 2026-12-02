@@ -1453,8 +1453,326 @@ fn a_mod_leap_goal_flies_and_lands_as_the_engine_leap_does() {
     }
 }
 
+/// A part adds vanilla's own goals from `register_goals` (#7779): the
+/// engine builds them for this mob, so a mod mob gets `RandomLookAroundGoal`
+/// without a copy of it, and a kind the mob's class does not hold is
+/// dropped instead of added.
+#[test]
+#[ignore = "daily"]
+fn a_part_adds_vanilla_goals_through_the_registrar() {
+    struct VanillaPart;
+    #[mod_api::sunrise_part]
+    impl EntityPart for VanillaPart {
+        fn register_goals(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut RegisterGoalsEvent<'_, '_>,
+        ) {
+            event
+                .goals
+                .vanilla_goal(4, mod_api::GoalSpec::RandomLookAround);
+            event
+                .goals
+                .vanilla_target_goal(5, mod_api::GoalSpec::HurtByTarget { alert: false });
+            // `BreedGoal` is an animal's; a zombie's class does not hold it.
+            event
+                .goals
+                .vanilla_goal(6, mod_api::GoalSpec::Breed { speed: 1.0 });
+        }
+    }
+    struct VanillaMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for VanillaMod {
+        fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+            r.entity_part("minecraft:zombie", VanillaPart);
+        }
+    }
+    let entries = || vec![ModEntry::new("vanilla-goals", Box::new(VanillaMod))];
+    mod_platform::__private::install(entries().into());
+    sunrise_gameplay_common::game::api_values::install_parts(&entries()).unwrap();
+    with_game(|game| {
+        zombie(game, 83, [3.5, 65.0, 3.5]);
+        let goals: Vec<_> = game.entities.mobs[0].ai.goals.entries().collect();
+        // Vanilla's own class, at the priority the part gave it.
+        assert!(goals.contains(&(4, "RandomLookAround", false)), "{goals:?}");
+        assert!(
+            !goals.iter().any(|(_, name, _)| *name == "Breed"),
+            "a goal the mob's class does not hold is dropped: {goals:?}"
+        );
+        let targets: Vec<_> = game.entities.mobs[0].ai.targets.entries().collect();
+        assert!(targets.contains(&(5, "HurtByTarget", false)), "{targets:?}");
+        // The read view names them as the handle's own kinds read them.
+        let mob = game.mob(game.entity(83).unwrap()).unwrap();
+        assert!(
+            mob.goals(game)
+                .unwrap()
+                .iter()
+                .any(|goal| (goal.priority, goal.id) == (4, "random_look_around")),
+            "the registrar's vanilla goal reads back as its kind"
+        );
+    });
+}
+
+/// A goal looks with its own rates and, second, at another entity's eyes
+/// (#7779): `setLookAt(x, y, z, yawSpeed, pitchSpeed)` stores both rates,
+/// and `setLookAt(entity, ...)` wants the target's eye position, not its
+/// feet.
+#[test]
+#[ignore = "daily"]
+fn a_goal_looks_with_its_own_rates_and_at_an_entitys_eyes() {
+    struct Looker {
+        ticks: u32,
+    }
+    impl Goal for Looker {
+        fn flags(&self) -> GoalFlags {
+            GoalFlags::LOOK
+        }
+        fn name(&self) -> &'static str {
+            "Looker"
+        }
+        fn can_use(&mut self, _cx: &mut GoalContext<'_>) -> bool {
+            self.ticks < 2
+        }
+        fn start(&mut self, cx: &mut GoalContext<'_>) {
+            cx.look_at_with([1.5, 65.0, 4.5], 7.5, 40.0);
+        }
+        fn tick(&mut self, cx: &mut GoalContext<'_>) {
+            self.ticks += 1;
+            if self.ticks == 2
+                && let Some(other) = *OTHER.lock().unwrap()
+            {
+                cx.look_at_entity(LivingRef::new(other), 3.0, 10.0);
+            }
+        }
+    }
+    struct Lookers;
+    #[mod_api::sunrise_part]
+    impl EntityPart for Lookers {
+        fn register_goals(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut RegisterGoalsEvent<'_, '_>,
+        ) {
+            event.goals.add_goal(6, Looker { ticks: 0 });
+        }
+    }
+    struct LookMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for LookMod {
+        fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+            r.entity_part("minecraft:zombie", Lookers);
+        }
+    }
+    let entries = || vec![ModEntry::new("looks", Box::new(LookMod))];
+    mod_platform::__private::install(entries().into());
+    sunrise_gameplay_common::game::api_values::install_parts(&entries()).unwrap();
+    with_game(|game| {
+        zombie(game, 90, [3.5, 65.0, 3.5]);
+        zombie(game, 91, [3.5, 66.0, 5.5]);
+        let other = game.entity(91).unwrap();
+        set_other(other);
+        let eye = game.entities.mobs[1].eye_y();
+        let feet = game.entities.mobs[1].core.position.y;
+        assert_ne!(eye, feet, "the fixture's eyes sit above its feet");
+        game.entities.mobs[0].ai.goals.clear();
+        restage_and_flush_goals(game, 0);
+
+        tick_goals(game, 0);
+        let look = &game.entities.mobs[0].ai.look;
+        assert_eq!(look.wanted, [1.5, 65.0, 4.5]);
+        assert_eq!((look.y_max_rot_speed, look.x_max_rot_angle), (7.5, 40.0));
+        assert_eq!(look.cooldown, 2, "setLookAt waits two ticks, as vanilla");
+
+        tick_goals(game, 0);
+        let look = &game.entities.mobs[0].ai.look;
+        assert_eq!(
+            look.wanted,
+            [3.5, eye, 5.5],
+            "the entity's eye is the wanted position"
+        );
+        assert_eq!((look.y_max_rot_speed, look.x_max_rot_angle), (3.0, 10.0));
+    });
+}
+
+/// A goal asks the pathfinder before it commits (#7779): the probe answers
+/// through the same engine search as the mob handle's `can_path_to`, and
+/// starts no path.
+#[test]
+#[ignore = "daily"]
+fn a_goal_asks_the_pathfinder_before_it_commits() {
+    struct Prober;
+    impl Goal for Prober {
+        fn flags(&self) -> GoalFlags {
+            GoalFlags::MOVE
+        }
+        fn name(&self) -> &'static str {
+            "Prober"
+        }
+        fn can_use(&mut self, _cx: &mut GoalContext<'_>) -> bool {
+            true
+        }
+        fn start(&mut self, cx: &mut GoalContext<'_>) {
+            assert!(
+                cx.can_path_to([8.5, 65.0, 3.5], 1),
+                "a spot on the same floor is walkable"
+            );
+            assert!(
+                !cx.can_path_to([100.5, 65.0, 3.5], 1),
+                "a target in an unloaded column has no path"
+            );
+            assert!(!cx.can_path_to([8.5, 65.0, 3.5], -1));
+            assert!(!cx.can_path_to([f64::NAN, 65.0, 3.5], 1));
+        }
+    }
+    struct Probers;
+    #[mod_api::sunrise_part]
+    impl EntityPart for Probers {
+        fn register_goals(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut RegisterGoalsEvent<'_, '_>,
+        ) {
+            event.goals.add_goal(6, Prober);
+        }
+    }
+    struct ProbeMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for ProbeMod {
+        fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+            r.entity_part("minecraft:zombie", Probers);
+        }
+    }
+    let entries = || vec![ModEntry::new("probes", Box::new(ProbeMod))];
+    mod_platform::__private::install(entries().into());
+    sunrise_gameplay_common::game::api_values::install_parts(&entries()).unwrap();
+    with_game(|game| {
+        fixture_resident_column(&mut game.world, (0, 0));
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                game.world.set(x, 64, z, stone).unwrap();
+            }
+        }
+        zombie(game, 85, [3.5, 65.0, 3.5]);
+        game.entities.mobs[0].ai.goals.clear();
+        restage_and_flush_goals(game, 0);
+        tick_goals(game, 0);
+        assert!(
+            game.entities.mobs[0].ai.nav.path.is_none(),
+            "the probe started no path"
+        );
+        assert!(
+            game.entities.mobs[0].ai.nav.target_pos.is_none(),
+            "and left no searched target"
+        );
+    });
+}
+
+/// A goal snaps its mob, facing where it says, and ends the path it
+/// follows (#7779); a non-finite spot or angle changes nothing.
+#[test]
+#[ignore = "daily"]
+fn a_goal_snaps_its_mob_and_stops_its_path() {
+    struct Snapper;
+    impl Goal for Snapper {
+        fn flags(&self) -> GoalFlags {
+            GoalFlags::MOVE
+        }
+        fn name(&self) -> &'static str {
+            "Snapper"
+        }
+        fn can_use(&mut self, _cx: &mut GoalContext<'_>) -> bool {
+            true
+        }
+        fn start(&mut self, cx: &mut GoalContext<'_>) {
+            let before = cx.mob().entity().position(cx.host()).unwrap();
+            assert!(
+                !cx.snap_to([f64::NAN, before[1], before[2]], 0.0, 0.0),
+                "a non-finite spot is refused"
+            );
+            assert_eq!(
+                cx.mob().entity().position(cx.host()).unwrap(),
+                before,
+                "and the mob stays where it was"
+            );
+            assert!(
+                !cx.snap_to(before, f32::NAN, 0.0),
+                "a non-finite angle is refused"
+            );
+            assert!(cx.snap_to([10.5, 65.0, 10.5], 90.0, 15.0));
+        }
+    }
+    struct Snappers;
+    #[mod_api::sunrise_part]
+    impl EntityPart for Snappers {
+        fn register_goals(
+            &self,
+            _host: &mut dyn mod_api::ServerHost,
+            event: &mut RegisterGoalsEvent<'_, '_>,
+        ) {
+            event.goals.add_goal(6, Snapper);
+        }
+    }
+    struct SnapMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for SnapMod {
+        fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+            r.entity_part("minecraft:zombie", Snappers);
+        }
+    }
+    let entries = || vec![ModEntry::new("snaps", Box::new(SnapMod))];
+    mod_platform::__private::install(entries().into());
+    sunrise_gameplay_common::game::api_values::install_parts(&entries()).unwrap();
+    with_game(|game| {
+        fixture_resident_column(&mut game.world, (0, 0));
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                game.world.set(x, 64, z, stone).unwrap();
+            }
+        }
+        zombie(game, 84, [3.5, 65.0, 3.5]);
+        let mob = game.mob(game.entity(84).unwrap()).unwrap();
+        // A path the snap must end.
+        assert!(mob.move_to(game, [8.5, 65.0, 3.5], 1.0));
+        assert_eq!(mob.is_done(game), Some(false));
+        game.entities.mobs[0].ai.goals.clear();
+        restage_and_flush_goals(game, 0);
+
+        tick_goals(game, 0);
+        let snapped = &game.entities.mobs[0];
+        assert_eq!(
+            [
+                snapped.core.position.x,
+                snapped.core.position.y,
+                snapped.core.position.z
+            ],
+            [10.5, 65.0, 10.5]
+        );
+        assert_eq!([snapped.yaw, snapped.head_pitch], [90.0, 15.0]);
+        assert_eq!(
+            snapped.previous, snapped.core.position,
+            "snapTo moves the old position with it"
+        );
+        assert!(snapped.ai.nav.path.is_none(), "the navigator stopped");
+        assert_eq!(mob.is_done(game), Some(true));
+    });
+}
+
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
 use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt6 as _;

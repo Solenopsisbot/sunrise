@@ -423,11 +423,65 @@ impl GoalCxBackend for GoalCx<'_, '_> {
         self.m.nav_stop();
     }
 
+    fn can_path_to(&mut self, at: [f64; 3], accuracy: i32) -> bool {
+        // The handle's own boundary, the same one `MobRef::can_path_to` takes.
+        if !super::native_mob_navigation::navigation_point_accepts(at) || accuracy < 0 {
+            return false;
+        }
+        let target = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        self.m.can_create_path_to(self.w, target, accuracy)
+    }
+
     fn look_at(&mut self, at: [f64; 3]) {
         // The look control's boundary, as the navigation handle takes it.
         if super::native_mob_navigation::navigation_look_accepts(at) {
             self.m.look_at(at);
         }
+    }
+
+    fn look_at_with(&mut self, at: [f64; 3], yaw_speed: f32, pitch_speed: f32) {
+        // The same coordinate boundary as `look_at`, and the rates vanilla's
+        // `setLookAt` stores as they come: a rate that is not finite is not
+        // taken, so the head never turns by a NaN.
+        if super::native_mob_navigation::navigation_look_accepts(at)
+            && yaw_speed.is_finite()
+            && pitch_speed.is_finite()
+        {
+            self.m.look_at_speed(at, yaw_speed, pitch_speed);
+        }
+    }
+
+    fn look_at_entity(&mut self, at: LivingRef, yaw_speed: f32, pitch_speed: f32) {
+        if !yaw_speed.is_finite() || !pitch_speed.is_finite() {
+            return;
+        }
+        // `LookControl.setLookAt(Entity, ...)` wants `getX`, `getEyeY`,
+        // `getZ`: the entity's eye position, resolved in the tick's view.
+        if let Some(eye) = self.r_entity_eye_position(at.entity()) {
+            self.m.look_at_speed(eye, yaw_speed, pitch_speed);
+        }
+    }
+
+    fn snap_to(&mut self, at: [f64; 3], yaw: f32, pitch: f32) -> bool {
+        if !at.iter().all(|v| v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+            return false;
+        }
+        // `Entity.snapTo`: one position update of its own, told to the section
+        // tracking as every teleport is, the motion kept; then `setYRot`,
+        // `setXRot` and the navigator's stop.
+        mobs::living::teleports::snap_to_with(
+            self.m,
+            Vec3::new(at[0], at[1], at[2]),
+            self.w.section_writer.clone(),
+        );
+        self.m.yaw = yaw;
+        self.m.head_pitch = pitch;
+        self.m.nav_stop();
+        true
     }
 
     fn set_target(&mut self, target: Option<LivingRef>) -> bool {

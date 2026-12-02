@@ -158,8 +158,20 @@ pub enum BehaviorOp {
 pub struct StagedGoals {
     mob_entity: u32,
     mob_id: String,
-    goals: Vec<(i32, ModGoal)>,
-    targets: Vec<(i32, ModGoal)>,
+    goals: Vec<(i32, Staged)>,
+    targets: Vec<(i32, Staged)>,
+}
+
+/// One goal a listener staged, in registration order: a mod's own, or a
+/// vanilla kind the engine builds when the listener's writes commit.
+enum Staged {
+    /// A mod's [`mod_api::Goal`], boxed.
+    Mod(ModGoal),
+    /// A vanilla goal kind ([`mod_api::GoalSpec`]) not yet built.
+    Vanilla(mod_api::GoalSpec),
+    /// A vanilla goal kind the game built, `None` where its class does not
+    /// hold it or its numbers are ones vanilla's constructor refuses.
+    Built(Option<Box<dyn EngineGoal>>),
 }
 
 impl StagedGoals {
@@ -173,19 +185,57 @@ impl StagedGoals {
         }
     }
 
-    /// Apply every accepted staged goal to the mob's goal and target selectors.
+    /// Build every staged vanilla kind through `build` — the game's own
+    /// `boxed_goal`, which answers `None` for a goal this mob's class does not
+    /// hold. The caller runs it before it borrows the mob's selectors.
+    pub fn build_vanilla(
+        &mut self,
+        mut build: impl FnMut(&mod_api::GoalSpec) -> Option<Box<dyn EngineGoal>>,
+    ) {
+        fn build_list(
+            list: &mut [(i32, Staged)],
+            build: &mut impl FnMut(&mod_api::GoalSpec) -> Option<Box<dyn EngineGoal>>,
+        ) {
+            for (_, staged) in list.iter_mut() {
+                let built = match staged {
+                    Staged::Vanilla(spec) => build(spec),
+                    Staged::Mod(_) | Staged::Built(_) => continue,
+                };
+                *staged = Staged::Built(built);
+            }
+        }
+        build_list(&mut self.goals, &mut build);
+        build_list(&mut self.targets, &mut build);
+    }
+
+    /// Apply every accepted staged goal to the mob's goal and target
+    /// selectors, in registration order. A vanilla kind never passed through
+    /// [`build_vanilla`](Self::build_vanilla) is not applied.
     pub fn apply_to(self, goals: &mut GoalSelector, targets: &mut GoalSelector) {
-        for (priority, goal) in self.goals {
-            goals.add_boxed(priority, Box::new(goal));
+        fn apply_list(list: Vec<(i32, Staged)>, selector: &mut GoalSelector) {
+            for (priority, staged) in list {
+                match staged {
+                    Staged::Mod(goal) => selector.add_boxed(priority, Box::new(goal)),
+                    Staged::Built(Some(goal)) => selector.add_boxed(priority, goal),
+                    Staged::Built(None) | Staged::Vanilla(_) => {}
+                }
+            }
         }
-        for (priority, goal) in self.targets {
-            targets.add_boxed(priority, Box::new(goal));
-        }
+        apply_list(self.goals, goals);
+        apply_list(self.targets, targets);
     }
 
     /// Discard all staged goals behind each registering mod's panic fence.
     pub fn discard(self) {
-        for (_, goal) in self.goals.into_iter().chain(self.targets) {
+        for goal in
+            self.goals
+                .into_iter()
+                .chain(self.targets)
+                .filter_map(|(_, staged)| match staged {
+                    Staged::Mod(goal) => Some(goal),
+                    Staged::Vanilla(_) | Staged::Built(_) => None,
+                })
+        {
             mod_api::runtime::discard_registration(
                 (mod_api::HookId::RegisterGoals, "register_goals"),
                 Some(goal.mod_id),
@@ -203,7 +253,7 @@ impl mod_api::GoalRegistrarBackend for StagedGoals {
         priority: i32,
         goal: Box<dyn mod_api::Goal>,
     ) {
-        let goal = ModGoal::new(self.mob_entity, mod_id, part, goal);
+        let goal = Staged::Mod(ModGoal::new(self.mob_entity, mod_id, part, goal));
         self.goals.push((priority, goal));
     }
 
@@ -214,8 +264,16 @@ impl mod_api::GoalRegistrarBackend for StagedGoals {
         priority: i32,
         goal: Box<dyn mod_api::Goal>,
     ) {
-        let goal = ModGoal::new(self.mob_entity, mod_id, part, goal);
+        let goal = Staged::Mod(ModGoal::new(self.mob_entity, mod_id, part, goal));
         self.targets.push((priority, goal));
+    }
+
+    fn add_vanilla_goal(&mut self, priority: i32, goal: mod_api::GoalSpec) {
+        self.goals.push((priority, Staged::Vanilla(goal)));
+    }
+
+    fn add_vanilla_target_goal(&mut self, priority: i32, goal: mod_api::GoalSpec) {
+        self.targets.push((priority, Staged::Vanilla(goal)));
     }
 
     fn mob_id(&self) -> &str {
@@ -229,7 +287,10 @@ impl mod_api::GoalRegistrarBackend for StagedGoals {
     fn rollback(&mut self, (goals_len, targets_len): (usize, usize)) {
         let discarded_goals = self.goals.split_off(goals_len);
         let discarded_targets = self.targets.split_off(targets_len);
-        for (_, goal) in discarded_goals.into_iter().chain(discarded_targets) {
+        for (_, staged) in discarded_goals.into_iter().chain(discarded_targets) {
+            let Staged::Mod(goal) = staged else {
+                continue;
+            };
             mod_api::runtime::discard_registration(
                 (mod_api::HookId::RegisterGoals, "register_goals"),
                 Some(goal.mod_id),
@@ -286,7 +347,6 @@ impl std::fmt::Debug for ModGoal {
             .finish()
     }
 }
-
 impl EngineGoal for ModGoal {
     fn flags(&self) -> u8 {
         self.goal.as_ref().map_or(0, |goal| goal.flags().bits())
@@ -335,5 +395,76 @@ impl EngineGoal for ModGoal {
 
     fn name(&self) -> &'static str {
         self.goal.as_ref().map_or("ModGoal", |goal| goal.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A goal the game's builder answers for, named after the kind it builds.
+    #[derive(Debug)]
+    struct Built(&'static str);
+    impl EngineGoal for Built {
+        fn flags(&self) -> u8 {
+            0
+        }
+        fn can_use(&mut self, _: &mut Mob, _: &mut Cx) -> bool {
+            false
+        }
+        fn box_clone(&self) -> Box<dyn EngineGoal> {
+            Box::new(Built(self.0))
+        }
+        fn name(&self) -> &'static str {
+            self.0
+        }
+    }
+
+    /// A listener's vanilla kinds are built by the game's own builder and land
+    /// in the selector they were staged for, in registration order; a kind the
+    /// builder refuses is not added; and one staged after a checkpoint goes
+    /// with the listener that aborted.
+    #[test]
+    fn staged_vanilla_goals_are_built_applied_and_rolled_back() {
+        let mut staged = StagedGoals::new(9, "minecraft:zombie".into());
+        {
+            let mut registrar = mod_api::GoalRegistrar::new(&mut staged);
+            registrar.vanilla_goal(3, mod_api::GoalSpec::RandomLookAround);
+            registrar.vanilla_target_goal(2, mod_api::GoalSpec::HurtByTarget { alert: false });
+        }
+        let checkpoint = mod_api::GoalRegistrarBackend::checkpoint(&staged);
+        {
+            let mut registrar = mod_api::GoalRegistrar::new(&mut staged);
+            registrar.vanilla_goal(1, mod_api::GoalSpec::Float);
+            registrar.vanilla_target_goal(1, mod_api::GoalSpec::RandomLookAround);
+        }
+        mod_api::GoalRegistrarBackend::rollback(&mut staged, checkpoint);
+
+        let mut asked = Vec::new();
+        staged.build_vanilla(|spec| {
+            asked.push(spec.id());
+            // The game's builder answers None for a kind this mob's class does
+            // not hold; one kind stands for that answer here.
+            (spec.id() != "hurt_by_target")
+                .then(|| Box::new(Built(spec.id())) as Box<dyn EngineGoal>)
+        });
+        assert_eq!(
+            asked,
+            ["random_look_around", "hurt_by_target"],
+            "the rolled-back kinds never reach the builder"
+        );
+
+        let mut goals = GoalSelector::default();
+        let mut targets = GoalSelector::default();
+        staged.apply_to(&mut goals, &mut targets);
+        assert_eq!(
+            goals.entries().collect::<Vec<_>>(),
+            [(3, "random_look_around", false)],
+            "the goal selector's kind lands at its priority"
+        );
+        assert!(
+            targets.entries().next().is_none(),
+            "a kind the builder refuses is not added"
+        );
     }
 }
