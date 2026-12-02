@@ -135,6 +135,11 @@ let done = self.edit_state(event.subject.host(), entity, |_, _tx, progress| {
   `PartStateError::Unavailable` means the transaction could not open and the closure did not run.
   If the edit closure returns a `Result`, that result is its output, not a commit vote. To make
   a failed storage call abort the whole edit, propagate its error in an enclosing `host.transaction`.
+- `edit_state_in` is the same edit through the level writer a block-level hook lends instead of a
+  `Host` (`neighbor_changed`, `tick_block`, `random_tick`, `on_place`): the closure gets only the
+  draft, and the edit books with that level write, so a `state_in` read through the same writer
+  already sees it. Use it to store what the hook told the block — the signal a machine keeps in
+  its tile — instead of settling the position later with a full host.
 - Every call checks the key and handle first. A stale key from a prior installation gives
   `PartStateError::Attachment { error: AttachmentError::StaleKey, .. }`. A handle from another
   level gives `PartStateError::OtherLevel`. A removed, replaced or unloaded block entity gives
