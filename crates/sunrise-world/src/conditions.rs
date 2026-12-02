@@ -9,10 +9,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// How many handler tests may nest inside one another before the load refuses the file:
-/// JSON cannot cycle, so only a handler that re-enters its own type reaches this bound.
-const MAX_NESTED_HANDLER_TESTS: usize = 64;
-
 /// NeoForge's file conditions key (`ConditionalOps.DEFAULT_CONDITIONS_KEY`): a list.
 pub const NEOFORGE_KEY: &str = "neoforge:conditions";
 /// Fabric API's file conditions key (`ResourceConditions.CONDITIONS_KEY`): one condition, or a
@@ -609,9 +605,6 @@ pub struct ConditionEvaluation<'program, 'load> {
     /// Set by the first operand this load cannot answer; the program then reports it
     /// instead of its boolean result. Shared with the evaluator lent to a handler.
     missing_context: Cell<Option<&'static str>>,
-    /// Handler tests already on the stack when this program started (see
-    /// [`MAX_NESTED_HANDLER_TESTS`]).
-    depth: usize,
 }
 
 enum EvaluationFrame<'program, 'load> {
@@ -666,13 +659,9 @@ impl<'program, 'load> ConditionEvaluation<'program, 'load> {
                     {
                         return Ok(ConditionProgress::NeedsRegistry(registry));
                     }
-                    node => node.test_operand(
-                        self.load,
-                        context,
-                        &self.missing_context,
-                        pending,
-                        self.depth,
-                    )?,
+                    node => {
+                        node.test_operand(self.load, context, &self.missing_context, pending)?
+                    }
                 },
                 _ => unreachable!("a running condition has a list or operand"),
             };
@@ -706,7 +695,6 @@ impl<'load> DecodedFileConditions<'load> {
             load: self.load,
             frames: vec![EvaluationFrame::List(true, self.nodes.iter())],
             missing_context: Cell::new(None),
-            depth: 0,
         }
     }
 
@@ -1131,12 +1119,9 @@ impl<'a> Condition<'a> {
             | Self::Registered { .. }
             | Self::TagEmpty { .. }
             | Self::TagBound { .. } => true,
-            // A handler may test a nested condition through the lent evaluator, so its
-            // answer can depend on any part of the context; only it knows which.
-            Self::Custom(..) => true,
             Self::Not(child) => child.reads_context(),
             Self::Combinator { children, .. } => children.iter().any(Self::reads_context),
-            Self::ModLoaded(_) | Self::Literal(_) => false,
+            Self::ModLoaded(_) | Self::Literal(_) | Self::Custom(..) => false,
         }
     }
 
@@ -1146,7 +1131,6 @@ impl<'a> Condition<'a> {
         context: &Context,
         missing_context: &Cell<Option<&'static str>>,
         pending: &dyn Fn(&str) -> bool,
-        depth: usize,
     ) -> Verdict {
         let unavailable = |reason| {
             if missing_context.get().is_none() {
@@ -1193,7 +1177,6 @@ impl<'a> Condition<'a> {
                     context,
                     missing_context,
                     pending,
-                    depth: depth + 1,
                 };
                 handler(&Value::Object(args), &lent).map_err(ConditionError::Invalid)?
             }
@@ -1214,17 +1197,10 @@ struct LentContext<'a> {
     context: &'a Context,
     missing_context: &'a Cell<Option<&'static str>>,
     pending: &'a dyn Fn(&str) -> bool,
-    /// Handler tests on the stack, this one included.
-    depth: usize,
 }
 
 impl mod_api::LoadConditionContext for LentContext<'_> {
     fn test(&self, condition: &Value) -> Result<bool, mod_api::ConditionError> {
-        if self.depth > MAX_NESTED_HANDLER_TESTS {
-            return Err(mod_api::ConditionError::new(format!(
-                "load conditions nest more than {MAX_NESTED_HANDLER_TESTS} handler tests deep"
-            )));
-        }
         let handlers = self
             .load
             .registered
@@ -1236,7 +1212,6 @@ impl mod_api::LoadConditionContext for LentContext<'_> {
             load: self.load,
             frames: vec![EvaluationFrame::Operand(&node)],
             missing_context: Cell::new(None),
-            depth: self.depth,
         };
         let progress = evaluation.advance_context(self.context, self.pending);
         // A load that cannot answer the nested condition omits the enclosing file, as it
