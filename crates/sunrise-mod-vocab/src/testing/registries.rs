@@ -1,15 +1,19 @@
-//! The registries fake: item reports, items with slots of their own, and the loaded mods.
-use crate::{ItemStack, Tag};
-use std::collections::{HashMap, HashSet};
+//! The registries fake: item reports, items with slots of their own, content menu types, and
+//! the loaded mods.
+use crate::{ItemStack, MenuKey, Tag};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // no wire: in-process testing harness state, not a mod boundary payload.
 /// The registries a test reads: each item's default components (its item report), the items
-/// that hold slots of their own, and the mods loaded beside the one under test.
+/// that hold slots of their own, the content menu types and their declared data slots, and the
+/// mods loaded beside the one under test.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakeRegistries {
     components: HashMap<(String, String), Tag>,
     containers: HashMap<String, usize>,
+    menus: BTreeMap<String, usize>,
+    menu_order: Vec<String>,
     loaded: HashSet<String>,
     fluid_sounds: HashMap<String, (&'static str, &'static str)>,
     fluid_buckets: HashMap<String, String>,
@@ -59,6 +63,33 @@ impl FakeRegistries {
     pub fn item_slots(&mut self, item: &str, slots: usize) -> &mut Self {
         self.containers.insert(item.to_owned(), slots);
         self
+    }
+    /// Declares the content menu type `id` with `data_slots` data slots, as its
+    /// `data/<mod>/sunrise/menu/` file does, and resolves this load's menu registry to every
+    /// declared type. Returns the type's key, for [`crate::ModMenuOpen::new`]. The type is
+    /// declared to the fake only: a type this call did not declare is refused as `NotModMenu`.
+    pub fn menu_type(&mut self, id: &str, data_slots: usize) -> Result<MenuKey, Vec<String>> {
+        if crate::parts::installed().is_none() {
+            crate::parts::install_input(
+                crate::__private::parts_installation::InstalledInput::default(),
+            );
+        }
+        if !self.menus.contains_key(id) {
+            self.menu_order.push(id.to_owned());
+        }
+        self.menus.insert(id.to_owned(), data_slots);
+        crate::content::registry_keys::resolve_menus(self.menu_order.iter().map(String::as_str))?;
+        let key = crate::content::registry_keys::menu_keys()
+            .into_iter()
+            .find(|key| {
+                crate::content::registry_keys::menu_key_id(*key).as_deref() == Some(id)
+            })
+            .ok_or_else(|| vec![format!("menu type {id} did not resolve")])?;
+        Ok(key)
+    }
+    /// The data slots the fake's menu type `id` declares, if a test declared it.
+    pub(super) fn menu_data_slots(&self, id: &str) -> Option<usize> {
+        self.menus.get(id).copied()
     }
     /// Gives fluid `fluid` the sounds a bucket plays as it fills with it (`pickup`) and empties
     /// it (`empty`), as [`FluidKey::pickup_sound`](crate::FluidKey::pickup_sound) and

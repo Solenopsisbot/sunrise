@@ -57,6 +57,8 @@ mod game_rules;
 mod journal;
 #[path = "testing/level.rs"]
 mod level;
+#[path = "testing/menus.rs"]
+mod menus;
 #[path = "testing/payloads.rs"]
 mod payloads;
 #[path = "testing/players.rs"]
@@ -80,6 +82,7 @@ pub use level::{
     FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
     FakeLevel, FakeSound, FakeTank,
 };
+pub use menus::{FakeMenus, FakeModMenu};
 pub use payloads::FakePayload;
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
 pub use recipes::FakeRecipes;
@@ -262,9 +265,9 @@ impl Drop for RestoreControllers {
 
 // no wire: in-process testing harness state, not a mod boundary payload.
 /// A server and client host for tests, composed of one fake per service: the registries, the
-/// players, one level, the commands and messages services, and the transaction journal, which
-/// keeps the players, the level and the payload sends on each transaction and puts them back
-/// when it aborts.
+/// players, one level, the blockless mod menus they open, the commands and messages services,
+/// and the transaction journal, which keeps the players, the level, payload sends and menus on each
+/// transaction and puts them back when it aborts.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -281,18 +284,21 @@ pub struct FakeHost {
     pub players: FakePlayers,
     /// The one level.
     pub level: FakeLevel,
+    /// The blockless mod menus opened, and their live data.
+    pub menus: FakeMenus,
     /// The command service.
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
     /// The recipe tags and recipe files the test hands the host.
     pub recipes: FakeRecipes,
-    /// The transaction journal over the players, the level, the payload sends and the holders'
+    /// The transaction journal over players, the level, payloads, open menus and holders'
     /// attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
         Vec<FakePayload>,
+        FakeMenus,
         sunrise_mod_runtime::attachments::Attachments,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
@@ -480,20 +486,26 @@ impl FakeHost {
                     host.players.clone(),
                     host.level.clone(),
                     host.payloads.clone(),
+                    host.menus.clone(),
                     host.attachments.clone(),
                 )
             },
-            |host, (players, level, payloads, attachments)| {
+            |host, (players, level, payloads, menus, attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
                 host.payloads = payloads;
+                host.menus = menus;
                 host.attachments = attachments;
             },
             |host, tx| run(host, tx, slot),
         )?;
         let published = guard.finish(committed);
-        // The outermost commit plays what waited for it; an abort already restored `level`.
+        // The outermost commit installs the menus opened inside the transaction and plays what
+        // waited for it; an abort already restored `menus` and `level`.
         if self.journal.depth() == 0 {
+            if committed {
+                self.menus.commit_staged();
+            }
             for queued in std::mem::take(&mut self.level.fluid_effects) {
                 self.play_fluid_effects(queued);
             }
@@ -649,6 +661,20 @@ impl crate::prelude::RecipesHost for FakeHost {
         std::sync::Arc::from([])
     }
 }
+
+impl crate::prelude::KeysHost for FakeHost {
+    /// The menu types the fake declared, in declaration order. The other registry-wide reads
+    /// keep the generated default and fail by name.
+    fn menu_keys(&self) -> Vec<crate::MenuKey> {
+        crate::content::registry_keys::menu_keys()
+            .into_iter()
+            .filter(|key| {
+                crate::content::registry_keys::menu_key_id(*key)
+                    .is_some_and(|id| self.registries.menu_data_slots(&id).is_some())
+            })
+            .collect()
+    }
+}
 crate::impl_host_areas!(
     FakeHost,
     except(
@@ -656,6 +682,7 @@ crate::impl_host_areas!(
         block_states,
         entities,
         items,
+        keys,
         levels,
         mod_state,
         payload_tokens,
@@ -1103,6 +1130,10 @@ impl crate::prelude::KeysBackend for FakeHost {
     fn fluid_key_id(&self, key: crate::FluidKey) -> Option<&str> {
         crate::content::registry_keys::fluid_id(key)
     }
+
+    fn menu_key_id(&self, key: crate::MenuKey) -> Option<crate::RegistryName> {
+        crate::content::registry_keys::menu_key_id(key)
+    }
 }
 impl crate::prelude::PlayerInventoryBackend for FakeHost {
     fn player_selected_slot(&self, player: PlayerRef) -> Option<usize> {
@@ -1299,6 +1330,7 @@ crate::impl_backend_areas!(
         level_rules,
         level_ticking,
         player_inventory,
+        player_menus,
         player_modes,
         player_session,
         player_world
@@ -1681,8 +1713,10 @@ crate::impl_backend_mut_areas!(
         level_effects,
         level_rules,
         level_ticking,
+        menus,
         mod_state,
         payloads,
+        player_menus,
         player_messages
     )
 );
