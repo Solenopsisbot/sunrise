@@ -107,6 +107,7 @@ impl BlockStateFile {
     }
 }
 fn root(text: &str) -> Result<&RawValue> {
+    validate_gson_nesting(text)?;
     let raw: &RawValue = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))?;
     validate_number_tokens(raw)?;
     Ok(raw)
@@ -140,7 +141,7 @@ impl BlockStateDefinition {
                         let fields = object(v)?;
                         Ok(Selector {
                             condition: optional(&fields, "when")
-                                .map(|raw| Condition::decode(raw, 0))
+                                .map(Condition::decode)
                                 .transpose()?,
                             variant: VariantSet::decode(required(&fields, "apply")?)?,
                         })
@@ -221,18 +222,8 @@ impl VariantSet {
         Ok(Self::Weighted(entries))
     }
 }
-/// How deep `OR` and `AND` conditions may nest. Vanilla's only limit is the JVM stack, so this is
-/// a choice far above any real pack: it is serde_json's own recursion limit, which this crate's
-/// `items/*.json` decoding already gets.
-const MAX_CONDITION_DEPTH: u8 = 128;
-
 impl Condition {
-    /// Decodes a condition under `depth` `OR`/`AND` layers, refusing one nested deeper than
-    /// [`MAX_CONDITION_DEPTH`] rather than overflowing the stack on a hostile pack.
-    fn decode(raw: &RawValue, depth: u8) -> Result<Self> {
-        if depth > MAX_CONDITION_DEPTH {
-            return Err(error("blockstate conditions nest too deeply"));
-        }
+    fn decode(raw: &RawValue) -> Result<Self> {
         let fields = object(raw)?;
         if fields.len() == 1 {
             for name in ["OR", "AND"] {
@@ -240,7 +231,7 @@ impl Condition {
                     && let Ok(values) = array(raw).and_then(|values| {
                         values
                             .into_iter()
-                            .map(|c| Self::decode(c, depth + 1))
+                            .map(Self::decode)
                             .collect::<Result<Vec<_>>>()
                     })
                 {

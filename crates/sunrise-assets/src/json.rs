@@ -20,6 +20,46 @@ pub(crate) type Object<'a> = BTreeMap<String, &'a RawValue>;
 pub(crate) fn error(message: &str) -> DecodeError {
     DecodeError(message.to_owned())
 }
+
+/// Vanilla reads blockstates with `net.minecraft.util.StrictJsonParser.parse` and block models
+/// with `GsonHelper.fromJson`. Both build a strict Gson `JsonReader`, whose default nesting
+/// limit is 255: the 256th open array or object throws `MalformedJsonException`, which the
+/// call site sees as `JsonSyntaxException`, and the loader answers by refusing that one file
+/// and carrying on with the rest.
+///
+/// Counting `{` and `[` outside string literals (backslash escapes included) keeps that
+/// boundary, including inside fields the resource decoder itself skips.
+pub(crate) fn validate_gson_nesting(text: &str) -> Result<()> {
+    const LIMIT: usize = 255;
+    let mut depth = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > LIMIT {
+                    return Err(error("JSON nesting limit 255 reached"));
+                }
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Whether a syntactically valid JSON number is classified as numeric by the
 /// native reader. Its wrapping i64 scanner can hit zero after overflow, causing
 /// the next integer digit to be rejected as if it followed a leading zero.

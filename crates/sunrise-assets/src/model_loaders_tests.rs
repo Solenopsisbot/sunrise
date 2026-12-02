@@ -51,6 +51,25 @@ fn bake(library: &ModelLibrary, name: &str, turns: [u8; 3]) -> Vec<ModelQuad> {
 
 const CUBOID: &str = r##"{"textures":{"side":"block/post"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"#side"}}}]}"##;
 
+/// Gson's `JsonReader` accepts 255 nested arrays and objects and refuses the 256th. The witness
+/// ran these exact documents through `GsonHelper.fromJson` (the block model entry point): the
+/// first parses, the second throws `JsonParseException` wrapping `Nesting limit 255 reached`.
+#[test]
+fn composite_models_at_and_past_gson_nesting_limit() {
+    // Each composite wrapper adds its object and `children` object; the leaf and the field it
+    // skips add one per `ignored` level.
+    let document = |ignored: usize| {
+        let ignored = r#"{"x":"#.repeat(ignored) + "0" + &"}".repeat(ignored);
+        let mut model = format!(r#"{{"elements":[],"ignored":{ignored}}}"#);
+        for _ in 0..126 {
+            model = format!(r#"{{"loader":"neoforge:composite","children":{{"a":{model}}}}}"#);
+        }
+        model
+    };
+    assert!(CuboidModel::from_json(&document(2)).is_ok());
+    assert!(CuboidModel::from_json(&document(3)).is_err());
+}
+
 #[test]
 fn loader_ids_are_canonicalized_before_binding() {
     for (id, expected) in [

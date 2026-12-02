@@ -238,7 +238,9 @@ impl CuboidModel {
         json: &str,
         loaders: &dyn Fn(&str) -> Option<LoaderProvider>,
     ) -> Result<Self> {
-        let raw = serde_json::Deserializer::from_str(json.strip_prefix('\u{feff}').unwrap_or(json))
+        let text = json.strip_prefix('\u{feff}').unwrap_or(json);
+        validate_gson_nesting(text)?;
+        let raw = serde_json::Deserializer::from_str(text)
             .into_iter::<&RawValue>()
             .next()
             .ok_or_else(|| error("empty model input"))??;
