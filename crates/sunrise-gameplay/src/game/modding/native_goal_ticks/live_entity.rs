@@ -80,16 +80,7 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_entity_classification(&self, entity: EntityRef) -> Option<MobCategory> {
-        Some(match self.entity_mob(entity)?.category() {
-            "monster" => MobCategory::Monster,
-            "creature" => MobCategory::Creature,
-            "ambient" => MobCategory::Ambient,
-            "axolotls" => MobCategory::Axolotls,
-            "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-            "water_creature" => MobCategory::WaterCreature,
-            "water_ambient" => MobCategory::WaterAmbient,
-            _ => MobCategory::Misc,
-        })
+        Some(MobCategory::from_name(self.entity_mob(entity)?.category()))
     }
 
     pub(super) fn r_entity_permanently_invulnerable(&self, entity: EntityRef) -> Option<bool> {
