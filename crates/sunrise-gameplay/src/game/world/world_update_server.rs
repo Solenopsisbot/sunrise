@@ -8,15 +8,25 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Forced idle eviction waits for writes before retiring columns.
-    pub(in crate::game) fn server_update_world_with_eviction(&mut self, wait: bool) -> Result<()> {
+    /// Returns how many columns this update's unload sweep dropped.
+    pub(in crate::game) fn server_update_world_with_eviction(&mut self, wait: bool) -> Result<u32> {
+        // A mod's own flush (`ServerGame::unload_unneeded_chunks_now`) must never re-enter this,
+        // whose plan and commit are mid-flight for the hooks it fires.
+        let running = std::mem::replace(&mut self.server.world_update_running, true);
+        let dropped = self.server_update_world_pass(wait);
+        self.server.world_update_running = running;
+        dropped
+    }
+
+    fn server_update_world_pass(&mut self, wait: bool) -> Result<u32> {
         let dim = self.common.dim;
         self.ask_edited_light_emission(dim);
         sunrise_level::spans::time("tick_pregen", || self.tick_pregen());
         if self.defer_chunk_disk_save() {
             return if wait {
-                self.admit_level_save()
+                self.admit_level_save().map(|_| 0)
             } else {
-                Ok(())
+                Ok(0)
             };
         }
         self.prune_disabled_async_chunk_requests();
@@ -142,7 +152,7 @@ impl crate::game::ServerGame<'_> {
                 .retain(|p, _| !unloaded_columns.contains(&(p.0 >> 4, p.2 >> 4)));
         }
         sunrise_level::spans::time("sync_tick_chunks", || self.sync_tick_chunks());
-        saved.map(|_| ())
+        saved.map(|_| u32::try_from(unloaded_columns.len()).unwrap_or(u32::MAX))
     }
     #[inline(always)]
     pub(in crate::game::server_side) fn update_world_server(&mut self, dim: Dim) {

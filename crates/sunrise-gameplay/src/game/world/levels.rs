@@ -24,6 +24,7 @@ use super::{
     sculk_server::{SculkLevelState, SculkState},
 };
 use mod_api::DimensionKey;
+use mod_api::LevelReadError;
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -2243,13 +2244,37 @@ impl crate::game::ServerGame<'_> {
         self.server.streaming.radius = -1;
         self.server.streaming.paused = false;
         self.server.streaming.force_unload_sweep();
-        let evicted = self.server_update_world_with_eviction(true);
+        let evicted = self.server_update_world_with_eviction(true).map(|_| ());
         self.rebuild_chunk_tickets(false);
         self.server.streaming.radius = prev_radius;
         self.server.streaming.paused = prev_paused;
         self.server.streaming.extra = prev_extra;
         self.enter_level(back)?;
         evicted
+    }
+
+    /// The level in place's own chunk unload pass, now: the ticket purge and unload/save sweep
+    /// `ServerChunkCache.tick` runs, through the level's chunk source and its one save path, and
+    /// nothing else of the tick. Reports the columns it dropped. Refused while the tick's own
+    /// pass runs, and while a `Host` transaction is open, whose tentative block entities the
+    /// sweep must not retire (`BlockEntities::defers_retirement`); the caller maps the refusal.
+    pub(in crate::game) fn unload_unneeded_chunks_now(
+        &mut self,
+    ) -> std::result::Result<u32, LevelReadError> {
+        if self.server.world_update_running || self.common.world.block_entities.defers_retirement()
+        {
+            return Err(LevelReadError::Unavailable);
+        }
+        self.server.streaming.purge_unknown_tickets();
+        self.server.streaming.force_unload_sweep();
+        match self.server_update_world_with_eviction(false) {
+            Ok(dropped) => Ok(dropped),
+            Err(error) => {
+                // A save the sweep could not submit keeps its columns, as a tick's does.
+                log::warn!("Sunrise: failed to save unloaded chunks or entities: {error}");
+                Ok(0)
+            }
+        }
     }
 
     /// Save and retire an explicitly unloaded runtime level, publishing its chunk and level unloads.
