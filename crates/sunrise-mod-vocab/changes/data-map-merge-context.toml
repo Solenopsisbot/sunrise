@@ -1,0 +1,27 @@
+ids = [
+    "trait:DataMapContext",
+    "method:DataMapContext::tag_members",
+    "method:DataMapContext::holder_set",
+    "method:DataMap::merge",
+    "method:DataMap::remove_partial",
+    "handle:RawDataMap::merge",
+    "handle:RawDataMap::remove_partial",
+]
+why = "A data map's merge and partial-removal callbacks are now lent a read-only `DataMapContext` (#7679). Before, neither was given the host, so a map whose value is a holder set could not expand a `#tag` the value names: it could only concatenate or keep the tag for someone else to resolve, which no one does. NeoForge's `DataMapValueMerger<R, HolderSet<T>>` and `DataMapValueRemover` are handed `HolderSet`s that answer `isImmediatelyResolvable()` and can be iterated against the loaded registries, and the Mekanism port needs that to union two resolvable sets. The context is the tags view the load is already resolving `#tag` keys with, lent for the call: `holder_set(value)` reads what a value names in the map's own registry (a `#tag`'s members in tag order, one id, or a list of them) and `tag_members(tag)` reads one tag's members. It holds no write path, no chunk load and no other registry, and it does not outlive the merge. This is the existing layer-merge moment widened, not a second registration form: there is no parallel 'merge with tags' callback. Merging runs while a pack layer loads, never in a tick, and a layer costs one lookup per tag it expands."
+migrate = """
+- `DataMap::merge` and `DataMap::remove_partial` take `context: &dyn DataMapContext` as their first parameter after `&self`:
+
+  ```rust
+  fn merge(
+      &self,
+      context: &dyn DataMapContext,
+      entry: &Identifier,
+      existing: &Tag,
+      incoming: &Tag,
+  ) -> Result<Tag, String>
+  ```
+
+  The defaults (last-wins, and refusing partial removers) are unchanged, so a map that overrides neither needs no change.
+- A closure passed to `RawDataMap::merge` or `RawDataMap::remove_partial` takes the context first: `|context, entry, existing, incoming|`.
+- To read a `#tag` a value names, call `context.holder_set(value)`: `Some(members)` when the load resolves it (a plain id gives one member, a list gives each element in order) and `None` when it does not, which is NeoForge's `HolderSet` that is not immediately resolvable. Keep the value as it is in that case rather than writing an empty set.
+"""
