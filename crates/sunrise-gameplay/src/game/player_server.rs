@@ -496,6 +496,14 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_mob_hit(&self) -> Option<(usize, f64, [f64; 3])> {
+        // A guest's attack named its entity: only that mob counts, never the crosshair's.
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .mob_index
+                .find_ref(&self.common.entities.mobs, id)?;
+            return Some((i, 0.0, [0.0; 3]));
+        }
         let CrosshairDecision::Entity(hit) = self.server_pick_ray_decision() else {
             return None;
         };
@@ -513,6 +521,11 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_block_distance(&self) -> Option<f64> {
+        // `handleAttack` strikes the packet's entity without a crosshair ray, so no block
+        // between the eyes and that entity may refuse it.
+        if self.server.forced_attack.is_some() {
+            return None;
+        }
         self.server_pick_unfiltered().map(|h| {
             let eye = self.server_aim().map(|(eye, _)| eye).unwrap_or_default();
             (0..3)
@@ -523,6 +536,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_frame_hit(&self) -> Option<(usize, f64)> {
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .entities
+                .item_frames
+                .iter()
+                .position(|f| f.id == id)?;
+            return Some((i, 0.0));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);
@@ -537,6 +559,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_boat_hit(&self) -> Option<(usize, f64)> {
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)?;
+            return Some((i, 0.0));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);
@@ -551,6 +582,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_cart_hit(&self) -> Option<(usize, f64)> {
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == id)?;
+            return Some((i, 0.0));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);
@@ -565,6 +605,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_armor_stand_hit(&self) -> Option<(usize, f64, [f64; 3])> {
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .position(|a| !a.marker && a.core.id == id)?;
+            return Some((i, 0.0, [0.0; 3]));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);
@@ -583,6 +632,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_painting_hit(&self) -> Option<(usize, f64)> {
+        if let Some(id) = self.server.forced_attack {
+            let i = self
+                .common
+                .entities
+                .paintings
+                .iter()
+                .position(|p| p.id == id)?;
+            return Some((i, 0.0));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);
@@ -597,6 +655,28 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game) fn server_dragon_hit(&self) -> Option<(u32, f64)> {
+        if let Some(id) = self.server.forced_attack {
+            if let Some(dragon) = self
+                .common
+                .entities
+                .dragon
+                .as_ref()
+                .filter(|d| d.id != 0 && d.alive())
+                && let Some(part) =
+                    sunrise_gameplay_common::game::dragon_common::dragon_part_index(dragon.id, id)
+            {
+                return Some((
+                    sunrise_gameplay_common::game::dragon_common::SPECIAL + part as u32,
+                    0.0,
+                ));
+            }
+            let (part, _) = self
+                .common
+                .special_targets()
+                .into_iter()
+                .find(|(part, _)| *part == id)?;
+            return Some((part, 0.0));
+        }
         let (eye, dir) = self.server_aim()?;
         let reach = self.common.entity_reach;
         let (from, to) = pick_ray_segment(eye, dir, reach);

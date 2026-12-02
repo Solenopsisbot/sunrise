@@ -1199,6 +1199,9 @@ pub struct ServerState {
     pub server_tick_deadline: Option<Instant>,
     /// The block a guest is acting on (game/network/lan_actions/interaction.rs).
     pub forced_hit: Option<Hit>,
+    /// The entity a guest's attack packet names (game/network/lan_actions/interaction.rs):
+    /// `Player.attack(entity)` strikes this one, never a fresh crosshair pick.
+    pub forced_attack: Option<u32>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
     pub guest_use: Option<GuestUse>,
     /// The last `use_hand` that ended the click did so with `FAIL`, which
@@ -1511,6 +1514,7 @@ impl ServerState {
             detached_generators: Default::default(),
             server_tick_deadline: None,
             forced_hit: None,
+            forced_attack: None,
             guest_use: None,
             use_failed: false,
             block_use_original: Vec::new(),

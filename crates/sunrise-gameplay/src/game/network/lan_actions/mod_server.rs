@@ -21,7 +21,6 @@ use sunrise_gameplay_common::game::lan_actions::guest_within_entity_range;
 use sunrise_gameplay_common::game::lan_actions::reset_use_attack_strength;
 use sunrise_gameplay_common::game::lan_actions::swing_packet;
 use sunrise_gameplay_common::game::lan_actions::touching_unloaded_chunk;
-use sunrise_gameplay_common::game::lan_actions::visible_aim_point;
 use sunrise_gameplay_common::game::level_sounds_common::LevelSound;
 use sunrise_protocol::{
     packets::play::{self, Clientbound as C, Serverbound as S},

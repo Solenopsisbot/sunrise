@@ -1,0 +1,3 @@
+# #6231: a guest's interact packet names its entity and hit point; the server never aims the guest at it.
+sunrise-gameplay game::server_side::lan_actions_server::interaction::tests::a_guest_entity_interaction_leaves_the_guest_look_alone lib daily child-process
+sunrise-gameplay game::server_side::lan_actions_server::interaction::tests::the_entity_interact_hook_reads_the_guests_real_look_and_the_packets_target lib daily child-process
