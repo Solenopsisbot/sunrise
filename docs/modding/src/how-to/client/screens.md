@@ -513,7 +513,11 @@ ellipsis does not fit), `DrawContext::wrap_text` splits styled text into lines a
 `DrawContext::text_width_styled` measures a styled line, `DrawContext::sprite_inscribed` fits a
 sprite at its aspect ratio, `DrawContext::sprite_whole` draws a whole sprite at its
 `gui.scaling` (stretch, tile or nine-slice), `DrawContext::sprite_region` stretches a raw texture
-region, and `DrawContext::draw_menu_background_with_piping` draws the list background with vanilla's
+region, `DrawContext::fill_blended` and `DrawContext::sprite_region_blended` draw through a chosen
+render pipeline (`Blend::DstColor` multiplies onto what is beneath, so a bar darkens the gauge it
+covers), `DrawContext::sprite_region_gradient` ramps a sprite's colour between a colour at its top
+(or left) edge and one at its bottom (or right) edge, and
+`DrawContext::draw_menu_background_with_piping` draws the list background with vanilla's
 header and footer separators immediately above and below the panel.
 
 [`Slider`] and [`ScrollPanel`] own in-process callbacks (the change/content functions), so neither

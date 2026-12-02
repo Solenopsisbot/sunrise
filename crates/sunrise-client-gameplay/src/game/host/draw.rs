@@ -84,7 +84,17 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn fill(&mut self, rect: [f32; 4], argb: u32) {
-        self.game.native_fill(&mut *self.surface, rect, argb)
+        self.fill_blended(rect, argb, mod_api::client::hud_layout::Blend::Textured)
+    }
+    #[inline]
+    fn fill_blended(
+        &mut self,
+        rect: [f32; 4],
+        argb: u32,
+        blend: mod_api::client::hud_layout::Blend,
+    ) {
+        self.game
+            .native_fill_blended(&mut *self.surface, rect, argb, blend)
     }
     #[inline]
     fn fill_gradient(&mut self, rect: [f32; 4], top: u32, bottom: u32) {
@@ -381,8 +391,45 @@ impl DrawContext for GameDrawContext<'_, '_> {
         dst: [f32; 4],
         tint: Option<u32>,
     ) -> bool {
+        self.sprite_region_blended(
+            name,
+            src,
+            dst,
+            tint,
+            mod_api::client::hud_layout::Blend::Textured,
+        )
+    }
+    #[inline]
+    fn sprite_region_blended(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+        blend: mod_api::client::hud_layout::Blend,
+    ) -> bool {
         self.game
-            .native_sprite_region(&mut *self.surface, name, src, dst, tint)
+            .native_sprite_region_blended(&mut *self.surface, name, src, dst, tint, blend)
+    }
+    #[inline]
+    fn sprite_region_gradient(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        from: u32,
+        to: u32,
+        vertical: bool,
+    ) -> bool {
+        self.game.native_sprite_region_gradient(
+            &mut *self.surface,
+            name,
+            src,
+            dst,
+            from,
+            to,
+            vertical,
+        )
     }
     #[inline]
     fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: [f32; 2], argb: u32) -> bool {
