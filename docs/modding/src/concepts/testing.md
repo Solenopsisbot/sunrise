@@ -48,7 +48,10 @@ if needed. Use `host.players.get_mut(uuid)` to change those facts later and test
 player handle before and after the change.
 
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
-outside the journal, as the game sends them at once. Fluids a test uses are resolved with
+outside the journal, as the game sends them at once. The recipe data a test's files name lives in `host.recipes`:
+`item_tag` and `fluid_tag` give a tag its members, and `recipe(kind, id, json)` carries a recipe file. Reads then go
+through the game's own parse — `host.recipe_ingredient`, `host.recipes_of_type`, or
+`SizedFluidIngredient::from_json(&json, &host.recipes)`, since `host.recipes` is a `DataLoadContext`. Fluids a test uses are resolved with
 `host.registries.resolve_fluids([...])`, `host.registries.fluid_sounds(fluid, fill, empty)` gives one the
 bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer through `host.block_states()`, and
 `host.registries.fluid_bucket(fluid, item)` the bucket the game registers for it, which `FluidKey::bucket` answers
@@ -56,8 +59,7 @@ and `ItemKey::bucket_fluid` answers back through `host.block_states()`, so the e
 to it and the filled one drains.
 
 A fake's constructors do not install or resolve entity types. Declare its entities with
-`host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.
-This freezes the current load's table with requested mod keys, the player type and every kind in
+`host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.This freezes the current load's table with requested mod keys, the player type and every kind in
 that fake level. After `host.join(1, 10)` and this explicit setup, read the entity type with
 `host.player(1).unwrap().entity().kind(&host).unwrap()` (with `PlayersHost` in scope).
 Assert that `kind.id(&host).as_deref() == Some("minecraft:player")` without copying the name.

@@ -41,8 +41,7 @@ pub trait LevelBlockUpdatesBackendMut {
     ) -> Option<(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
         std::sync::Arc<std::sync::atomic::AtomicBool>,
-    )>;
-    /// Side: server.
+    )>;    /// Side: server.
     /// Send `ServerLevel.destroyBlockProgress` in this level: stages 0..9 show a crack,
     /// any other stage removes it. A machine uses a stable negative breaker id.
     /// Inside a transaction, notices wait for the root commit in call order; abort publishes
