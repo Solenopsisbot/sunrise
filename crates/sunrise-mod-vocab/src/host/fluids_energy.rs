@@ -28,8 +28,8 @@ pub trait FluidsEnergyBackend {
     /// block's fillable tank its capacity, a cauldron a bucket; none for another tank, a
     /// drain-only one, or a fluid the tanks there don't take: other than water and lava, or
     /// with components into a mod block's tanks. `None` queries the general capacity,
-    /// represented by `u32::MAX` where no fluid-independent limit is known.
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, fluid: Option<&FluidStack>) -> u32;
+    /// represented by `u64::MAX` where no fluid-independent limit is known.
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, fluid: Option<&FluidStack>) -> u64;
 }
 /// The handles' writes of the `fluids_energy` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

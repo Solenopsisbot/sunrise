@@ -67,10 +67,10 @@ pub mod tests {
             held.as_ref()
                 .map(|(item, _)| ItemResource::of(&ItemStack::new(item, 1).try_into_api().unwrap()))
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            self.held.lock().unwrap().as_ref().map_or(0, |(_, n)| *n)
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
+            u64::from(self.held.lock().unwrap().as_ref().map_or(0, |(_, n)| *n))
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
             64
         }
         fn insert_at(

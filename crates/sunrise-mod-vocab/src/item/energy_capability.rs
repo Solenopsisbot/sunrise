@@ -13,10 +13,18 @@ use std::marker::PhantomData;
 /// innermost open transaction to a write. The capability refuses a mismatched context with
 /// `TransactionError::InvalidContext` without calling the provider.
 pub trait EnergyHandler: Send + Sync {
-    /// How much it holds.
-    fn amount(&self, host: &mut dyn ServerHost) -> u32;
-    /// How much it holds when full.
-    fn capacity(&self, host: &mut dyn ServerHost) -> u32;
+    /// How much it holds (`getAmountAsLong`).
+    fn amount(&self, host: &mut dyn ServerHost) -> u64;
+    /// The amount as a signed int, capped at `i32::MAX` (`getAmountAsInt`).
+    fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.amount(host).min(i32::MAX as u64) as i32
+    }
+    /// How much it holds when full (`getCapacityAsLong`).
+    fn capacity(&self, host: &mut dyn ServerHost) -> u64;
+    /// The capacity as a signed int, capped at `i32::MAX` (`getCapacityAsInt`).
+    fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.capacity(host).min(i32::MAX as u64) as i32
+    }
     /// Puts up to `amount` in, in transaction `tx`: how much went. Never more than `amount`.
     /// A mismatched `tx` returns `Err(TransactionError::InvalidContext)`.
     fn insert(
@@ -67,11 +75,17 @@ impl Capability<dyn EnergyHandler> {
 }
 
 impl EnergyHandler for Capability<dyn EnergyHandler> {
-    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
         self.handler.amount(host)
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+    fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.handler.amount_int(host)
+    }
+    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
         self.handler.capacity(host)
+    }
+    fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.handler.capacity_int(host)
     }
     fn insert(
         &self,
@@ -143,13 +157,15 @@ pub const ITEM_ENERGY: ItemCapabilityKey<dyn EnergyHandler> =
 /// The game's own [`ENERGY`]: a mod block entity's buffer, as `.side` reaches it.
 struct GameEnergy(BlockSide);
 impl EnergyHandler for GameEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
-        crate::backend_of(host)
-            .and_then(|backend| backend.energy_amount(self.0))
-            .unwrap_or(0)
+    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+        u64::from(
+            crate::backend_of(host)
+                .and_then(|backend| backend.energy_amount(self.0))
+                .unwrap_or(0),
+        )
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
-        crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.0))
+    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
+        u64::from(crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.0)))
     }
     fn insert(
         &self,
@@ -227,7 +243,7 @@ pub fn move_energy<'a>(
         return Err(TransactionError::InvalidContext);
     }
     let (from, to) = (from.into(), to.into());
-    let want = max.min(from.handler.amount(host));
+    let want = u64::from(max).min(from.handler.amount(host)) as u32;
     if want == 0 {
         return Ok(0);
     }
@@ -255,12 +271,12 @@ impl dyn EnergyHandler {
     /// A comparator's signal reading it (`getRedstoneSignalFromEnergyHandler`), vanilla's
     /// container formula: 0 when empty, else `1 + floor(14 * amount / capacity)`, 15 when full.
     pub fn comparator_signal(&self, host: &mut dyn ServerHost) -> u8 {
-        let amount = u64::from(self.amount(host));
-        let capacity = u64::from(self.capacity(host));
+        let amount = self.amount(host);
+        let capacity = self.capacity(host);
         if amount == 0 || capacity == 0 {
             return 0;
         }
-        (1 + 14 * amount.min(capacity) / capacity) as u8
+        (1 + 14 * u128::from(amount.min(capacity)) / u128::from(capacity)) as u8
     }
 }
 
@@ -270,10 +286,10 @@ impl dyn EnergyHandler {
 // exhaustive: a unit marker
 pub struct EmptyEnergyHandler;
 impl EnergyHandler for EmptyEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
         0
     }
     fn insert(
@@ -307,11 +323,11 @@ impl EnergyHandler for EmptyEnergyHandler {
 // exhaustive: a unit marker
 pub struct InfiniteEnergyHandler;
 impl EnergyHandler for InfiniteEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u32 {
-        u32::MAX
+    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::MAX
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-        u32::MAX
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::MAX
     }
     fn insert(
         &self,
@@ -343,11 +359,11 @@ impl EnergyHandler for InfiniteEnergyHandler {
 // exhaustive: a unit marker
 pub struct VoidingEnergyHandler;
 impl EnergyHandler for VoidingEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-        u32::MAX
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::MAX
     }
     fn insert(
         &self,
@@ -394,11 +410,17 @@ impl LimitingEnergyHandler {
     }
 }
 impl EnergyHandler for LimitingEnergyHandler {
-    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
         self.inner.amount(host)
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+    fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.inner.amount_int(host)
+    }
+    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
         self.inner.capacity(host)
+    }
+    fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {
+        self.inner.capacity_int(host)
     }
     fn insert(
         &self,

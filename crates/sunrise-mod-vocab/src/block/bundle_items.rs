@@ -293,27 +293,29 @@ impl ResourceHandler<ItemResource> for BundleItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         Some(ItemResource::of(&self.slot(host, index)?))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.slot(host, index).map_or(0, |stack| stack.count())
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+        u64::from(self.slot(host, index).map_or(0, |stack| stack.count()))
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> u64 {
         let Some(resource) = resource else {
-            return if index < self.size(host) { u32::MAX } else { 0 };
+            return if index < self.size(host) { u64::MAX } else { 0 };
         };
-        self.0
-            .with_stack(host, |stack| stack.project())
-            .flatten()
-            .and_then(|held| {
-                backend_of(host)?
-                    .bundle_capacity(&held, index, resource.as_stack(), &self.1)
-                    .ok()
-            })
-            .unwrap_or(0)
+        u64::from(
+            self.0
+                .with_stack(host, |stack| stack.project())
+                .flatten()
+                .and_then(|held| {
+                    backend_of(host)?
+                        .bundle_capacity(&held, index, resource.as_stack(), &self.1)
+                        .ok()
+                })
+                .unwrap_or(0),
+        )
     }
     fn insert_at(
         &self,

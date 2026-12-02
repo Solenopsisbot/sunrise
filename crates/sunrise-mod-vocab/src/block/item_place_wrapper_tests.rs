@@ -214,10 +214,10 @@ impl ResourceHandler<ItemResource> for Multiblock {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
         0
     }
     fn insert_at(
@@ -259,7 +259,7 @@ impl ResourceHandler<ItemResource> for Silent {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         self.0.resource(host, index)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
         self.0.amount(host, index)
     }
     fn capacity(
@@ -267,7 +267,7 @@ impl ResourceHandler<ItemResource> for Silent {
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> u64 {
         self.0.capacity(host, index, resource)
     }
     fn insert_at(
