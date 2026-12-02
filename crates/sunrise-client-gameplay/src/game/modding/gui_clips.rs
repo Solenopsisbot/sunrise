@@ -4,6 +4,8 @@ use sunrise_client_render::hud::HudBatch;
 
 /// Where a clip began and its rectangle (`[x0, y0, x1, y1]`), intersected with its parent.
 /// The scoped draw context owns the clip along with the borrowed batch, and closes it on drop.
+/// `outer` is the visible part of the clips around it in the same frame as `rect`, so a clip
+/// opened inside a translated frame is cut to what the enclosing one shows there.
 pub struct GuiClip {
     start: usize,
     rect: [f32; 4],
@@ -13,7 +15,7 @@ impl GuiClip {
     pub fn open(
         batch: &HudBatch,
         rect: [f32; 4],
-        outer: Option<&Self>,
+        outer: Option<[f32; 4]>,
     ) -> Result<Self, GuiClipRefusal> {
         if !rect.iter().all(|v| v.is_finite()) {
             return Err(GuiClipRefusal::NotFinite);
@@ -23,7 +25,7 @@ impl GuiClip {
         if ![x1, y1].iter().all(|v| v.is_finite()) {
             return Err(GuiClipRefusal::NotFinite);
         }
-        let [l, t, r, b] = outer.map_or([0.0, 0.0, batch.width, batch.height], |c| c.rect);
+        let [l, t, r, b] = outer.unwrap_or([0.0, 0.0, batch.width, batch.height]);
         let [left, top] = [x.max(l), y.max(t)];
         let clip = [left, top, x1.min(r).max(left), y1.min(b).max(top)];
         Ok(Self {
@@ -94,7 +96,7 @@ mod tests {
         ] {
             let mut batch = HudBatch::scratch([640, 480]);
             let outer = GuiClip::open(&batch, outer, None).unwrap();
-            let inner = GuiClip::open(&batch, inner, Some(&outer)).unwrap();
+            let inner = GuiClip::open(&batch, inner, Some(outer.rect())).unwrap();
             square(&mut batch, 0.0, 0.0, 300.0);
             inner.close(&mut batch);
             outer.close(&mut batch);
@@ -119,12 +121,14 @@ mod tests {
             [f32::MAX, 0.0, f32::MAX, 1.0],
         ] {
             assert_eq!(
-                GuiClip::open(&batch, rect, Some(&outer)).err(),
+                GuiClip::open(&batch, rect, Some(outer.rect())).err(),
                 Some(GuiClipRefusal::NotFinite)
             );
         }
         assert_eq!(
-            GuiClip::open(&batch, rect, Some(&outer)).unwrap().rect,
+            GuiClip::open(&batch, rect, Some(outer.rect()))
+                .unwrap()
+                .rect,
             [0.0, 0.0, 10.0, 10.0]
         );
     }

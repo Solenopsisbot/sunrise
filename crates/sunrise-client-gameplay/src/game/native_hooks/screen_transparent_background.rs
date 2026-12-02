@@ -110,15 +110,15 @@ impl crate::game::ClientGame<'_> {
             u32::MAX,
         );
     }
-    /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) with each tile
-    /// sized `size` GUI pixels square, tinted by `argb`. False when the sprite is not in the HUD atlas.
+    /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) in tiles of `size`
+    /// GUI pixels, width then height, tinted by `argb`. False when the sprite is not in the HUD atlas.
     /// API @API:screen_transparent_background@.
     pub(in crate::game) fn native_tiled_sprite(
         &self,
         batch: &mut HudBatch,
         sprite: &str,
         rect: [f32; 4],
-        size: f32,
+        size: [f32; 2],
         argb: u32,
     ) -> bool {
         let atlas = &self.client.gui.atlas;
@@ -127,7 +127,7 @@ impl crate::game::ClientGame<'_> {
         }
         let [x, y, w, h] = rect;
         let [a, r, g, b] = argb.to_be_bytes();
-        sunrise_client::ui::tiled(batch, atlas, sprite, x, y, w, h, size, rgba(r, g, b, a));
+        sunrise_client::ui::tiled_sized(batch, atlas, sprite, x, y, w, h, size, rgba(r, g, b, a));
         true
     }
 }

@@ -1,0 +1,4 @@
+# #7787: a GUI element's own frame, its clip-aware point test, and a sprite's own size and tile; prepared client resources.
+sunrise-client-gameplay game::host::draw::tests::a_clip_answers_whether_a_point_of_its_frame_is_inside_it lib daily resources
+sunrise-client-gameplay game::host::draw::tests::a_sprite_answers_its_own_size_and_tiles_at_any_tile_size lib daily resources
+sunrise-client-gameplay game::host::draw::tests::a_translated_scope_draws_in_its_own_frame lib daily resources
