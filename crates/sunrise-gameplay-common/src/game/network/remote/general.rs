@@ -2,11 +2,29 @@ pub trait GeneralGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// The declared type key of general row `id`: the level's own row, or on a client the
     /// one its server shows it.
     fn general_kind(&self, id: u32) -> Option<&'static str> {
-        let slot = match self.entities.general.row(id) {
-            Some(row) => row.type_slot,
-            None => self.side_remote_general_type_slot(id)?,
-        };
-        Some(crate::game::general::general_type_catalog().key(slot))
+        Some(crate::game::general::general_type_catalog().key(self.general_type_slot(id)?))
+    }
+
+    /// The frozen catalog's slot for the type of general row `id`: the level's own
+    /// row, or on a client the one its server shows it.
+    fn general_type_slot(&self, id: u32) -> Option<usize> {
+        match self.entities.general.row(id) {
+            Some(row) => Some(row.type_slot),
+            None => self.side_remote_general_type_slot(id),
+        }
+    }
+
+    /// `Entity.getEyeHeight` of general row `id`: the eye height its declared type
+    /// names, or vanilla's `height * 0.85F` when it names none.
+    fn general_eye_height(&self, id: u32) -> Option<f32> {
+        let slot = self.general_type_slot(id)?;
+        Some(crate::game::general::general_type_catalog().eye_height(slot))
+    }
+
+    /// `Entity.getPickResult` of general row `id`: the item its declared type names,
+    /// if it names one. A general row is no `Mob`, so no spawn egg stands in.
+    fn general_pick_item(&self, id: u32) -> Option<&'static str> {
+        crate::game::general::general_type_catalog().pick_item(self.general_type_slot(id)?)
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> GeneralGameExt1<'__sg> for G {}
@@ -45,10 +63,12 @@ pub mod tests {
                     mod_api::GeneralEntityCategory::Misc,
                     0.5,
                     height,
+                    None,
                     passenger_attachment,
                     mod_api::GeneralSavePolicy::Save,
                     true,
                     pickable,
+                    None,
                     false,
                     (!pickable).then_some(mod_api::PushReaction::IgnoreEntity),
                     8,

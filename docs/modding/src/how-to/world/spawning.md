@@ -512,13 +512,19 @@ See [the custom spawner contracts](https://github.com/sunrise-org/sunrise/blob/m
 
 A general row can move to another position in its level through `EntityRef::teleport_to`. A row teleported on its own dismounts; a teleported vehicle takes its riders with it. Removing the vehicle dismounts its riders and leaves them in the level. `EntityRef::set_rotation` turns a general row without moving or dismounting it; the new angles reach clients through ordinary tracking.
 
-In `declare_general_entity`, pass `pickable` after `summonable`. Pass `false` for
+In `declare_general_entity`, pass `eye_height` after `height`: `None` keeps
+vanilla's `EntityDimensions.defaultEyeHeight` (`height * 0.85F`), and
+`Some(0.6)` puts the type's eye 0.6 blocks above its feet, where
+`Entity.getEyeY` reads. Pass `pickable` after `summonable`. Pass `false` for
 vanilla's plain `Entity.isPickable` default. With `true`, the crosshair can hit
 the declared box as soon as the row spawns on the client. The ordinary use and
 attack packets name that row, and the existing `entity_interact` and
 `attack_entity` hooks receive its id and declared kind. Without a listener's
 response, use on the row passes and the row declines damage. This does not make
-the box solid or give it a middle-click item. The next argument, `fire_immune`,
+the box solid. `pick_item` follows `pickable`: `Some("mymod:balloon")` is the
+item a middle-click on the row puts in a creative player's hand
+(`Entity.getPickResult`, built with the item's own default components), and
+`None` picks nothing, as a plain `Entity` does. The next argument, `fire_immune`,
 is vanilla's `EntityType.fireImmune()`: with `true`, the row never reads as
 burning and its fire ticks are put out each tick. The argument after it declares how the
 row reacts to pistons: pass `None` for `PushReaction::PushPull`, or

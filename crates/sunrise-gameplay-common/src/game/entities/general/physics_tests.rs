@@ -41,6 +41,10 @@ const MIN_Y: i32 = -64;
 /// The row's type height; the engine passes the type's, which these plain rows have no catalog for.
 const HEIGHT: f64 = 0.6;
 
+/// The eye height the engine hands [`GeneralRow::base_tick`]: vanilla's
+/// `EntityDimensions.defaultEyeHeight` of a [`HEIGHT`]-high type, `height * 0.85F`.
+const EYE_HEIGHT: f32 = 0.6_f32 * 0.85_f32;
+
 /// The row's box at its position: 0.6 high, as [`HEIGHT`] says.
 fn bounds() -> Aabb {
     Aabb::new(Vec3::new(0.2, 64.0, 0.2), Vec3::new(0.8, 64.6, 0.8))
@@ -92,12 +96,12 @@ fn the_base_tick_counts_remembers_and_cools_down() {
     row.boarding_cooldown = 1;
     row.core.position = Vec3::new(3.0, 70.0, 4.0);
     row.rotation = [30.0, 40.0];
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
     assert_eq!(row.tick_count, i32::MIN);
     assert_eq!(row.previous, Vec3::new(3.0, 70.0, 4.0));
     assert_eq!(row.previous_rotation, [30.0, 40.0]);
     assert_eq!(row.boarding_cooldown, 0);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
     assert_eq!(row.tick_count, i32::MIN + 1);
     assert_eq!(row.boarding_cooldown, 0);
 }
@@ -109,7 +113,7 @@ fn the_base_tick_counts_remembers_and_cools_down() {
 fn a_riding_row_starts_at_rest_and_is_pushed_by_a_current() {
     let mut row = row();
     row.core.velocity = Vec3::new(1.0, 2.0, 3.0);
-    assert!(row.base_tick(bounds(), HEIGHT, true, MIN_Y, water));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, true, MIN_Y, water));
     assert!((row.core.velocity.x - 0.014).abs() < 1.0e-12);
     assert_eq!((row.core.velocity.y, row.core.velocity.z), (0.0, 0.0));
     assert!(row.fluids.in_water);
@@ -121,7 +125,7 @@ fn a_riding_row_starts_at_rest_and_is_pushed_by_a_current() {
 fn water_pushes_the_row_and_resets_its_fall() {
     let mut row = row();
     row.fall_distance = 5.0;
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, water));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, water));
     assert!((row.core.velocity.x - 0.014).abs() < 1.0e-12);
     assert_eq!(row.fall_distance, 0.0);
     assert!(row.fluids.in_water && !row.fluids.in_lava);
@@ -130,10 +134,10 @@ fn water_pushes_the_row_and_resets_its_fall() {
         !row.under_water,
         "wasEyeInWater is the sample taken before this tick's scan"
     );
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, water));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, water));
     assert!(row.under_water);
     assert!((row.core.velocity.x - 0.028).abs() < 1.0e-12);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
     assert!(!row.fluids.in_water);
     assert!(
         !row.under_water,
@@ -148,7 +152,7 @@ fn a_no_physics_row_is_pushed_by_a_current() {
     let mut row = row();
     row.no_physics = true;
     row.core.velocity = Vec3::new(0.0, 1.0, 0.0);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, water));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, water));
     assert!((row.core.velocity.x - 0.014).abs() < 1.0e-12);
     assert_eq!((row.core.velocity.y, row.core.velocity.z), (1.0, 0.0));
     assert!(row.fluids.in_water);
@@ -161,18 +165,22 @@ fn a_no_physics_row_is_pushed_by_a_current() {
 fn the_eye_is_085_of_the_height_above_the_feet() {
     let seen = std::cell::Cell::new(0.0);
     let mut row = row();
-    assert!(
-        row.base_tick(bounds(), HEIGHT, false, MIN_Y, |bounds, at, eye, pushed| {
+    assert!(row.base_tick(
+        bounds(),
+        EYE_HEIGHT,
+        false,
+        MIN_Y,
+        |bounds, at, eye, pushed| {
             seen.set(eye);
             dry(bounds, at, eye, pushed)
-        })
-    );
+        }
+    ));
     assert_eq!(seen.get(), 64.0 + f64::from(0.6_f32 * 0.85_f32));
 
     let mut row = self::row();
     assert!(row.base_tick(
         bounds(),
-        HEIGHT,
+        EYE_HEIGHT,
         false,
         MIN_Y,
         water_up_to(64.0 + 0.9 * HEIGHT)
@@ -180,7 +188,7 @@ fn the_eye_is_085_of_the_height_above_the_feet() {
     assert!(row.fluids.in_water && row.fluids.eye_in_water);
     assert!(row.base_tick(
         bounds(),
-        HEIGHT,
+        EYE_HEIGHT,
         false,
         MIN_Y,
         water_up_to(64.0 + 0.9 * HEIGHT)
@@ -190,7 +198,7 @@ fn the_eye_is_085_of_the_height_above_the_feet() {
     let mut row = self::row();
     assert!(row.base_tick(
         bounds(),
-        HEIGHT,
+        EYE_HEIGHT,
         false,
         MIN_Y,
         water_up_to(64.0 + 0.8 * HEIGHT)
@@ -198,12 +206,33 @@ fn the_eye_is_085_of_the_height_above_the_feet() {
     assert!(row.fluids.in_water && !row.fluids.eye_in_water);
     assert!(row.base_tick(
         bounds(),
-        HEIGHT,
+        EYE_HEIGHT,
         false,
         MIN_Y,
         water_up_to(64.0 + 0.8 * HEIGHT)
     ));
     assert!(!row.under_water);
+}
+
+/// A type that declares its eye height puts its eye there, not at `0.85F` of the box:
+/// a 1.2-high balloon declaring 0.6 has its eye in water that covers half the box.
+#[test]
+fn a_declared_eye_height_is_where_the_eye_is() {
+    let seen = std::cell::Cell::new(0.0);
+    let mut row = row();
+    assert!(
+        row.base_tick(bounds(), 0.6, false, MIN_Y, |bounds, at, eye, pushed| {
+            seen.set(eye);
+            dry(bounds, at, eye, pushed)
+        })
+    );
+    assert_eq!(seen.get(), 64.0 + f64::from(0.6_f32));
+    // Water up to 0.61 covers the eye; to 0.59 covers the body only.
+    for (surface, eye_in_water) in [(64.61, true), (64.59, false)] {
+        let mut row = self::row();
+        assert!(row.base_tick(bounds(), 0.6, false, MIN_Y, water_up_to(surface)));
+        assert_eq!(row.fluids.eye_in_water, eye_in_water);
+    }
 }
 
 /// `Entity.baseTick`: lava halves the fall each tick, except on the first, where `isInLava` is
@@ -212,14 +241,14 @@ fn the_eye_is_085_of_the_height_above_the_feet() {
 fn lava_halves_the_fall_but_not_on_the_first_tick() {
     let mut row = row();
     row.fall_distance = 8.0;
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, lava));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, lava));
     assert_eq!(row.fall_distance, 8.0);
     assert!(!row.fluids.in_lava);
     assert!((row.core.velocity.z - 0.007).abs() < 1.0e-12);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, lava));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, lava));
     assert_eq!(row.fall_distance, 4.0);
     assert!(row.fluids.in_lava);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, lava));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, lava));
     assert_eq!(row.fall_distance, 2.0);
 }
 
@@ -228,9 +257,9 @@ fn lava_halves_the_fall_but_not_on_the_first_tick() {
 fn a_row_below_the_world_is_discarded() {
     let mut row = row();
     row.core.position.y = f64::from(MIN_Y - 64);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
     row.core.position.y = f64::from(MIN_Y - 64) - 0.001;
-    assert!(!row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(!row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
 }
 
 /// The base tick applies no gravity and makes no move: what the type's own tick does is its own.
@@ -239,7 +268,7 @@ fn the_base_tick_neither_falls_nor_moves() {
     let mut row = row();
     row.core.velocity = Vec3::new(0.2, -0.3, 0.1);
     row.core.position = Vec3::new(1.0, 80.0, 1.0);
-    assert!(row.base_tick(bounds(), HEIGHT, false, MIN_Y, dry));
+    assert!(row.base_tick(bounds(), EYE_HEIGHT, false, MIN_Y, dry));
     assert_eq!(row.core.velocity, Vec3::new(0.2, -0.3, 0.1));
     assert_eq!(row.core.position, Vec3::new(1.0, 80.0, 1.0));
 }

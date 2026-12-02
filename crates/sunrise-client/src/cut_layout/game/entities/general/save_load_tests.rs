@@ -36,6 +36,7 @@ impl mod_api::Hooks for Declare {
                 mod_api::GeneralEntityCategory::Misc,
                 0.8,
                 1.9,
+                None,
                 Some([1.0, 1.25, 0.0]),
                 if save {
                     mod_api::GeneralSavePolicy::Save
@@ -44,6 +45,7 @@ impl mod_api::Hooks for Declare {
                 },
                 true,
                 false,
+                None,
                 path == "blaze",
                 save.then_some(mod_api::PushReaction::IgnoreEntity),
                 8,

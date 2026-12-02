@@ -42,11 +42,17 @@ impl ClientGame<'_> {
                 .iter()
                 .any(|f| f.core.id == uid)
             || self.resident_dragon_part(uid).is_some()
-            || self
-                .client
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.general.rows.contains_key(&id))
+        {
+            return false;
+        }
+        // A general row picks exactly when its type names an item
+        // (`Entity.getPickResult`), whether the row is this level's or its
+        // server's.
+        if self
+            .client
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.general.rows.contains_key(&id))
             || self
                 .common
                 .entities
@@ -55,7 +61,8 @@ impl ClientGame<'_> {
                 .iter()
                 .any(|r| r.core.id == uid)
         {
-            return false;
+            use sunrise_gameplay_common::game::remote::general::GeneralGameExt1 as _;
+            return self.general_pick_item(uid).is_some();
         }
         true
     }
@@ -292,12 +299,24 @@ pub(in crate::game) mod tests {
 
     #[test]
     fn tnt_and_falling_blocks_have_no_entity_pick_result() {
-        use sunrise_gameplay_common::game::pick_entity_common::has_pick_result;
-        assert!(!has_pick_result(Some(Target::Tnt(10))));
-        assert!(!has_pick_result(Some(Target::Falling(20))));
-        assert!(!has_pick_result(Some(Target::Projectile(30))));
-        assert!(!has_pick_result(Some(Target::DragonPart(40))));
-        assert!(has_pick_result(Some(Target::Boat(50))));
-        assert!(has_pick_result(Some(Target::Mob(60))));
+        use sunrise_gameplay_common::game::pick_entity_common::target_has_no_pick_result;
+        for target in [
+            Target::Tnt(10),
+            Target::Falling(20),
+            Target::Projectile(30),
+            Target::DragonPart(40),
+        ] {
+            assert!(target_has_no_pick_result(Some(&target)), "{target:?}");
+        }
+        for target in [
+            Target::Boat(50),
+            Target::Mob(60),
+            // A general row is not in the table: its type decides, through
+            // `has_pick_result`.
+            Target::General(70),
+        ] {
+            assert!(!target_has_no_pick_result(Some(&target)), "{target:?}");
+        }
+        assert!(!target_has_no_pick_result(None));
     }
 }

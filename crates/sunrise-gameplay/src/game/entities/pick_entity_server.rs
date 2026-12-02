@@ -1,6 +1,6 @@
 use crate::game::ServerGame;
 use sunrise_gameplay_common::game::pick_entity_common::{
-    CrosshairDecision, CrosshairEntityHit, PickKind,
+    CrosshairDecision, CrosshairEntityHit, PickEntityCommonGameExt1 as _, PickKind,
 };
 
 fn hanging_center((lo, hi): ([f64; 3], [f64; 3])) -> [f64; 3] {
@@ -110,10 +110,7 @@ impl ServerGame<'_> {
             ..sunrise_gameplay_common::game::dragon_common::SPECIAL + 8)
             .contains(&hit.id);
         let id = hit.id as i32;
-        let pickable = !is_synthetic_dragon_part
-            && sunrise_gameplay_common::game::pick_entity_common::has_pick_result(
-                self.level_entity(id),
-            );
+        let pickable = !is_synthetic_dragon_part && self.has_pick_result(self.level_entity(id));
         let suggest_uuid = !is_synthetic_dragon_part && self.resident_dragon_part(hit.id).is_none();
         Some(CrosshairEntityHit {
             id,
