@@ -1,0 +1,21 @@
+ids = [
+    "hook:projectile_launch",
+    "method:Hooks::projectile_launch",
+    "type:HookId.ProjectileLaunch",
+    "type:ProjectileLaunchEvent",
+]
+why = """
+Adds the server-side flat hook `projectile_launch` (version 1), firing after a shot or throw \
+has actually launched a projectile and its `entity_join_level` check has accepted it into the \
+server level: bows, crossbows (arrows and fireworks), thrown snowballs, eggs, ender pearls, \
+experience bottles, splash/lingering potions, wind charges, tridents, dispensers, mob ranged \
+attacks, and mod-spawned thrown projectiles. NeoForge has no equivalent event (it only fires \
+`EntityJoinLevelEvent` without shooter or launch speed); `arrow_loose` remains the earlier \
+pre-spend veto for bows and crossbows. The hook delivers `shooter: Option<EntityRef>`, \
+`projectile: EntityRef`, `weapon: Option<&ItemStack>`, and `force: f32` (the vanilla speed \
+passed to `Projectile.shoot` / `shootFromRotation` before the shooter's movement is folded in).
+"""
+migrate = """
+Nothing to migrate. Implement `Hooks::projectile_launch` on a server-side mod to observe \
+launched projectiles with their shooter, weapon stack, and vanilla launch speed.
+"""
