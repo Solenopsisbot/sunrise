@@ -162,18 +162,28 @@ pub struct StackData {
     /// What the server sent for this stack, for sending it back unchanged.
     pub wire: Wire,
 }
+/// Which kinds of custom component a stack comparison leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkipComponents {
+    /// Compare every component.
+    None,
+    /// Leave out components registered with `per_stack_instance_identity` (stack merging).
+    InstanceIdentity,
+    /// Leave out components registered with `ignore_swap_animation` (the hand's swap decision).
+    SwapAnimation,
+}
+
 impl StackData {
     /// `PartialEq` with `overlay_enchantments` (when non-empty) and
     /// `overlay_trim` (when `Some`) substituted for `self`'s fields without
-    /// cloning. When `skip_instance_identity` is true, components registered with
-    /// `per_stack_instance_identity` are ignored (used for stack merging).
+    /// cloning. Components named by `skip` are left out of the comparison.
     /// Exhaustive: adding a component must also choose its equality here.
     fn eq_with_overlay(
         &self,
         other: &Self,
         overlay_enchantments: &[(Arc<str>, u32)],
         overlay_trim: Option<&Trim>,
-        skip_instance_identity: bool,
+        skip: SkipComponents,
     ) -> bool {
         // The two ItemEnchantments fields use map equality; all other fields
         // retain their existing equality, including ordered list components.
@@ -224,10 +234,16 @@ impl StackData {
             overlay_enchantments
         };
         let effective_trim = overlay_trim.or(trim.as_ref());
-        let preserved_eq = if skip_instance_identity {
-            preserved_eq_ignoring_instance_identity(preserved, &other.other)
-        } else {
-            preserved == &other.other && wire == &other.wire
+        let preserved_eq = match skip {
+            SkipComponents::None => preserved == &other.other && wire == &other.wire,
+            SkipComponents::InstanceIdentity => {
+                preserved_eq_ignoring(preserved, &other.other, is_instance_identity_component)
+            }
+            SkipComponents::SwapAnimation => preserved_eq_ignoring(
+                preserved,
+                &other.other,
+                is_swap_animation_ignoring_component,
+            ),
         };
         damage_set == &other.damage_set
             && banner_patterns_set == &other.banner_patterns_set
@@ -365,7 +381,7 @@ impl StackData {
 }
 impl PartialEq for StackData {
     fn eq(&self, other: &Self) -> bool {
-        self.eq_with_overlay(other, &[], None, false)
+        self.eq_with_overlay(other, &[], None, SkipComponents::None)
     }
 }
 impl std::hash::Hash for StackData {
@@ -376,63 +392,121 @@ impl std::hash::Hash for StackData {
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
-    static TEST_INSTANCE_IDENTITY: std::cell::RefCell<Option<Vec<String>>> =
+    static TEST_COMPONENT_TYPES: std::cell::RefCell<Option<Vec<mod_vocab::ComponentType>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Freeze the sorted list of custom component IDs carrying per-stack instance identity semantics.
+/// Freeze the custom component types mods registered.
 ///
 /// Installed once at startup by `register_components` into `mod_vocab`'s single
-/// process-wide set; unit tests use [`with_instance_identity_components_for_tests`] instead of
+/// process-wide registry; unit tests use [`with_component_types_for_tests`] instead of
 /// mutating process-global state.
-pub fn install_instance_identity_components(ids: Vec<String>) {
-    mod_vocab::__private::install_instance_identity_components(ids);
+pub fn install_component_types(types: Vec<mod_vocab::ComponentType>) {
+    mod_vocab::__private::install_component_types(types);
 }
 
-/// Scope a temporary set of per-stack instance identity component IDs to the current test thread.
+/// Scope a temporary registry of custom component types to the current test thread.
 #[cfg(any(test, feature = "test-support"))]
-pub fn with_instance_identity_components_for_tests<R>(ids: &[&str], f: impl FnOnce() -> R) -> R {
-    let mut sorted: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
-    sorted.sort();
-    sorted.dedup();
-    let previous = TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow_mut().replace(sorted));
-    struct Restore(Option<Vec<String>>);
+pub fn with_component_types_for_tests<R>(
+    types: Vec<mod_vocab::ComponentType>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let mut sorted = types;
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted.dedup_by(|a, b| a.id == b.id);
+    let previous = TEST_COMPONENT_TYPES.with(|slot| slot.borrow_mut().replace(sorted));
+    struct Restore(Option<Vec<mod_vocab::ComponentType>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TEST_INSTANCE_IDENTITY.with(|slot| *slot.borrow_mut() = self.0.take());
+            TEST_COMPONENT_TYPES.with(|slot| *slot.borrow_mut() = self.0.take());
         }
     }
     let _restore = Restore(previous);
     f()
 }
 
-fn has_instance_identity_components() -> bool {
+/// Scope `ids` as `per_stack_instance_identity` component types on the current test thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_instance_identity_components_for_tests<R>(ids: &[&str], f: impl FnOnce() -> R) -> R {
+    with_component_types_for_tests(
+        ids.iter()
+            .map(|id| mod_vocab::ComponentType::new(*id).per_stack_instance_identity())
+            .collect(),
+        f,
+    )
+}
+
+/// Scope `ids` as `ignore_swap_animation` component types on the current test thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_swap_animation_ignoring_components_for_tests<R>(
+    ids: &[&str],
+    f: impl FnOnce() -> R,
+) -> R {
+    with_component_types_for_tests(
+        ids.iter()
+            .map(|id| mod_vocab::ComponentType::new(*id).ignore_swap_animation())
+            .collect(),
+        f,
+    )
+}
+
+fn has_component_type(flag: impl Fn(&mod_vocab::ComponentType) -> bool) -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow().as_ref().is_some_and(|v| !v.is_empty())) {
+    if TEST_COMPONENT_TYPES.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|types| types.iter().any(&flag))
+    }) {
         return true;
     }
-    mod_vocab::__private::has_instance_identity_components()
+    mod_vocab::__private::has_component_type(flag)
+}
+
+fn component_type(id: &str, flag: impl Fn(&mod_vocab::ComponentType) -> bool) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let key = id.strip_prefix('!').unwrap_or(id);
+        let scoped = TEST_COMPONENT_TYPES.with(|slot| {
+            slot.borrow().as_ref().map(|types| {
+                types
+                    .binary_search_by(|registered| registered.id.as_str().cmp(key))
+                    .ok()
+                    .is_some_and(|index| flag(&types[index]))
+            })
+        });
+        if let Some(found) = scoped {
+            return found;
+        }
+    }
+    mod_vocab::__private::is_component_type(id, flag)
+}
+
+fn has_instance_identity_components() -> bool {
+    has_component_type(|component| component.per_stack_instance_identity)
 }
 
 /// Whether `id` (or a `!id` removal entry) is registered with per-stack instance identity.
 pub fn is_instance_identity_component(id: &str) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let key = id.strip_prefix('!').unwrap_or(id);
-        if let Some(found) = TEST_INSTANCE_IDENTITY.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .map(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
-        }) {
-            return found;
-        }
-    }
-    mod_vocab::__private::is_instance_identity_component(id)
+    component_type(id, |component| component.per_stack_instance_identity)
 }
 
-fn preserved_eq_ignoring_instance_identity(a: &[(String, Tag)], b: &[(String, Tag)]) -> bool {
-    let mut ai = a.iter().filter(|(k, _)| !is_instance_identity_component(k));
-    let mut bi = b.iter().filter(|(k, _)| !is_instance_identity_component(k));
+fn has_swap_animation_ignoring_components() -> bool {
+    has_component_type(|component| component.ignore_swap_animation)
+}
+
+/// Whether `id` (or a `!id` removal entry) is registered with `ignore_swap_animation`.
+pub fn is_swap_animation_ignoring_component(id: &str) -> bool {
+    component_type(id, |component| component.ignore_swap_animation)
+}
+
+/// Preserved-component equality, leaving out every component [`skip`] names.
+fn preserved_eq_ignoring(
+    a: &[(String, Tag)],
+    b: &[(String, Tag)],
+    skip: impl Fn(&str) -> bool,
+) -> bool {
+    let mut ai = a.iter().filter(|(k, _)| !skip(k));
+    let mut bi = b.iter().filter(|(k, _)| !skip(k));
     loop {
         match (ai.next(), bi.next()) {
             (Some(x), Some(y)) if x == y => continue,
@@ -1682,10 +1756,35 @@ impl ItemStack {
         }
         match (self.data(), other.data()) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.eq_with_overlay(b, &[], None, true),
-            (Some(d), None) | (None, Some(d)) => {
-                d.eq_with_overlay(&StackData::default(), &[], None, true)
-            }
+            (Some(a), Some(b)) => a.eq_with_overlay(b, &[], None, SkipComponents::InstanceIdentity),
+            (Some(d), None) | (None, Some(d)) => d.eq_with_overlay(
+                &StackData::default(),
+                &[],
+                None,
+                SkipComponents::InstanceIdentity,
+            ),
+        }
+    }
+    /// `ItemStack.matchesIgnoringComponents(a, b, DataComponentType::ignoreSwapAnimation)`:
+    /// the same count, item and components, but for damage and for components registered with
+    /// `ComponentType::ignore_swap_animation`. The first-person hand replaces a stack that
+    /// matches in place instead of lowering and raising it.
+    pub fn matches_ignoring_swap_animation(&self, other: &Self) -> bool {
+        if self.count != other.count || self.item != other.item {
+            return false;
+        }
+        if !has_swap_animation_ignoring_components() {
+            return self.extra == other.extra;
+        }
+        match (self.data(), other.data()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_with_overlay(b, &[], None, SkipComponents::SwapAnimation),
+            (Some(d), None) | (None, Some(d)) => d.eq_with_overlay(
+                &StackData::default(),
+                &[],
+                None,
+                SkipComponents::SwapAnimation,
+            ),
         }
     }
     /// A hash equal for stacks that are [`Self::same_item_same_components`], whatever their counts.
@@ -1697,9 +1796,9 @@ impl ItemStack {
             self.data().hash(&mut hasher);
         } else {
             let default = StackData::default();
-            let effective = self
-                .data()
-                .filter(|d| !d.eq_with_overlay(&default, &[], None, true));
+            let effective = self.data().filter(|d| {
+                !d.eq_with_overlay(&default, &[], None, SkipComponents::InstanceIdentity)
+            });
             effective.is_some().hash(&mut hasher);
             if let Some(d) = effective {
                 d.hash_with_options(&mut hasher, true);
@@ -1819,8 +1918,15 @@ impl ItemStack {
             return false;
         };
         match self.data() {
-            Some(self_data) => self_data.eq_with_overlay(other_data, enchantments, trim, false),
-            None => StackData::default().eq_with_overlay(other_data, enchantments, trim, false),
+            Some(self_data) => {
+                self_data.eq_with_overlay(other_data, enchantments, trim, SkipComponents::None)
+            }
+            None => StackData::default().eq_with_overlay(
+                other_data,
+                enchantments,
+                trim,
+                SkipComponents::None,
+            ),
         }
     }
     /// `getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS)`: the stack's own

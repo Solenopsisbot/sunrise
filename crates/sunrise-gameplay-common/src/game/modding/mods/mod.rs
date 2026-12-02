@@ -514,11 +514,11 @@ pub fn register_components(root: &std::path::Path) -> sunrise_game_data::Result<
         .ok_or("missing data component registry")?;
     let mut seen = std::collections::HashMap::<String, &'static str>::with_capacity(entries.len());
     let mut names = Vec::with_capacity(entries.len());
-    let mut instance_identity = Vec::new();
+    let mut component_types = Vec::with_capacity(entries.len());
     for entry in entries {
         let reg = entry.answer;
-        let id = reg.id;
         let mod_id = entry.mod_id;
+        let id = reg.id.clone();
         if sunrise_core::identifier::Identifier::parse_namespaced(&id).is_none() {
             return Err(format!("mod {mod_id}: invalid native component name {id:?}").into());
         }
@@ -534,15 +534,13 @@ pub fn register_components(root: &std::path::Path) -> sunrise_game_data::Result<
             )
             .into());
         }
-        if reg.per_stack_instance_identity {
-            instance_identity.push(id.clone());
-        }
         names.push(id);
+        component_types.push(reg);
     }
     let first = i32::try_from(types.names.len())?;
     sunrise_protocol::item::custom::install(first, names)
         .map_err(|error| format!("invalid native component registration: {error}"))?;
-    sunrise_items::item_data::install_instance_identity_components(instance_identity);
+    sunrise_items::item_data::install_component_types(component_types);
     Ok(())
 }
 

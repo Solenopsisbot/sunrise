@@ -737,68 +737,96 @@ pub struct StackSplit {
     pub remainder: Option<ItemStack>,
 }
 
-static INSTANCE_IDENTITY_COMPONENTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// The custom component types mods registered, in ID order (see [`crate::ComponentType`]).
+static COMPONENT_TYPES: std::sync::OnceLock<Vec<crate::ComponentType>> = std::sync::OnceLock::new();
 
 #[cfg(test)]
 std::thread_local! {
-    static TEST_INSTANCE_IDENTITY: std::cell::RefCell<Option<Vec<String>>> =
+    static TEST_COMPONENT_TYPES: std::cell::RefCell<Option<Vec<crate::ComponentType>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn install_instance_identity_components(mut ids: Vec<String>) {
-    if ids.is_empty() {
+pub(crate) fn install_component_types(mut types: Vec<crate::ComponentType>) {
+    if types.is_empty() {
         return;
     }
-    ids.sort();
-    ids.dedup();
-    let _ = INSTANCE_IDENTITY_COMPONENTS.set(ids);
+    types.sort_by(|a, b| a.id.cmp(&b.id));
+    types.dedup_by(|a, b| a.id == b.id);
+    let _ = COMPONENT_TYPES.set(types);
 }
 
-pub(crate) fn has_instance_identity_components() -> bool {
+/// Whether any registered component type satisfies `flag`.
+pub(crate) fn has_component_type(flag: impl Fn(&crate::ComponentType) -> bool) -> bool {
     #[cfg(test)]
-    if TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow().as_ref().is_some_and(|v| !v.is_empty())) {
-        return true;
-    }
-    INSTANCE_IDENTITY_COMPONENTS.get().is_some()
-}
-
-pub(crate) fn is_instance_identity_component(id: &str) -> bool {
-    let key = id.strip_prefix('!').unwrap_or(id);
-    #[cfg(test)]
-    if let Some(found) = TEST_INSTANCE_IDENTITY.with(|slot| {
+    if TEST_COMPONENT_TYPES.with(|slot| {
         slot.borrow()
             .as_ref()
-            .map(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
+            .is_some_and(|types| types.iter().any(&flag))
     }) {
-        return found;
+        return true;
     }
-    INSTANCE_IDENTITY_COMPONENTS
+    COMPONENT_TYPES
         .get()
-        .is_some_and(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
+        .is_some_and(|types| types.iter().any(&flag))
 }
 
-fn for_each_instance_identity_component(mut f: impl FnMut(&str)) {
+/// Whether `id` (or a `!id` removal entry) names a registered type satisfying `flag`.
+pub(crate) fn is_component_type(id: &str, flag: impl Fn(&crate::ComponentType) -> bool) -> bool {
+    let key = id.strip_prefix('!').unwrap_or(id);
+    let found = |types: &[crate::ComponentType]| {
+        types
+            .binary_search_by(|registered| registered.id.as_str().cmp(key))
+            .ok()
+            .map(|index| flag(&types[index]))
+            .unwrap_or(false)
+    };
     #[cfg(test)]
     {
-        let ran = TEST_INSTANCE_IDENTITY.with(|slot| {
-            if let Some(ids) = slot.borrow().as_ref() {
-                for id in ids {
-                    f(id);
+        let scoped = TEST_COMPONENT_TYPES.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|types| found(types))
+        });
+        if let Some(value) = scoped {
+            return value;
+        }
+    }
+    COMPONENT_TYPES.get().is_some_and(|types| found(types))
+}
+
+fn for_each_component_type(
+    flag: impl Fn(&crate::ComponentType) -> bool,
+    mut f: impl FnMut(&str),
+) {
+    #[cfg(test)]
+    {
+        let ran = TEST_COMPONENT_TYPES.with(|slot| {
+            let borrowed = slot.borrow();
+            let Some(types) = borrowed.as_ref() else {
+                return false;
+            };
+            for registered in types.iter() {
+                if flag(registered) {
+                    f(&registered.id);
                 }
-                true
-            } else {
-                false
             }
+            true
         });
         if ran {
             return;
         }
     }
-    if let Some(ids) = INSTANCE_IDENTITY_COMPONENTS.get() {
-        for id in ids {
-            f(id);
+    if let Some(types) = COMPONENT_TYPES.get() {
+        for registered in types.iter() {
+            if flag(registered) {
+                f(&registered.id);
+            }
         }
     }
+}
+
+fn for_each_instance_identity_component(f: impl FnMut(&str)) {
+    for_each_component_type(|component| component.per_stack_instance_identity, f);
 }
 
 impl ItemStack {
@@ -1432,12 +1460,15 @@ mod tests {
     fn split_strips_instance_identity_only_on_partial_split() {
         let mut stack = ItemStack::new(ItemKey(0), 4).unwrap();
         stack.set(&Number, 42).unwrap();
-        let prev = TEST_INSTANCE_IDENTITY
-            .with(|slot| slot.borrow_mut().replace(vec![Number.id().to_owned()]));
-        struct Restore(Option<Vec<String>>);
+        let prev = TEST_COMPONENT_TYPES.with(|slot| {
+            slot.borrow_mut().replace(vec![
+                crate::ComponentType::new(Number.id()).per_stack_instance_identity(),
+            ])
+        });
+        struct Restore(Option<Vec<crate::ComponentType>>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                TEST_INSTANCE_IDENTITY.with(|slot| *slot.borrow_mut() = self.0.take());
+                TEST_COMPONENT_TYPES.with(|slot| *slot.borrow_mut() = self.0.take());
             }
         }
         let _restore = Restore(prev);
