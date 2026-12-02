@@ -215,6 +215,16 @@ pub(super) fn resolve_item_keys(items: &sunrise_items::items::Items) -> Result<(
     )
 }
 
+/// Validate a staged item table's enchantment keys without mutating the live
+/// API enchantment registry, so an aborted reload leaves live keys untouched.
+pub fn validate_enchantment_registry(items: &sunrise_items::items::Items) -> Result<(), String> {
+    for entry in &items.enchantments.list {
+        sunrise_core::identifier::validate(&entry.id)
+            .map_err(|error| format!("invalid enchantment registry key {:?}: {error}", entry.id))?;
+    }
+    Ok(())
+}
+
 /// Publish the loaded enchantment registry's keys in `RegistryDataLoader`'s order,
 /// separately for a path that reloads only the data-pack tables.
 pub fn resolve_enchantment_registry(items: &sunrise_items::items::Items) -> Result<(), String> {
