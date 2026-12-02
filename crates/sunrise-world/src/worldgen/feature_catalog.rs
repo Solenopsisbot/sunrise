@@ -86,7 +86,10 @@ fn json_str(value: &RawValue) -> Option<Cow<'_, str>> {
     if !inner.contains('\\') {
         return Some(Cow::Borrowed(inner));
     }
-    serde_json::from_str::<String>(trimmed).ok().map(Cow::Owned)
+    match serde_json::from_str::<String>(trimmed) {
+        Ok(s) => Some(Cow::Owned(s)),
+        Err(_) => None,
+    }
 }
 
 fn json_str_result(value: &RawValue) -> Result<Cow<'_, str>, serde_json::Error> {
@@ -554,8 +557,7 @@ impl FeatureCatalog {
                     .any(|d| {
                         d.get("type").is_some_and(|t| {
                             json_str(t).is_some_and(|t| {
-                                canonical_identifier(&t).ok().as_deref()
-                                    == Some("minecraft:pale_moss")
+                                matches!(canonical_identifier(&t), Ok(id) if id == "minecraft:pale_moss")
                             })
                         })
                     });
