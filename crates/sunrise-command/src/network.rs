@@ -18,8 +18,6 @@ pub const SERVER_COMMAND: &str = "server";
 
 /// The dispatcher for a server's tree. `local` is the client's own tree
 /// (vanilla's), whose matching nodes lend their types and providers, not executor bindings.
-/// A tree whose merged children would form a cycle is refused, as an impossible
-/// tree (an empty dispatcher).
 pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     let count = packet.nodes.len();
     // A decoded packet always names a root node (`Commands::read`); a tree built in process
@@ -109,11 +107,6 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     // one child. Without this a crafted tree fans `parse_nodes` out along every
     // duplicate edge (issue #7725).
     d.merge_children();
-    // A hostile tree can make the merge point a child back at an ancestor. Vanilla's
-    // resolver would hold that cyclic object graph; refuse it like any impossible tree.
-    if !d.children_acyclic() {
-        return Dispatcher::new();
-    }
     d
 }
 
@@ -705,6 +698,49 @@ mod tests {
         let reg = crate::Registries::default();
         assert!(d.parse("top alpha", &reg).is_valid());
         assert!(d.parse("top beta", &reg).is_valid());
+    }
+
+    /// NodeResolver caches before children and CommandNode.addChild merges same-named
+    /// siblings without remapping their object references. That order can preserve a
+    /// cycle made by the merge: root -> a -> b -> a.
+    #[test]
+    fn a_merge_created_cycle_is_preserved_and_parse_consumes_input() {
+        let packet = Commands {
+            nodes: vec![
+                CommandNode {
+                    kind: 0,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1, 2],
+                    redirect: None,
+                    name: String::new(),
+                    parser: None,
+                    suggestions: None,
+                },
+                literal("a", vec![3], false),
+                literal("a", vec![4], false),
+                literal("b", Vec::new(), true),
+                literal("b", vec![1], false),
+            ],
+            root: 0,
+        };
+        let d = from_packet(&packet, &Dispatcher::new());
+
+        assert_eq!(d.nodes[0].children, [1]);
+        assert_eq!(d.nodes[1].children, [3]);
+        assert_eq!(d.nodes[3].children, [1]);
+        assert_eq!(d.nodes[2].children, [4]);
+        assert_eq!(d.nodes[4].children, [1]);
+
+        let input = "a b a b a b";
+        let parsed = d.parse(input, &crate::Registries::default());
+        assert_eq!(parsed.cursor, input.len());
+        assert!(parsed.errors.is_empty());
+        assert!(parsed.is_valid());
+
+        // Vanilla's getSmartUsage overflows on this cycle; Sunrise stops at the
+        // repeated active-path node and keeps the usage walk finite.
+        assert_eq!(d.smart_usage(0, u8::MAX), [(1, "a b [a]".to_owned())]);
     }
 
     /// A redirect to a node that a parent merged away still names that node: vanilla
