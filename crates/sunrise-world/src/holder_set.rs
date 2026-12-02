@@ -302,9 +302,6 @@ fn normalize_admitting(
 ) -> Result<Value, String> {
     enum Frame<'v> {
         Eval(&'v Value),
-        Or { kind: String, count: usize },
-        And { kind: String, count: usize },
-        Not { kind: String },
     }
 
     // Evaluation is iterative, so a deeply nested set (a pack's or a mod's) does
@@ -340,9 +337,6 @@ fn normalize_admitting(
                 Value::Object(_) => return Err("expected registry holder set".into()),
                 _ => return Err("not a holder set id, tag or list".into()),
             },
-            Frame::Or { .. } | Frame::And { .. } | Frame::Not { .. } => {
-                unreachable!("vanilla holder-set normalization never creates composite frames")
-            }
         }
     }
     out.pop().ok_or_else(|| "empty holder set".into())
@@ -373,7 +367,7 @@ where
 pub fn contains_with_kinds<L, E>(
     value: &Value,
     lookup: &L,
-    kinds: &HolderSetKinds,
+    _kinds: &HolderSetKinds,
     id: &str,
 ) -> Result<bool, E>
 where
@@ -382,9 +376,6 @@ where
 {
     enum Frame<'v> {
         Eval(&'v Value),
-        Or { count: usize },
-        And { count: usize },
-        Not,
     }
 
     let mut work = vec![Frame::Eval(value)];
@@ -417,12 +408,10 @@ where
                 }
                 _ => return Err(format!("not a {} id, tag or list", lookup.what()).into()),
             },
-            Frame::Or { .. } | Frame::And { .. } | Frame::Not => {
-                unreachable!("vanilla holder-set containment never creates composite frames")
-            }
         }
     }
-    out.pop().ok_or_else(|| format!("empty {} holder set", lookup.what()).into())
+    out.pop()
+        .ok_or_else(|| format!("empty {} holder set", lookup.what()).into())
 }
 
 fn canonical_registry_id<L: HolderLookup<E> + ?Sized, E>(lookup: &L) -> Identifier {
@@ -1301,7 +1290,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_namespaces_ids_and_keeps_every_written_form() {
+    fn normalize_namespaces_vanilla_holder_set_forms() {
         let kinds = HolderSetKinds::empty();
         assert_eq!(
             normalize(&json!("plains"), &kinds).unwrap(),
@@ -1311,39 +1300,23 @@ mod tests {
             normalize(&json!("#is_ocean"), &kinds).unwrap(),
             json!("#minecraft:is_ocean")
         );
-        // A list stays a list (vanilla's direct form); nesting keeps its shape.
+        // A list stays a list (vanilla's direct form).
         assert_eq!(
-            normalize(
-                &json!({"type": "neoforge:not", "value": {"type": "neoforge:or",
-                    "values": ["plains", "#is_ocean"]}}),
-                &kinds
-            )
-            .unwrap(),
-            json!({"type": "neoforge:not", "value": {"type": "neoforge:or",
-                "values": ["minecraft:plains", "#minecraft:is_ocean"]}})
-        );
-        // `any` keeps no universe.
-        assert_eq!(
-            normalize(&json!({"type": "neoforge:any"}), &kinds).unwrap(),
-            json!({"type": "neoforge:any"})
+            normalize(&json!(["plains", "minecraft:desert"]), &kinds).unwrap(),
+            json!(["minecraft:plains", "minecraft:desert"])
         );
         for value in [
             json!(3),
+            json!({"type": "neoforge:any"}),
             json!({"type": "neoforge:or"}),
             json!({"type": "example:custom"}),
         ] {
             assert!(normalize(&value, &kinds).is_err(), "{value}");
         }
-        // 80 levels deep (> 64) normalizes without an arbitrary cap.
-        let mut deep = json!("minecraft:desert");
-        for _ in 0..80 {
-            deep = json!({"type": "neoforge:or", "values": [deep]});
-        }
-        assert!(normalize(&deep, &kinds).is_ok());
     }
 
     #[test]
-    fn contains_answers_any_without_reading_the_registry() {
+    fn contains_answers_vanilla_holder_set_forms() {
         struct Unreadable;
         impl HolderLookup for Unreadable {
             type Id = String;
@@ -1361,10 +1334,15 @@ mod tests {
             }
         }
         let kinds = HolderSetKinds::empty();
-        let any = json!({"type": "neoforge:any"});
         assert_eq!(
-            contains_with_kinds::<_, String>(&any, &Unreadable, &kinds, "minecraft:stone"),
-            Ok(true)
+            contains_with_kinds::<_, String>(
+                &json!({"type": "neoforge:any"}),
+                &Unreadable,
+                &kinds,
+                "minecraft:stone"
+            )
+            .is_err(),
+            true
         );
         // An id and a list are comparisons; a tag asks the lookup's membership test.
         assert_eq!(
@@ -1382,49 +1360,6 @@ mod tests {
                 &Unreadable,
                 &kinds,
                 "minecraft:dirt"
-            ),
-            Ok(false)
-        );
-        let tagged = StringLookup {
-            what: "biome",
-            ids: None,
-            tag: &|tag| {
-                if tag == "minecraft:is_ocean" {
-                    Ok(vec!["minecraft:ocean".to_owned()])
-                } else {
-                    Err("Missing tag".to_owned())
-                }
-            },
-            entry: &|id| Ok(vec![id.to_owned()]),
-            defined_tag: None,
-        };
-        // `not`/`or`/`and` recurse; `not` over an id needs no universe.
-        assert_eq!(
-            contains_with_kinds::<_, String>(
-                &json!({"type": "neoforge:not", "value": "minecraft:ocean"}),
-                &tagged,
-                &kinds,
-                "minecraft:plains"
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            contains_with_kinds::<_, String>(
-                &json!({"type": "neoforge:or", "values": [
-                    "minecraft:plains", "#minecraft:is_ocean"]}),
-                &tagged,
-                &kinds,
-                "minecraft:ocean"
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            contains_with_kinds::<_, String>(
-                &json!({"type": "neoforge:and", "values": [
-                    "#minecraft:is_ocean", "minecraft:plains"]}),
-                &tagged,
-                &kinds,
-                "minecraft:ocean"
             ),
             Ok(false)
         );

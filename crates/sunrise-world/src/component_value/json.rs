@@ -430,10 +430,9 @@ fn expect_record(
 }
 
 fn expect_holder_set(v: &JsonValue) -> Result<Tag, String> {
-    // The decoder (`sunrise_world::holder_set`) owns the shape: an id, a list,
-    // or a NeoForge object kind such as `{"type": "neoforge:any"}`.
     match v {
-        JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Object(_) => expect_opaque_nbt(v),
+        JsonValue::String(_) => expect_string(v),
+        JsonValue::Array(_) => expect_list(v, expect_string),
         _ => Err("expected registry holder set".into()),
     }
 }
