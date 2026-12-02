@@ -710,7 +710,7 @@ impl<'load> DecodedFileConditions<'load> {
             return Ok(true);
         }
         let evaluate = || {
-            let evaluation = self.evaluation();
+            let mut evaluation = self.evaluation();
             let verdict = match evaluation.advance_context(context, &|_| false) {
                 Ok(ConditionProgress::Complete(allowed)) => Ok(allowed),
                 Ok(ConditionProgress::NeedsRegistry(_)) => {
