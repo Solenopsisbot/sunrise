@@ -46,6 +46,8 @@ pub fn fresh_case_command(name: &str, flag: &str, case: &str) -> std::process::C
 #[doc(hidden)]
 #[path = "testing/engine_platform.rs"]
 pub mod engine_platform;
+#[path = "testing/data_maps.rs"]
+mod data_maps;
 #[path = "testing/journal.rs"]
 mod journal;
 #[path = "testing/level.rs"]
@@ -61,6 +63,7 @@ mod services;
 
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
+pub use data_maps::FakeDataMaps;
 pub use journal::FakeJournal;
 pub use level::{
     FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
@@ -240,9 +243,10 @@ impl Drop for RestoreControllers {
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// A server and client host for tests, composed of one fake per service: the registries, the
-/// players, one level, the commands and messages services, and the transaction journal, which
-/// keeps the players and the level on each transaction and puts them back when it aborts.
+/// A server and client host for tests, composed of one fake per service: the registries and
+/// their data maps, the players, one level, the commands and messages services, and the
+/// transaction journal, which keeps the players and the level on each transaction and puts
+/// them back when it aborts.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -254,6 +258,8 @@ impl Drop for RestoreControllers {
 pub struct FakeHost {
     /// The registries.
     pub registries: FakeRegistries,
+    /// The registries' data maps.
+    pub data_maps: FakeDataMaps,
     /// The players online.
     pub players: FakePlayers,
     /// The one level.
@@ -969,6 +975,23 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
             .map_or(0, |energy| energy.capacity)
     }
 }
+impl crate::prelude::DataMapsBackend for FakeHost {
+    fn data_map_value(
+        &self,
+        registry: &str,
+        entry: &str,
+        map: &str,
+    ) -> Result<Option<&Tag>, crate::DataMapError> {
+        self.data_maps.value(registry, entry, map)
+    }
+    fn data_map_entries(
+        &self,
+        registry: &str,
+        map: &str,
+    ) -> Result<&[(String, Tag)], crate::DataMapError> {
+        self.data_maps.entries(registry, map)
+    }
+}
 impl crate::prelude::EntityIdentityBackend for FakeHost {
     fn entity_kind(&self, entity: EntityRef) -> Option<crate::EntityTypeKey> {
         let kind = if self.players.by_entity(entity.id()).is_some() {
@@ -1085,6 +1108,7 @@ crate::impl_backend_areas!(
     except(
         block_entities,
         block_states,
+        data_maps,
         entity_identity,
         fluids_energy,
         items,
@@ -1573,6 +1597,10 @@ pub fn attachment_key<T: Send + Sync + 'static>(
         .downcast_key()
         .unwrap()
 }
+
+#[cfg(test)]
+#[path = "testing/data_maps_tests.rs"]
+mod data_maps_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
