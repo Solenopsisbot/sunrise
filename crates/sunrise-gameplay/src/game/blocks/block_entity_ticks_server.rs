@@ -154,6 +154,43 @@ impl ServerGame<'_> {
         }
         Ok(())
     }
+    /// Ensure this level's server-side block-entity tables (ticking states,
+    /// mod ticker states, mod containers, fluid tanks and energy buffers) are
+    /// bound, filling only any table that has not been populated yet (#7853).
+    pub fn ensure_server_ticking_states(&mut self) {
+        if !self.common.world.block_entities.has_states() {
+            self.bind_server_ticking_states();
+            return;
+        }
+        self.bind_missing_mod_block_entity_tables();
+    }
+
+    /// Populate all server-side block-entity tables on a freshly opened level's
+    /// store (`open_runtime_level`), before its first tick or menu open (#7853).
+    pub(in crate::game) fn bind_server_block_entity_tables(
+        &self,
+        block_entities: &mut sunrise_level::block_entities::BlockEntities,
+    ) {
+        block_entities.set_mod_ticker_states(
+            sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
+                mod_api::LogicalSide::Server,
+            ),
+        );
+        block_entities.set_states(self.ticking_states());
+        if !block_entities.has_mod_containers_table() {
+            block_entities.set_mod_containers(self.native_containers());
+        }
+        if !block_entities.has_mod_fluids_table() {
+            block_entities.set_mod_fluids(self.native_fluid_tables());
+        }
+        if !block_entities.has_mod_energy_table() {
+            block_entities.set_mod_energy(self.native_energy_tables());
+        }
+    }
+
+    /// Bind this level's server-side block-entity tables: the ticking states and
+    /// the mod ticker states, and with them any unbound mod container, fluid
+    /// tank and energy buffer tables, all keyed on the same block states (#7853).
     pub fn bind_server_ticking_states(&mut self) {
         self.common.world.block_entities.set_mod_ticker_states(
             sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
@@ -162,6 +199,25 @@ impl ServerGame<'_> {
         );
         let states = self.ticking_states();
         self.common.world.block_entities.set_states(states);
+        self.bind_missing_mod_block_entity_tables();
+    }
+
+    fn bind_missing_mod_block_entity_tables(&mut self) {
+        if !self.common.world.block_entities.has_mod_containers_table() {
+            let containers = self.native_containers();
+            self.common
+                .world
+                .block_entities
+                .set_mod_containers(containers);
+        }
+        if !self.common.world.block_entities.has_mod_fluids_table() {
+            let fluids = self.native_fluid_tables();
+            self.common.world.block_entities.set_mod_fluids(fluids);
+        }
+        if !self.common.world.block_entities.has_mod_energy_table() {
+            let energy = self.native_energy_tables();
+            self.common.world.block_entities.set_mod_energy(energy);
+        }
     }
     /// `BlockState.getTicker` of every state, for the block entities ticked
     /// here. A creaking heart keeps its slot while uprooted (see

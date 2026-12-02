@@ -161,17 +161,18 @@ pub struct BlockEntities {
     states: Vec<Ticking>,
     mod_ticker_states: Option<Arc<ModTickerStates>>,
     /// The containers of mod blocks' block entities, by block state id;
-    /// built with `states`.
-    mod_containers: FxHashMap<u32, Arc<ModContainer>>,
+    /// `None` until the game binds the level's server tables.
+    mod_containers: Option<FxHashMap<u32, Arc<ModContainer>>>,
     /// The fluid tanks of mod blocks' block entities, by block state id;
-    /// built with `states`, like the containers.
-    mod_fluids: FxHashMap<u32, Arc<ModFluidTanks>>,
+    /// `None` until the game binds the level's server tables.
+    mod_fluids: Option<FxHashMap<u32, Arc<ModFluidTanks>>>,
     /// State-aware native factory ownership. Shared across level snapshots;
     /// an empty slice means the declarations have not yet been compiled.
     stateful_entities: Arc<[bool]>,
     /// The energy buffers of mod blocks' block entities, by block state id;
-    /// built with `states`, like the containers. `None` until the game builds it: the
-    /// declared-buffer table is built only by the server's block entity pass.
+    /// built with `states`, like the containers. `None` until the game binds the
+    /// level's ticking states (`bind_server_ticking_states`), which builds every
+    /// mod table at once.
     mod_energy: Option<FxHashMap<u32, Arc<ModEnergyBuffer>>>,
     /// The positions of the mod block entities (`BlockEntity::Mod`) by chunk,
     /// for the renderer: the mesher lists block entities by their template,
@@ -499,18 +500,26 @@ impl BlockEntities {
         self.ticking(state)
     }
     pub fn set_mod_containers(&mut self, containers: FxHashMap<u32, Arc<ModContainer>>) {
-        self.mod_containers = containers;
+        self.mod_containers = Some(containers);
+    }
+    /// Whether the mod container table is built (`set_mod_containers`), even an empty one.
+    pub fn has_mod_containers_table(&self) -> bool {
+        self.mod_containers.is_some()
     }
     /// The container of a mod block's block entity in block state `state`.
     pub fn mod_container(&self, state: u32) -> Option<&Arc<ModContainer>> {
-        self.mod_containers.get(&state)
+        self.mod_containers.as_ref()?.get(&state)
     }
     pub fn set_mod_fluids(&mut self, fluids: FxHashMap<u32, Arc<ModFluidTanks>>) {
-        self.mod_fluids = fluids;
+        self.mod_fluids = Some(fluids);
+    }
+    /// Whether the mod fluid table is built (`set_mod_fluids`), even an empty one.
+    pub fn has_mod_fluids_table(&self) -> bool {
+        self.mod_fluids.is_some()
     }
     /// The fluid tanks of a mod block's block entity in block state `state`.
     pub fn mod_fluids(&self, state: u32) -> Option<&Arc<ModFluidTanks>> {
-        self.mod_fluids.get(&state)
+        self.mod_fluids.as_ref()?.get(&state)
     }
     pub fn set_stateful_entities(&mut self, states: Vec<bool>) {
         self.stateful_entities = states.into();
@@ -531,7 +540,7 @@ impl BlockEntities {
         self.mod_energy = Some(energy);
     }
     /// Whether the energy buffer table is built (`set_mod_energy`), even an empty one: until
-    /// then (always on a client, and on a server before its first block entity pass),
+    /// then (always on a client, and on a server before it binds its ticking states),
     /// [`Self::mod_energy`] cannot tell a block with no buffer.
     pub fn has_mod_energy_table(&self) -> bool {
         self.mod_energy.is_some()
@@ -2031,6 +2040,34 @@ mod tests {
             f_other.load(Ordering::Acquire),
             "bulk edit_blocks must leave untouched position valid"
         );
+    }
+
+    #[test]
+    fn mod_tables_distinguish_unbound_from_empty_and_populated() {
+        let mut b = BlockEntities::default();
+        assert!(!b.has_mod_containers_table());
+        assert!(!b.has_mod_fluids_table());
+        assert!(!b.has_mod_energy_table());
+        assert!(b.mod_container(7).is_none());
+        assert!(b.mod_fluids(7).is_none());
+        assert!(b.mod_energy(7).is_none());
+
+        b.set_mod_containers(FxHashMap::default());
+        b.set_mod_fluids(FxHashMap::default());
+        b.set_mod_energy(FxHashMap::default());
+        assert!(b.has_mod_containers_table());
+        assert!(b.has_mod_fluids_table());
+        assert!(b.has_mod_energy_table());
+        assert!(b.mod_container(7).is_none());
+        assert!(b.mod_fluids(7).is_none());
+        assert!(b.mod_energy(7).is_none());
+
+        let container = Arc::new(ModContainer {
+            slots: 6,
+            ..Default::default()
+        });
+        b.set_mod_containers(FxHashMap::from_iter([(7, Arc::clone(&container))]));
+        assert_eq!(b.mod_container(7).map(|c| c.slots), Some(6));
     }
 }
 

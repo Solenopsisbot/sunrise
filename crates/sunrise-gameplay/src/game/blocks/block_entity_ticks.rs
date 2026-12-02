@@ -306,19 +306,11 @@ impl ServerGame<'_> {
             scratch,
         };
         let this = &mut *enclosing.game;
+        this.ensure_stateful_entity_table();
+        this.ensure_server_ticking_states();
         this.fire_pending_block_entity_loads();
         this.tick_craft_table();
         this.tick_container_reach();
-        this.ensure_stateful_entity_table();
-        if !this.world.block_entities.has_states() {
-            this.bind_server_ticking_states();
-            let containers = this.native_containers();
-            this.world.block_entities.set_mod_containers(containers);
-            let fluids = this.native_fluid_tables();
-            this.world.block_entities.set_mod_fluids(fluids);
-            let energy = this.native_energy_tables();
-            this.world.block_entities.set_mod_energy(energy);
-        }
         // Only lingering cooldowns are dropped; a hopper that ticks checks
         // its own block. Once a second is soon enough for the rest.
         if this.world.game_time % 20 == 0 {

@@ -15,8 +15,8 @@ fn owns_slots(world: &World, registry: &BlockRegistry, block: &str) -> bool {
         .default_state(block)
         .and_then(|state| world.block_entities.mod_container(state.0))
         .is_some_and(|container| container.slots != 0)
-        // There can be a save before the first pass populates the container table.
-        || !world.block_entities.has_states()
+        // There can be a save before the server binds this level's container table.
+        || !world.block_entities.has_mod_containers_table()
             && mod_api::__private::parts_installation::block_container(block)
                 .is_some_and(|container| container.slots != 0)
 }
