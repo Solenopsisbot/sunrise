@@ -25,15 +25,23 @@ pub fn content_packages<'a>(
     enabled: &'a BTreeSet<String>,
     dev: &'a [PathBuf],
 ) -> impl Iterator<Item = SelectedPackage> + 'a {
-    content_packages_read(game_dir, enabled, dev, |path| Package::read(path).ok())
+    content_packages_read(
+        game_dir,
+        enabled,
+        dev,
+        |path| Package::peek_manifest(path).ok(),
+        |path| Package::read_without_icon(path).ok(),
+    )
 }
 
 /// [`content_packages`] from packages the caller has read: `read` answers once for each candidate
-/// path, with its valid package.
+/// path, with its valid package. The manifest peek runs before `read`, so disabled and code
+/// packages never trigger a full package scan.
 pub fn content_packages_read<'a>(
     game_dir: &Path,
     enabled: &'a BTreeSet<String>,
     dev: &'a [PathBuf],
+    mut peek: impl FnMut(&Path) -> Option<crate::Manifest> + 'a,
     mut read: impl FnMut(&Path) -> Option<Package> + 'a,
 ) -> impl Iterator<Item = SelectedPackage> + 'a {
     let mut paths = find(&game_dir.join(DIR));
@@ -41,6 +49,10 @@ pub fn content_packages_read<'a>(
     paths.retain(|path| !dev.contains(path));
     paths.extend(dev.iter().cloned());
     paths.into_iter().filter_map(move |path| {
+        let manifest = peek(&path)?;
+        if manifest.is_code() || (!enabled.contains(&manifest.id) && !dev.contains(&path)) {
+            return None;
+        }
         let package = read(&path)?;
         let selected =
             !package.is_code() && (enabled.contains(&package.manifest.id) || dev.contains(&path));
@@ -136,5 +148,65 @@ mod tests {
             .map(|p| p.path)
             .collect();
         assert_eq!(selected, [discovered, external]);
+    }
+
+    #[test]
+    fn disabled_and_code_packages_are_peeked_without_full_reads() {
+        let home = Scratch::new();
+        let disabled = home.package("sunrise-mods", "disabled", false);
+        let native = home.package("sunrise-mods", "native", true);
+        let enabled = BTreeSet::from(["enabled".into()]);
+        let enabled_path = home.package("sunrise-mods", "enabled", false);
+        let mut peeked = Vec::new();
+        let mut read = Vec::new();
+        let selected: Vec<_> = content_packages_read(
+            &home.0,
+            &enabled,
+            &[],
+            |path| {
+                peeked.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+                Package::peek_manifest(path).ok()
+            },
+            |path| {
+                read.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+                Package::read(path).ok()
+            },
+        )
+        .map(|package| package.path)
+        .collect();
+        assert_eq!(selected, [enabled_path]);
+        assert!(peeked.contains(&disabled.file_stem().unwrap().to_string_lossy().into_owned()));
+        assert!(peeked.contains(&native.file_stem().unwrap().to_string_lossy().into_owned()));
+        assert_eq!(read, ["enabled"]);
+    }
+
+    #[test]
+    fn enabled_content_still_runs_full_fence_validation() {
+        use std::io::Write;
+
+        let home = Scratch::new();
+        let path = home.0.join("sunrise-mods/foreign.smod");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let manifest = "id='foreign'\nname='foreign'\nversion='1'\napi='0.2'\n";
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(crate::manifest::MANIFEST, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(manifest.as_bytes()).unwrap();
+        writer
+            .start_file(
+                "data/other/file.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"{}").unwrap();
+        fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+
+        let enabled = BTreeSet::from(["foreign".into()]);
+        let selected = content_packages(&home.0, &enabled, &[]).next().unwrap();
+        assert!(
+            crate::Content::read(&selected.path, &selected.package.manifest).is_err(),
+            "selected content still passes through the namespace fence"
+        );
     }
 }

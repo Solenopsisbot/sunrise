@@ -1239,10 +1239,48 @@ impl Package {
         Self::read_detailed(path).map_err(|error| error.to_string())
     }
 
+    /// Read only `sunrise-mod.toml` from a flat `.smod` or project folder.
+    ///
+    /// The manifest is enough to reject disabled and code packages before a full package read
+    /// walks the folder or inflates content entries. The complete reader remains responsible for
+    /// validating every entry of packages that are selected.
+    pub fn peek_manifest(path: &Path) -> Result<Manifest, String> {
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if metadata.is_dir() {
+            let file = std::fs::File::open(path.join(MANIFEST))
+                .map_err(|e| format!("{MANIFEST}: {e}"))?;
+            return Manifest::read(file).map_err(|error| error.to_string());
+        }
+        if !metadata.is_file() {
+            return Err(format!(
+                "{}: unsupported file type in a content mod",
+                path.display()
+            ));
+        }
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let entry = zip
+            .by_name(MANIFEST)
+            .map_err(|e| format!("{MANIFEST}: {e}"))?;
+        Manifest::read(entry).map_err(|error| error.to_string())
+    }
+
+    /// Read a package without decoding its optional PNG icon.
+    pub fn read_without_icon(path: &Path) -> Result<Self, String> {
+        Self::read_detailed_with_icon(path, false).map_err(|error| error.to_string())
+    }
+
     /// Read a flat `.smod` or project folder, preserving structured refusals (such as
     /// [`PackageReadError::NativeStateLayout`]) for callers that inspect or localize them at
     /// their presentation boundary.
     pub fn read_detailed(path: &Path) -> Result<Self, PackageReadError> {
+        Self::read_detailed_with_icon(path, true)
+    }
+
+    fn read_detailed_with_icon(
+        path: &Path,
+        read_icon: bool,
+    ) -> Result<Self, PackageReadError> {
         let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         let mut icon = None;
         let mut has_cargo = false;
@@ -1265,13 +1303,15 @@ impl Package {
                     if metadata.len() > crate::icon::MAX_ICON as u64 {
                         return Err("icon.png exceeds 256 KiB".into());
                     }
-                    let mut bytes = Vec::new();
-                    std::fs::File::open(&icon_path)
-                        .map_err(|e| format!("icon.png: {e}"))?
-                        .take(crate::icon::MAX_ICON as u64 + 1)
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| format!("icon.png: {e}"))?;
-                    icon = Some(crate::icon::Icon::parse(bytes)?);
+                    if read_icon {
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&icon_path)
+                            .map_err(|e| format!("icon.png: {e}"))?
+                            .take(crate::icon::MAX_ICON as u64 + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| format!("icon.png: {e}"))?;
+                        icon = Some(crate::icon::Icon::parse(bytes)?);
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("icon.png: {e}").into()),
@@ -1291,7 +1331,7 @@ impl Package {
             }
             let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-            return Self::read_zip_detailed(&mut zip);
+            return Self::read_zip_detailed_with_icon(&mut zip, read_icon);
         };
         if has_cargo != manifest.native.is_some() || has_source != has_cargo {
             return Err("[native] and Rust source must be declared together".into());
@@ -1316,15 +1356,28 @@ impl Package {
     pub fn read_zip_detailed<R: Read + std::io::Seek>(
         zip: &mut zip::ZipArchive<R>,
     ) -> Result<Self, PackageReadError> {
+        Self::read_zip_detailed_with_icon(zip, true)
+    }
+
+    fn read_zip_detailed_with_icon<R: Read + std::io::Seek>(
+        zip: &mut zip::ZipArchive<R>,
+        read_icon: bool,
+    ) -> Result<Self, PackageReadError> {
         let mut icon = None;
         let mut uses = false;
         let mut runtime = Vec::new();
         let mut resources = Vec::new();
         let mut names = std::collections::HashSet::new();
         for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-            let directory = entry.is_dir();
+            let (name, directory, size, mode) = {
+                let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
+                (
+                    entry.name().map_err(|e| e.to_string())?.into_owned(),
+                    entry.is_dir(),
+                    entry.size(),
+                    entry.unix_mode().unwrap_or_default(),
+                )
+            };
             let path = if directory {
                 name.trim_end_matches('/')
             } else {
@@ -1333,7 +1386,6 @@ impl Package {
             if !plain_path(path) || !names.insert(name.clone()) {
                 return Err(format!("invalid or duplicate package path: {name}").into());
             }
-            let mode = entry.unix_mode().unwrap_or_default();
             let kind = mode & 0o170000;
             if !matches!(kind, 0 | 0o100000) && !(directory && kind == 0o040000) {
                 return Err(format!("{name}: unsupported file type").into());
@@ -1346,30 +1398,35 @@ impl Package {
                 .and_then(|n| n.strip_prefix('/'))
             {
                 // Any file type, but a file: its bytes are checked against `[runtime]` below.
-                runtime.push((below.to_owned(), entry.size()));
+                runtime.push((below.to_owned(), size));
             } else if name == USES_FILE {
-                if entry.size() > MAX_USES {
+                if size > MAX_USES {
                     return Err(format!("{USES_FILE} exceeds {} MiB", MAX_USES >> 20).into());
                 }
                 uses = true;
             } else if name == "icon.png" {
-                check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
-                if entry.size() > crate::icon::MAX_ICON as u64 {
+                if size > crate::icon::MAX_ICON as u64 {
                     return Err("icon.png exceeds 256 KiB".into());
                 }
-                let mut bytes = Vec::new();
-                drop(entry);
-                zip.by_index(i)
-                    .map_err(|e| e.to_string())?
-                    .take(crate::icon::MAX_ICON as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|e| format!("icon.png: {e}"))?;
-                icon = Some(crate::icon::Icon::parse(bytes)?);
+                let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+                check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
+                if read_icon {
+                    let mut bytes = Vec::new();
+                    drop(entry);
+                    zip.by_index(i)
+                        .map_err(|e| e.to_string())?
+                        .take(crate::icon::MAX_ICON as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| format!("icon.png: {e}"))?;
+                    icon = Some(crate::icon::Icon::parse(bytes)?);
+                }
             } else if name == MANIFEST {
+                let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
                 check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
             } else if name.starts_with("assets/") || name.starts_with("data/") {
+                let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
                 check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
-                resources.push((name, entry.size()));
+                resources.push((name, size));
             }
         }
         let entry = zip

@@ -79,7 +79,7 @@ fn select_active_builtins(
 /// `sunrise_mod_package::dependencies::resolve_effective_mods` resolver with the same
 /// `dependency-overrides.toml` and dependency-row side rules as `resolve_startup`.
 ///
-/// Returns `(effective_enabled, auto_required_builtins)`.
+/// Returns `(effective_enabled, auto_required_builtins, selected_content)`.
 fn resolve_required_builtins(
     exe: Option<&Path>,
     built: &[BuiltMod],
@@ -88,7 +88,14 @@ fn resolve_required_builtins(
     dev_mods: &[std::path::PathBuf],
     settings: &mod_list::ModList,
     installation: Side,
-) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+) -> Result<
+    (
+        BTreeSet<String>,
+        BTreeSet<String>,
+        Vec<sunrise_mod_package::selection::SelectedPackage>,
+    ),
+    String,
+> {
     let mut manifests = Vec::new();
     for builtin in builtins {
         manifests.push(builtin.parse_manifest()?);
@@ -104,16 +111,17 @@ fn resolve_required_builtins(
             }
         }
     }
-    for content in
+    let content: Vec<_> =
         sunrise_mod_package::selection::content_packages(game_dir, &settings.enabled, dev_mods)
-    {
-        manifests.push(content.package.manifest);
-    }
-    if manifests.is_empty() {
-        return Ok((BTreeSet::new(), BTreeSet::new()));
+            .collect();
+    if manifests.is_empty() && content.is_empty() {
+        return Ok((BTreeSet::new(), BTreeSet::new(), content));
     }
     let overrides = Overrides::read(&game_dir.join(mod_list::DIR))?;
-    let refs: Vec<&Manifest> = manifests.iter().collect();
+    let refs: Vec<&Manifest> = manifests
+        .iter()
+        .chain(content.iter().map(|package| &package.package.manifest))
+        .collect();
     let effective = sunrise_mod_package::dependencies::resolve_effective_mods(
         &refs,
         &settings.enabled,
@@ -123,7 +131,7 @@ fn resolve_required_builtins(
     )
     .map_err(|e| e.to_string())?;
     let auto_required = effective.required_builtins.into_keys().collect();
-    Ok((effective.enabled, auto_required))
+    Ok((effective.enabled, auto_required, content))
 }
 
 /// Whether `manifest` enters `level_mods::set_loaded` (`fml.LoadingModList`).
@@ -227,7 +235,7 @@ pub fn main_with(
         builtins,
         &mut startup_settings,
     );
-    let (required_enabled, auto_required_builtins) = match resolve_required_builtins(
+    let (required_enabled, auto_required_builtins, startup_content) = match resolve_required_builtins(
         exe.as_deref().ok(),
         built,
         builtins,
@@ -291,17 +299,10 @@ pub fn main_with(
             let side = launch.installation_side();
             let code_ids: std::collections::HashSet<_> =
                 mods.iter().map(|entry| entry.fields().id).collect();
-            let settings = mod_list::ModList::load(&launch.context.game_dir);
-            let content: Vec<_> = sunrise_mod_package::selection::content_packages(
-                &launch.context.game_dir,
-                &settings.enabled,
-                &launch.context.dev_mods,
-            )
-            .collect();
             let manifests: Vec<_> = code_manifests
                 .iter()
                 .copied()
-                .chain(content.iter().map(|source| &source.package.manifest))
+                .chain(startup_content.iter().map(|source| &source.package.manifest))
                 .collect();
             let order = resolve_startup(&manifests, side, &launch.context.game_dir).unwrap_or_else(
                 |error| {
@@ -597,7 +598,7 @@ mod tests {
             manifest_toml: "id='sunrise_lib'\nname='Lib'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\n",
             hooks: dummy_hooks,
         }];
-        let (enabled, auto_required) = resolve_required_builtins(
+        let (enabled, auto_required, content) = resolve_required_builtins(
             None,
             &[],
             &builtins,
@@ -610,6 +611,7 @@ mod tests {
         assert!(enabled.contains("addon"));
         assert!(enabled.contains("sunrise_lib"));
         assert_eq!(auto_required, BTreeSet::from(["sunrise_lib".to_owned()]));
+        assert_eq!(content.len(), 1);
     }
 
     #[test]
