@@ -1,7 +1,9 @@
 //! Biome modifiers: a content mod's placed features and mob spawns in biomes
 //! it does not own (vanilla's), as NeoForge's `add_features`,
 //! `remove_features`, `add_spawns`, `remove_spawns`, `add_spawn_costs` and
-//! `remove_spawn_costs` biome modifiers do. Each is a file in
+//! `remove_spawn_costs` biome modifiers do, plus Sunrise's own
+//! `sunrise:add_spawns_from` (a copy of a biome's own spawners for a child
+//! type) and `sunrise:modify_biome`. Each is a file in
 //! `data/<ns>/neoforge/biome_modifier/` (older Forge mods:
 //! `data/<ns>/forge/biome_modifier/`, type `forge:...`).
 //!
@@ -96,6 +98,14 @@ enum Action {
     RemoveFeatures { features: Value, steps: Vec<usize> },
     /// Appends spawners to their entity types' spawn categories.
     AddSpawns(Vec<Spawner>),
+    /// `sunrise:add_spawns_from`: appends copies of the monster-category spawners of `parent`
+    /// for `child`, with the weight and group size scaled.
+    AddSpawnsFrom {
+        parent: String,
+        child: String,
+        weight_percentage: f64,
+        size_percentage: f32,
+    },
     /// Takes these entity types out of every spawn category.
     RemoveSpawns(Value),
     /// Sets `spawn_costs` for these entity types.
@@ -348,6 +358,7 @@ impl Action {
             self,
             Self::AddFeatures { .. }
                 | Self::AddSpawns(_)
+                | Self::AddSpawnsFrom { .. }
                 | Self::AddSpawnCosts { .. }
                 | Self::AddCarvers { .. }
         )
@@ -462,6 +473,26 @@ impl Modifier {
                 };
                 Action::AddSpawns(spawners)
             }
+            "sunrise:add_spawns_from" => {
+                let text = |key: &str| -> std::result::Result<String, String> {
+                    field(key)?
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| at(format!("{key}: not a name")))
+                };
+                let percentage = |key: &str| -> std::result::Result<f64, String> {
+                    field(key)?
+                        .as_f64()
+                        .filter(|p| p.is_finite() && *p >= 0.0)
+                        .ok_or_else(|| at(format!("{key}: not a number of at least 0")))
+                };
+                Action::AddSpawnsFrom {
+                    parent: text("parent")?,
+                    child: full(&text("child")?),
+                    weight_percentage: percentage("weight_percentage")?,
+                    size_percentage: percentage("size_percentage")? as f32,
+                }
+            }
             "remove_spawns" => Action::RemoveSpawns(field("entity_types")?),
             "add_spawn_costs" => {
                 let entity_types = field("entity_types")?;
@@ -494,8 +525,8 @@ impl Modifier {
             },
             other => {
                 warnings.push(at(format!(
-                    "biome modifier type {other:?} skipped: only feature, spawn, carver, \
-                     sunrise:modify_biome and none modifiers are read"
+                    "biome modifier type {other:?} skipped: only feature, spawn, derived spawn, \
+                     carver, sunrise:modify_biome and none modifiers are read"
                 )));
                 return Ok(None);
             }
@@ -927,6 +958,12 @@ pub(super) fn apply(
                         }
                         Vec::new()
                     }
+                    Action::AddSpawnsFrom { parent, child, .. } => {
+                        if !entity_reg.ids.contains(child) {
+                            return Err(format!("unknown {} {child}", entity_reg.what));
+                        }
+                        entity_reg.resolve(&Value::String(parent.clone()))?
+                    }
                     Action::RemoveSpawns(entity_types)
                     | Action::AddSpawnCosts { entity_types, .. }
                     | Action::RemoveSpawnCosts(entity_types) => entity_reg.resolve(entity_types)?,
@@ -985,6 +1022,12 @@ fn edit(
         }
         Action::RemoveFeatures { steps, .. } => edit_features(biome, steps, false, ids),
         Action::AddSpawns(spawners) => add_spawns(biome, spawners, entity_categories),
+        Action::AddSpawnsFrom {
+            child,
+            weight_percentage,
+            size_percentage,
+            ..
+        } => add_spawns_from(biome, ids, child, *weight_percentage, *size_percentage),
         Action::RemoveSpawns(_) => remove_spawns(biome, ids),
         Action::AddSpawnCosts {
             energy_budget,
@@ -1205,6 +1248,118 @@ fn add_spawns(
     Ok(())
 }
 
+/// The `minecraft:gameplay/natural_mob_spawns` value on `biome`, when it has one (never created),
+/// without its `{argument, modifier}` wrapper.
+fn existing_natural_spawns(biome: &mut J) -> Option<&mut J> {
+    let nat = biome
+        .get_mut("attributes")?
+        .get_mut("minecraft:gameplay/natural_mob_spawns")?;
+    match nat.get("argument").is_some() {
+        true => nat.get_mut("argument"),
+        false => Some(nat),
+    }
+}
+
+/// `Mth.ceil(value * percentage)`, the weight of a `sunrise:add_spawns_from` copy, never above a
+/// spawner weight's `i32`.
+fn scaled_weight(value: u64, percentage: f64) -> u64 {
+    (value as f64 * percentage).ceil().min(f64::from(i32::MAX)) as u64
+}
+
+/// `Mth.ceil(value * percentage)` in the `f32` arithmetic Mekanism's `ScaledIntProvider` uses,
+/// for the group size of a `sunrise:add_spawns_from` copy.
+fn scaled_size(value: u64, percentage: f32) -> u64 {
+    let scaled = (value as f32 * percentage).ceil();
+    f64::from(scaled).min(f64::from(i32::MAX)) as u64
+}
+
+/// A `sunrise:add_spawns_from` copy of one weighted spawn entry: `child` at the parent's weight
+/// and group size, each scaled and rounded up.
+fn derived_spawner(
+    entry: &J,
+    child: &str,
+    weight_percentage: f64,
+    size_percentage: f32,
+) -> std::result::Result<J, String> {
+    let weight = entry
+        .get("weight")
+        .and_then(J::as_u32)
+        .ok_or("spawner: no weight")?;
+    let count = entry.get("count").ok_or("spawner: no count")?;
+    Ok(J::Obj(vec![
+        ("type".into(), J::Str(child.to_owned())),
+        (
+            "count".into(),
+            scaled_count(count, size_percentage).map_err(str::to_owned)?,
+        ),
+        (
+            "weight".into(),
+            J::Num(scaled_weight(u64::from(weight), weight_percentage).into()),
+        ),
+    ]))
+}
+
+/// A spawn entry's `count` with every bound scaled and rounded up: a number, or a provider
+/// keeping its other fields.
+fn scaled_count(count: &J, percentage: f32) -> std::result::Result<J, &'static str> {
+    let J::Obj(fields) = count else {
+        let n = count.as_u32().ok_or("count: not a number or a range")?;
+        return Ok(J::Num(scaled_size(u64::from(n), percentage).into()));
+    };
+    let mut out = J::Obj(fields.clone());
+    let mut bounds = false;
+    for key in ["min_inclusive", "max_inclusive", "value"] {
+        let Some(n) = out.get(key).and_then(J::as_u32) else {
+            continue;
+        };
+        out.set(key, J::Num(scaled_size(u64::from(n), percentage).into()));
+        bounds = true;
+    }
+    match bounds {
+        true => Ok(out),
+        false => Err("count: not a number or a range"),
+    }
+}
+
+/// A `sunrise:add_spawns_from` modifier's change to one biome: a copy for `child` of each
+/// `monster` spawner the entity types `parents` name, appended after it. The category is the one
+/// the additions before this modifier left, a data pack's or another mod's included.
+fn add_spawns_from(
+    biome: &mut J,
+    parents: &[String],
+    child: &str,
+    weight_percentage: f64,
+    size_percentage: f32,
+) -> std::result::Result<(), String> {
+    let Some(nat) = existing_natural_spawns(biome) else {
+        return Ok(());
+    };
+    let Some(by_cat) = nat.get_mut("spawns_by_category") else {
+        return Ok(());
+    };
+    let J::Obj(categories) = by_cat else {
+        return Err("spawns_by_category: not an object".into());
+    };
+    let Some((_, monster)) = categories.iter_mut().find(|(cat, _)| cat == "monster") else {
+        return Ok(());
+    };
+    let J::Arr(entries) = monster else {
+        return Err("spawns_by_category.monster: not a list".into());
+    };
+    let copies = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .get("type")
+                .and_then(J::as_str)
+                .is_some_and(|t| parents.contains(&full(t)))
+        })
+        .map(|entry| derived_spawner(entry, child, weight_percentage, size_percentage))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    entries.extend(copies);
+    Ok(())
+}
+
 /// Remove entity ids from a canonical weighted spawn list.
 pub(super) fn remove_entities(entries: &mut Vec<J>, entities: &[String]) {
     entries.retain(|entry| {
@@ -1216,16 +1371,8 @@ pub(super) fn remove_entities(entries: &mut Vec<J>, entities: &[String]) {
 }
 
 fn remove_spawns(biome: &mut J, entities: &[String]) -> std::result::Result<(), String> {
-    let Some(nat) = biome
-        .get_mut("attributes")
-        .and_then(|a| a.get_mut("minecraft:gameplay/natural_mob_spawns"))
-    else {
+    let Some(nat) = existing_natural_spawns(biome) else {
         return Ok(());
-    };
-    let nat = if nat.get("argument").is_some() {
-        nat.get_mut("argument").unwrap()
-    } else {
-        nat
     };
     let Some(by_cat) = nat.get_mut("spawns_by_category") else {
         return Ok(());
@@ -1271,16 +1418,8 @@ fn add_spawn_costs(
 }
 
 fn remove_spawn_costs(biome: &mut J, entities: &[String]) -> std::result::Result<(), String> {
-    let Some(nat) = biome
-        .get_mut("attributes")
-        .and_then(|a| a.get_mut("minecraft:gameplay/natural_mob_spawns"))
-    else {
+    let Some(nat) = existing_natural_spawns(biome) else {
         return Ok(());
-    };
-    let nat = if nat.get("argument").is_some() {
-        nat.get_mut("argument").unwrap()
-    } else {
-        nat
     };
     let Some(costs) = nat.get_mut("spawn_costs") else {
         return Ok(());

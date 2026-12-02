@@ -1,0 +1,3 @@
+ids = ["type:BiomeModifierOperation", "type:BiomeModifierOperation.AddSpawnsFrom", "type:BiomeModifierOperation"]
+why = "Biome modifiers can derive child spawns from a parent monster-category table."
+migrate = "Rebuild against this SDK and use AddSpawnsFrom for derived biome spawns."
