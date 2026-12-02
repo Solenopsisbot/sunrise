@@ -3,13 +3,14 @@
 //! buttons, paged to the panel's height, under a title and a back button.
 //! The mod hears clicks on their slots, their action buttons, the back
 //! button and page turns.
-use super::native_panel::{Layout, Owner, browser_stack, inside, wheel_turn};
+use super::native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside, wheel_turn};
 use mod_api::Stack as BrowserStack;
 use std::time::Instant;
 use sunrise_client::hud::{HudBatch, rgba};
 use sunrise_gameplay_common::game::native_hooks::{
     NativeRecipeLayout as BrowserLayout, NativeRecipeResult as BrowserResult,
-    NativeRecipeView as BrowserRecipe, PanelEvent as BrowserEvent,
+    NativeRecipeView as BrowserRecipe, NativeRecipeWell as BrowserWell,
+    NativeWellIcon as BrowserWellIcon, PanelEvent as BrowserEvent,
 };
 use sunrise_items::items::ItemStack;
 
@@ -30,12 +31,13 @@ const CHANCE_TEXT: f32 = 9.0;
 const CHANCE_STEP: f32 = 26.0;
 
 /// Recipes a page may show, slots in one, stacks a slot cycles, and tabs.
-const RECIPES: usize = 256;
-const RECIPE_SLOTS: usize = 27;
-const RESULTS: usize = 4;
-const FLUIDS: usize = 8;
-const SLOT_STACKS: usize = 64;
-const TABS: usize = 16;
+const RECIPES: usize = mod_api::RecipePage::MAX_RECIPES;
+const RECIPE_SLOTS: usize = mod_api::RecipeView::MAX_SLOTS;
+const RESULTS: usize = mod_api::RecipeView::MAX_RESULTS;
+const FLUIDS: usize = mod_api::RecipeView::MAX_FLUIDS;
+const WELLS: usize = mod_api::RecipeView::MAX_WELLS;
+const SLOT_STACKS: usize = mod_api::RecipeView::MAX_STACKS;
+const TABS: usize = mod_api::RecipePage::MAX_TABS;
 
 /// What the panel shows instead of its items: a title, tabs (`tab` the
 /// selected one) and the recipes.
@@ -79,6 +81,8 @@ impl RecipePage {
                     .collect(),
                 fluid_inputs: r.fluid_inputs.into_iter().take(FLUIDS).collect(),
                 fluid_outputs: r.fluid_outputs.into_iter().take(FLUIDS).collect(),
+                extra_inputs: r.extra_inputs.into_iter().take(WELLS).collect(),
+                extra_outputs: r.extra_outputs.into_iter().take(WELLS).collect(),
                 ..r
             })
             .collect();
@@ -104,6 +108,8 @@ pub(in crate::game) struct Shown {
     chances: Vec<Option<String>>,
     fluid_inputs: Vec<Well>,
     fluid_outputs: Vec<Well>,
+    extra_inputs: Vec<ExtraWell>,
+    extra_outputs: Vec<ExtraWell>,
     note: String,
     action: Option<bool>,
 }
@@ -150,6 +156,16 @@ impl Pages {
                         .collect(),
                     fluid_inputs: r.fluid_inputs.iter().map(Well::new).collect(),
                     fluid_outputs: r.fluid_outputs.iter().map(Well::new).collect(),
+                    extra_inputs: r
+                        .extra_inputs
+                        .iter()
+                        .map(|well| ExtraWell::new(items, well))
+                        .collect(),
+                    extra_outputs: r
+                        .extra_outputs
+                        .iter()
+                        .map(|well| ExtraWell::new(items, well))
+                        .collect(),
                     note: r.note.clone(),
                     action: r.action,
                 }
@@ -222,9 +238,11 @@ impl Shown {
             (SLOT, if n > 1 { 2.0 } else { 1.0 })
         }
     }
-    /// The fluid wells' places from the recipe's corner, `room` wide: the
-    /// inputs' rows under the slots, then the outputs' rows; and the height they take.
-    fn fluid_places(&self, room: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>, f32) {
+    /// The fluid and extra wells' places from the recipe's corner, `room` wide:
+    /// the inputs' rows (`fluid_inputs`, then `extra_inputs`) under the slots,
+    /// then the outputs' rows (`fluid_outputs`, then `extra_outputs`); and the
+    /// height they take.
+    fn well_places(&self, room: f32) -> WellPlaces {
         let per_row = ((room / FLUID_WELL).floor() as usize).max(1);
         let mut top = self.block(room) + 2.0;
         let mut rows = |n: usize| {
@@ -239,18 +257,36 @@ impl Shown {
             top += n.div_ceil(per_row) as f32 * (SLOT + FLUID_TEXT);
             at
         };
-        let inputs = rows(self.fluid_inputs.len());
-        let outputs = rows(self.fluid_outputs.len());
-        let used = if inputs.is_empty() && outputs.is_empty() {
+        let mut inputs = rows(self.fluid_inputs.len() + self.extra_inputs.len());
+        let extra_inputs = inputs.split_off(self.fluid_inputs.len());
+        let mut outputs = rows(self.fluid_outputs.len() + self.extra_outputs.len());
+        let extra_outputs = outputs.split_off(self.fluid_outputs.len());
+        let used = if inputs.is_empty()
+            && extra_inputs.is_empty()
+            && outputs.is_empty()
+            && extra_outputs.is_empty()
+        {
             0.0
         } else {
             top - self.block(room)
         };
-        (inputs, outputs, used)
+        WellPlaces {
+            fluid_inputs: inputs,
+            extra_inputs,
+            fluid_outputs: outputs,
+            extra_outputs,
+            used,
+        }
+    }
+    fn extra_input_slot(&self, index: usize) -> usize {
+        self.slots.len() + index
+    }
+    fn extra_output_slot(&self, index: usize) -> usize {
+        self.slots.len() + self.extra_inputs.len() + index
     }
     fn height(&self, room: f32) -> f32 {
         let note = if self.note.is_empty() { 0.0 } else { 11.0 };
-        self.block(room) + self.fluid_places(room).2 + note + GAP
+        self.block(room) + self.well_places(room).used + note + GAP
     }
     /// Every slot's place from the recipe's corner (the results last, in a
     /// row), the arrow's and the action button's: beside the last result, or
@@ -281,6 +317,15 @@ impl Shown {
     }
 }
 
+/// Positions of a recipe's fluid and extra wells relative to its corner.
+struct WellPlaces {
+    fluid_inputs: Vec<(f32, f32)>,
+    extra_inputs: Vec<(f32, f32)>,
+    fluid_outputs: Vec<(f32, f32)>,
+    extra_outputs: Vec<(f32, f32)>,
+    used: f32,
+}
+
 /// A fluid well as it is drawn: its look and its texts, made once when the
 /// page is set.
 #[derive(Clone, Debug)]
@@ -298,21 +343,174 @@ struct Well {
 
 impl Well {
     fn new(fluid: &mod_api::FluidStack) -> Self {
-        let id = mod_api::__private::fluid_identity_name(&fluid.fluid);
-        let look = sunrise_sim::mod_content::fluid_look(&id);
-        let tint = fluid_tint(&id, look.as_ref().and_then(|l| l.tint));
+        let (sprite, tint, name) = fluid_well_look(fluid);
         let amount = format!("{} mB", fluid.amount);
-        let name = if fluid.key().is_some() {
-            sunrise_client::fluid_tooltip::fluid_name(&id)
-        } else {
-            sunrise_game_data::lang::get("sunrise.fluid.unknown")
-        };
         Self {
             stack: fluid.clone(),
-            sprite: look.and_then(|l| l.sprite),
+            sprite,
             tint,
             label: format!("{name} {amount}"),
             amount,
+        }
+    }
+}
+
+fn fluid_well_look(fluid: &mod_api::FluidStack) -> (Option<String>, u32, String) {
+    let id = mod_api::__private::fluid_identity_name(&fluid.fluid);
+    let look = sunrise_sim::mod_content::fluid_look(&id);
+    let tint = fluid_tint(&id, look.as_ref().and_then(|l| l.tint));
+    let name = if fluid.key().is_some() {
+        sunrise_client::fluid_tooltip::fluid_name(&id)
+    } else {
+        sunrise_game_data::lang::get("sunrise.fluid.unknown")
+    };
+    (look.and_then(|l| l.sprite), tint, name)
+}
+
+fn format_well_amount(amount: i64, unit: &str, default_mb: bool) -> String {
+    if !unit.is_empty() {
+        format!("{amount} {unit}")
+    } else if default_mb {
+        format!("{amount} mB")
+    } else if amount != 0 {
+        amount.to_string()
+    } else {
+        String::new()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum ExtraWellKind {
+    Item {
+        sent: BrowserStack,
+        stack: Option<ItemStack>,
+    },
+    Fluid {
+        stack: mod_api::FluidStack,
+        sprite: Option<String>,
+        tint: u32,
+    },
+    Sprite {
+        name: String,
+        tint: u32,
+    },
+}
+
+/// An extra well as it is drawn: its resolved icon, amount text, tooltip lines
+/// and widget label, made once when the page is set.
+#[derive(Clone, Debug)]
+struct ExtraWell {
+    kind: ExtraWellKind,
+    /// Text drawn under the well, or "".
+    amount: String,
+    /// Custom tooltip lines converted once from `mod_api::Text`; empty uses the
+    /// icon's default tooltip.
+    tooltip: Vec<(sunrise_game_data::text::Text, u32)>,
+    /// Label for the widget list.
+    label: String,
+}
+
+impl ExtraWell {
+    fn new(items: &sunrise_items::items::Items, well: &BrowserWell) -> Self {
+        let tooltip: Vec<(sunrise_game_data::text::Text, u32)> = well
+            .tooltip
+            .iter()
+            .map(|line| (sunrise_sim::api_text::to_engine_inprocess(line), u32::MAX))
+            .collect();
+        let amount = format_well_amount(
+            well.amount,
+            &well.unit,
+            matches!(well.icon, BrowserWellIcon::Fluid(_)),
+        );
+        let (kind, default_label) = match &well.icon {
+            BrowserWellIcon::Item(sent) => {
+                let stack = browser_stack(items, sent);
+                let label = match &stack {
+                    Some(resolved) if !amount.is_empty() => format!("{} {amount}", resolved.item),
+                    Some(resolved) => resolved.item.to_string(),
+                    None => amount.clone(),
+                };
+                (
+                    ExtraWellKind::Item {
+                        sent: sent.clone(),
+                        stack,
+                    },
+                    label,
+                )
+            }
+            BrowserWellIcon::Fluid(fluid) => {
+                let (sprite, tint, name) = fluid_well_look(fluid);
+                let label = if amount.is_empty() {
+                    name
+                } else {
+                    format!("{name} {amount}")
+                };
+                (
+                    ExtraWellKind::Fluid {
+                        stack: fluid.clone(),
+                        sprite,
+                        tint,
+                    },
+                    label,
+                )
+            }
+            BrowserWellIcon::Sprite { name, tint } => {
+                let label = if amount.is_empty() {
+                    name.clone()
+                } else {
+                    amount.clone()
+                };
+                (
+                    ExtraWellKind::Sprite {
+                        name: name.clone(),
+                        tint: *tint,
+                    },
+                    label,
+                )
+            }
+        };
+        let label = tooltip
+            .first()
+            .map(|(line, _)| line.plain())
+            .unwrap_or(default_label);
+        Self {
+            kind,
+            amount,
+            tooltip,
+            label,
+        }
+    }
+
+    fn hover_tooltip(&self) -> Option<BrowserTooltip> {
+        if !self.tooltip.is_empty() {
+            return Some(BrowserTooltip::Lines(self.tooltip.clone()));
+        }
+        match &self.kind {
+            ExtraWellKind::Item { stack, .. } => stack.clone().map(BrowserTooltip::Stack),
+            ExtraWellKind::Fluid { stack, .. } => Some(BrowserTooltip::Fluid(stack.clone())),
+            ExtraWellKind::Sprite { .. } => {
+                (!self.amount.is_empty()).then(|| BrowserTooltip::Text(self.amount.clone()))
+            }
+        }
+    }
+
+    fn clicked_stack(&self) -> Option<BrowserStack> {
+        match &self.kind {
+            ExtraWellKind::Item {
+                sent,
+                stack: Some(_),
+            } => Some(sent.clone()),
+            _ => None,
+        }
+    }
+
+    fn pointed_item(&self) -> Option<(BrowserStack, ItemStack)> {
+        match &self.kind {
+            ExtraWellKind::Item {
+                sent,
+                stack: Some(stack),
+            } => Some((sent.clone(), stack.clone())),
+            _ => None,
         }
     }
 }
@@ -425,13 +623,59 @@ impl crate::game::ClientGame<'_> {
             .into_iter()
             .find_map(|(i, (x, y))| {
                 let r = pages.recipes.get(i)?;
-                let (wells_in, wells_out, _) = r.fluid_places(layout.width());
-                [(wells_in, &r.fluid_inputs), (wells_out, &r.fluid_outputs)]
-                    .into_iter()
-                    .flat_map(|(places, wells)| places.into_iter().zip(wells))
-                    .find(|&((sx, sy), _)| inside(self.client.cursor, [x + sx, y + sy, SLOT, SLOT]))
-                    .map(|(_, well)| well.stack.clone())
+                let wells = r.well_places(layout.width());
+                [
+                    (wells.fluid_inputs, &r.fluid_inputs),
+                    (wells.fluid_outputs, &r.fluid_outputs),
+                ]
+                .into_iter()
+                .flat_map(|(places, wells)| places.into_iter().zip(wells))
+                .find(|&((sx, sy), _)| inside(self.client.cursor, [x + sx, y + sy, SLOT, SLOT]))
+                .map(|(_, well)| well.stack.clone())
             })
+    }
+    /// The extra well under the pointer: recipe index, `SlotClicked` slot index
+    /// (numbered after item slots and results) and the well itself.
+    fn recipe_extra_well_hovered(&self, layout: &Layout) -> Option<(usize, usize, &ExtraWell)> {
+        let pages = self.client.panel.recipes.as_ref()?;
+        self.recipes_shown(layout)
+            .into_iter()
+            .find_map(|(i, (x, y))| {
+                let r = pages.recipes.get(i)?;
+                let wells = r.well_places(layout.width());
+                wells
+                    .extra_inputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, pos)| (r.extra_input_slot(j), pos, &r.extra_inputs[j]))
+                    .chain(
+                        wells
+                            .extra_outputs
+                            .into_iter()
+                            .enumerate()
+                            .map(|(j, pos)| (r.extra_output_slot(j), pos, &r.extra_outputs[j])),
+                    )
+                    .find(|&(_, (sx, sy), _)| {
+                        inside(self.client.cursor, [x + sx, y + sy, SLOT, SLOT])
+                    })
+                    .map(|(slot, _, well)| (i, slot, well))
+            })
+    }
+    /// The tooltip for the extra well under the pointer, if any.
+    pub(in crate::game::client_side) fn recipe_extra_well_tooltip(
+        &self,
+        layout: &Layout,
+    ) -> Option<BrowserTooltip> {
+        let (_, _, well) = self.recipe_extra_well_hovered(layout)?;
+        well.hover_tooltip()
+    }
+    /// The item stack in a hovered `WellIcon::Item` extra well, for `Key` events.
+    pub(in crate::game::client_side) fn recipe_extra_well_item_hovered(
+        &self,
+        layout: &Layout,
+    ) -> Option<(BrowserStack, ItemStack)> {
+        let (_, _, well) = self.recipe_extra_well_hovered(layout)?;
+        well.pointed_item()
     }
     /// The recipe slot under the pointer: recipe, slot, and its stack now.
     pub(in crate::game::client_side) fn recipe_slot_hovered(
@@ -542,7 +786,8 @@ impl crate::game::ClientGame<'_> {
             let (cooking, button) = (r.layout == BrowserLayout::Cooking, r.action);
             let inputs = r.slots.len() - r.chances.len();
             let staggered = r.result_step(layout.width()).1 > 1.0;
-            let (wells_in, wells_out, wells_h) = r.fluid_places(layout.width());
+            let wells = r.well_places(layout.width());
+            let wells_h = wells.used;
             let atlas = &self.client.gui.atlas;
             for &(sx, sy) in at.iter().filter(|p| p.0.is_finite()) {
                 batch.sprite(atlas, "container/slot", x + sx, y + sy);
@@ -636,10 +881,22 @@ impl crate::game::ClientGame<'_> {
                     sunrise_client::widgets::Kind::Button,
                 );
             }
-            for (places, wells) in [(wells_in, &r.fluid_inputs), (wells_out, &r.fluid_outputs)] {
-                for (&(sx, sy), well) in places.iter().zip(wells) {
+            for (places, fluid_wells) in [
+                (&wells.fluid_inputs, &r.fluid_inputs),
+                (&wells.fluid_outputs, &r.fluid_outputs),
+            ] {
+                for (&(sx, sy), well) in places.iter().zip(fluid_wells) {
                     self.draw_fluid_well(batch, well, x + sx, y + sy);
                 }
+            }
+            for (j, (&(sx, sy), well)) in wells.extra_inputs.iter().zip(&r.extra_inputs).enumerate()
+            {
+                self.draw_extra_well(batch, well, i, r.extra_input_slot(j), x + sx, y + sy);
+            }
+            for (j, (&(sx, sy), well)) in
+                wells.extra_outputs.iter().zip(&r.extra_outputs).enumerate()
+            {
+                self.draw_extra_well(batch, well, i, r.extra_output_slot(j), x + sx, y + sy);
             }
         }
         if let Some((key, fallback)) = self.client.panel.transfer_warning {
@@ -654,31 +911,35 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
+    /// Draws a 16x16 sprite from the GUI atlas multiplied by `tint`, or a flat
+    /// `tint` square when no such sprite is loaded.
+    fn draw_tinted_well_icon(
+        &self,
+        batch: &mut HudBatch,
+        sprite: Option<&str>,
+        tint: u32,
+        dst: [f32; 4],
+    ) {
+        let atlas = &self.client.gui.atlas;
+        let sprite = sprite.and_then(|s| self.gui_sprite_pixels(s).map(|size| (s, size)));
+        match sprite {
+            Some((name, size)) => {
+                self.native_sprite(batch, name, [0.0, 0.0, size[0], size[1]], dst, Some(tint));
+            }
+            None => {
+                let [a, r, g, b] = tint.to_be_bytes();
+                batch.fill(atlas, dst[0], dst[1], dst[2], dst[3], rgba(r, g, b, a));
+            }
+        }
+    }
+
     /// A fluid's well, no clicks: its slot, the sprite or colour in it and
     /// its amount under it.
     fn draw_fluid_well(&self, batch: &mut HudBatch, well: &Well, x: f32, y: f32) {
         let atlas = &self.client.gui.atlas;
         batch.sprite(atlas, "container/slot", x, y);
         let dst = [x + 1.0, y + 1.0, 16.0, 16.0];
-        let sprite = well
-            .sprite
-            .as_deref()
-            .and_then(|s| self.gui_sprite_pixels(s).map(|size| (s, size)));
-        match sprite {
-            Some((name, size)) => {
-                self.native_sprite(
-                    batch,
-                    name,
-                    [0.0, 0.0, size[0], size[1]],
-                    dst,
-                    Some(well.tint),
-                );
-            }
-            None => {
-                let [a, r, g, b] = well.tint.to_be_bytes();
-                batch.fill(atlas, dst[0], dst[1], dst[2], dst[3], rgba(r, g, b, a));
-            }
-        }
+        self.draw_tinted_well_icon(batch, well.sprite.as_deref(), well.tint, dst);
         batch.text(
             atlas,
             &well.amount,
@@ -693,6 +954,77 @@ impl crate::game::ClientGame<'_> {
             false,
             sunrise_client::widgets::Kind::Button,
         );
+    }
+
+    /// A clickable extra well: its slot, its item, fluid or tinted GUI sprite,
+    /// hover highlight and amount under it.
+    fn draw_extra_well(
+        &self,
+        batch: &mut HudBatch,
+        well: &ExtraWell,
+        recipe: usize,
+        slot: usize,
+        x: f32,
+        y: f32,
+    ) {
+        let atlas = &self.client.gui.atlas;
+        batch.sprite(atlas, "container/slot", x, y);
+        let dst = [x + 1.0, y + 1.0, 16.0, 16.0];
+        match &well.kind {
+            ExtraWellKind::Item {
+                stack: Some(stack), ..
+            } => {
+                self.draw_item(batch, stack, dst[0], dst[1]);
+            }
+            ExtraWellKind::Item { stack: None, .. } => {}
+            ExtraWellKind::Fluid { sprite, tint, .. } => {
+                self.draw_tinted_well_icon(batch, sprite.as_deref(), *tint, dst);
+            }
+            ExtraWellKind::Sprite { name, tint } => {
+                let sprite = (!name.is_empty()).then_some(name.as_str());
+                self.draw_tinted_well_icon(batch, sprite, *tint, dst);
+            }
+        }
+        if inside(self.client.cursor, [x, y, SLOT, SLOT]) {
+            batch.fill(
+                atlas,
+                dst[0],
+                dst[1],
+                dst[2],
+                dst[3],
+                rgba(255, 255, 255, 128),
+            );
+        }
+        if !well.amount.is_empty() {
+            batch.text(
+                atlas,
+                &well.amount,
+                x,
+                y + SLOT + 1.0,
+                rgba(224, 224, 224, 255),
+                true,
+            );
+        }
+        if well.tooltip.is_empty()
+            && let ExtraWellKind::Item {
+                stack: Some(stack), ..
+            } = &well.kind
+        {
+            let name = self.common.pack.names.display_item(&stack.item);
+            sunrise_client::widgets::record_as(
+                &format!("{name} {recipe}:{slot}"),
+                dst,
+                true,
+                sunrise_client::widgets::Kind::Button,
+            );
+        } else {
+            sunrise_client::widgets::record_as(
+                &format!("{} {recipe}:{slot}", well.label),
+                dst,
+                true,
+                sunrise_client::widgets::Kind::Button,
+            );
+        }
     }
 
     /// The tabs, on slots; the selected one framed.
@@ -807,6 +1139,19 @@ impl crate::game::ClientGame<'_> {
             let event = BrowserEvent::SlotClicked {
                 recipe: recipe as u32,
                 slot: slot as u32,
+                stack: Some(stack),
+                right,
+            };
+            self.panel_event(owner, event);
+            return true;
+        }
+        if let Some((recipe, slot, stack)) = self
+            .recipe_extra_well_hovered(layout)
+            .map(|(recipe, slot, well)| (recipe, slot, well.clicked_stack()))
+        {
+            let event = BrowserEvent::SlotClicked {
+                recipe: recipe as u32,
+                slot: slot as u32,
                 stack,
                 right,
             };
@@ -854,6 +1199,8 @@ mod tests {
             chances: vec![None, Some("25%".into()), None],
             fluid_inputs: Vec::new(),
             fluid_outputs: Vec::new(),
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: None,
         };
@@ -888,6 +1235,8 @@ mod tests {
             chances: vec![None],
             fluid_inputs: Vec::new(),
             fluid_outputs: Vec::new(),
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: None,
         };
@@ -909,23 +1258,124 @@ mod tests {
             chances: vec![Some("10%".into())],
             fluid_inputs: vec![fluid(1000); 3],
             fluid_outputs: vec![fluid(250)],
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: None,
         };
         let block = shown.block(200.0);
         assert!(block >= SLOT + CHANCE_TEXT);
-        let (inputs, outputs, used) = shown.fluid_places(200.0);
-        assert_eq!((inputs.len(), outputs.len()), (3, 1));
-        assert!(inputs.iter().all(|p| p.1 >= block));
-        assert!(outputs[0].1 > inputs[0].1);
-        assert_eq!(inputs[1].0 - inputs[0].0, FLUID_WELL);
-        assert_eq!(shown.height(200.0), block + used + GAP);
+        let wells = shown.well_places(200.0);
+        assert_eq!(
+            (wells.fluid_inputs.len(), wells.fluid_outputs.len()),
+            (3, 1)
+        );
+        assert!(wells.fluid_inputs.iter().all(|p| p.1 >= block));
+        assert!(wells.fluid_outputs[0].1 > wells.fluid_inputs[0].1);
+        assert_eq!(
+            wells.fluid_inputs[1].0 - wells.fluid_inputs[0].0,
+            FLUID_WELL
+        );
+        assert_eq!(shown.height(200.0), block + wells.used + GAP);
         // Too narrow for three: they wrap.
-        let (wrapped, _, _) = shown.fluid_places(2.0 * FLUID_WELL);
+        let wrapped = shown.well_places(2.0 * FLUID_WELL).fluid_inputs;
         assert_eq!(wrapped[2], (0.0, wrapped[0].1 + SLOT + FLUID_TEXT));
         shown.fluid_inputs.clear();
         shown.fluid_outputs.clear();
-        assert_eq!(shown.fluid_places(200.0).2, 0.0);
+        assert_eq!(shown.well_places(200.0).used, 0.0);
+    }
+
+    fn sprite_well(name: &str, tint: u32, amount: i64, unit: &str, tip: &[&str]) -> ExtraWell {
+        let items = sunrise_items::items::Items::default();
+        ExtraWell::new(
+            &items,
+            &BrowserWell {
+                icon: BrowserWellIcon::Sprite {
+                    name: name.into(),
+                    tint,
+                },
+                amount,
+                unit: unit.into(),
+                tooltip: tip
+                    .iter()
+                    .map(|line| mod_api::Text::literal(*line))
+                    .collect(),
+            },
+        )
+    }
+
+    /// Extra wells flow beside fluid wells (inputs before outputs), number
+    /// their clicks after item slots and results, and build tooltips once.
+    #[test]
+    fn extra_wells_flow_with_fluids_and_number_clicks_after_results() {
+        let oxygen = sprite_well(
+            "mekanism:gui/chemical/oxygen",
+            0xFF6CE2FF,
+            100,
+            "mB",
+            &["Oxygen", "100 mB"],
+        );
+        let bare = sprite_well("mekanism:gui/chemical/hydrogen", 0xFFFFFFFF, 50, "", &[]);
+        let shown = Shown {
+            layout: BrowserLayout::Single,
+            width: 1,
+            height: 1,
+            // 2 input slots + 1 result slot = 3 slots before extra wells.
+            slots: vec![Vec::new(); 3],
+            chances: vec![None],
+            fluid_inputs: vec![fluid(1000)],
+            fluid_outputs: Vec::new(),
+            extra_inputs: vec![oxygen.clone(), bare.clone()],
+            extra_outputs: vec![sprite_well(
+                "mekanism:gui/chemical/water_vapor",
+                0xFFD0E8FF,
+                200,
+                "mB",
+                &[],
+            )],
+            note: String::new(),
+            action: None,
+        };
+        let block = shown.block(200.0);
+        let places = shown.well_places(200.0);
+        assert_eq!(
+            (
+                places.fluid_inputs.len(),
+                places.extra_inputs.len(),
+                places.extra_outputs.len(),
+            ),
+            (1, 2, 1)
+        );
+        // Extra inputs continue on the same row right after the fluid input.
+        assert_eq!(places.extra_inputs[0].1, places.fluid_inputs[0].1);
+        assert_eq!(
+            places.extra_inputs[0].0 - places.fluid_inputs[0].0,
+            FLUID_WELL
+        );
+        // Extra outputs start on the next row below the inputs.
+        assert!(places.extra_outputs[0].1 > places.extra_inputs[0].1);
+        assert_eq!(shown.height(200.0), block + places.used + GAP);
+        // Click indices come after the 3 item/result slots: 3, 4, then output 5.
+        assert_eq!(shown.extra_input_slot(0), 3);
+        assert_eq!(shown.extra_input_slot(1), 4);
+        assert_eq!(shown.extra_output_slot(0), 5);
+        // Amounts, tooltips, and non-item click stacks.
+        assert_eq!(oxygen.amount, "100 mB");
+        assert_eq!(oxygen.label, "Oxygen");
+        assert!(oxygen.clicked_stack().is_none());
+        match oxygen.hover_tooltip() {
+            Some(BrowserTooltip::Lines(lines)) => {
+                assert_eq!(lines.len(), 2);
+                assert_eq!(lines[0].0.plain(), "Oxygen");
+                assert_eq!(lines[1].0.plain(), "100 mB");
+            }
+            other => panic!("expected custom tooltip lines, got {other:?}"),
+        }
+        assert_eq!(bare.amount, "50");
+        match bare.hover_tooltip() {
+            Some(BrowserTooltip::Text(text)) => assert_eq!(text, "50"),
+            other => panic!("expected amount tooltip text, got {other:?}"),
+        }
     }
 
     /// In a panel too narrow for the action beside the results, it goes under
@@ -940,6 +1390,8 @@ mod tests {
             chances: vec![Some("25%".into())],
             fluid_inputs: Vec::new(),
             fluid_outputs: Vec::new(),
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: Some(true),
         };
@@ -991,6 +1443,8 @@ mod tests {
             chances: vec![None, Some("25%".into()), Some("12.5%".into())],
             fluid_inputs: Vec::new(),
             fluid_outputs: Vec::new(),
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: Some(true),
         };
@@ -1013,6 +1467,8 @@ mod tests {
             chances: vec![None, None],
             fluid_inputs: Vec::new(),
             fluid_outputs: Vec::new(),
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: None,
         };

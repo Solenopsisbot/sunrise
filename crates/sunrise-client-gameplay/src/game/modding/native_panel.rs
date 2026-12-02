@@ -43,8 +43,10 @@ const SEARCH_LENGTH: usize = 50;
 pub(in crate::game) const DRAG_THRESHOLD: f32 = 4.0;
 
 /// The browser's overlay selected while painting its contents.
+#[derive(Debug)]
 pub enum BrowserTooltip {
     Text(String),
+    Lines(Vec<(sunrise_game_data::text::Text, u32)>),
     Stack(ItemStack),
     Fluid(mod_api::FluidStack),
     /// An item dragged off the panel (`Held`), drawn under the pointer.
@@ -757,8 +759,10 @@ impl crate::game::ClientGame<'_> {
             if let Some((_, sent, stack)) = self.recipe_tab_hovered(layout) {
                 return Some((sent, stack));
             }
-            let (_, _, sent, stack) = self.recipe_slot_hovered(layout)?;
-            return Some((sent, stack));
+            if let Some((_, _, sent, stack)) = self.recipe_slot_hovered(layout) {
+                return Some((sent, stack));
+            }
+            return self.recipe_extra_well_item_hovered(layout);
         }
         let (index, stack) = self.browser_hovered(layout)?;
         let items = &self.panel_shown()?.items;
@@ -1003,6 +1007,8 @@ impl crate::game::ClientGame<'_> {
         browser_overlay(dragged, settings_label, || {
             if self.common.carried.is_some() {
                 None
+            } else if let Some(tooltip) = self.recipe_extra_well_tooltip(&layout) {
+                Some(tooltip)
             } else if let Some(stack) = self.browser_pointed_stack(&layout) {
                 Some(BrowserTooltip::Stack(stack.1))
             } else {
@@ -1025,6 +1031,16 @@ impl crate::game::ClientGame<'_> {
                     self.client.cursor.0,
                     self.client.cursor.1,
                 );
+            }
+            BrowserTooltip::Lines(lines) => {
+                if !lines.is_empty() {
+                    self.draw_tooltip_lines(
+                        batch,
+                        &lines,
+                        self.client.cursor.0,
+                        self.client.cursor.1,
+                    );
+                }
             }
             BrowserTooltip::Stack(stack) => {
                 self.draw_stack_tooltip(batch, &stack, self.client.cursor.0, self.client.cursor.1);
@@ -1466,6 +1482,8 @@ pub mod tests {
                 .collect(),
             fluid_inputs: vec![fluid("minecraft:water", 1000); 10],
             fluid_outputs: vec![fluid("minecraft:lava", 250)],
+            extra_inputs: Vec::new(),
+            extra_outputs: Vec::new(),
             note: String::new(),
             action: Some(true),
         }
