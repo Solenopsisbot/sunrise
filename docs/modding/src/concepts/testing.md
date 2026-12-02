@@ -6,13 +6,15 @@ It restores the previous list even if the closure panics. The test allocation is
 a static slice. Call `dispatch_<hook>(&mut host, args…)` inside the closure to build the event as the game does.
 
 `testing::FakeHost` is a server and client host built from one small fake per service, so you can test without
-the game: `registries` (item reports, items with slots of their own, the loaded mods), `players` (who is online,
+the game: `registries` (item reports, items with slots of their own, content menu types and their declared data
+slots, the loaded mods), `players` (who is online,
 their inventories by slot, what you give to them and show on their action bar), `level` (blocks, block entities
 with item slots, fluid tanks, energy storage and transient menu data slots as the game answers them, entities, and
-the Overworld's build and logical height, sea level, dimension key and world and spawnable bounds), `commands` and
+the Overworld's build and logical height, sea level, dimension key and world and spawnable bounds), `menus` (open
+blockless mod menus, their opening requests and live data), `commands` and
 `messages` (what ran and what was said), `data_maps` (a registry's published data maps: `set(registry, map,
 &[(entry, Tag)])` seeds one, and a key's `data`, `data_map_value` and `data_map_entries` answer from it, an entry
-the seeded map leaves out answering none), and `journal`, which keeps the players, the level and the payload sends on each transaction
+the seeded map leaves out answering none), and `journal`, which keeps the players, level, payload sends and open menus on each transaction
 and puts them back when it aborts. The fake has no client backend, so client handle writes refuse.
 
 Set up the world through those fields, run your code with `&mut host`, then inspect
@@ -53,6 +55,16 @@ order, published at root commit, so an aborted transaction takes its sends back.
 load's, so a token this load's registrar did not hand out is `StaleToken` and records nothing, and a player the
 fake no longer has answers `StaleEpoch`. The bytes are the exact application body: decode them with the same
 `Wire` type the token's handler takes.
+
+To test the code that opens a blockless mod menu and keeps its data fresh, declare your content menu
+type on the fake with `host.registries.menu_type("mymod:status", data_slots)`, which resolves the menu
+registry and returns the `MenuKey` for `ModMenuOpen`; `host.menu_keys()` lists the declared types in
+declaration order and `key.id(host)` names one. `player.open_mod_menu(host, request)` then
+answers the game's checks (declared type, data count, opening bytes, an online player) and keeps the
+open menu in `host.menus`; read it with `host.menus.get(menu)` for the type, title, extra, data, position
+and hand. `menu.set_data_slot(host, index, value)` writes the live data, and `menu.close_container(host)`
+closes it. An open requested inside a transaction installs at the outermost commit; a data write inside
+one is visible to later writes there, and an abort keeps the old menu and restores its data.
 
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
 outside the journal, as the game sends them at once. The block updates your code sends are kept in
