@@ -92,6 +92,15 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     ) -> Result<(Proto, Option<Box<crate::chunk::SavedProto>>), String> {
         Ok((self.proto(worker, x, z)?, None))
     }
+    /// Builds a saved proto without regenerating its terrain, when the generator
+    /// has a resident-snapshot fast path.
+    fn proto_from_saved(
+        &self,
+        _worker: &mut Self::Worker,
+        _saved: &crate::chunk::SavedProto,
+    ) -> Result<Option<Proto>, String> {
+        Ok(None)
+    }
     fn accept_loaded_proto(&self, proto: &mut Proto, saved: crate::chunk::SavedProto) -> bool {
         self.restore_proto(proto, saved);
         self.is_decorated(proto)

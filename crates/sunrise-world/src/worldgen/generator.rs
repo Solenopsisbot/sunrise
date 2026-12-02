@@ -319,6 +319,14 @@ impl ProtoChunk {
     pub fn biomes(&self) -> &BiomeChunk<BiomeId> {
         &self.biomes
     }
+    /// Replaces the generated terrain with a complete resident snapshot.
+    pub fn replace_terrain(&mut self, terrain: TerrainChunk<'static, GenBlockStates>) {
+        self.terrain = terrain;
+    }
+    /// Replaces the generated biome cells with a complete resident snapshot.
+    pub fn replace_biomes(&mut self, biomes: BiomeChunk<BiomeId>) {
+        self.biomes = biomes;
+    }
     pub fn data(&self) -> &Arc<GeneratorData> {
         &self.data
     }

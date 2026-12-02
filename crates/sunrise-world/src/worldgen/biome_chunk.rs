@@ -28,6 +28,26 @@ impl<E: std::fmt::Display> std::fmt::Display for BiomeFillError<E> {
 }
 impl<E: std::error::Error + 'static> std::error::Error for BiomeFillError<E> {}
 impl<T: Clone> BiomeChunk<T> {
+    /// Creates a biome chunk from complete quart-resolution sections.
+    pub fn from_sections(
+        position: ChunkPos,
+        min_y: i32,
+        height: i32,
+        sections: Vec<[T; 64]>,
+    ) -> Result<Self, HeightmapError> {
+        let default = sections
+            .first()
+            .and_then(|section| section.first())
+            .cloned()
+            .ok_or(HeightmapError::InvalidBounds)?;
+        let mut chunk = Self::new(position, min_y, height, default)?;
+        if sections.len() != chunk.sections.len() {
+            return Err(HeightmapError::InvalidBounds);
+        }
+        chunk.sections = sections;
+        Ok(chunk)
+    }
+
     /// The heap bytes of its quart cells.
     pub fn heap_bytes(&self) -> usize {
         self.sections.capacity() * std::mem::size_of::<[T; 64]>()

@@ -76,12 +76,15 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         ),
         String,
     > {
-        let mut proto = self.inner.proto(worker, x, z)?;
         let Some(saved) = self
             .save
             .decode_saved_proto(x, z, self.registry.registry, &self.biomes)
         else {
-            return Ok((proto, None));
+            return Ok((self.inner.proto(worker, x, z)?, None));
+        };
+        let mut proto = match self.inner.proto_from_saved(worker, &saved)? {
+            Some(proto) => proto,
+            None => self.inner.proto(worker, x, z)?,
         };
         if self.save.has_chunk_disk_hook(mod_api::ChunkDiskPhase::Load) {
             Ok((proto, Some(Box::new(saved))))
@@ -89,6 +92,13 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.inner.restore_proto(&mut proto, saved);
             Ok((proto, None))
         }
+    }
+    fn proto_from_saved(
+        &self,
+        worker: &mut G::Worker,
+        saved: &SavedProto,
+    ) -> std::result::Result<Option<sunrise_level::chunk_streamer::Proto>, String> {
+        self.inner.proto_from_saved(worker, saved)
     }
     fn accept_loaded_proto(
         &self,

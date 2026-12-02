@@ -15,18 +15,21 @@ use sunrise_level::chunk_streamer::{ChunkGenerator, Proto};
 use {
     sunrise_core::nbt::Tag,
     sunrise_world::{
+        chunk::BlockSection,
         heightmap::{HeightmapState, HeightmapType},
         item_defaults::ItemData,
         registry::{BlockRegistry, BlockStateId},
         worldgen::{
+            biome::BiomeId,
             biome_source::regions::RegionLayout,
             generator::{
                 BiomeSourceData, DecorationDependencies, GenBlockStates, GeneratorData,
-                GeneratorWorker, OverworldGenerator, ProtoChunk, SurfaceSample,
+                GeneratorWorker, OverworldGenerator, ProtoChunk, ProtoStage, SurfaceSample,
             },
             overrides::WorldgenOverrides,
             structure::legacy::PieceRandom,
             terrain::PreLightChunkStage,
+            biome_chunk::BiomeChunk,
         },
     },
 };
@@ -75,6 +78,86 @@ impl DecorationDependencies for OuterColumns<'_> {
 }
 
 impl VanillaTerrain {
+    /// Copies a complete resident column into a proto in section-sized batches.
+    fn replace_snapshot(
+        &self,
+        chunk: &mut ResidentProto,
+        column: &Chunk,
+        decorated: bool,
+    ) -> Result<(), String> {
+        let fallback = chunk.biomes().clone();
+        let mut blocks = Vec::with_capacity(column.sections.len());
+        let mut biomes = Vec::with_capacity(column.sections.len());
+        let mut block_values = [0u32; 4096];
+        let mut biome_values = [0u32; 64];
+        for (section_index, section) in column.sections.iter().enumerate() {
+            section.unpack(&mut block_values);
+            blocks.push(
+                BlockSection::from_states(&block_values, self.generator.data().registry())
+                    .map_err(|error| error.to_string())?,
+            );
+            section.biomes.unpack(&mut biome_values);
+            let mut cells = [BiomeId(0); 64];
+            for (index, cell) in cells.iter_mut().enumerate() {
+                let qx = index as i32 & 3;
+                let qz = (index as i32 >> 2) & 3;
+                let qy = (index as i32 >> 4) & 3;
+                let saved = biome_values[index] as u16;
+                *cell = self
+                    .biome_map
+                    .iter()
+                    .position(|&id| id == saved)
+                    .map(|id| BiomeId(id as u32))
+                    .unwrap_or_else(|| {
+                        fallback
+                            .noise_biome([
+                                column.x * 4 + qx,
+                                (column.min_y() >> 2) + section_index as i32 * 4 + qy,
+                                column.z * 4 + qz,
+                            ])
+                            .to_owned()
+                    });
+            }
+            biomes.push(cells);
+        }
+        let mut terrain = sunrise_world::worldgen::terrain::TerrainChunk::from_sections(
+            ChunkPos::new(column.x, column.z),
+            column.min_y(),
+            column.sections.len() as i32 * 16,
+            self.generator.data().registry(),
+            self.generator.data().block_states().clone(),
+            blocks,
+        )
+        .map_err(|error| error.to_string())?;
+        terrain.set_generation_stage(if decorated {
+            PreLightChunkStage::Features
+        } else {
+            PreLightChunkStage::Terrain
+        });
+        terrain
+            .prime_heightmaps(&[
+                HeightmapType::MotionBlocking,
+                HeightmapType::MotionBlockingNoLeaves,
+                HeightmapType::OceanFloor,
+                HeightmapType::WorldSurface,
+            ])
+            .map_err(|error| error.to_string())?;
+        let biome_chunk = BiomeChunk::from_sections(
+            ChunkPos::new(column.x, column.z),
+            column.min_y(),
+            column.sections.len() as i32 * 16,
+            biomes,
+        )
+        .map_err(|error| error.to_string())?;
+        chunk.replace_terrain(terrain);
+        chunk.replace_biomes(biome_chunk);
+        chunk.saved_biomes = Some(SavedBiomeCells::capture(column));
+        if decorated {
+            chunk.set_decorated();
+        }
+        Ok(())
+    }
+
     fn decorate_region(
         &self,
         worker: &mut GeneratorWorker,
@@ -1233,6 +1316,22 @@ impl ChunkGenerator for VanillaTerrain {
             }
         })
     }
+    fn proto_from_saved(
+        &self,
+        worker: &mut GeneratorWorker,
+        saved: &SavedProto,
+    ) -> Result<Option<Proto>, String> {
+        let generated = worker
+            .generate_proto_stage(
+                ChunkPos::new(saved.column.x, saved.column.z),
+                ProtoStage::Biomes,
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(Some(Box::new(VanillaProto::Ready(Box::new(ResidentProto {
+            terrain_chunk: generated,
+            saved_biomes: None,
+        })))))
+    }
     fn decorates(&self) -> bool {
         true
     }
@@ -1243,16 +1342,17 @@ impl ChunkGenerator for VanillaTerrain {
     /// chunk's blocks over it, so that features read and write it as they do
     /// the chunks around it (`ChunkAccess` of a full chunk in the region).
     fn proto_beside_final(&self, worker: &mut GeneratorWorker, snapshot: &Chunk) -> Option<Proto> {
-        let mut proto = self.proto(worker, snapshot.x, snapshot.z).ok()?;
-        self.restore_proto(
-            &mut proto,
-            SavedProto {
-                column: snapshot.clone(),
-                decorated: true,
-                block_entities: Vec::new(),
-                entities: Vec::new(),
-            },
-        );
+        let generated = worker
+            .generate_proto_stage(ChunkPos::new(snapshot.x, snapshot.z), ProtoStage::Biomes)
+            .ok()?;
+        let mut proto: Proto = Box::new(VanillaProto::Ready(Box::new(ResidentProto {
+            terrain_chunk: generated,
+            saved_biomes: None,
+        })));
+        let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() else {
+            return None;
+        };
+        self.replace_snapshot(&mut *chunk, snapshot, true).ok()?;
         // ChunkStatusTasks.full / SerializableChunkData.read: a full chunk stands in
         // the region as ImposterProtoChunk(chunk, false).
         if let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() {
@@ -1264,6 +1364,9 @@ impl ChunkGenerator for VanillaTerrain {
         let Some(VanillaProto::Ready(chunk)) = proto.downcast_ref::<VanillaProto>() else {
             return Vec::new();
         };
+        if chunk.is_full() {
+            return Vec::new();
+        }
         let (bx, bz) = (snapshot.x * 16, snapshot.z * 16);
         let (lo, hi) = (
             chunk.terrain.min_y().max(snapshot.min_y()),
@@ -1399,35 +1502,7 @@ impl ChunkGenerator for VanillaTerrain {
             return;
         };
         let column = &saved.column;
-        chunk.saved_biomes = Some(SavedBiomeCells::capture(column));
-        let (bx, bz) = (column.x * 16, column.z * 16);
-        let (lo, hi) = (
-            chunk.terrain.min_y().max(column.min_y()),
-            (chunk.terrain.min_y() + chunk.terrain.height()).min(column.max_y()),
-        );
-        for y in lo..hi {
-            for z in 0..16 {
-                for x in 0..16 {
-                    let state = column.block(x, y, z);
-                    if chunk.block(bx + x, y, bz + z) != state {
-                        let _ = chunk.terrain.set_block_raw(bx + x, y, bz + z, state);
-                    }
-                }
-            }
-        }
-        if saved.decorated {
-            chunk
-                .terrain
-                .set_generation_stage(PreLightChunkStage::Features);
-            chunk.set_decorated();
-        }
-        // Heightmaps follow the blocks (ProtoChunk primes missing ones on read).
-        let stage = chunk.terrain.generation_stage().heightmaps();
-        let kinds: Vec<HeightmapType> = HeightmapType::ALL
-            .into_iter()
-            .filter(|&k| chunk.terrain.heightmap(k).is_some() || stage.contains(&k))
-            .collect();
-        let _ = chunk.terrain.prime_heightmaps(&kinds);
+        let _ = self.replace_snapshot(chunk, column, saved.decorated);
         let ticks = |ticks: &[SavedTick], kind: &dyn Fn(u32) -> Option<u32>| {
             ProtoChunkTicks::from_saved(ticks.iter().filter_map(|t| {
                 Some(SavedTick {

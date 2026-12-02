@@ -459,6 +459,63 @@ pub struct BlockSection<'r> {
     extra: Compound,
 }
 impl<'r> BlockSection<'r> {
+    /// Builds a section from unpacked runtime block states in one palette pass.
+    /// The input order is the same order used by Section::unpack.
+    pub fn from_states(values: &[u32; 4096], registry: &'r BlockRegistry) -> io::Result<Self> {
+        let mut palette = Vec::new();
+        let mut counts = Vec::new();
+        let mut ids = Vec::with_capacity(4096);
+        let mut lookup = HashMap::new();
+        for &value in values {
+            let state = BlockStateId(value);
+            if registry.state(state).is_none() {
+                return Err(invalid("state ID outside registry"));
+            }
+            let id = if let Some(&id) = lookup.get(&value) {
+                id
+            } else {
+                let id = palette.len() as u32;
+                lookup.insert(value, id);
+                palette.push(state);
+                counts.push(0);
+                id
+            };
+            counts[id as usize] += 1;
+            ids.push(id);
+        }
+        let storage = if palette.len() == 1 {
+            None
+        } else {
+            let bits = bits_for_palette(palette.len(), 4);
+            let mut storage = PackedStorage::new(bits, 4096).map_err(|e| invalid(e.to_string()))?;
+            for (index, id) in ids.into_iter().enumerate() {
+                storage
+                    .set(index, id)
+                    .map_err(|e| invalid(e.to_string()))?;
+            }
+            Some(storage)
+        };
+        let last = palette.last().map(|&state| (state, *lookup.get(&state.0).unwrap()));
+        Ok(Self {
+            palette,
+            last,
+            counts,
+            free: Vec::new(),
+            storage,
+            registry,
+            extra: Compound::new(),
+        })
+    }
+
+    pub(crate) fn non_air_count(&self, air: BlockStateId) -> u16 {
+        self.palette
+            .iter()
+            .zip(&self.counts)
+            .filter(|(state, _)| **state != air)
+            .map(|(_, count)| *count)
+            .sum()
+    }
+
     /// The section's heap bytes: its packed storage, and its palette, counts
     /// and free list (`sunrise-ctl memory`; extra NBT not counted).
     pub fn heap_bytes(&self) -> [usize; 2] {
@@ -1201,6 +1258,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn from_states_matches_block_writes() {
+        let registry = benchmark_registry(64);
+        let values = std::array::from_fn(|i| (i as u32 * 17) % 64);
+        let bulk = BlockSection::from_states(&values, &registry).unwrap();
+        let mut replayed = BlockSection::uniform(BlockStateId(0), &registry).unwrap();
+        for (index, &value) in values.iter().enumerate() {
+            replayed.set(index, BlockStateId(value)).unwrap();
+        }
+        assert_blocks(&bulk, &replayed, "bulk section conversion");
+        assert_fields(&bulk, &replayed, "bulk section conversion");
     }
 
     /// The optimized `set`/`get` must agree with the pre-optimization ones on

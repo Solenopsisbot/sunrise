@@ -304,6 +304,31 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             fluid_ticks: ProtoChunkTicks::default(),
         })
     }
+
+    /// Creates a terrain chunk from complete resident sections without replaying
+    /// individual block writes.
+    pub fn from_sections(
+        position: ChunkPos,
+        min_y: i32,
+        height: i32,
+        registry: &'r BlockRegistry,
+        properties: B,
+        sections: Vec<BlockSection<'r>>,
+    ) -> Result<Self, TerrainError> {
+        let mut chunk = Self::new(position, min_y, height, registry, properties)?;
+        if sections.len() != chunk.blocks.sections.len() {
+            return Err(TerrainError::Storage(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "section count does not match terrain height",
+            )));
+        }
+        chunk.blocks.non_air = sections
+            .iter()
+            .map(|section| section.non_air_count(chunk.blocks.air))
+            .collect();
+        chunk.blocks.sections = sections;
+        Ok(chunk)
+    }
     pub(crate) fn registry(&self) -> &BlockRegistry {
         self.blocks.registry
     }
