@@ -1590,6 +1590,7 @@ impl Items {
                         format!(
                             "item {name}: minecraft:tool rule blocks cannot be decoded: {error}"
                         )
+                        .into()
                     })?;
                     Ok(ToolRule {
                         blocks,

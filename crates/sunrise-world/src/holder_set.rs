@@ -1334,16 +1334,13 @@ mod tests {
             }
         }
         let kinds = HolderSetKinds::empty();
-        assert_eq!(
-            contains_with_kinds::<_, String>(
-                &json!({"type": "neoforge:any"}),
-                &Unreadable,
-                &kinds,
-                "minecraft:stone"
-            )
-            .is_err(),
-            true
-        );
+        assert!(contains_with_kinds::<_, String>(
+            &json!({"type": "neoforge:any"}),
+            &Unreadable,
+            &kinds,
+            "minecraft:stone"
+        )
+        .is_err());
         // An id and a list are comparisons; a tag asks the lookup's membership test.
         assert_eq!(
             contains_with_kinds::<_, String>(
