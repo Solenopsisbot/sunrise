@@ -564,6 +564,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.client."KeysBackend::damage_type_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.client."KeysBackend::effect_category"]
 borrow = "shared"
 kind = "common"
@@ -1763,6 +1768,11 @@ owner = "::sunrise_gameplay_common::game::CommonGame"
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.server."KeysBackend::damage_type_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
 
 [host.server."KeysBackend::effect_category"]
 borrow = "shared"

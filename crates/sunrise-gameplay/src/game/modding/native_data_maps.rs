@@ -939,4 +939,219 @@ mod tests {
             Ok(Some(&Tag::Int(7)))
         );
     }
+
+    #[test]
+    fn damage_type_data_map_resolves_entries_and_tags_through_key() {
+        use mod_api::__private::game::BackendRefOf as _;
+        use mod_api::{Backend, DamageTypeKey, DataMap, DataMapError, Host, ReloadContext};
+
+        fn damage_def(id: &str) -> Value {
+            json!({
+                "id": id,
+                "message_id": id,
+                "exhaustion": "00000000",
+                "scaling": "never",
+                "effects": "hurt",
+                "death_message_type": "default"
+            })
+        }
+        let catalog = sunrise_world::damage_source::Catalog::from_json(
+            &json!({
+                "data_version": sunrise_world::DATA_VERSION,
+                "types": [
+                    damage_def("minecraft:fall"),
+                    damage_def("minecraft:in_fire"),
+                    damage_def("minecraft:magic"),
+                ]
+            }),
+            &json!({
+                "minecraft:is_fire": r#"{"values":["minecraft:in_fire"]}"#
+            }),
+        )
+        .unwrap();
+
+        let mut view = sunrise_gameplay_common::game::load_conditions::RegistryView::default();
+        view.ids.insert(
+            "minecraft:damage_type".into(),
+            catalog
+                .entries()
+                .map(|(_, definition)| definition.name.clone())
+                .collect(),
+        );
+        let mut pack_tags = sunrise_gameplay_common::game::native_data_maps_common::PackTags::new();
+        pack_tags.insert(
+            "damage_type".into(),
+            catalog
+                .tags()
+                .map(|tag| {
+                    (
+                        tag.to_owned(),
+                        catalog.tag_members(tag).map(str::to_owned).collect(),
+                    )
+                })
+                .collect(),
+        );
+
+        let layers = files(&[(
+            "data_maps/test:damage_type/absorption",
+            &[json!({
+                "values": {
+                    "minecraft:fall": 0.5,
+                    "#minecraft:is_fire": 0.75
+                }
+            })],
+        )]);
+        let overlay = sunrise_world::loot::PackOverlay {
+            files: &layers,
+            ..sunrise_world::loot::PackOverlay::default()
+        };
+        let items = sunrise_items::items::Items::empty();
+        let registries =
+            WorldRegistries::new([], None, &items, std::path::Path::new("unused"), &overlay)
+                .with_candidate(&view, &pack_tags);
+        let maps = DataMaps::load(
+            &[ty("test:absorption", "minecraft:damage_type")],
+            &overlay,
+            &registries,
+        );
+
+        struct Absorption;
+        impl DataMap for Absorption {
+            type Entry = DamageTypeKey;
+            type Value = f64;
+            fn id(&self) -> &str {
+                "test:absorption"
+            }
+            fn decode(&self, value: &Tag) -> Option<f64> {
+                match value {
+                    Tag::Double(bits) => Some(f64::from_bits(*bits)),
+                    Tag::Int(n) => Some(f64::from(*n)),
+                    _ => None,
+                }
+            }
+        }
+
+        let fall = mod_api::__private::parts_installation::damage_type_key(0);
+        let in_fire = mod_api::__private::parts_installation::damage_type_key(1);
+        let magic = mod_api::__private::parts_installation::damage_type_key(2);
+        let absent_from_level = mod_api::__private::parts_installation::damage_type_key(3);
+        let unmapped_slot = mod_api::__private::parts_installation::damage_type_key(99);
+
+        struct DamageHost {
+            maps: DataMaps,
+            catalog: Option<sunrise_world::damage_source::Catalog>,
+            names: [&'static str; 4],
+        }
+        impl DamageHost {
+            fn resolve(&self, key: DamageTypeKey) -> Result<&str, DataMapError> {
+                let catalog = self.catalog.as_ref().ok_or(DataMapError::Unavailable)?;
+                let slot =
+                    usize::try_from(u32::from(&key)).map_err(|_| DataMapError::InvalidKey)?;
+                let name = *self.names.get(slot).ok_or(DataMapError::InvalidKey)?;
+                let id = catalog.id(name).ok_or(DataMapError::InvalidKey)?;
+                catalog
+                    .definition(id)
+                    .map(|definition| definition.name.as_str())
+                    .ok_or(DataMapError::InvalidKey)
+            }
+        }
+        impl mod_api::prelude::DataMapsBackend for DamageHost {
+            fn data_map_value(
+                &self,
+                registry: &str,
+                entry: &str,
+                map: &str,
+            ) -> Result<Option<&Tag>, DataMapError> {
+                self.maps.value(registry, map, entry)
+            }
+            fn data_map_entries(
+                &self,
+                registry: &str,
+                map: &str,
+            ) -> Result<&[(String, Tag)], DataMapError> {
+                self.maps.entries(registry, map)
+            }
+        }
+        impl mod_api::prelude::KeysBackend for DamageHost {
+            fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError> {
+                self.resolve(key)
+            }
+        }
+        impl Host for DamageHost {
+            fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
+                Some(mod_api::BackendRef::of(self))
+            }
+        }
+        mod_api::impl_host_areas!(DamageHost);
+        mod_api::impl_backend_areas!(DamageHost, except(data_maps, keys));
+        impl Backend for DamageHost {}
+        impl ReloadContext for DamageHost {
+            fn data_map_value(
+                &self,
+                registry: &str,
+                entry: &str,
+                map: &str,
+            ) -> Result<Option<&Tag>, DataMapError> {
+                self.maps.value(registry, map, entry)
+            }
+            fn data_map_entries(
+                &self,
+                registry: &str,
+                map: &str,
+            ) -> Result<&[(String, Tag)], DataMapError> {
+                self.maps.entries(registry, map)
+            }
+            fn damage_type_key_id(&self, key: DamageTypeKey) -> Result<&str, DataMapError> {
+                self.resolve(key)
+            }
+        }
+
+        let mut host = DamageHost {
+            maps,
+            catalog: Some(catalog),
+            names: [
+                "minecraft:fall",
+                "minecraft:in_fire",
+                "minecraft:magic",
+                "test:removed",
+            ],
+        };
+
+        assert_eq!(fall.data(&host, &Absorption), Ok(Some(0.5)));
+        assert_eq!(in_fire.data(&host, &Absorption), Ok(Some(0.75)));
+        assert_eq!(magic.data(&host, &Absorption), Ok(None));
+        assert_eq!(
+            absent_from_level.data(&host, &Absorption),
+            Err(DataMapError::InvalidKey)
+        );
+        assert_eq!(
+            unmapped_slot.data(&host, &Absorption),
+            Err(DataMapError::InvalidKey)
+        );
+        let rows: Vec<_> = Absorption.entries(&host).unwrap().collect();
+        assert_eq!(
+            rows,
+            [("minecraft:fall", Ok(0.5)), ("minecraft:in_fire", Ok(0.75))]
+        );
+
+        let reload: &dyn ReloadContext = &host;
+        assert_eq!(reload.data_map(&fall, &Absorption), Ok(Some(0.5)));
+        assert_eq!(reload.data_map(&in_fire, &Absorption), Ok(Some(0.75)));
+        assert_eq!(reload.data_map(&magic, &Absorption), Ok(None));
+        assert_eq!(
+            reload.data_map(&absent_from_level, &Absorption),
+            Err(DataMapError::InvalidKey)
+        );
+
+        host.catalog = None;
+        assert_eq!(
+            fall.data(&host, &Absorption),
+            Err(DataMapError::Unavailable)
+        );
+        let reload: &dyn ReloadContext = &host;
+        assert_eq!(
+            reload.data_map(&fall, &Absorption),
+            Err(DataMapError::Unavailable)
+        );
+    }
 }

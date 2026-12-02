@@ -63,6 +63,27 @@ impl SideOps for crate::game::server_side::ServerState {
         game.server_world_tables()
             .map(|tables| tables.stations.professions.as_ref())
     }
+    fn side_damage_type_id<'__side_g>(
+        game: &'__side_g Self::Game<'_>,
+        name: Option<&str>,
+    ) -> Result<&'__side_g str, mod_api::DataMapError> {
+        if game.server_world_tables().is_none() {
+            return Err(mod_api::DataMapError::Unavailable);
+        }
+        let name = name.ok_or(mod_api::DataMapError::InvalidKey)?;
+        let id = game
+            .common
+            .health_resources
+            .damage
+            .id(name)
+            .ok_or(mod_api::DataMapError::InvalidKey)?;
+        game.common
+            .health_resources
+            .damage
+            .definition(id)
+            .map(|definition| definition.name.as_str())
+            .ok_or(mod_api::DataMapError::InvalidKey)
+    }
     fn side_transformers<'__side_g>(
         game: &'__side_g Self::Game<'_>,
     ) -> Option<&'__side_g sunrise_sim::block_transform::Transformers> {

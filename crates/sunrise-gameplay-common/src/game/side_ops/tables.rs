@@ -44,6 +44,11 @@ pub trait TablesSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     #[inline(always)]
+    fn side_damage_type_id(&self, name: Option<&str>) -> Result<&str, mod_api::DataMapError> {
+        <Self::State as SideOps>::side_damage_type_id(self, name)
+    }
+
+    #[inline(always)]
     fn side_transformers(&self) -> Option<&sunrise_sim::block_transform::Transformers> {
         <Self::State as SideOps>::side_transformers(self)
     }
@@ -121,6 +126,10 @@ pub trait SideOps: Sized {
     fn side_professions<'__side_g>(
         game: &'__side_g Self::Game<'_>,
     ) -> Option<&'__side_g sunrise_sim::mobs::villager::ResolvedProfessions>;
+    fn side_damage_type_id<'__side_g>(
+        game: &'__side_g Self::Game<'_>,
+        name: Option<&str>,
+    ) -> Result<&'__side_g str, mod_api::DataMapError>;
     fn side_transformers<'__side_g>(
         game: &'__side_g Self::Game<'_>,
     ) -> Option<&'__side_g sunrise_sim::block_transform::Transformers>;
