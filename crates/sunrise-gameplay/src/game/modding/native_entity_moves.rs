@@ -58,7 +58,6 @@ fn teleport_target_allows(t: Target, pos: [f64; 3], rotation: Option<[f32; 2]>) 
             )
     })
 }
-}
 
 impl crate::game::ServerGame<'_> {
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as

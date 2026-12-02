@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     DimensionKey, HostTransaction, LevelRef, WorldEpoch,
-    testing::FakeHost,
+    testing::{FakeBattery, FakeHost},
 };
 use std::sync::{
     Arc,
@@ -272,10 +272,10 @@ fn move_energy_rolls_back_and_attributes_overanswers_only_for_capabilities() {
         lie_insert: bool,
     }
     impl EnergyHandler for LyingEnergy {
-        fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
             self.inner.amount(host)
         }
-        fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+        fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
             self.inner.capacity(host)
         }
         fn insert(
