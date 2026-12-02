@@ -343,6 +343,45 @@ pub fn effective_placement_predicate<L: SpawnLevel, R: RandomSource + Clone>(
     random: &mut R,
     at: [i32; 3],
 ) -> bool {
+    effective_placement_predicate_with(kind, l, reason, random, at, |owner, random, run| {
+        owner
+            .call_with_panic_rollback("spawn placement", "spawn_placement_predicate", random, run)
+            .ok()
+    })
+}
+
+/// [`effective_placement_predicate`] for a borrowed [`RandomSource`] that cannot be cloned to
+/// roll back RNG draws if a registered mod predicate panics (such as `&mut dyn mod_api::RandomSource`
+/// passed back through `MobSpawnPlacementCheckEvent::predicate_with_light`). Mod panics are still
+/// isolated and poisoned via `CallbackOwner::call`.
+pub fn effective_placement_predicate_borrowed<L: SpawnLevel, R: RandomSource>(
+    kind: SpawnEntityType<'_>,
+    l: &L,
+    reason: Reason,
+    random: &mut R,
+    at: [i32; 3],
+) -> bool {
+    effective_placement_predicate_with(kind, l, reason, random, at, |owner, random, run| {
+        owner
+            .call("spawn placement", "spawn_placement_predicate", || {
+                run(random)
+            })
+            .ok()
+    })
+}
+
+fn effective_placement_predicate_with<L: SpawnLevel, R: RandomSource>(
+    kind: SpawnEntityType<'_>,
+    l: &L,
+    reason: Reason,
+    random: &mut R,
+    at: [i32; 3],
+    run_mod: impl Fn(
+        &mod_api::__private::game::CallbackOwner,
+        &mut R,
+        &mut dyn FnMut(&mut R) -> bool,
+    ) -> Option<bool>,
+) -> bool {
     if !kind.allowed_in_peaceful && l.peaceful() {
         return false;
     }
@@ -364,20 +403,14 @@ pub fn effective_placement_predicate<L: SpawnLevel, R: RandomSource + Clone>(
                 if !p.owner.is_enabled() {
                     return None;
                 }
-                p.owner
-                    .call_with_panic_rollback(
-                        "spawn placement",
-                        "spawn_placement_predicate",
-                        random,
-                        |random| {
-                            let mut ctx = SpawnContext {
-                                level: SpawnLevelView(l),
-                                random: SpawnRandom(random),
-                            };
-                            p.predicate.test(row.kind, &mut ctx, reason, pos)
-                        },
-                    )
-                    .ok()
+                let mut invoke = |random: &mut R| {
+                    let mut ctx = SpawnContext {
+                        level: SpawnLevelView(l),
+                        random: SpawnRandom(random),
+                    };
+                    p.predicate.test(row.kind, &mut ctx, reason, pos)
+                };
+                run_mod(&p.owner, random, &mut invoke)
             };
             match &row.predicates {
                 // NeoForge installs only the selected replacement, even when it fails.
@@ -569,25 +602,22 @@ impl<R: RandomSource> mod_api::RandomSource for SpawnRandom<'_, R> {
 /// draws through, the reverse of [`SpawnRandom`]: a check that must run on the stream the game
 /// lends a mod — a spawn predicate under a light override
 /// (`MobSpawnPlacementCheckEvent::predicate_with_light`), a datapack `IntProvider` sample. A draw
-/// is vanilla's; the borrowed stream is never forked or re-seeded. `Clone` shares the same stream,
-/// so the registered-predicate rollback cannot un-draw it (an engine stream the game owns still
-/// rolls back).
-#[derive(Clone, Copy)]
-pub struct ModRandom<'c, 'r: 'c>(&'c std::cell::RefCell<&'r mut dyn mod_api::RandomSource>);
+/// is vanilla's; the borrowed stream is never cloned, forked, or re-seeded.
+pub struct ModRandom<'a>(&'a mut dyn mod_api::RandomSource);
 
-impl<'c, 'r: 'c> ModRandom<'c, 'r> {
-    /// Borrow `random` for the adapter's lifetime; the caller keeps the [`std::cell::RefCell`] alive.
-    pub fn new(random: &'c std::cell::RefCell<&'r mut dyn mod_api::RandomSource>) -> Self {
+impl<'a> ModRandom<'a> {
+    /// Borrow `random` for the adapter's lifetime.
+    pub fn new(random: &'a mut dyn mod_api::RandomSource) -> Self {
         Self(random)
     }
 }
 
 /// Unreachable positional factory satisfying [`RandomSource::Positional`]: neither spawn
 /// predicates nor datapack providers fork or re-seed a positional random.
-pub struct ModPositional<'c, 'r: 'c>(std::marker::PhantomData<(&'c (), &'r mut ())>);
+pub struct ModPositional<'a>(std::marker::PhantomData<&'a ()>);
 
-impl<'c, 'r: 'c> PositionalRandom for ModPositional<'c, 'r> {
-    type Source = ModRandom<'c, 'r>;
+impl<'a> PositionalRandom for ModPositional<'a> {
+    type Source = ModRandom<'a>;
     fn at(&self, _: BlockPos) -> Self::Source {
         unreachable!("the borrowed stream is never forked as a positional random")
     }
@@ -602,20 +632,22 @@ impl<'c, 'r: 'c> PositionalRandom for ModPositional<'c, 'r> {
     }
 }
 
-impl<'c, 'r: 'c> RandomSource for ModRandom<'c, 'r> {
-    type Positional = ModPositional<'c, 'r>;
+impl<'a> RandomSource for ModRandom<'a> {
+    type Positional = ModPositional<'a>;
 
-    fn set_seed(&mut self, _seed: i64) {}
+    fn set_seed(&mut self, _seed: i64) {
+        unreachable!("the borrowed mod stream cannot be re-seeded")
+    }
 
     fn next_int(&mut self) -> i32 {
-        self.0.borrow_mut().next_int()
+        self.0.next_int()
     }
 
     fn next_int_bound(&mut self, bound: i32) -> Result<i32, InvalidBound> {
         if bound <= 0 {
             return Err(InvalidBound);
         }
-        let value = self.0.borrow_mut().next_int_bound(bound);
+        let value = self.0.next_int_bound(bound);
         if !(0..bound).contains(&value) {
             return Err(InvalidBound);
         }
@@ -623,23 +655,23 @@ impl<'c, 'r: 'c> RandomSource for ModRandom<'c, 'r> {
     }
 
     fn next_long(&mut self) -> i64 {
-        self.0.borrow_mut().next_long()
+        self.0.next_long()
     }
 
     fn next_boolean(&mut self) -> bool {
-        self.0.borrow_mut().next_boolean()
+        self.0.next_boolean()
     }
 
     fn next_float(&mut self) -> f32 {
-        self.0.borrow_mut().next_float()
+        self.0.next_float()
     }
 
     fn next_double(&mut self) -> f64 {
-        self.0.borrow_mut().next_double()
+        self.0.next_double()
     }
 
     fn next_gaussian(&mut self) -> f64 {
-        self.0.borrow_mut().next_gaussian()
+        self.0.next_gaussian()
     }
 
     fn fork_positional(&mut self) -> Self::Positional {

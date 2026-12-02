@@ -733,9 +733,8 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             .active_datapack_vanilla_values()
             .ok_or(DatapackValueError::Stale)?;
         let provider = table.int_provider(value)?;
-        let random = std::cell::RefCell::new(random);
         provider
-            .sample(&mut ModRandom::new(&random))
+            .sample(&mut ModRandom::new(random))
             .map_err(|_| DatapackValueError::EvaluationFailed)
     }
 
@@ -754,9 +753,8 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             .ok_or(DatapackValueError::Stale)?;
         let provider = table.block_state_provider(value)?;
         let mut view = self.datapack_read_world(level, table)?;
-        let random = std::cell::RefCell::new(random);
         let state = provider
-            .get_state(&mut view, &mut ModRandom::new(&random), pos)
+            .get_state(&mut view, &mut ModRandom::new(random), pos)
             .map_err(|err| match err {
                 sunrise_world::worldgen::state_provider::StateProviderError::Query(_)
                 | sunrise_world::worldgen::state_provider::StateProviderError::World(_) => {
@@ -886,13 +884,9 @@ mod tests {
             .int_provider(IntProviderValue::from_raw(2, 0))
             .unwrap();
         let mut hostile = HostileRng;
-        let hostile: std::cell::RefCell<&mut dyn ModRandomSource> =
-            std::cell::RefCell::new(&mut hostile);
-        assert!(provider.sample(&mut ModRandom::new(&hostile)).is_err());
+        assert!(provider.sample(&mut ModRandom::new(&mut hostile)).is_err());
         let mut ok_rng = LegacyRandomSource::new(42);
-        let ok_rng: std::cell::RefCell<&mut dyn ModRandomSource> =
-            std::cell::RefCell::new(&mut ok_rng);
-        let value = provider.sample(&mut ModRandom::new(&ok_rng)).unwrap();
+        let value = provider.sample(&mut ModRandom::new(&mut ok_rng)).unwrap();
         assert!((1..=4).contains(&value));
     }
 }

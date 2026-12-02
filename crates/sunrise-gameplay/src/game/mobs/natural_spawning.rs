@@ -929,18 +929,21 @@ impl mod_api::SpawnPlacementPredicateEvaluator for PlacementLightEvaluator<'_, '
         light: mod_api::LightOverride,
     ) -> bool {
         use sunrise_sim::mobs::spawn_rules::{
-            FixedLight, ModRandom, effective_placement_predicate,
+            FixedLight, ModRandom, effective_placement_predicate_borrowed,
         };
         let Some(lights) = LightAttempts::of(light) else {
             return false;
         };
-        let random = std::cell::RefCell::new(&mut *random);
-        let mut rng = ModRandom::new(&random);
+        let mut rng = ModRandom::new(random);
         lights.as_slice().iter().any(|&try_light| match try_light {
-            None => {
-                effective_placement_predicate(self.kind, self.level, self.reason, &mut rng, self.at)
-            }
-            Some(value) => effective_placement_predicate(
+            None => effective_placement_predicate_borrowed(
+                self.kind,
+                self.level,
+                self.reason,
+                &mut rng,
+                self.at,
+            ),
+            Some(value) => effective_placement_predicate_borrowed(
                 self.kind,
                 &FixedLight(self.level, value),
                 self.reason,
