@@ -51,6 +51,8 @@ mod client_input;
 pub mod engine_platform;
 #[path = "testing/data_maps.rs"]
 mod data_maps;
+#[path = "testing/game_rules.rs"]
+mod game_rules;
 #[path = "testing/journal.rs"]
 mod journal;
 #[path = "testing/level.rs"]
@@ -1090,6 +1092,10 @@ impl crate::prelude::KeysBackend for FakeHost {
     fn item_key_id(&self, key: crate::ItemKey) -> Option<&str> {
         crate::content::registry_keys::item_id(key)
     }
+
+    fn fluid_key_id(&self, key: crate::FluidKey) -> Option<&str> {
+        crate::content::registry_keys::fluid_id(key)
+    }
 }
 impl crate::prelude::PlayerInventoryBackend for FakeHost {
     fn player_selected_slot(&self, player: PlayerRef) -> Option<usize> {
@@ -1151,6 +1157,38 @@ impl crate::prelude::PlayerWorldBackend for FakeHost {
         crate::Identifier::parse(level.dimension_id()).ok()
     }
 }
+impl crate::prelude::LevelRulesBackend for FakeHost {
+    fn level_game_rule_bool(&self, level: LevelRef, key: crate::BoolGameRuleKey) -> Option<bool> {
+        self.level.game_rule_bool(level, key)
+    }
+    fn level_game_rule_int(&self, level: LevelRef, key: crate::IntGameRuleKey) -> Option<i32> {
+        self.level.game_rule_int(level, key)
+    }
+    fn level_game_rule(
+        &self,
+        level: LevelRef,
+        rule: &str,
+    ) -> Result<Option<crate::GameRuleValue>, crate::LevelReadError> {
+        self.level.game_rule(level, rule)
+    }
+    fn level_visit_game_rules(
+        &self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&str, crate::GameRuleValue) -> core::ops::ControlFlow<()>,
+    ) -> Result<core::ops::ControlFlow<()>, crate::LevelReadError> {
+        self.level.visit_game_rules(level, visit)
+    }
+}
+impl crate::prelude::LevelRulesBackendMut for FakeHost {
+    fn level_set_game_rule(
+        &mut self,
+        level: LevelRef,
+        rule: &str,
+        value: crate::GameRuleValue,
+    ) -> bool {
+        self.level.set_game_rule(level, rule, value)
+    }
+}
 crate::block::block_states::impl_block_states_without_tables!(FakeHost {
     fn fluid_bucket(
         &self,
@@ -1189,6 +1227,7 @@ crate::impl_backend_areas!(
         keys,
         level_block_updates,
         level_blocks,
+        level_rules,
         level_ticking,
         player_inventory,
         player_modes,
@@ -1570,6 +1609,7 @@ crate::impl_backend_mut_areas!(
         items,
         level_block_updates,
         level_effects,
+        level_rules,
         level_ticking,
         mod_state,
         player_messages
@@ -1784,6 +1824,10 @@ mod block_updates_tests;
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
 mod handle_level_tests;
+
+#[cfg(test)]
+#[path = "testing/game_rules_tests.rs"]
+mod game_rules_tests;
 
 #[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]

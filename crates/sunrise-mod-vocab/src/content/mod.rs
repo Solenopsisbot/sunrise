@@ -9,6 +9,7 @@ pub mod crash;
 pub(crate) mod declarations;
 pub(crate) mod file_to_id_converter;
 pub(crate) mod game_event_key;
+pub(crate) mod game_rules;
 pub(crate) mod jar_inputs_error;
 pub(crate) mod load_conditions;
 pub(crate) mod mod_settings;
