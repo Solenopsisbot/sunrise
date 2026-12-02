@@ -1343,3 +1343,206 @@ fn interact_loot_exposes_block_origin_block_entity_level_interacting_entity_and_
         ))
     );
 }
+
+/// A scratch root holding one `minecraft:blocks/stone` table, loaded once for
+/// the block engine (`Items`) and once for the shared engine (`LootData`).
+fn block_loot_shared(table: Value) -> (sunrise_world::loot::LootData, Items) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "sunrise-block-loot-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let folder = root.join("data/minecraft/loot_table/blocks");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("stone.json"), table.to_string()).unwrap();
+    std::fs::write(
+        root.join("items.json"),
+        r#"{"minecraft:stone":{},"minecraft:diamond":{"minecraft:max_stack_size":64}}"#,
+    )
+    .unwrap();
+    let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+    let data = sunrise_world::loot::LootData::load_table_data(
+        &root,
+        &sunrise_world::loot::PackOverlay::NONE,
+        &defaults,
+    )
+    .unwrap();
+    let mut items = Items::for_tests(HashMap::new());
+    items.set_loot_data(&data);
+    items.component_defaults = data.component_defaults().clone();
+    let _ = std::fs::remove_dir_all(&root);
+    (data, items)
+}
+
+fn stone_registry() -> BlockRegistry {
+    BlockRegistry::from_facts_json(
+        &br#"{"defaults":{"minecraft:stone":0},"states":[["stone",false,false,"","minecraft:stone"]]}"#[..],
+    )
+    .unwrap()
+}
+
+fn stack_counts(stacks: impl IntoIterator<Item = ItemStack>) -> Vec<(String, i32)> {
+    stacks
+        .into_iter()
+        .map(|stack| (stack.item.to_string(), stack.count as i32))
+        .collect()
+}
+
+fn loot_counts(
+    stacks: impl IntoIterator<Item = sunrise_world::loot::LootStack>,
+) -> Vec<(String, i32)> {
+    stacks
+        .into_iter()
+        .map(|stack| (stack.item, stack.count))
+        .collect()
+}
+
+/// Item and total count, so the test does not depend on each engine's stack
+/// splitter (`Items::empty` knows no item's stack size).
+fn totals(stacks: &[(String, i32)]) -> Vec<(String, i32)> {
+    let mut totals: Vec<(String, i32)> = Vec::new();
+    for (item, count) in stacks {
+        match totals.iter_mut().find(|(id, _)| id == item) {
+            Some((_, total)) => *total += count,
+            None => totals.push((item.clone(), *count)),
+        }
+    }
+    totals
+}
+
+/// 26.3's `add` (the `Sum` provider): the old block evaluator knew only
+/// `constant`, `uniform` and `binomial`, so this count read 0 through block
+/// breaking but 5 through the shared evaluator.
+#[test]
+fn block_loot_reads_aggregate_providers_like_the_shared_evaluator() {
+    let table = json!({"pools":[{"rolls":1,"entries":[{
+        "type":"minecraft:item","name":"minecraft:diamond",
+        "modifier":[{"type":"minecraft:set_count","count":{
+            "type":"minecraft:add","inputs":[2,{"type":"minecraft:constant","value":3}]
+        }}]
+    }]}]});
+    let (shared, items) = block_loot_shared(table);
+    let registry = stone_registry();
+    let mut block_random = LegacyRandom::new(9);
+    let block = items.block_drops(
+        &registry,
+        BlockStateId(0),
+        Default::default(),
+        &mut block_random,
+        None,
+    );
+    let mut shared_random = LegacyRandom::new(9);
+    let expected = shared.roll_split("minecraft:blocks/stone", &mut shared_random);
+    let block = totals(&stack_counts(block));
+    assert_eq!(block, totals(&loot_counts(expected)));
+    assert_eq!(block, [("minecraft:diamond".to_owned(), 5)]);
+}
+
+/// `EnchantmentLevelProvider`: block loot has no `ENCHANTMENT_LEVEL`
+/// parameter, so it reads level 0 and applies the `amount` `LevelBasedValue`,
+/// exactly as the shared evaluator does.
+#[test]
+fn block_loot_enchantment_level_matches_the_shared_evaluator() {
+    let table = json!({"pools":[{"rolls":1,"entries":[{
+        "type":"minecraft:item","name":"minecraft:diamond",
+        "modifier":[{"type":"minecraft:set_count","count":{
+            "type":"minecraft:from_float",
+            "input":{"type":"minecraft:enchantment_level",
+                     "amount":{"type":"minecraft:linear","base":4.0,
+                               "per_level_above_first":0.0}}
+        }}]
+    }]}]});
+    let (shared, items) = block_loot_shared(table);
+    let mut block_random = LegacyRandom::new(2);
+    let block = items.block_drops(
+        &stone_registry(),
+        BlockStateId(0),
+        Default::default(),
+        &mut block_random,
+        None,
+    );
+    let mut shared_random = LegacyRandom::new(2);
+    let expected = shared.roll_split("minecraft:blocks/stone", &mut shared_random);
+    assert_eq!(totals(&stack_counts(block)), totals(&loot_counts(expected)));
+}
+
+/// `TimeCheck`'s `value` is an `IntRangePredicate`, whose bounds are number
+/// providers. The old block evaluator read only bare numbers, treating an
+/// object bound as absent: both pools below held and the gold dropped too.
+#[test]
+fn block_loot_time_check_reads_object_number_provider_bounds() {
+    let table = json!({"pools":[
+        {"rolls":1,
+         "condition":{"type":"minecraft:time_check","clock":"minecraft:overworld",
+             "value":{"min":{"type":"minecraft:constant","value":500},
+                      "max":{"type":"minecraft:constant","value":1500}}},
+         "entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]},
+        {"rolls":1,
+         "condition":{"type":"minecraft:time_check","clock":"minecraft:overworld",
+             "value":{"min":{"type":"minecraft:constant","value":2000}}},
+         "entries":[{"type":"minecraft:item","name":"minecraft:gold_ingot"}]}
+    ]});
+    let (shared, items) = block_loot_shared(table);
+    let place = sunrise_world::loot::LootPlace {
+        level: Some(sunrise_world::loot::LootLevel {
+            clocks: [("minecraft:overworld".to_owned(), 1000)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (block, expected) = sunrise_world::loot::with_native_loot_place(place, || {
+        let mut block_random = LegacyRandom::new(3);
+        let block = items.block_drops(
+            &stone_registry(),
+            BlockStateId(0),
+            Default::default(),
+            &mut block_random,
+            None,
+        );
+        let mut shared_random = LegacyRandom::new(3);
+        let expected = shared.roll_split("minecraft:blocks/stone", &mut shared_random);
+        (block, expected)
+    });
+    assert_eq!(stack_counts(block), [("minecraft:diamond".to_owned(), 1)]);
+    assert_eq!(loot_counts(expected), [("minecraft:diamond".to_owned(), 1)]);
+}
+
+/// Vanilla's draw order: the pool's `rolls` int is drawn first, then each
+/// roll's entry functions in order.
+#[test]
+fn block_loot_number_providers_keep_vanillas_draw_order() {
+    let table = json!({"pools":[{
+        "rolls":{"type":"minecraft:uniform","min":1,"max":3},
+        "entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+            "modifier":[{"type":"minecraft:set_count",
+                "count":{"type":"minecraft:uniform","min":1,"max":2}}]}]
+    }]});
+    let (_shared, items) = block_loot_shared(table);
+    let mut expected_random = LegacyRandom::new(41);
+    let rolls = expected_random.next_int_between_inclusive(1, 3).unwrap();
+    let mut expected_total = 0;
+    for _ in 0..rolls {
+        expected_total += expected_random.next_int_between_inclusive(1, 2).unwrap();
+    }
+    let mut random = LegacyRandom::new(41);
+    let drops = items.block_drops(
+        &stone_registry(),
+        BlockStateId(0),
+        Default::default(),
+        &mut random,
+        None,
+    );
+    // The splitter draws nothing, so the same sequence leaves the same state.
+    assert_eq!(
+        <(u64, Option<f64>)>::from(&random),
+        <(u64, Option<f64>)>::from(&expected_random)
+    );
+    assert_eq!(
+        drops.iter().map(|stack| stack.count).sum::<u32>() as i32,
+        expected_total
+    );
+}

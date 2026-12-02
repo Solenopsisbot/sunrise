@@ -16,6 +16,7 @@ pub use location::{
     LootLocation, block_entity_matches, components_match, location_offset, location_offset_tag,
     reads_block_entity,
 };
+pub mod condition;
 pub mod number;
 pub mod query;
 use component_validation::{refuse, refused_entries};
@@ -1471,13 +1472,6 @@ pub fn time_check_ticks(place: Option<&LootPlace>, condition: &Value) -> Option<
     }
 }
 
-fn is_line(range: &Value) -> bool {
-    range.as_object().is_some_and(|o| !o.contains_key("type"))
-}
-/// A line with neither bound.
-fn is_open_range(range: &Value) -> bool {
-    is_line(range) && range["min"].is_null() && range["max"].is_null()
-}
 type Sink<'s, R> = dyn FnMut(&mut Context<'_, R>, LootStack) + 's;
 
 #[derive(Clone, Copy)]
@@ -1574,208 +1568,21 @@ impl<R: RandomSource> Context<'_, R> {
     fn entity_matches(&self, p: &Value, e: Option<&LootEntity>) -> bool {
         self.data.entity_matches(p, e)
     }
-    /// A number provider. An unknown type gives 0, as in items.rs `number`
-    /// (a data pack's typo yields nothing rather than a full roll).
+    /// The shared number-provider evaluator, reading this roll's bindings.
     fn int(&mut self, v: &Value) -> i32 {
-        match v {
-            Value::Number(_) => int_value(v).unwrap_or(0) as i32,
-            Value::Object(_) => match v["type"].as_str().unwrap_or("") {
-                "minecraft:constant" => self.int(&v["value"]),
-                "minecraft:uniform" => {
-                    let min = self.int(&v["min"]);
-                    let max = self.int(&v["max"]);
-                    next_int(&mut self.random, min, max)
-                }
-                "minecraft:binomial" => {
-                    let n = self.int(&v["n"]);
-                    let p = self.float(&v["p"]);
-                    (0..n).filter(|_| self.random.next_float() < p).count() as i32
-                }
-                _ => 0,
-            },
-            _ => 0,
-        }
+        number::int(self, v, self.local_bindings)
     }
+    /// The shared float-provider evaluator, reading this roll's bindings.
     fn float(&mut self, v: &Value) -> f32 {
-        match v {
-            Value::Number(n) => n.as_f64().unwrap_or(0.) as f32,
-            Value::Object(_) => match v["type"].as_str().unwrap_or("") {
-                "minecraft:constant" => self.float(&v["value"]),
-                "minecraft:uniform" => {
-                    let min = self.float(&v["min"]);
-                    let max = self.float(&v["max"]);
-                    if min >= max {
-                        min
-                    } else {
-                        self.random.next_float() * (max - min) + min
-                    }
-                }
-                _ => 0.,
-            },
-            _ => 0.,
-        }
-    }
-    /// `IntRangePredicate.test`: a bare provider is a point, an object with no `type` a line
-    /// whose bounds are providers read lowest first.
-    fn int_in_range(&mut self, range: &Value, input: i32) -> bool {
-        if is_line(range) {
-            (range["min"].is_null() || input >= self.int(&range["min"]))
-                && (range["max"].is_null() || input <= self.int(&range["max"]))
-        } else {
-            input == self.int(range)
-        }
-    }
-    /// `FloatRangePredicate.test`, as `int_in_range`.
-    fn float_in_range(&mut self, range: &Value, input: f32) -> bool {
-        if is_line(range) {
-            (range["min"].is_null() || input >= self.float(&range["min"]))
-                && (range["max"].is_null() || input <= self.float(&range["max"]))
-        } else {
-            input == self.float(range)
-        }
+        number::float(self, v, self.local_bindings)
     }
     fn condition(&mut self, c: &Value) -> bool {
         self.condition_with_bindings(c, self.local_bindings)
     }
+    /// The shared condition evaluator; this roll's capabilities are in the
+    /// `ConditionContext` impl below.
     fn condition_with_bindings(&mut self, c: &Value, bindings: Option<&types::RuleMap>) -> bool {
-        if let Some(holds) = query::condition(
-            c,
-            &self.query,
-            self.query
-                .tool
-                .as_ref()
-                .map(|tool| tool as &dyn query::LootAbilityTool),
-            self.data,
-            |item, ability| {
-                crate::native_load_hooks::item_ability_default(item, ability, self.data)
-            },
-        ) {
-            return holds;
-        }
-        let data = self.data;
-        match c {
-            Value::Null => true,
-            Value::Array(list) => list
-                .iter()
-                .all(|c| self.condition_with_bindings(c, bindings)),
-            Value::String(id) => match data.predicates.get(id) {
-                Some(p) => self.condition_with_bindings(p, None),
-                None => false,
-            },
-            Value::Object(_) => match c["type"].as_str().unwrap_or("") {
-                "minecraft:inverted" => !self.condition_with_bindings(&c["term"], bindings),
-                "minecraft:all_of" => c["terms"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .all(|t| self.condition_with_bindings(t, bindings)),
-                "minecraft:any_of" => c["terms"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|t| self.condition_with_bindings(t, bindings)),
-                // FishingHookPredicate: the only entity property a hook has.
-                "minecraft:entity_properties"
-                    if self.open_water.is_some()
-                        && c["predicate"].as_object().is_some_and(|o| {
-                            o.len() == 1
-                                && o.get("minecraft:type_specific/fishing_hook")
-                                    .is_some_and(Value::is_object)
-                        }) =>
-                {
-                    c["predicate"]["minecraft:type_specific/fishing_hook"]["in_open_water"]
-                        .as_bool()
-                        .is_none_or(|want| Some(want) == self.open_water)
-                }
-                "minecraft:entity_properties" if self.entity.is_some() => {
-                    let target = self.target(c["entity"].as_str().unwrap_or("this"));
-                    c["predicate"].is_null() || self.entity_matches(&c["predicate"], target)
-                }
-                "minecraft:entity_properties" => false,
-                "minecraft:killed_by_player" => self.entity.is_some_and(|p| p.player.is_some()),
-                "minecraft:random_chance_with_enchanted_bonus" => {
-                    let level = self.attacker_level(c["enchantment"].as_str().unwrap_or(""));
-                    let chance = if level > 0 {
-                        level_value(&c["enchanted_chance"], level)
-                    } else {
-                        c["unenchanted_chance"].as_f64().unwrap_or(0.) as f32
-                    };
-                    self.random.next_float() < chance
-                }
-                // DamageSourcePredicate (false without a damage source).
-                "minecraft:damage_source_properties" => {
-                    let Some(damage) = self.entity.and_then(|p| p.damage) else {
-                        return false;
-                    };
-                    let p = &c["predicate"];
-                    let tags_ok = p["tags"].as_array().into_iter().flatten().all(|t| {
-                        let id = t["id"].as_str().unwrap_or("");
-                        let has = match id.strip_prefix('#') {
-                            Some(tag) => data.in_tag("damage_type", tag, &damage.kind),
-                            None => id == damage.kind,
-                        };
-                        has == t["expected"].as_bool().unwrap_or(false)
-                    });
-                    tags_ok
-                        && (p["direct_entity"].is_null()
-                            || self.entity_matches(&p["direct_entity"], damage.direct.as_ref()))
-                        && (p["source_entity"].is_null()
-                            || self.entity_matches(&p["source_entity"], damage.source.as_ref()))
-                        && p["is_direct"]
-                            .as_bool()
-                            .is_none_or(|want| damage.is_direct == want)
-                }
-                // WeatherCheck: the level's rain and thunder (false without a level).
-                "minecraft:weather_check" => {
-                    let Some(level) = self.place.as_deref().and_then(|p| p.level.as_ref()) else {
-                        return false;
-                    };
-                    let (raining, thundering) = (level.raining, level.thundering);
-                    c["raining"].as_bool().is_none_or(|want| want == raining)
-                        && c["thundering"]
-                            .as_bool()
-                            .is_none_or(|want| want == thundering)
-                }
-                // TimeCheck: the clock's total ticks, modulo the period, in the range. A clock
-                // the level does not have never matches.
-                "minecraft:time_check" => {
-                    let Some(time) = time_check_ticks(self.place.as_deref(), c) else {
-                        return false;
-                    };
-                    self.int_in_range(&c["value"], time as i32)
-                }
-                "minecraft:int_value_check" => {
-                    let range = &c["test"];
-                    // A range with no bound holds without reading the value, as `Line.test` does.
-                    if is_open_range(range) {
-                        return true;
-                    }
-                    let input = self.int(&c["value"]);
-                    self.int_in_range(range, input)
-                }
-                "minecraft:float_value_check" => {
-                    let range = &c["test"];
-                    if is_open_range(range) {
-                        return true;
-                    }
-                    let input = self.float(&c["value"]);
-                    self.float_in_range(range, input)
-                }
-                "minecraft:random_chance" => {
-                    let chance = self.float(&c["chance"]);
-                    self.random.next_float() < chance
-                }
-                // `LocationCheck.test`: false without an origin.
-                "minecraft:location_check" => self.location.is_some_and(|at| at.check(c)),
-                // A validated registered condition runs in the current roll's order.
-                k if k.contains(':') && !k.starts_with("minecraft:") => {
-                    self.registered_condition(bindings, k, c)
-                }
-                // An unknown type fails, as in items.rs `condition`.
-                _ => false,
-            },
-            _ => false,
-        }
+        condition::condition(self, c, bindings)
     }
     /// An item modifier (typed object, inline list or registry reference).
     fn modify(&mut self, m: &Value, stack: LootStack) -> LootStack {
@@ -2542,6 +2349,138 @@ fn enchant(stack: &mut LootStack, name: &str, level: i32) {
     match stack.enchantments.iter_mut().find(|(n, _)| n == name) {
         Some(slot) => slot.1 = level,
         None => stack.enchantments.push((name.to_owned(), level)),
+    }
+}
+
+impl<R: RandomSource> number::NumberContext for Context<'_, R> {
+    fn random(&mut self) -> &mut dyn types::RollRandom {
+        &mut self.random
+    }
+
+    fn test_condition(&mut self, condition: &Value, bindings: Option<&types::RuleMap>) -> bool {
+        self.condition_with_bindings(condition, bindings)
+    }
+
+    fn storage_number(&self, storage: &str, path: &str) -> Option<f64> {
+        number::storage_number(self.place.as_deref(), storage, path)
+    }
+}
+
+impl<R: RandomSource> condition::ConditionContext for Context<'_, R> {
+    fn stock(&mut self, condition: &Value) -> Option<bool> {
+        query::condition(
+            condition,
+            &self.query,
+            self.query
+                .tool
+                .as_ref()
+                .map(|tool| tool as &dyn query::LootAbilityTool),
+            self.data,
+            |item, ability| {
+                crate::native_load_hooks::item_ability_default(item, ability, self.data)
+            },
+        )
+    }
+
+    fn named(&mut self, id: &str) -> bool {
+        let data = self.data;
+        match data.predicates.get(id) {
+            Some(predicate) => self.condition_with_bindings(predicate, None),
+            None => false,
+        }
+    }
+
+    fn entity_properties(&mut self, condition: &Value) -> bool {
+        // FishingHookPredicate: the only entity property a hook has.
+        if self.open_water.is_some()
+            && condition["predicate"].as_object().is_some_and(|o| {
+                o.len() == 1
+                    && o.get("minecraft:type_specific/fishing_hook")
+                        .is_some_and(Value::is_object)
+            })
+        {
+            return condition["predicate"]["minecraft:type_specific/fishing_hook"]["in_open_water"]
+                .as_bool()
+                .is_none_or(|want| Some(want) == self.open_water);
+        }
+        if self.entity.is_some() {
+            let target = self.target(condition["entity"].as_str().unwrap_or("this"));
+            condition["predicate"].is_null() || self.entity_matches(&condition["predicate"], target)
+        } else {
+            false
+        }
+    }
+
+    fn killed_by_player(&mut self) -> bool {
+        self.entity.is_some_and(|p| p.player.is_some())
+    }
+
+    fn attacker_level(&mut self, enchantment: &str) -> i32 {
+        Context::attacker_level(self, enchantment)
+    }
+
+    fn random_chance_with_enchanted_bonus(&mut self, condition: &Value) -> bool {
+        let level = self.attacker_level(condition["enchantment"].as_str().unwrap_or(""));
+        let chance = if level > 0 {
+            level_value(&condition["enchanted_chance"], level)
+        } else {
+            condition["unenchanted_chance"].as_f64().unwrap_or(0.) as f32
+        };
+        self.random.next_float() < chance
+    }
+
+    fn damage_source_properties(&mut self, condition: &Value) -> bool {
+        let data = self.data;
+        let Some(damage) = self.entity.and_then(|p| p.damage) else {
+            return false;
+        };
+        let p = &condition["predicate"];
+        let tags_ok = p["tags"].as_array().into_iter().flatten().all(|t| {
+            let id = t["id"].as_str().unwrap_or("");
+            let has = match id.strip_prefix('#') {
+                Some(tag) => data.in_tag("damage_type", tag, &damage.kind),
+                None => id == damage.kind,
+            };
+            has == t["expected"].as_bool().unwrap_or(false)
+        });
+        tags_ok
+            && (p["direct_entity"].is_null()
+                || self.entity_matches(&p["direct_entity"], damage.direct.as_ref()))
+            && (p["source_entity"].is_null()
+                || self.entity_matches(&p["source_entity"], damage.source.as_ref()))
+            && p["is_direct"]
+                .as_bool()
+                .is_none_or(|want| damage.is_direct == want)
+    }
+
+    fn weather_check(&mut self, condition: &Value) -> bool {
+        let Some(level) = self.place.as_deref().and_then(|p| p.level.as_ref()) else {
+            return false;
+        };
+        let (raining, thundering) = (level.raining, level.thundering);
+        condition["raining"]
+            .as_bool()
+            .is_none_or(|want| want == raining)
+            && condition["thundering"]
+                .as_bool()
+                .is_none_or(|want| want == thundering)
+    }
+
+    fn time_ticks(&self, condition: &Value) -> Option<i64> {
+        time_check_ticks(self.place.as_deref(), condition)
+    }
+
+    fn location_check(&mut self, condition: &Value) -> bool {
+        self.location.is_some_and(|at| at.check(condition))
+    }
+
+    fn registered_condition(
+        &mut self,
+        bindings: Option<&types::RuleMap>,
+        kind: &str,
+        condition: &Value,
+    ) -> bool {
+        Context::registered_condition(self, bindings, kind, condition)
     }
 }
 

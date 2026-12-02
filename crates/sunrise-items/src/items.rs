@@ -2846,7 +2846,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 continue;
             }
             // LootPool: rolls.getInt (Mth.randomBetweenInclusive for uniform rolls).
-            let rolls = Self::int_number(&pool["rolls"], random).max(0) as u32;
+            let rolls = ctx.int_number(&pool["rolls"], random).max(0) as u32;
             for _ in 0..rolls {
                 let mut produced = Vec::new();
                 ctx.choose(
@@ -2929,6 +2929,207 @@ struct LootContext<'a, R> {
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
 }
+/// One roll's inputs and random, lent to the shared number and condition
+/// evaluators.
+struct Eval<'c, 'a, R> {
+    context: &'c LootContext<'a, R>,
+    random: &'c mut R,
+}
+
+impl<R: RandomSource> sunrise_world::loot::number::NumberContext for Eval<'_, '_, R> {
+    fn random(&mut self) -> &mut dyn sunrise_world::loot::types::RollRandom {
+        &mut *self.random
+    }
+
+    fn test_condition(
+        &mut self,
+        condition: &Value,
+        bindings: Option<&sunrise_world::loot::types::RuleMap>,
+    ) -> bool {
+        sunrise_world::loot::condition::condition(self, condition, bindings)
+    }
+
+    fn storage_number(&self, storage: &str, path: &str) -> Option<f64> {
+        sunrise_world::loot::number::storage_number(self.context.place.as_deref(), storage, path)
+    }
+}
+
+impl<R: RandomSource> sunrise_world::loot::condition::ConditionContext for Eval<'_, '_, R> {
+    fn stock(&mut self, condition: &Value) -> Option<bool> {
+        self.context.stock_condition(condition)
+    }
+
+    fn named(&mut self, id: &str) -> bool {
+        self.context.named_condition(id, self.random)
+    }
+
+    fn entity_properties(&mut self, c: &Value) -> bool {
+        let name = c["entity"].as_str().unwrap_or("");
+        match self.context.named_entity(name) {
+            Some((target, matcher)) => matcher(&c["predicate"], target),
+            None => {
+                self.context.this_entity
+                    && name == "this"
+                    && c["predicate"].as_object().is_none_or(|p| p.is_empty())
+            }
+        }
+    }
+
+    fn killed_by_player(&mut self) -> bool {
+        self.context.killed_by_player
+    }
+
+    fn attacker_level(&mut self, enchantment: &str) -> i32 {
+        self.context.attacker_level(enchantment, self.random) as i32
+    }
+
+    fn bonus_level(&mut self, enchantment: &str) -> i32 {
+        self.context.bonus_level(enchantment, self.random)
+    }
+
+    fn random_chance_with_enchanted_bonus(&mut self, c: &Value) -> bool {
+        let level = self
+            .context
+            .attacker_level(c["enchantment"].as_str().unwrap_or(""), self.random);
+        let chance = if level > 0 {
+            crate::enchant::level_value(&c["enchanted_chance"], level)
+        } else {
+            c["unenchanted_chance"].as_f64().unwrap_or(0.0) as f32
+        };
+        self.random.next_float() < chance
+    }
+
+    fn weather_check(&mut self, c: &Value) -> bool {
+        let Some(level) = self.context.place.as_deref().and_then(|p| p.level.as_ref()) else {
+            return false;
+        };
+        let (raining, thundering) = (level.raining, level.thundering);
+        c["raining"].as_bool().is_none_or(|want| want == raining)
+            && c["thundering"]
+                .as_bool()
+                .is_none_or(|want| want == thundering)
+    }
+
+    fn time_ticks(&self, c: &Value) -> Option<i64> {
+        sunrise_world::loot::time_check_ticks(self.context.place.as_deref(), c)
+    }
+
+    fn location_check(&mut self, c: &Value) -> bool {
+        self.context.location.is_some_and(|at| at.check(c))
+    }
+
+    fn block_state_property(&mut self, c: &Value) -> bool {
+        self.context
+            .items
+            .matches_block_state(c, self.context.block, self.context.properties)
+    }
+
+    fn match_block(&mut self, c: &Value) -> bool {
+        !self.context.block.is_empty()
+            && self.context.items.matches_block_state(
+                c,
+                self.context.block,
+                self.context.properties,
+            )
+            && (!sunrise_world::loot::reads_block_entity(c) || {
+                let place = sunrise_world::loot::current_native_loot_place();
+                let place = place.as_deref();
+                let item_tags = |registry: &str, tag: &str, id: &str| {
+                    registry == "item"
+                        && self
+                            .context
+                            .items
+                            .item_tags
+                            .get(tag)
+                            .is_some_and(|t| t.contains(id))
+                };
+                sunrise_world::loot::block_entity_matches(
+                    c,
+                    place.and_then(|p| p.block_entity.as_ref()),
+                    || place.and_then(|p| p.block_components.clone()),
+                    &item_tags,
+                )
+            })
+    }
+
+    fn match_tool(&mut self, c: &Value) -> bool {
+        let items = &c["predicate"]["items"];
+        let items_ok = match (self.context.held, items) {
+            (_, Value::Null) => self.context.held.is_some(),
+            (Some(h), Value::String(s)) => match s.strip_prefix('#') {
+                Some(tag) => self
+                    .context
+                    .items
+                    .item_tags
+                    .get(tag)
+                    .is_some_and(|t| t.contains(&*h.item)),
+                None => **s == *h.item,
+            },
+            _ => false,
+        };
+        // ItemPredicate "minecraft:enchantments": each entry needs a level in range.
+        let enchants_ok = c["predicate"]["predicates"]["minecraft:enchantments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|e| {
+                let level = self
+                    .context
+                    .enchantment_level(e["enchantments"].as_str().unwrap_or(""));
+                let min = e["levels"]["min"].as_number().map(int_value).unwrap_or(1);
+                let max = e["levels"]["max"]
+                    .as_number()
+                    .map(int_value)
+                    .unwrap_or(i64::from(i32::MAX));
+                i64::from(level) >= min.max(1) && i64::from(level) <= max
+            });
+        let custom_ok = c["predicate"]["predicates"]
+            .get("minecraft:custom_data")
+            .is_none_or(|pattern| {
+                sunrise_world::loot::custom_data_matches(
+                    pattern,
+                    self.context.held.and_then(ItemStack::custom_data),
+                )
+            });
+        items_ok && enchants_ok && custom_ok
+    }
+
+    fn table_bonus(&mut self, c: &Value) -> bool {
+        // BonusLevelTableCondition: chances[min(level, len - 1)].
+        let level = self
+            .context
+            .bonus_level(c["enchantment"].as_str().unwrap_or(""), self.random)
+            as usize;
+        let chances = c["chances"].as_array().map_or(&[][..], Vec::as_slice);
+        let chance = chances
+            .get(level.min(chances.len().saturating_sub(1)))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        self.random.next_float() < chance
+    }
+
+    fn survives_explosion(&mut self) -> bool {
+        self.context
+            .explosion_radius
+            .is_none_or(|r| self.random.next_float() <= 1.0 / r)
+    }
+
+    fn registered_condition(
+        &mut self,
+        bindings: Option<&sunrise_world::loot::types::RuleMap>,
+        kind: &str,
+        c: &Value,
+    ) -> bool {
+        self.context
+            .items
+            .loot_bindings
+            .condition(bindings, kind, c)
+            .is_some_and(|bound| {
+                bound.test(&self.context.roll_facts(), self.random, self.context.items)
+            })
+    }
+}
+
 impl<R: RandomSource> LootContext<'_, R> {
     /// Level of an enchantment on the tool / killer's weapon.
     fn enchantment_level(&self, id: &str) -> u32 {
@@ -2958,236 +3159,40 @@ impl<R: RandomSource> LootContext<'_, R> {
             .map_or(level, |levels| levels(random, id, level));
         level.min(MAX_LOOT_LEVEL as u32) as i32
     }
-    fn number(v: &Value, random: &mut R) -> f32 {
-        match v {
-            Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-            Value::Object(o) => match o
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-            {
-                "minecraft:constant" => {
-                    o.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32
-                }
-                "minecraft:uniform" => {
-                    let min = Self::number(o.get("min").unwrap_or(&Value::Null), random);
-                    let max = Self::number(o.get("max").unwrap_or(&Value::Null), random);
-                    // UniformGenerator.getFloat / getInt (Mth.nextInt) differ; use int for counts.
-                    if max <= min {
-                        min
-                    } else {
-                        min + random.next_float() * (max - min)
-                    }
-                }
-                "minecraft:binomial" => {
-                    let n =
-                        Self::int_number(o.get("n").unwrap_or(&Value::Null), random).max(0) as u32;
-                    let p = Self::number(o.get("p").unwrap_or(&Value::Null), random);
-                    (0..n).filter(|_| random.next_float() < p).count() as f32
-                }
-                // An unknown type gives 0, as in loot.rs `int` and `float`.
-                _ => 0.0,
-            },
-            _ => 0.0,
-        }
+    /// The shared number-provider evaluator, reading this roll's bindings.
+    fn number(&self, v: &Value, random: &mut R) -> f32 {
+        let bindings = self.local_bindings;
+        let mut eval = Eval {
+            context: self,
+            random,
+        };
+        sunrise_world::loot::number::float(&mut eval, v, bindings)
     }
-    fn int_number(v: &Value, random: &mut R) -> i32 {
-        if let Some(number) = v.as_number() {
-            return int_value(number) as i32;
-        }
-        if v["type"].as_str() == Some("minecraft:constant") {
-            return Self::int_number(&v["value"], random);
-        }
-        if let Value::Object(o) = v
-            && o.get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-                == "minecraft:uniform"
-        {
-            let min = Self::int_number(o.get("min").unwrap_or(&Value::Null), random);
-            let max = Self::int_number(o.get("max").unwrap_or(&Value::Null), random);
-            return if max <= min {
-                min
-            } else {
-                random.next_int_between_inclusive(min, max).unwrap_or(min)
-            };
-        }
-        Self::number(v, random).round() as i32
+    /// The shared integer-provider evaluator, reading this roll's bindings.
+    fn int_number(&self, v: &Value, random: &mut R) -> i32 {
+        let bindings = self.local_bindings;
+        let mut eval = Eval {
+            context: self,
+            random,
+        };
+        sunrise_world::loot::number::int(&mut eval, v, bindings)
     }
     fn condition(&self, c: &Value, random: &mut R) -> bool {
         self.condition_with_bindings(c, random, self.local_bindings)
     }
+    /// The shared condition evaluator; this roll's capabilities are in the
+    /// `Eval` impls below.
     fn condition_with_bindings(
         &self,
         c: &Value,
         random: &mut R,
         bindings: Option<&sunrise_world::loot::types::RuleMap>,
     ) -> bool {
-        if let Some(holds) = self.stock_condition(c) {
-            return holds;
-        }
-        let (kind, c) = match c {
-            Value::Null => return true,
-            Value::Array(list) => {
-                return list
-                    .iter()
-                    .all(|c| self.condition_with_bindings(c, random, bindings));
-            }
-            // A string names a `Registries.PREDICATE` id (`LootItemCondition.CODEC`).
-            Value::String(id) => return self.named_condition(id, random),
-            Value::Object(o) => (o.get("type").and_then(Value::as_str).unwrap_or(""), c),
-            _ => return false,
+        let mut eval = Eval {
+            context: self,
+            random,
         };
-        match kind {
-            // ExplosionCondition: 1 / radius under a decaying explosion.
-            "minecraft:survives_explosion" => self
-                .explosion_radius
-                .is_none_or(|r| random.next_float() <= 1.0 / r),
-            "minecraft:inverted" => !self.condition_with_bindings(&c["term"], random, bindings),
-            "minecraft:any_of" => c["terms"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|t| self.condition_with_bindings(t, random, bindings)),
-            "minecraft:all_of" => c["terms"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .all(|t| self.condition_with_bindings(t, random, bindings)),
-            "minecraft:random_chance" => random.next_float() < Self::number(&c["chance"], random),
-            "minecraft:table_bonus" => {
-                // BonusLevelTableCondition: chances[min(level, len - 1)].
-                let level =
-                    self.bonus_level(c["enchantment"].as_str().unwrap_or(""), random) as usize;
-                let chances = c["chances"].as_array().map_or(&[][..], Vec::as_slice);
-                let chance = chances
-                    .get(level.min(chances.len().saturating_sub(1)))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0) as f32;
-                random.next_float() < chance
-            }
-            "minecraft:block_state_property" => {
-                self.items
-                    .matches_block_state(c, self.block, self.properties)
-            }
-            // `MatchBlock.test`: the BLOCK_STATE first, then the predicate's NBT and
-            // component tests against the BLOCK_ENTITY the roll supplied.
-            "minecraft:match_block" => {
-                !self.block.is_empty()
-                    && self
-                        .items
-                        .matches_block_state(c, self.block, self.properties)
-                    && (!sunrise_world::loot::reads_block_entity(c) || {
-                        let place = sunrise_world::loot::current_native_loot_place();
-                        let place = place.as_deref();
-                        let item_tags = |registry: &str, tag: &str, id: &str| {
-                            registry == "item"
-                                && self
-                                    .items
-                                    .item_tags
-                                    .get(tag)
-                                    .is_some_and(|t| t.contains(id))
-                        };
-                        sunrise_world::loot::block_entity_matches(
-                            c,
-                            place.and_then(|p| p.block_entity.as_ref()),
-                            || place.and_then(|p| p.block_components.clone()),
-                            &item_tags,
-                        )
-                    })
-            }
-            "minecraft:match_tool" => {
-                let items = &c["predicate"]["items"];
-                let items_ok = match (self.held, items) {
-                    (_, Value::Null) => self.held.is_some(),
-                    (Some(h), Value::String(s)) => match s.strip_prefix('#') {
-                        Some(tag) => self
-                            .items
-                            .item_tags
-                            .get(tag)
-                            .is_some_and(|t| t.contains(&*h.item)),
-                        None => **s == *h.item,
-                    },
-                    _ => false,
-                };
-                // ItemPredicate "minecraft:enchantments": each entry needs a level in range.
-                let enchants_ok = c["predicate"]["predicates"]["minecraft:enchantments"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .all(|e| {
-                        let level =
-                            self.enchantment_level(e["enchantments"].as_str().unwrap_or(""));
-                        let min = e["levels"]["min"].as_number().map(int_value).unwrap_or(1);
-                        let max = e["levels"]["max"]
-                            .as_number()
-                            .map(int_value)
-                            .unwrap_or(i64::from(i32::MAX));
-                        i64::from(level) >= min.max(1) && i64::from(level) <= max
-                    });
-                let custom_ok = c["predicate"]["predicates"]
-                    .get("minecraft:custom_data")
-                    .is_none_or(|pattern| {
-                        sunrise_world::loot::custom_data_matches(
-                            pattern,
-                            self.held.and_then(ItemStack::custom_data),
-                        )
-                    });
-                items_ok && enchants_ok && custom_ok
-            }
-            "minecraft:killed_by_player" => self.killed_by_player,
-            // TimeCheck: the level's clock, in the range (bounds as written; none is open).
-            "minecraft:time_check" => sunrise_world::loot::time_check_ticks(
-                self.place.as_deref(),
-                c,
-            )
-            .is_some_and(|time| {
-                let range = &c["value"];
-                let bound = |key: &str| range.get(key).and_then(Value::as_number).map(int_value);
-                match range {
-                    Value::Number(n) => int_value(n) == time,
-                    _ => {
-                        bound("min").is_none_or(|min| time >= min)
-                            && bound("max").is_none_or(|max| time <= max)
-                    }
-                }
-            }),
-            "minecraft:random_chance_with_enchanted_bonus" => {
-                let level = self.attacker_level(c["enchantment"].as_str().unwrap_or(""), random);
-                let chance = if level > 0 {
-                    crate::enchant::level_value(&c["enchanted_chance"], level)
-                } else {
-                    c["unenchanted_chance"].as_f64().unwrap_or(0.0) as f32
-                };
-                random.next_float() < chance
-            }
-            // `this` with no checks (snow, chorus flower) holds when an entity
-            // broke the block (LootItemEntityPropertyCondition needs the entity).
-            "minecraft:entity_properties" => {
-                let name = c["entity"].as_str().unwrap_or("");
-                match self.named_entity(name) {
-                    Some((target, matcher)) => matcher(&c["predicate"], target),
-                    None => {
-                        self.this_entity
-                            && name == "this"
-                            && c["predicate"].as_object().is_none_or(|p| p.is_empty())
-                    }
-                }
-            }
-            // Entity flags, equipment and damage-source predicates: none hold
-            // for an unenchanted player kill without fire or lightning.
-            "minecraft:damage_source_properties" => false,
-            // `LocationCheck.test`: false without an origin. Unknown types fail, as in
-            // loot.rs.
-            "minecraft:location_check" => self.location.is_some_and(|at| at.check(c)),
-            // A registered condition answers using the current roll context.
-            k if k.contains(':') && !k.starts_with("minecraft:") => self
-                .items
-                .loot_bindings
-                .condition(bindings, k, c)
-                .is_some_and(|bound| bound.test(&self.roll_facts(), random, self.items)),
-            _ => false,
-        }
+        sunrise_world::loot::condition::condition(&mut eval, c, bindings)
     }
     /// Expand entries; returns whether an entry succeeded (for alternatives).
     /// The last candidate field distinguishes emitted items from empty/deferred
@@ -3511,7 +3516,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     );
                 }
                 "minecraft:set_count" => {
-                    let n = Self::int_number(&f["count"], random);
+                    let n = self.int_number(&f["count"], random);
                     let base = if f["add"].as_bool() == Some(true) {
                         stack.count()
                     } else {
@@ -3549,7 +3554,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                         } else {
                             0.0
                         };
-                        let remaining = (Self::number(&f["damage"], random) + base).clamp(0.0, 1.0);
+                        let remaining = (self.number(&f["damage"], random) + base).clamp(0.0, 1.0);
                         stack.damage = ((1.0 - remaining) * max as f32).floor() as u32;
                     });
                 }
@@ -3594,7 +3599,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let level =
                         self.attacker_level(f["enchantment"].as_str().unwrap_or(""), random);
                     if level > 0 {
-                        let add = level as f32 * Self::number(&f["count"], random);
+                        let add = level as f32 * self.number(&f["count"], random);
                         // ItemStack.grow: an int sum, which wraps as in Java.
                         let mut count = stack.count().wrapping_add(add.round() as i32).max(0);
                         if let Some(limit) =
@@ -3653,7 +3658,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                 // EnchantWithLevelsFunction: EnchantmentHelper.enchantItem on
                 // the context's random (the End cities' gear).
                 "minecraft:enchant_with_levels" => {
-                    let cost = Self::int_number(&f["levels"], random);
+                    let cost = self.int_number(&f["levels"], random);
                     let e = &self.items.enchantments;
                     let pool = Self::enchant_pool(e, &f["options"]);
                     stack.with_resident_mut(self.items, |stack| {
@@ -3707,10 +3712,10 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let limit = &f["limit"];
                     let mut count = stack.count();
                     if let Some(min) = limit.get("min").filter(|value| !value.is_null()) {
-                        count = count.max(Self::int_number(min, random));
+                        count = count.max(self.int_number(min, random));
                     }
                     if let Some(max) = limit.get("max").filter(|value| !value.is_null()) {
-                        count = count.min(Self::int_number(max, random));
+                        count = count.min(self.int_number(max, random));
                     }
                     stack.set_signed_count(count.max(0));
                 }
