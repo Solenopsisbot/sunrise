@@ -150,6 +150,7 @@ impl ClientGame<'_> {
         let mut decoder = VanillaValueTableBuilder::new(
             self.common.pack.assets.registry,
             self.common.res.behaviours(),
+            &self.common.ui.registries,
             &block_tags,
             &fluid_tags,
             &biome_names,

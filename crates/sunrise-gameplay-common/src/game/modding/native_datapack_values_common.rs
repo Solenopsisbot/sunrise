@@ -114,6 +114,7 @@ pub struct VanillaValueTableBuilder<'a> {
     generation: u64,
     bindings: StateProviderBindings<'static>,
     catalog: Option<&'a StateProviderCatalog>,
+    registries: &'a sunrise_command::Registries,
     block_tags: BTreeMap<String, Vec<String>>,
     biome_ids: BTreeMap<String, BiomeId>,
     int_providers: Vec<IntProvider>,
@@ -126,6 +127,7 @@ impl<'a> VanillaValueTableBuilder<'a> {
     pub fn new(
         registry: &'static BlockRegistry,
         behaviours: &Behaviours,
+        registries: &'a sunrise_command::Registries,
         block_tags: &HashMap<String, HashSet<String>>,
         fluid_tags: &HashMap<String, HashSet<String>>,
         biome_names: &[&str],
@@ -159,6 +161,7 @@ impl<'a> VanillaValueTableBuilder<'a> {
             generation,
             bindings,
             catalog,
+            registries,
             block_tags: resolved_block_tags,
             biome_ids,
             int_providers: Vec::new(),
@@ -378,6 +381,23 @@ impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
         self.block_holder_sets.push(states);
         Ok(HolderSetValue::from_raw(self.generation, index))
     }
+
+    fn decode_text_component(&mut self, json: &str) -> Result<mod_api::Text, String> {
+        text_component_value(json, self.registries)
+    }
+}
+
+/// A `TextComponent` field's JSON as the mod API's text, read the way `/tellraw` reads one
+/// (`ComponentSerialization.CODEC`): a string, a non-empty list of components, or a component
+/// object. A value that is not a component is refused, as the codec refuses it.
+fn text_component_value(
+    json: &str,
+    registries: &sunrise_command::Registries,
+) -> Result<mod_api::Text, String> {
+    let text = super::native_text_json::component_from_json(json, registries)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "not a text component".to_owned())?;
+    text.try_into_api().map_err(|error| error.to_string())
 }
 
 /// Adapts a mod's `&mut dyn mod_api::RandomSource` to `sunrise_core::random::RandomSource`,
@@ -909,6 +929,45 @@ mod tests {
         }
         fn next_gaussian(&mut self) -> f64 {
             0.0
+        }
+    }
+
+    /// #7676: a registry's component field reads as the mod API's text through the same walk
+    /// `/tellraw` uses, and a JSON value the codec does not decode as a component fails the entry.
+    #[test]
+    fn a_component_field_reads_through_the_codec_walk() {
+        use mod_api::text::TextContent;
+        let registries = sunrise_command::Registries::default();
+        let named = text_component_value(r#"{"translate": "upgrade.example.energy"}"#, &registries)
+            .unwrap();
+        assert_eq!(
+            named.content,
+            TextContent::Translatable {
+                key: "upgrade.example.energy".into(),
+                fallback: None,
+                arguments: Vec::new(),
+            }
+        );
+        assert_eq!(
+            text_component_value(r#""Hello""#, &registries)
+                .unwrap()
+                .content,
+            TextContent::Literal("Hello".into())
+        );
+        let styled = text_component_value(
+            r#"{"text": "Hi ", "color": "gold", "extra": [{"text": "there", "bold": true}]}"#,
+            &registries,
+        )
+        .unwrap();
+        assert_eq!(styled.style.color.as_deref(), Some("gold"));
+        assert_eq!(styled.children.len(), 1);
+        // Not components: an empty object, an empty list, a content key of the wrong kind.
+        for refused in ["{}", "[]", r#"{"text": 5}"#] {
+            assert_eq!(
+                text_component_value(refused, &registries).unwrap_err(),
+                "not a text component",
+                "{refused}"
+            );
         }
     }
 
