@@ -1,0 +1,3 @@
+ids = ["hook:chunk_load.chunk", "hook:chunk_load.dimension", "method:Hooks::chunk_load", "type:ChunkLoadEvent", "type:ChunkLoadEvent.chunk", "type:ChunkLoadEvent.dimension"]
+why = "chunk_load now supplies ChunkRef directly and removes the event dimension field, while listeners can write the loaded chunk's saved attachment data."
+migrate = "Rebuild against this SDK. Read event.chunk as ChunkRef and obtain the level from the chunk handle instead of the removed dimension field."
