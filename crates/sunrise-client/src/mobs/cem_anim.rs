@@ -634,7 +634,7 @@ fn params(
             MaxHealth => max_health,
             // Whole ticks, as vanilla's `hurtTime` and `deathTime` are ints and EMF reads
             // them so: an expression comparing exact values stays exact.
-            HurtTime => m.hurt_time.max(0) as f32,
+            HurtTime => m.hurt_animation_time.max(0) as f32,
             DeathTime => m.death_time.max(0) as f32,
             PosX => m.core.position.x as f32,
             PosY => m.core.position.y as f32,
@@ -682,7 +682,7 @@ fn params(
             Burning => flag(m.is_on_fire_with_synced(synced.on_fire)),
             Child => flag(s.baby),
             Glowing => flag(synced.glowing.unwrap_or_else(|| m.is_currently_glowing())),
-            Hurt => flag(m.hurt_time > 0),
+            Hurt => flag(m.hurt_animation_time > 0),
             InWater => flag(m.fluids.in_water),
             InLava => flag(m.fluids.in_lava),
             // `isInWaterOrRain` without the rain: whether rain reaches the mob needs the
@@ -953,7 +953,7 @@ mod tests {
             sunrise_core::geometry::Vec3::new(3.0, 4.0, 0.0),
             0.0,
         );
-        m.hurt_time = 5;
+        m.hurt_animation_time = 5;
         m.fire_ticks = 3;
         m.ground.on_ground = false;
         m.core.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.1, 0.0);
