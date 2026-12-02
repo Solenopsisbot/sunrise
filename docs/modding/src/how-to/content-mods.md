@@ -1501,8 +1501,8 @@ only what equips there and one at a time, armour with Curse of Binding stays on 
 plays the equip sound. A shift-click from the inventory tries the container first, then puts an equippable
 stack on, as `InventoryMenu` does: to its empty armour slot, else to an empty off hand; one from the armour or
 off hand goes to the inventory. The screen places them with `armor_x`/`armor_y` and `offhand_x`/`offhand_y`
-([screens](client/screens.md)). Only a block's menu shows them: `player.open_mod_menu` refuses such a type
-with `PlayerEquipmentWithoutBlock`.
+([screens](client/screens.md)). They show on a block's menu and on `player.open_mod_menu`'s blockless
+open alike; a blockless menu moves nothing until its slots are backed, as its other slots do.
 
 ```json
 { "slots": 4, "player_equipment": true }

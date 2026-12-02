@@ -1256,6 +1256,100 @@ pub(crate) mod tests {
             || with_game(test),
         );
     }
+
+    /// [`with_game`] with [`MOD_MENU`] as a type that has no container slots and shows the
+    /// player's 36 slots and their equipment: the layout an item-opened menu like a module
+    /// tweaker declares.
+    fn with_equipment_menu_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
+        sunrise_level::containers::with_mod_menu_types(
+            [sunrise_level::containers::ModMenuType {
+                id: MOD_MENU,
+                owner: "status_package",
+                slots: 0,
+                player_inventory: true,
+                player_equipment: true,
+                data_slots: 0,
+                owned_slots: None,
+                results: Vec::new(),
+                inputs: Vec::new(),
+                crafting: None,
+                links: None,
+            }],
+            || with_game(test),
+        );
+    }
+
+    /// A type declaring `player_equipment` opens with no block, and its five slots show the
+    /// opening player's worn armour, head to feet, then the off hand (#7838).
+    #[test]
+    #[ignore = "daily"]
+    fn a_blockless_mod_menu_shows_the_players_armour_and_off_hand() {
+        with_equipment_menu_game(|game| {
+            let (rx, key) = mod_menu_guest(game);
+            let worn = |item: &str| Some(ItemStack::new(item, 1));
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.sender.menu_extra_rev = sunrise_protocol::menu_extra::LIVE_DATA_REVISION;
+                g.armor = [
+                    worn("minecraft:iron_helmet"),
+                    worn("minecraft:iron_chestplate"),
+                    worn("minecraft:iron_leggings"),
+                    worn("minecraft:iron_boots"),
+                ];
+                g.offhand = worn("minecraft:shield");
+            });
+            let player = game.player(123).unwrap();
+            let menu = game
+                .player_open_mod_menu(
+                    player,
+                    ModMenuOpen::new(key, mod_api::Text::literal("Tweaker")),
+                )
+                .unwrap()
+                .unwrap();
+            let window = menu.container_id(game).unwrap();
+            let Some(C::ContainerSetContent(content)) = sent(&rx)
+                .into_iter()
+                .find(|packet| matches!(packet, C::ContainerSetContent(_)))
+            else {
+                panic!("the open sent the menu's first contents");
+            };
+            assert_eq!(content.container, window);
+            // No container slots: the 36 player slots, then the armour head to feet and off hand.
+            assert_eq!(content.items.len(), 41);
+            let hub = &game.server.lan.as_ref().unwrap().hub;
+            let shown: Vec<_> = content.items[36..41]
+                .iter()
+                .map(|item| {
+                    item.as_ref()
+                        .map(|stack| hub.stack_from_network(stack).item.to_string())
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    Some("minecraft:iron_helmet".to_owned()),
+                    Some("minecraft:iron_chestplate".to_owned()),
+                    Some("minecraft:iron_leggings".to_owned()),
+                    Some("minecraft:iron_boots".to_owned()),
+                    Some("minecraft:shield".to_owned()),
+                ]
+            );
+            // The handle reads the same five slots over the player's own gear.
+            let worn_api = |item: &str| Some(ItemStack::new(item, 1).try_into_api().unwrap());
+            let read: Vec<_> = (36..41)
+                .map(|slot| menu.slot(&*game, slot).flatten())
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    worn_api("minecraft:iron_helmet"),
+                    worn_api("minecraft:iron_chestplate"),
+                    worn_api("minecraft:iron_leggings"),
+                    worn_api("minecraft:iron_boots"),
+                    worn_api("minecraft:shield"),
+                ]
+            );
+        });
+    }
     #[test]
     #[ignore = "daily"]
     fn a_mod_menu_opened_in_place_sends_no_close_and_still_closes_the_old_menu() {
