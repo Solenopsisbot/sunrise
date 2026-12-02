@@ -341,6 +341,184 @@ pub(crate) fn run_portal_arrival_effects_explicit_tnt_teleports_protect_portals(
     }
 }
 
+/// Armor stands and falling blocks sent to another level with a rotation keep that
+/// rotation on arrival (pitch clamped to -90..90), matching `/tp` over the same kinds.
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_armor_stand_and_falling_block_with_rotation_to_another_level() {
+    with_resident_game(|game| {
+        game.build_registries();
+        game.set_allow_commands(true);
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt("minecraft:armor_stand", [0.5, 80.0, 0.5], "{}")
+            .unwrap();
+        game.summon_with_nbt(
+            "minecraft:falling_block",
+            [2.5, 80.0, 0.5],
+            r#"{BlockState:{Name:"minecraft:sand"},Time:1}"#,
+        )
+        .unwrap();
+        game.lan_assign_ids();
+        let stand = game.entity(game.entities.armor_stands[0].core.id).unwrap();
+        let falling = game.entity(game.entities.falling[0].core.id).unwrap();
+        assert!(game.entity_teleport_to_level(
+            stand,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([135.0, 25.0]),
+        ));
+        assert!(game.entity_teleport_to_level(
+            falling,
+            "minecraft:the_nether",
+            [5.5, 72.0, -2.5],
+            Some([-45.0, 120.0]),
+        ));
+        assert!(game.entities.armor_stands.is_empty());
+        assert!(game.entities.falling.is_empty());
+
+        // `/tp` across levels still places an armor stand with its requested rotation.
+        game.summon_with_nbt("minecraft:armor_stand", [6.5, 80.0, 0.5], "{}")
+            .unwrap();
+        assert!(game.run_command(
+            "execute in minecraft:the_nether run tp @e[type=minecraft:armor_stand] 9.5 70 -2.5 60 -15"
+        ));
+        assert!(game.entities.armor_stands.is_empty());
+
+        game.enter_level(Dim::Nether).unwrap();
+        assert_eq!(game.entities.armor_stands.len(), 2);
+        let mod_stand = game
+            .entities
+            .armor_stands
+            .iter()
+            .find(|s| s.core.position == Vec3::new(3.5, 70.0, -2.5))
+            .expect("mod-teleported armor stand in the Nether");
+        assert_eq!([mod_stand.yaw, mod_stand.pitch], [135.0, 25.0]);
+        let tp_stand = game
+            .entities
+            .armor_stands
+            .iter()
+            .find(|s| s.core.position == Vec3::new(9.5, 70.0, -2.5))
+            .expect("/tp armor stand in the Nether");
+        assert_eq!([tp_stand.yaw, tp_stand.pitch], [60.0, -15.0]);
+        assert_eq!(game.entities.falling.len(), 1);
+        let fb = &game.entities.falling[0];
+        assert_eq!(fb.core.position, Vec3::new(5.5, 72.0, -2.5));
+        assert_eq!(fb.rotation, [-45.0, 90.0]);
+    });
+}
+
+/// An ender pearl and a wind charge in flight cross dimensions via `entity_teleport_to_level`
+/// (with their motion, owner and requested rotation), while Nether portals keep excluding them.
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_ender_pearl_and_wind_charge_to_another_level_while_portals_exclude_them() {
+    use sunrise_core::position::BlockPos;
+    use sunrise_sim::projectiles::ProjectileKind;
+
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        game.summon_with_nbt(
+            "minecraft:ender_pearl",
+            [0.5, 80.0, 0.5],
+            "{Owner:[I;5,6,7,8],Motion:[0.2d,0.3d,-0.1d]}",
+        )
+        .unwrap();
+        game.summon_with_nbt(
+            "minecraft:wind_charge",
+            [2.5, 80.0, 0.5],
+            "{Motion:[0.4d,0.0d,0.2d]}",
+        )
+        .unwrap();
+        game.lan_assign_ids();
+        let pearl_id = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| matches!(p.kind, ProjectileKind::EnderPearl))
+            .unwrap()
+            .core
+            .id;
+        let wind_id = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| matches!(p.kind, ProjectileKind::WindCharge))
+            .unwrap()
+            .core
+            .id;
+
+        // Portal travel still excludes both kinds.
+        game.send_through_portal(pearl_id, BlockPos::new(0, 80, 0));
+        game.send_through_portal(wind_id, BlockPos::new(2, 80, 0));
+        assert!(game.server.portals.arrivals.is_empty());
+        assert_eq!(game.entities.projectiles.len(), 2);
+
+        let pearl = game.entity(pearl_id).unwrap();
+        let wind = game.entity(wind_id).unwrap();
+        assert!(game.entity_teleport_to_level(
+            pearl,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([90.0, -15.0]),
+        ));
+        assert!(game.entity_teleport_to_level(
+            wind,
+            "minecraft:the_nether",
+            [4.5, 71.0, -2.5],
+            Some([180.0, 10.0]),
+        ));
+        assert!(game.entities.projectiles.is_empty());
+
+        game.enter_level(Dim::Nether).unwrap();
+        let arrived_pearl = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| matches!(p.kind, ProjectileKind::EnderPearl))
+            .expect("ender pearl in the Nether");
+        assert_eq!(arrived_pearl.owner_uuid, Some([5, 6, 7, 8]));
+        assert_eq!(arrived_pearl.core.position, Vec3::new(3.5, 70.0, -2.5));
+        assert_eq!(arrived_pearl.core.velocity, Vec3::new(0.2, 0.3, -0.1));
+        assert_eq!([arrived_pearl.yaw, arrived_pearl.pitch], [90.0, -15.0]);
+        let arrived_wind = game
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| matches!(p.kind, ProjectileKind::WindCharge))
+            .expect("wind charge in the Nether");
+        assert_eq!(arrived_wind.core.position, Vec3::new(4.5, 71.0, -2.5));
+        assert_eq!(arrived_wind.core.velocity, Vec3::new(0.4, 0.0, 0.2));
+        assert_eq!([arrived_wind.yaw, arrived_wind.pitch], [180.0, 10.0]);
+    });
+}
+
+/// A kind with no save codec (such as a cast fishing hook) is still refused cross-level.
+#[test]
+#[ignore = "daily"]
+fn a_mod_refuses_cross_level_teleport_for_a_kind_with_no_save_codec() {
+    use sunrise_gameplay_common::game::fishing_common::Hook;
+
+    with_resident_game(|game| {
+        game.native_lifecycle.world_open_ready().unwrap();
+        let id = game.take_entity_id();
+        game.install_fishing_hook(Hook::remote(id, Vec3::new(0.5, 80.0, 0.5), [1, 2, 3, 4]));
+        let hook = game.entity(id).unwrap();
+        assert!(!game.entity_teleport_to_level(
+            hook,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            None,
+        ));
+        assert!(!game.entity_teleport_to_level(
+            hook,
+            "minecraft:the_nether",
+            [3.5, 70.0, -2.5],
+            Some([45.0, 0.0]),
+        ));
+        assert!(game.fishing_hook_by_id(id).is_some());
+    });
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

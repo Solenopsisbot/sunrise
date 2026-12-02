@@ -126,10 +126,11 @@ world loading with the dimension id in the error.
 
 There is no portal to a registered level. A mod sends an entity there with
 `entity.teleport_to_level(host, dimension, pos, rotation)` from a server hook, the call vanilla has
-as `Entity.teleport` with a portal's transition. It works for a player, a mob, a boat, a minecart
-(a vehicle takes its passengers along), an item, a primed TNT, an experience orb, an arrow, a
-trident, a firework and the thrown items and fireballs a chunk saves. The entity keeps its motion;
-set it first with `entity.set_delta_movement` to stop or turn it.
+as `Entity.teleport` with a portal's transition. It works for any entity kind with a save codec
+(players, mobs, vehicles with their passengers, armor stands, falling blocks, items, primed TNT,
+experience orbs, arrows, tridents, fireworks, ender pearls, wind charges and the other saved
+projectiles and entities), and applies an optional `[yaw, pitch]` rotation. The entity keeps its
+motion; set it first with `entity.set_delta_movement` to stop or turn it.
 
 Bind a [server command](../entities/server-commands.md) in `Hooks::register_commands`.
 This executor accepts a player source and returns `Ok(1)` when the move is queued:
@@ -150,8 +151,8 @@ event.commands.push(Command::new("pocket").executes(|host, source, _| {
 tick, when `player_teleported` and `player_changed_dimension` report the move. The call
 answers whether the move was taken, not whether the player arrived: a level that won't open, such
 as one naming a generator nobody registered, logs an error and leaves the player where they were.
-It is false for an unregistered dimension and for an entity that cannot change level (an item, an
-orb, a projectile); a fake player stays where it is. Nothing builds a platform at the destination, so look for the
+It is false for an unregistered dimension, wall-mounted entities, dragon parts, and kinds with no
+save codec (such as a fishing hook or a leash knot); a fake player stays where it is. Nothing builds a platform at the destination, so look for the
 ground first, or place one.
 
 ## Sea level

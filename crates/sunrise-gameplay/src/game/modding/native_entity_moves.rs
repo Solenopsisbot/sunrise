@@ -30,6 +30,47 @@ pub(in crate::game::server_side) fn facing(yaw: f32) -> &'static str {
     BY_2D[((f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3) as usize]
 }
 
+/// Whether a teleport of `t` to `pos` (and optional `rotation`) is accepted
+/// by the mod teleport entrypoints (`entity_teleport_to` / `entity_teleport_to_level`).
+fn teleport_target_allows(t: Target, pos: [f64; 3], rotation: Option<[f32; 2]>) -> bool {
+    if !in_bounds(pos)
+        || matches!(
+            t,
+            Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
+        )
+    {
+        return false;
+    }
+    rotation.is_none_or(|r| {
+        r.iter().all(|v| v.is_finite())
+            && matches!(
+                t,
+                Target::Player
+                    | Target::Guest(_)
+                    | Target::Mob(_)
+                    | Target::Item(_)
+                    | Target::Orb(_)
+                    | Target::Projectile(_)
+                    | Target::Stand(_)
+                    | Target::Boat(_)
+                    | Target::Cart(_)
+                    | Target::Other(_)
+                    | Target::Fangs(_)
+                    | Target::Crystal(_)
+                    | Target::Dragon(_)
+                    | Target::Tnt(_)
+                    | Target::Cushion(_)
+                    | Target::Falling(_)
+                    | Target::Rocket(_)
+                    | Target::Trident(_)
+                    | Target::Spawner(_)
+                    | Target::Cloud(_)
+                    | Target::Bolt(_)
+                    | Target::General(_)
+            )
+    })
+}
+
 impl crate::game::ServerGame<'_> {
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off. With
@@ -74,10 +115,9 @@ impl crate::game::ServerGame<'_> {
     /// A mod sends `t` to `pos` in `level` (`Entity.teleport` with a
     /// `TeleportTransition` that keeps the motion, `TeleportMotion::Keep`): in
     /// its own level when that is `level`, else as `/tp` into another level
-    /// does. False for a kind that only moves within its level (armor stands,
-    /// falling blocks, ...; `teleport_target_across`), a player who is not a
-    /// server guest, or a transfer the game could not make. A fake player
-    /// stays, and the call is true.
+    /// does. False for a kind with no save codec (`teleport_target_across`), a
+    /// player who is not a server guest, or a transfer the game could not make.
+    /// A fake player stays, and the call is true.
     pub fn teleport_to_level(
         &mut self,
         t: Target,
@@ -104,26 +144,7 @@ impl crate::game::ServerGame<'_> {
         rotation: Option<[f32; 2]>,
     ) -> Option<Target> {
         let t = self.native_entity_target(entity)?;
-        if !in_bounds(pos)
-            || matches!(
-                t,
-                Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
-            )
-            || rotation.is_some_and(|r| {
-                !r.iter().all(|v| v.is_finite())
-                    || !matches!(
-                        t,
-                        Target::Player
-                            | Target::Guest(_)
-                            | Target::Mob(_)
-                            | Target::Other(_)
-                            | Target::General(_)
-                    )
-            })
-        {
-            return None;
-        }
-        Some(t)
+        teleport_target_allows(t, pos, rotation).then_some(t)
     }
     /// Resolves `entity` for a server-side movement write, distinguishing an unavailable host
     /// from a stale handle.
@@ -955,6 +976,53 @@ pub(in crate::game) mod tests {
         assert_eq!(super::facing(-45.0), "south");
         assert_eq!(super::facing(-46.0), "east");
         assert_eq!(super::facing(720.0 + 170.0), "north");
+    }
+
+    #[test]
+    fn teleport_target_allows_saved_kinds_with_rotation_and_refuses_unsaved_or_wall_mounted() {
+        use super::Target;
+        let pos = [3.5, 70.0, -2.5];
+        let rot = Some([135.0, 25.0]);
+        for target in [
+            Target::Player,
+            Target::Guest(1),
+            Target::Mob(2),
+            Target::Item(3),
+            Target::Orb(4),
+            Target::Projectile(5),
+            Target::Stand(6),
+            Target::Boat(7),
+            Target::Cart(8),
+            Target::Other(9),
+            Target::Fangs(10),
+            Target::Crystal(11),
+            Target::Dragon(12),
+            Target::Tnt(13),
+            Target::Cushion(14),
+            Target::Falling(15),
+            Target::Rocket(16),
+            Target::Trident(17),
+            Target::Spawner(18),
+            Target::Cloud(19),
+            Target::Bolt(20),
+            Target::General(21),
+        ] {
+            assert!(
+                super::teleport_target_allows(target, pos, rot),
+                "{target:?} with finite rotation"
+            );
+            assert!(
+                !super::teleport_target_allows(target, pos, Some([f32::NAN, 0.0])),
+                "{target:?} with non-finite rotation"
+            );
+        }
+        for refused in [Target::Frame(1), Target::Painting(2), Target::DragonPart(3)] {
+            assert!(!super::teleport_target_allows(refused, pos, None));
+            assert!(!super::teleport_target_allows(refused, pos, rot));
+        }
+        for no_rotation in [Target::Hook(1), Target::Knot(2)] {
+            assert!(!super::teleport_target_allows(no_rotation, pos, rot));
+        }
     }
 
     #[test]

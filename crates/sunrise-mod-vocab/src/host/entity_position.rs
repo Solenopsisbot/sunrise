@@ -151,28 +151,31 @@ pub trait EntityPositionBackendMut {
     /// entity keeps its motion as it is, unturned (`Relative.DELTA`; a
     /// minecart's is clamped to 0.4 along x and z, its `getKnownMovement`). A
     /// mod that wants it stopped or turned sets its velocity first
-    /// (`EntityRef::set_delta_movement`). It takes a player, a mob, a boat, a minecart (a
-    /// vehicle takes its passengers along), an item, a primed TNT, an experience
-    /// orb, an arrow, a trident, a firework and the thrown items and fireballs a
-    /// chunk saves. Into another level anything but a player is recreated there
-    /// with its stack, owner, thrower and portal cooldown, under a new handle:
-    /// the old one is stale. That move is a change of level, not a section
-    /// crossing: the section-crossing report (`entity_entering_section`) does not
-    /// tell it, the entity's later moves there are told as any entity's, and this
-    /// call adds no report of its own. A player arrives after the current tick,
-    /// still (its client holds its motion), and `player_teleported` and
-    /// `player_changed_dimension` report the move. `player_changed_dimension`
-    /// (NeoForge's `PlayerChangedDimensionEvent`) is the point after which the
-    /// player is in the target level, that level in place and the player's state
-    /// in it: a mod's "entered" and "left" go by that hook, not by this call's
-    /// return, when the player is still in the level it left. In the entity's own level it
-    /// moves as `entity_teleport_to` does, keeping its motion. False for a stale
-    /// handle, what `entity_teleport_to` refuses, a dimension that isn't
-    /// registered, a primed TNT a mob rides, and the kinds it cannot move into
-    /// another level (armor stands, falling blocks, ender pearls, wind charges,
-    /// entities Sunrise doesn't simulate). A fake player stays where it is, and
-    /// so does an entity whose travel a mod cancels (`entity_travel_to_dimension`);
-    /// the call is still true. Nothing builds ground at the destination.
+    /// (`EntityRef::set_delta_movement`). It takes any entity kind with a save
+    /// codec — players, mobs, boats, minecarts (a vehicle takes its passengers
+    /// along), armor stands, falling blocks, items, primed TNT, experience
+    /// orbs, arrows, tridents, fireworks, ender pearls, wind charges, and the
+    /// other saved projectiles and entities — and applies an optional
+    /// `[yaw, pitch]` rotation in degrees. Into another level anything but a
+    /// player is recreated there with its stack, owner, thrower and portal
+    /// cooldown, under a new handle: the old one is stale. That move is a
+    /// change of level, not a section crossing: the section-crossing report
+    /// (`entity_entering_section`) does not tell it, the entity's later moves
+    /// there are told as any entity's, and this call adds no report of its own.
+    /// A player arrives after the current tick, still (its client holds its
+    /// motion), and `player_teleported` and `player_changed_dimension` report
+    /// the move. `player_changed_dimension` (NeoForge's
+    /// `PlayerChangedDimensionEvent`) is the point after which the player is in
+    /// the target level, that level in place and the player's state in it: a
+    /// mod's "entered" and "left" go by that hook, not by this call's return,
+    /// when the player is still in the level it left. In the entity's own level
+    /// it moves as `entity_teleport_to` does, keeping its motion. False for a
+    /// stale handle, what `entity_teleport_to` refuses, a dimension that isn't
+    /// registered, a primed TNT a mob rides, and kinds with no save codec
+    /// (such as a fishing hook or a leash knot). A fake player stays where it
+    /// is, and so does an entity whose travel a mod cancels
+    /// (`entity_travel_to_dimension`); the call is still true. Nothing builds
+    /// ground at the destination.
     fn entity_teleport_to_level(
         &mut self,
         entity: EntityRef,
