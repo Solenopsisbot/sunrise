@@ -95,10 +95,11 @@ use crate::item::transaction::{ScratchScopeError, TransactionContext, Transactio
 use crate::runtime::Installed;
 use crate::world::ticket_controller::{ControllerInfo, TEST_CONTROLLERS};
 use crate::{
-    Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, BlockEntityTypeKey, BlockSide,
-    ClientHost, Commands, EntityRef, FluidStack, Host, InventoryView, ItemComponentEditor, ItemKey,
-    ItemPlace, ItemPlaceEditError, ItemStack, ItemStackView, LevelRef, Messages, Mods, PlayerRef,
-    Players, ScratchSlot, ServerHost, StackWriteError, TEST_MODS, Tag, Text, WorldEpoch,
+    Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityDataError, BlockEntityError,
+    BlockEntityRef, BlockEntityTypeKey, BlockSide, ClientHost, Commands, EntityRef, FluidStack,
+    Host, InventoryView, ItemComponentEditor, ItemKey, ItemPlace, ItemPlaceEditError, ItemStack,
+    ItemStackView, LevelRef, Messages, Mods, PlayerRef, Players, ScratchSlot, ServerHost,
+    StackWriteError, TEST_MODS, Tag, Text, WorldEpoch,
 };
 
 /// The world epoch of every fake's handles.
@@ -937,6 +938,13 @@ impl crate::prelude::BlockEntitiesBackend for FakeHost {
         }
         resident.kind().copied()
     }
+    fn block_entity_data_slots(&self, entity: BlockEntityRef) -> Option<Vec<i32>> {
+        let (generation, resident) = self.level.standing_entry(entity.level, entity.position)?;
+        if generation != entity.generation || resident.kind().is_none() {
+            return None;
+        }
+        Some(resident.data().to_vec())
+    }
 }
 impl crate::prelude::ItemsBackend for FakeHost {
     fn item_resource_creator_mod_id(&self, stack: &ItemStack) -> Option<String> {
@@ -1638,6 +1646,7 @@ impl crate::prelude::LevelEffectsBackendMut for FakeHost {
 crate::impl_backend_mut_areas!(
     FakeHost,
     except(
+        block_entities,
         entity_identity,
         fluids_energy,
         items,
@@ -1746,6 +1755,41 @@ impl crate::prelude::LevelBlockUpdatesBackendMut for FakeHost {
         }
         self.record_block_update(FakeBlockUpdate::NeighborChanged { level, pos, source });
         Ok(true)
+    }
+}
+
+/// The fake answers the menu data the game keeps on a mod holder, from the resident's own
+/// vector: the single write refuses an absent index or an equal value without resizing, the bulk
+/// write sizes it, and a vanilla resident or a moved generation is answered as the game answers it.
+impl crate::prelude::BlockEntitiesBackendMut for FakeHost {
+    fn block_entity_set_data_slot(
+        &mut self,
+        entity: BlockEntityRef,
+        slot: u32,
+        value: i32,
+    ) -> Result<bool, BlockEntityError> {
+        let resident = self
+            .level
+            .standing_mut_handle(entity)
+            .ok_or(BlockEntityError::Stale)?;
+        if resident.kind().is_none() {
+            return Ok(false);
+        }
+        Ok(resident.set_data_slot(slot as usize, value))
+    }
+    fn block_entity_set_data_slots(
+        &mut self,
+        entity: BlockEntityRef,
+        values: Vec<i32>,
+    ) -> Result<bool, BlockEntityDataError> {
+        let resident = self
+            .level
+            .standing_mut_handle(entity)
+            .ok_or(BlockEntityDataError::Stale)?;
+        if resident.kind().is_none() {
+            return Err(BlockEntityDataError::Unavailable);
+        }
+        Ok(resident.set_data_slots(values))
     }
 }
 
@@ -1874,3 +1918,7 @@ mod player_authority_tests;
 #[cfg(test)]
 #[path = "testing/creator_profile_input_tests.rs"]
 mod creator_profile_input_tests;
+
+#[cfg(test)]
+#[path = "testing/block_entity_data_tests.rs"]
+mod block_entity_data_tests;
