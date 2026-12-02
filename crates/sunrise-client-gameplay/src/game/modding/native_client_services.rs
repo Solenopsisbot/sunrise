@@ -79,14 +79,16 @@ impl ClientGame<'_> {
         true
     }
     /// A raw stretched sub-region of a GUI sprite (`Texture` drawing): `src` in sprite pixels into
-    /// `dst` in GUI pixels, ignoring `gui.scaling`.
-    pub(in crate::game) fn native_sprite_region(
+    /// `dst` in GUI pixels, ignoring `gui.scaling`, through pipeline `blend`: `DstColor`
+    /// multiplies the sprite's texels and `tint` into what is already drawn.
+    pub(in crate::game) fn native_sprite_region_blended(
         &self,
         batch: &mut HudBatch,
         name: &str,
         src: [f32; 4],
         dst: [f32; 4],
         tint: Option<u32>,
+        blend: mod_api::client::hud_layout::Blend,
     ) -> bool {
         if !src.iter().all(|v| v.is_finite()) || src[2] <= 0.0 || src[3] <= 0.0 {
             return false;
@@ -94,7 +96,49 @@ impl ClientGame<'_> {
         if !dst.iter().all(|v| v.is_finite()) || dst[2] <= 0.0 || dst[3] <= 0.0 {
             return false;
         }
-        self.native_sprite(batch, name, src, dst, tint)
+        let color = tint.unwrap_or(u32::MAX);
+        sunrise_client::hud_layout::paint_sprite_region(
+            batch,
+            &self.client.gui.atlas,
+            name,
+            src,
+            dst,
+            [color; 4],
+            blend,
+        )
+    }
+    /// [`Self::native_sprite_region_blended`] with `from` at the sprite's top (or left) edge and
+    /// `to` at its bottom (or right) edge, interpolated across the quad.
+    pub(in crate::game) fn native_sprite_region_gradient(
+        &self,
+        batch: &mut HudBatch,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        from: u32,
+        to: u32,
+        vertical: bool,
+    ) -> bool {
+        if !src.iter().all(|v| v.is_finite()) || src[2] <= 0.0 || src[3] <= 0.0 {
+            return false;
+        }
+        if !dst.iter().all(|v| v.is_finite()) || dst[2] <= 0.0 || dst[3] <= 0.0 {
+            return false;
+        }
+        let colors = if vertical {
+            [from, from, to, to]
+        } else {
+            [from, to, to, from]
+        };
+        sunrise_client::hud_layout::paint_sprite_region(
+            batch,
+            &self.client.gui.atlas,
+            name,
+            src,
+            dst,
+            colors,
+            mod_api::client::hud_layout::Blend::Textured,
+        )
     }
     /// A vanilla tooltip at the cursor, in GUI pixels.
     pub(in crate::game) fn native_gui_tooltip(

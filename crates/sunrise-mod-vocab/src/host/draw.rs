@@ -43,6 +43,21 @@ pub trait DrawContext {
     fn fill(&mut self, rect: [f32; 4], argb: u32) {
         unimplemented!("DrawContext::fill")
     }
+    /// [`Self::fill`] through render pipeline `blend` instead of `GUI_TEXTURED`:
+    /// [`Blend::Textured`](crate::client::hud_layout::Blend::Textured) draws exactly what
+    /// [`Self::fill`] draws, and
+    /// [`Blend::DstColor`](crate::client::hud_layout::Blend::DstColor) multiplies `argb` into
+    /// what is already there, as vanilla's `RenderPipelines.GUI_DST_COLOR` darkens the flame icon
+    /// column by column. Corners are taken from `rect` as given, as [`Self::fill`] takes them.
+    fn fill_blended(
+        &mut self,
+        rect: [f32; 4],
+        argb: u32,
+        blend: crate::client::hud_layout::Blend,
+    ) {
+        let _ = (rect, argb, blend);
+        unimplemented!("DrawContext::fill_blended")
+    }
     /// `GuiGraphics.fillGradient`: fill `[x, y, w, h]` in GUI pixels, blending from straight-alpha
     /// ARGB `top` at `y` to `bottom` at `y + h`. [`Self::with_scissor`] clips the ramp without
     /// changing its colours. Zero area, inversion on exactly one axis, or non-finite geometry
@@ -358,6 +373,43 @@ pub trait DrawContext {
     ) -> bool {
         let _ = (name, src, dst, tint);
         unimplemented!("DrawContext::sprite_region")
+    }
+    /// [`Self::sprite_region`] through render pipeline `blend`:
+    /// [`Blend::Textured`](crate::client::hud_layout::Blend::Textured) draws exactly what
+    /// [`Self::sprite_region`] draws, and
+    /// [`Blend::DstColor`](crate::client::hud_layout::Blend::DstColor) multiplies the sprite's
+    /// texels and `tint` into what is already drawn (`dst = src * dst`), so a bar darkens the
+    /// gauge beneath it without redrawing it. False when there is no such sprite.
+    fn sprite_region_blended(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        tint: Option<u32>,
+        blend: crate::client::hud_layout::Blend,
+    ) -> bool {
+        let _ = (name, src, dst, tint, blend);
+        unimplemented!("DrawContext::sprite_region_blended")
+    }
+    /// A raw stretched sub-region of sprite `name` whose colour runs across it: `src`
+    /// (`[x, y, w, h]` in the sprite's own pixels) drawn into `dst` (`[x, y, w, h]` in GUI
+    /// pixels), every texel multiplied by a straight-alpha `0xAARRGGBB` colour interpolated over
+    /// the quad from `from` at its top (or left) edge to `to` at its bottom (or right) edge,
+    /// `vertical` picking the pair. That is a `ColoredBlitRenderState` with one colour per vertex:
+    /// a progress arrow whose fill runs from one colour to another over its length, instead of a
+    /// column drawn at a time. Alpha ramps with the colour. False when there is no such sprite or
+    /// either rectangle has no area, as [`Self::sprite_region`].
+    fn sprite_region_gradient(
+        &mut self,
+        name: &str,
+        src: [f32; 4],
+        dst: [f32; 4],
+        from: u32,
+        to: u32,
+        vertical: bool,
+    ) -> bool {
+        let _ = (name, src, dst, from, to, vertical);
+        unimplemented!("DrawContext::sprite_region_gradient")
     }
     /// Repeats sprite `sprite` across `rect` (`[x, y, w, h]` in GUI pixels) in tiles of `size`
     /// GUI pixels, width then height (`[n, n]` for a square tile), tinted by `argb`. The sprite

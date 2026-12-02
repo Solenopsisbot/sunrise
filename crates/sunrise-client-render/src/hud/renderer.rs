@@ -32,6 +32,8 @@ pub struct HudRenderer {
     /// `RenderPipelines.GLINT` over a GUI model (`Blend::DepthGlint`).
     depth_glint_pipeline: Pipeline,
     vignette_pipeline: Pipeline,
+    /// `RenderPipelines.GUI_DST_COLOR`.
+    dst_color_pipeline: Pipeline,
     end_portal_pipeline: Pipeline,
     /// `Blend::Tiled`: the alpha pipeline with the shader's sprite repeat.
     tiled_pipeline: Pipeline,
@@ -329,6 +331,21 @@ impl HudRenderer {
             "fs_vignette",
             None,
         );
+        // RenderPipelines.GUI_DST_COLOR: DST_COLOR, ZERO (the source multiplied by what is
+        // already drawn), alpha replaced as vanilla's two-factor BlendFunction keeps it.
+        let dst_color_pipeline = create(
+            "HUD dst color",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            },
+            "fs_main",
+            None,
+        );
         // RenderPipelines.END_PORTAL: opaque.
         let end_portal_pipeline = create(
             "HUD end portal",
@@ -366,6 +383,7 @@ impl HudRenderer {
             depth_pipeline,
             depth_glint_pipeline,
             vignette_pipeline,
+            dst_color_pipeline,
             end_portal_pipeline,
             tiled_pipeline,
             layout,
@@ -664,6 +682,7 @@ impl HudRenderer {
                                 AtlasBlend::Invert => &self.invert_pipeline,
                                 AtlasBlend::Additive => &self.additive_pipeline,
                                 AtlasBlend::Vignette => &self.vignette_pipeline,
+                                AtlasBlend::DstColor => &self.dst_color_pipeline,
                                 AtlasBlend::Tiled => &self.tiled_pipeline,
                             };
                             pass.set_bind_group(0, &page.group, &[]);
@@ -678,6 +697,7 @@ impl HudRenderer {
                         Blend::Depth(_) => &self.depth_pipeline,
                         Blend::DepthGlint(_) => &self.depth_glint_pipeline,
                         Blend::Vignette => &self.vignette_pipeline,
+                        Blend::DstColor => &self.dst_color_pipeline,
                         Blend::EndPortal => &self.end_portal_pipeline,
                         Blend::Tiled => &self.tiled_pipeline,
                         Blend::CitGlint(blend) => {

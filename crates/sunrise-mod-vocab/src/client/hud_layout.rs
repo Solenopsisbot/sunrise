@@ -30,12 +30,12 @@ pub enum PoseOp {
 }
 
 // no wire: the blend is passed directly to an in-process blit.
-/// The render pipeline of a [`crate::GuiCanvas::blit`]. Only `Textured` and `Crosshair` are
-/// available to [`crate::GuiCanvas::blit_sprite`].
+/// The render pipeline a GUI draw combines with what is already drawn through. Only `Textured`,
+/// `Crosshair` and `DstColor` are available to [`crate::GuiCanvas::blit_sprite`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: a closed set the game matches without a wildcard
 pub enum Blend {
-    /// `GUI_TEXTURED`.
+    /// `GUI_TEXTURED`: the draw covers what is beneath it, blended by its own alpha.
     Textured,
     /// `VIGNETTE`: `dst * (1 - src)`.
     Vignette,
@@ -43,6 +43,10 @@ pub enum Blend {
     Nausea,
     /// `CROSSHAIR`: `BlendFunction.INVERT`, the colour under it inverted.
     Crosshair,
+    /// `GUI_DST_COLOR`: the draw multiplies what is already drawn (`dst = src * dst`), so a shade
+    /// darkens the sprite beneath it without redrawing it, as vanilla's flame bar does under the
+    /// fire icon.
+    DstColor,
 }
 impl Blend {
     pub fn pipeline(self) -> &'static str {
@@ -51,6 +55,7 @@ impl Blend {
             Blend::Vignette => "pipeline/vignette",
             Blend::Nausea => "pipeline/gui_nausea_overlay",
             Blend::Crosshair => "pipeline/crosshair",
+            Blend::DstColor => "pipeline/gui_dst_color",
         }
     }
 }
