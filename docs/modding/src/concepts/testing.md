@@ -17,6 +17,9 @@ blockless mod menus, their opening requests and live data), `commands` and
 the seeded map leaves out answering none), and `journal`, which keeps the players, level, payload sends and open menus on each transaction
 and puts them back when it aborts. The fake has no client backend, so client handle writes refuse.
 
+The fake opens no world, so a mod asking the host for the world folder (`ServerHost::world_dir`) gets `None`;
+set `host.world_dir` to a folder your test owns and the call answers it. The fake creates nothing there.
+
 Set up the world through those fields, run your code with `&mut host`, then inspect
 the fakes. This example moves three items between two containers:
 
