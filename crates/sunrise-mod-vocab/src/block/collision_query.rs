@@ -17,18 +17,17 @@ pub enum CollisionEntityKind {
     Other,
 }
 
-/// What a block part's `collision_shape` is told about one collision query: vanilla's
-/// `EntityCollisionContext`, captured when the query was made, and nothing else.
+/// What a block part's `collision_shape` or `outline_shape` is told about one shape query:
+/// vanilla's `EntityCollisionContext`, captured when the query was made, and nothing else.
 ///
 /// The reads are vanilla's: [`Self::entity`] (`getEntity`, as the entity's id: `None` for the
 /// empty, position and cache contexts), [`Self::is_descending`], [`Self::is_placement`],
 /// [`Self::always_collide_with_fluid`], [`Self::is_above`], [`Self::is_holding_item`] and
 /// [`Self::can_stand_on_fluid`], with [`Self::dimension`] for the level the query is in (the
-/// `level` vanilla's `getCollisionShape` is given). They are the entity's state from before the move that asks:
-/// the query holds no `Host`, so nothing about the entity can be read while the move runs. A rule
-/// that needs more (a belt's set of carried entities, say) keeps its own state keyed by
-/// [`Self::entity`] and syncs it to the client, which asks the same question for its own
-/// prediction.
+/// `level` vanilla's `getCollisionShape` and `getShape` are given). They are the entity's state
+/// when the query was made: the query holds no `Host`, so nothing about the entity can be read
+/// while the query runs. A rule that needs more (a belt's set of carried entities, say) keeps its
+/// own state keyed by [`Self::entity`] and syncs it to the client, which asks the same question.
 #[derive(Clone, Debug, Default, PartialEq)]
 // exhaustive: a query is all its reads; the game builds one per question and a mod's test may
 // build one by hand through `new`.

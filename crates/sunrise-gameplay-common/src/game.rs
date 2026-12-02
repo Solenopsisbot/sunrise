@@ -2531,6 +2531,7 @@ pub trait GameGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let (outline, offset) =
             self.selected_outline(&self.world, state, self.side_state().shulkers(), pos, true);
         let boxes: Cow<'_, [Aabb]> = match outline {
+            Outline::Part(shape) => Cow::Owned(shape.boxes().to_vec()),
             Outline::Published(shape) | Outline::Declared(shape, _) => Cow::Borrowed(shape.boxes()),
             Outline::Dynamic(b) => Cow::Owned(vec![Aabb::new(
                 Vec3::new(b[0], b[1], b[2]),

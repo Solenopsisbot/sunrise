@@ -47,8 +47,9 @@ pub fn try_collision_shape(
 }
 
 /// The geometry chosen by selection, before its column offset is applied.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Outline<'a> {
+    Part(VoxelShape),
     Published(&'a VoxelShape),
     Declared(&'a VoxelShape, EntityContextKind),
     Dynamic([f64; 6]),
@@ -84,6 +85,45 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     where
         '__sg: 'a,
     {
+        self.selected_outline_in_dimension(
+            world,
+            self.dim.id(),
+            state,
+            shulkers,
+            pos,
+            player_context,
+        )
+    }
+
+    fn selected_outline_in_dimension<'a>(
+        &'a self,
+        world: &'a World,
+        dimension: &str,
+        state: BlockStateId,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        pos: [i32; 3],
+        player_context: bool,
+    ) -> (Outline<'a>, [f64; 3])
+    where
+        '__sg: 'a,
+    {
+        self.resolve_outline(world, dimension, state, shulkers, pos, player_context, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_outline<'a>(
+        &'a self,
+        world: &'a World,
+        dimension: &str,
+        state: BlockStateId,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        pos: [i32; 3],
+        player_context: bool,
+        allow_part: bool,
+    ) -> (Outline<'a>, [f64; 3])
+    where
+        '__sg: 'a,
+    {
         let facts = self.res.facts().get(state);
         let default_offset = || {
             outline_offset(
@@ -94,6 +134,34 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 facts.outline_offset,
             )
         };
+        let nested = crate::game::native_hooks::outline_shape::outline_shape_busy();
+        if allow_part
+            && !nested
+            && crate::game::api_values::block_state::block_listens(
+                mod_api::HookId::OutlineShape,
+                state,
+            )
+        {
+            let query = if player_context {
+                crate::game::side_ops::presentation::PresentationSideGameExt::side_outline_query(
+                    self, dimension,
+                )
+            } else {
+                crate::game::native_hooks::outline_shape::empty_outline_query(dimension)
+            };
+            let mut answer = None;
+            crate::game::native_hooks::outline_shape::native_outline_shape(
+                &self.loop_context,
+                BlockPos::new(pos[0], pos[1], pos[2]),
+                state,
+                &query,
+                &mut answer,
+            );
+            if let Some(shape) = answer {
+                return (Outline::Part(shape), default_offset());
+            }
+        }
+        let player_context = player_context && !nested;
         if let Some(shape) =
             sunrise_level::collisions::published_outline(world, self.collision, state, pos)
         {
@@ -145,9 +213,23 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         kind: BlockShapeKind,
         visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
+        self.visit_state_shape_in_dimension(world, self.dim.id(), shulkers, state, pos, kind, visit)
+    }
+
+    fn visit_state_shape_in_dimension(
+        &self,
+        world: &World,
+        dimension: &str,
+        shulkers: &FxHashMap<[i32; 3], Shulker>,
+        state: BlockStateId,
+        pos: [i32; 3],
+        kind: BlockShapeKind,
+        visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         match kind {
             BlockShapeKind::Outline => {
-                let (outline, offset) = self.selected_outline(world, state, shulkers, pos, false);
+                let (outline, offset) = self
+                    .selected_outline_in_dimension(world, dimension, state, shulkers, pos, false);
                 // Stay block-local; translating to world space and back loses precision.
                 outline_boxes(outline, offset).try_for_each(visit)
             }
@@ -157,15 +239,24 @@ pub trait NativeStateShapesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .boxes()
             .try_for_each(visit),
             // `BlockStateBase.getVisualShape`, from the same table `ClipBlock::Visual` reads.
-            BlockShapeKind::Visual => {
-                let kind = match self.res.facts().get(state).visual_shape() {
-                    VisualShape::Collision => BlockShapeKind::Collision,
-                    VisualShape::Outline => BlockShapeKind::Outline,
-                    VisualShape::Empty => return ControlFlow::Continue(()),
-                    VisualShape::Block => return visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
-                };
-                self.visit_state_shape(world, shulkers, state, pos, kind, visit)
-            }
+            BlockShapeKind::Visual => match self.res.facts().get(state).visual_shape() {
+                VisualShape::Collision => self.visit_state_shape_in_dimension(
+                    world,
+                    dimension,
+                    shulkers,
+                    state,
+                    pos,
+                    BlockShapeKind::Collision,
+                    visit,
+                ),
+                VisualShape::Outline => {
+                    let (outline, offset) =
+                        self.resolve_outline(world, dimension, state, shulkers, pos, false, false);
+                    outline_boxes(outline, offset).try_for_each(visit)
+                }
+                VisualShape::Empty => ControlFlow::Continue(()),
+                VisualShape::Block => visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            },
             _ => unreachable!("BlockShapeKind: unhandled variant"),
         }
     }
@@ -176,18 +267,23 @@ pub(in crate::game) fn outline_boxes(
     outline: Outline<'_>,
     base: [f64; 3],
 ) -> impl Iterator<Item = [f64; 6]> + '_ {
-    let (voxel, dynamic, defaults) = match outline {
-        Outline::Published(shape) | Outline::Declared(shape, _) => (shape.boxes(), None, &[][..]),
-        Outline::Dynamic(bounds) => (&[][..], Some(bounds), &[][..]),
-        Outline::Default(facts) => (&[][..], None, &facts.outline[..]),
+    let (owned_voxel, voxel, dynamic, defaults) = match outline {
+        Outline::Part(shape) => (shape.boxes().to_vec(), &[][..], None, &[][..]),
+        Outline::Published(shape) | Outline::Declared(shape, _) => {
+            (Vec::new(), shape.boxes(), None, &[][..])
+        }
+        Outline::Dynamic(bounds) => (Vec::new(), &[][..], Some(bounds), &[][..]),
+        Outline::Default(facts) => (Vec::new(), &[][..], None, &facts.outline[..]),
     };
-    voxel
-        .iter()
-        .map(|b| {
-            let min = b.min_position();
-            let max = b.max_position();
-            [min.x, min.y, min.z, max.x, max.y, max.z]
-        })
+    let to_array = |b: sunrise_core::geometry::Aabb| {
+        let min = b.min_position();
+        let max = b.max_position();
+        [min.x, min.y, min.z, max.x, max.y, max.z]
+    };
+    owned_voxel
+        .into_iter()
+        .map(to_array)
+        .chain(voxel.iter().copied().map(to_array))
         .chain(dynamic)
         .chain(defaults.iter().copied())
         .map(move |b| std::array::from_fn(|i| base[i % 3] + b[i]))

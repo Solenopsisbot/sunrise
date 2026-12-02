@@ -35,14 +35,9 @@ impl crate::game::ClientGame<'_> {
     fn cast_view_ray(&self, max_distance: Option<f64>) -> Option<(f32, mod_api::Hit)> {
         use sunrise_core::geometry::{Axis, Vec3, traverse_blocks_window};
         use sunrise_gameplay_common::game::collider_rays::{ClipData, ColliderRays};
+        use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
         use sunrise_level::collisions::SceneCollisions;
-        use sunrise_world::{
-            collision_context::{
-                CollisionContext, CollisionEntity, CollisionItem, EntityContextKind,
-            },
-            entity_obstruction::EntityIdentity,
-            world_ray::{RayBlockMode, RayWorld, clip_with_interaction},
-        };
+        use sunrise_world::world_ray::{RayBlockMode, RayWorld, clip_with_interaction};
         let player = self.common.player.as_ref()?;
         let eye = self.eye_position()?;
         let dir = sunrise_gameplay_common::game::view_vector(self.common.yaw, self.common.pitch);
@@ -72,27 +67,36 @@ impl crate::game::ClientGame<'_> {
         let window = (t_start / total, t_end / total);
         let tables =
             sunrise_gameplay_common::game::native_block_tables::BlockTables::of(&self.common);
+        let main_hand = self
+            .common
+            .inventory
+            .get(self.common.selected)
+            .and_then(Option::as_ref)
+            .filter(|stack| stack.count > 0)
+            .map(|stack| &*stack.item);
+        let entity_id = if player.entity_id != 0 {
+            player.entity_id as u32
+        } else {
+            self.own_entity_id() as u32
+        };
         let mut rays = ColliderRays {
             scene: SceneCollisions {
                 world: &self.common.world,
                 binding: self.common.collision,
                 subject: None,
             },
-            context: CollisionContext::for_entity(
-                CollisionEntity {
-                    identity: EntityIdentity(0),
-                    kind: EntityContextKind::Player,
-                    y: player.position.y,
-                    descending: false,
-                    main_hand: Some(CollisionItem::EMPTY),
-                },
-                false,
+            context: sunrise_sim::motion::player_context(
+                entity_id,
+                player.position.y,
+                player.shift_key_down,
+                main_hand,
             ),
             clip_data: Some(ClipData {
                 facts: self.common.res.facts(),
                 behaviours: self.common.res.behaviours(),
                 tables: &tables,
                 registry: self.common.pack.assets.registry,
+                outline_parts: Some((&self.common.loop_context, self.common.dim.id())),
             }),
             report_unloaded: false,
         };

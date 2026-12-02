@@ -583,6 +583,39 @@ impl ClientGame<'_> {
         )
     }
 
+    pub(in crate::game) fn client_outline_query(&self, dimension: &str) -> mod_api::CollisionQuery {
+        let Some(cam) = self.camera_subject().filter(|c| !c.is_local_player) else {
+            return sunrise_gameplay_common::game::native_hooks::outline_shape::player_outline_query(
+                &self.common,
+                self.own_entity_id(),
+                dimension,
+            );
+        };
+        let main_hand = if let Some(hud) = cam.detached_hud.as_ref() {
+            hud.main_hand.as_ref()
+        } else {
+            self.common
+                .mob_index
+                .find_ref(&self.common.entities.mobs, cam.entity_id)
+                .and_then(|i| {
+                    self.common.entities.mobs[i]
+                        .extra
+                        .slot_stack(sunrise_items::equipment::MAINHAND)
+                })
+        };
+        let held_item = main_hand
+            .filter(|stack| stack.count > 0)
+            .map(|stack| &*stack.item);
+        sunrise_gameplay_common::game::native_hooks::outline_shape::outline_query_from_parts(
+            Some(cam.entity_id),
+            cam.collision_kind,
+            Some(cam.camera.position[1]),
+            false,
+            held_item,
+            dimension,
+        )
+    }
+
     /// Snapshot of a detached watched player's HUD state, if the detached camera was a player.
     pub(in crate::game::client_side) fn detached_camera_hud(&self) -> Option<&DetachedPlayerHud> {
         self.client
