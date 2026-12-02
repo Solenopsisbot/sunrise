@@ -275,6 +275,8 @@ pub struct FakeHost {
     pub game_events: Vec<FakeGameEvent>,
     /// The holders' attachments: a lone map answers for any holder.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
+    pub client_side: bool,
     scratch: scratch::FakeScratch,
 }
 
@@ -500,6 +502,9 @@ impl FakeHost {
 impl Host for FakeHost {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
+    }
+    fn is_client_side(&self) -> bool {
+        self.client_side
     }
 }
 impl crate::prelude::BlockEntitiesHost for FakeHost {
@@ -1552,3 +1557,7 @@ mod handle_level_tests;
 #[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]
 mod player_authority_tests;
+
+#[cfg(test)]
+#[path = "testing/host_side_tests.rs"]
+mod host_side_tests;

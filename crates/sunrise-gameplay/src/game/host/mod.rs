@@ -10,6 +10,10 @@ impl Host for ServerGame<'_> {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
     }
+    fn is_client_side(&self) -> bool {
+        // This game is the logical server's: the integrated server thread or a dedicated one.
+        false
+    }
 }
 
 impl ServerHost for ServerGame<'_> {
