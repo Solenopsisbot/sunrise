@@ -675,6 +675,17 @@ Shapes that depend on the querying entity are not published: a part answers them
   are kept under is the engine's: `replace_data` and `merge_data` leave them alone, and a
   payload that carries it has it ignored.
 
+##### Shapes built from other shapes
+
+A mod that derives geometry instead of listing boxes has `VoxelShape` itself: `VoxelShape::join`
+combines two shapes with a `ShapeOp` (`OR`, `AND`, `ONLY_FIRST`, `ONLY_SECOND`, `XOR` — vanilla's
+`Shapes.join`), `join_unoptimized` with `optimize` does the same for a batch of shapes (vanilla's
+`Shapes.joinUnoptimized` and `VoxelShape.optimize`), `rotate` turns a shape about the block's centre
+with a `ShapeRotation` (vanilla's `Shapes.rotate` and `OctahedralGroup`), and `clip` reports where a
+ray first enters a shape (`VoxelShape.clip`). Clipping to a box is a `join` with
+`ShapeOp::ONLY_FIRST`. A shape is grid work: build each state's once, when the block is declared or
+its state changes, and publish or answer with the result; never per query.
+
 ##### Shapes that depend on the querying entity
 
 A block part can give a block another collision shape for the entity that asks, as vanilla's
