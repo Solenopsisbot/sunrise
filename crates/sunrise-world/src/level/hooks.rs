@@ -12,164 +12,150 @@ use {
     sunrise_core::neighbour_update::NeighbourUpdate,
 };
 
-/// Whether [`Sim::neighbor_changed_oriented`] has an override for `class`.
-///
-/// Precomputed per block into `Behaviours::block_flags` so cascades can skip
-/// inert blocks (air, stone, ...) without walking `chain`.
-pub(super) const fn handles_neighbor_changed(class: Class) -> bool {
-    matches!(
-        class,
-        Class::AbstractSkull
-            | Class::BaseRail
-            | Class::Bell
-            | Class::BigDripleaf
-            | Class::Command
-            | Class::Structure
-            | Class::TestBlock
-            | Class::CopperBulb
-            | Class::Crafter
-            | Class::Diode
-            | Class::Dispenser
-            | Class::Door
-            | Class::FenceGate
-            | Class::FrostedIce
-            | Class::Hopper
-            | Class::Liquid
-            | Class::Note
-            | Class::PistonBase
-            | Class::PistonHead
-            | Class::RedstoneLamp
-            | Class::RedstoneTorch
-            | Class::RedstoneWire
-            | Class::Shelf
-            | Class::Sponge
-            | Class::Tnt
-            | Class::TrapDoor
-    )
+macro_rules! define_neighbor_changed_dispatch {
+    (
+        $this:ident, $state:ident, $pos:ident, $changed:ident, $orientation:ident, $moved:ident, $b:ident, $block:ident;
+        $( $( $pat:pat_param )|+ => $body:expr ),* $(,)?
+    ) => {
+        /// Whether [`Sim::neighbor_changed_oriented`] has an override for `class`.
+        ///
+        /// Generated from the single dispatch table below so it cannot drift from
+        /// `neighbor_changed_oriented`.
+        pub(super) const fn handles_neighbor_changed(class: Class) -> bool {
+            matches!(class, $( $( $pat )|+ )|*)
+        }
+
+        impl<L: LevelAccess + ?Sized> Sim<'_, L> {
+            /// `BlockState.handleNeighborChanged`.
+            pub fn neighbor_changed(
+                &mut self,
+                state: BlockStateId,
+                pos: BlockPos,
+                changed: BlockId,
+                moved: bool,
+            ) {
+                self.neighbor_changed_oriented(state, pos, changed, None, moved);
+            }
+            pub fn neighbor_changed_oriented(
+                &mut $this,
+                $state: BlockStateId,
+                $pos: BlockPos,
+                $changed: BlockId,
+                $orientation: Option<super::orientation::Orientation>,
+                $moved: bool,
+            ) {
+                $this.level
+                    .observe_neighbor_changed($this.ticks, $pos, $state, $changed, $moved);
+                let $b = $this.b;
+                let $block = $b.block($state);
+                let chain = &$b.data($state).chain;
+                for &class in chain.iter() {
+                    match class {
+                        $( $( $pat )|+ => $body, )*
+                        _ => continue,
+                    }
+                    let _ = $block;
+                    return;
+                }
+            }
+        }
+    };
+}
+
+define_neighbor_changed_dispatch! {
+    self, state, pos, changed, orientation, moved, b, block;
+    Class::AbstractSkull => self.skull_neighbor_changed(pos, state),
+    Class::BaseRail => self.rail_neighbor_changed(pos, state, changed, moved),
+    Class::Bell => self.bell_neighbor_changed(pos, state),
+    Class::BigDripleaf => {
+        if self.has_neighbor_signal(pos) {
+            self.big_dripleaf_reset_tilt(pos, state);
+        }
+    },
+    Class::Command => {
+        // CommandBlock.setPoweredAndUpdate
+        let signal = self.has_neighbor_signal(pos);
+        if let Some((was_powered, automatic)) =
+            self.level.set_command_block_powered(pos, signal)
+            && signal
+            && !was_powered
+            && !automatic
+            && !b.is_block(state, b.named.chain_command_block)
+        {
+            self.schedule_tick(pos, block, 1);
+        }
+    },
+    // StructureBlock.neighborChanged: the caller owns the block entity.
+    Class::Structure => self.emit(LevelEvent::BlockEvent {
+        pos,
+        state,
+        kind: "structure_block",
+    }),
+    // TestBlock.neighborChanged: the caller owns the block entity.
+    Class::TestBlock => self.emit(LevelEvent::BlockEvent {
+        pos,
+        state,
+        kind: "test_block",
+    }),
+    Class::CopperBulb => self.copper_bulb_check(pos, state),
+    Class::Crafter => self.crafter_neighbor_changed(pos, state),
+    Class::Diode => self.diode_neighbor_changed(pos, state),
+    Class::Dispenser => self.dispenser_neighbor_changed(pos, state),
+    Class::Door => self.door_neighbor_changed(pos, state, changed),
+    Class::FenceGate => self.gate_neighbor_changed(pos, state),
+    Class::FrostedIce => {
+        if b.block_data(changed).is(Class::FrostedIce)
+            && self.frosted_ice_fewer_neighbours_than(pos, 2)
+        {
+            self.frosted_ice_melt(pos, state);
+        }
+    },
+    Class::Hopper => self.hopper_check_powered(pos, state),
+    Class::Liquid => self.liquid_block_changed(pos, state),
+    Class::Note => self.note_neighbor_changed(pos, state),
+    Class::PistonBase => self.piston_check_if_extend(pos, state),
+    Class::PistonHead => {
+        if self.can_survive(state, pos) {
+            let base = rel(pos, b.facing(state).opposite());
+            self.neighbor_changed_at_oriented(
+                base,
+                changed,
+                orientation.map(|o| o.with_front(b.facing(state).opposite())),
+            );
+        }
+    },
+    Class::RedstoneLamp => self.lamp_neighbor_changed(pos, state),
+    Class::RedstoneTorch => self.torch_neighbor_changed(pos, state),
+    Class::RedstoneWire => {
+        if self.level.redstone_experiments() && changed == b.named.redstone_wire {
+            return;
+        }
+        if self.ticks.wire_graph.active() && b.wire_states.is_wire(state) {
+            let (id, live_state) = self.graph_cell(pos);
+            if live_state == state {
+                if self.graph_wire_can_survive(id) {
+                    self.wire_update_power_node(id);
+                } else {
+                    self.drop_resources(state, pos);
+                    self.remove_block(pos, false);
+                }
+                return;
+            }
+        }
+        if self.can_survive(state, pos) {
+            self.wire_update_power(pos, state, orientation, false);
+        } else {
+            self.drop_resources(state, pos);
+            self.remove_block(pos, false);
+        }
+    },
+    Class::Shelf => self.shelf_neighbor_changed(pos, state),
+    Class::Sponge => self.sponge_try_absorb(pos),
+    Class::Tnt => self.tnt_check(pos),
+    Class::TrapDoor => self.trapdoor_neighbor_changed(pos, state),
 }
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
-    /// `BlockState.handleNeighborChanged`.
-    pub fn neighbor_changed(
-        &mut self,
-        state: BlockStateId,
-        pos: BlockPos,
-        changed: BlockId,
-        moved: bool,
-    ) {
-        self.neighbor_changed_oriented(state, pos, changed, None, moved);
-    }
-    pub fn neighbor_changed_oriented(
-        &mut self,
-        state: BlockStateId,
-        pos: BlockPos,
-        changed: BlockId,
-        orientation: Option<super::orientation::Orientation>,
-        moved: bool,
-    ) {
-        self.level
-            .observe_neighbor_changed(self.ticks, pos, state, changed, moved);
-        let b = self.b;
-        let block = b.block(state);
-        let chain = &b.data(state).chain;
-        for &class in chain.iter() {
-            match class {
-                Class::AbstractSkull => self.skull_neighbor_changed(pos, state),
-                Class::BaseRail => self.rail_neighbor_changed(pos, state, changed, moved),
-                Class::Bell => self.bell_neighbor_changed(pos, state),
-                Class::BigDripleaf => {
-                    if self.has_neighbor_signal(pos) {
-                        self.big_dripleaf_reset_tilt(pos, state);
-                    }
-                }
-                Class::Command => {
-                    // CommandBlock.setPoweredAndUpdate
-                    let signal = self.has_neighbor_signal(pos);
-                    if let Some((was_powered, automatic)) =
-                        self.level.set_command_block_powered(pos, signal)
-                        && signal
-                        && !was_powered
-                        && !automatic
-                        && !b.is_block(state, b.named.chain_command_block)
-                    {
-                        self.schedule_tick(pos, block, 1);
-                    }
-                }
-                // StructureBlock.neighborChanged: the caller owns the block entity.
-                Class::Structure => self.emit(LevelEvent::BlockEvent {
-                    pos,
-                    state,
-                    kind: "structure_block",
-                }),
-                // TestBlock.neighborChanged: the caller owns the block entity.
-                Class::TestBlock => self.emit(LevelEvent::BlockEvent {
-                    pos,
-                    state,
-                    kind: "test_block",
-                }),
-                Class::CopperBulb => self.copper_bulb_check(pos, state),
-                Class::Crafter => self.crafter_neighbor_changed(pos, state),
-                Class::Diode => self.diode_neighbor_changed(pos, state),
-                Class::Dispenser => self.dispenser_neighbor_changed(pos, state),
-                Class::Door => self.door_neighbor_changed(pos, state, changed),
-                Class::FenceGate => self.gate_neighbor_changed(pos, state),
-                Class::FrostedIce => {
-                    if b.block_data(changed).is(Class::FrostedIce)
-                        && self.frosted_ice_fewer_neighbours_than(pos, 2)
-                    {
-                        self.frosted_ice_melt(pos, state);
-                    }
-                }
-                Class::Hopper => self.hopper_check_powered(pos, state),
-                Class::Liquid => self.liquid_block_changed(pos, state),
-                Class::Note => self.note_neighbor_changed(pos, state),
-                Class::PistonBase => self.piston_check_if_extend(pos, state),
-                Class::PistonHead => {
-                    if self.can_survive(state, pos) {
-                        let base = rel(pos, b.facing(state).opposite());
-                        self.neighbor_changed_at_oriented(
-                            base,
-                            changed,
-                            orientation.map(|o| o.with_front(b.facing(state).opposite())),
-                        );
-                    }
-                }
-                Class::RedstoneLamp => self.lamp_neighbor_changed(pos, state),
-                Class::RedstoneTorch => self.torch_neighbor_changed(pos, state),
-                Class::RedstoneWire => {
-                    if self.level.redstone_experiments() && changed == b.named.redstone_wire {
-                        return;
-                    }
-                    if self.ticks.wire_graph.active() && b.wire_states.is_wire(state) {
-                        let (id, live_state) = self.graph_cell(pos);
-                        if live_state == state {
-                            if self.graph_wire_can_survive(id) {
-                                self.wire_update_power_node(id);
-                            } else {
-                                self.drop_resources(state, pos);
-                                self.remove_block(pos, false);
-                            }
-                            return;
-                        }
-                    }
-                    if self.can_survive(state, pos) {
-                        self.wire_update_power(pos, state, orientation, false);
-                    } else {
-                        self.drop_resources(state, pos);
-                        self.remove_block(pos, false);
-                    }
-                }
-                Class::Shelf => self.shelf_neighbor_changed(pos, state),
-                Class::Sponge => self.sponge_try_absorb(pos),
-                Class::Tnt => self.tnt_check(pos),
-                Class::TrapDoor => self.trapdoor_neighbor_changed(pos, state),
-                _ => continue,
-            }
-            let _ = block;
-            return;
-        }
-    }
-
     /// `BlockState.onPlace`.
     pub fn on_place(&mut self, state: BlockStateId, pos: BlockPos, old: BlockStateId, moved: bool) {
         self.level

@@ -25,124 +25,51 @@ const GEYSER_ERUPTION_START: &str = "minecraft:block.potent_sulfur.geyser_erupti
 /// `SoundEvents.GEYSER_CONTINUOUS_START`.
 const GEYSER_CONTINUOUS_START: &str = "minecraft:block.potent_sulfur.geyser_continuous_eruption";
 
-/// Whether [`Sim::update_shape_class`] has an override for `class`.
-///
-/// Precomputed per block into `Behaviours::block_flags` so pure wire cascades
-/// can skip blocks whose `updateShape` is guaranteed to return `state` unchanged.
-pub(super) const fn handles_update_shape(class: Class) -> bool {
-    matches!(
-        class,
-        Class::AbstractBed
-            | Class::AmethystCluster
-            | Class::ShelfMushroom
-            | Class::AttachedStem
-            | Class::BambooSapling
-            | Class::BambooStalk
-            | Class::Banner
-            | Class::BasePressurePlate
-            | Class::BaseTorch
-            | Class::Cake
-            | Class::CandleCake
-            | Class::FlowerPot
-            | Class::StandingSign
-            | Class::Barrier
-            | Class::BaseRail
-            | Class::Candle
-            | Class::Chain
-            | Class::Conduit
-            | Class::CopperGolemStatue
-            | Class::DecoratedPot
-            | Class::DriedGhast
-            | Class::EnderChest
-            | Class::HeavyCore
-            | Class::Light
-            | Class::LightningRod
-            | Class::MangroveRoots
-            | Class::SculkSensor
-            | Class::SculkShrieker
-            | Class::Shelf
-            | Class::Sign
-            | Class::Slab
-            | Class::SmallDripleaf
-            | Class::TrapDoor
-            | Class::WaterloggedTransparent
-            | Class::BaseCoralPlantType
-            | Class::BaseCoralWallFan
-            | Class::Beehive
-            | Class::Bell
-            | Class::BigDripleaf
-            | Class::BigDripleafStem
-            | Class::Brushable
-            | Class::BubbleColumn
-            | Class::Cactus
-            | Class::SugarCane
-            | Class::Campfire
-            | Class::Carpet
-            | Class::SnowLayer
-            | Class::Vegetation
-            | Class::Frogspawn
-            | Class::SeaPickle
-            | Class::CeilingHangingSign
-            | Class::SporeBlossom
-            | Class::Chest
-            | Class::CopperChest
-            | Class::ChorusFlower
-            | Class::ChorusPlant
-            | Class::Pipe
-            | Class::Cocoa
-            | Class::Comparator
-            | Class::ConcretePowder
-            | Class::Coral
-            | Class::CoralFan
-            | Class::CoralPlant
-            | Class::CoralWallFan
-            | Class::CreakingHeart
-            | Class::Door
-            | Class::DoublePlant
-            | Class::PitcherCrop
-            | Class::FaceAttachedHorizontalDirectional
-            | Class::Lantern
-            | Class::FallingBlock
-            | Class::Farmland
-            | Class::Path
-            | Class::Fence
-            | Class::IronBars
-            | Class::FenceGate
-            | Class::Fire
-            | Class::SoulFire
-            | Class::GrowingPlantBody
-            | Class::GrowingPlantHead
-            | Class::HangingMoss
-            | Class::HangingRoots
-            | Class::HugeMushroom
-            | Class::Ladder
-            | Class::Leaves
-            | Class::Liquid
-            | Class::MangrovePropagule
-            | Class::MossyCarpet
-            | Class::Multiface
-            | Class::PistonHead
-            | Class::Note
-            | Class::Observer
-            | Class::RedstoneWallTorch
-            | Class::WallTorch
-            | Class::TripWireHook
-            | Class::WallBanner
-            | Class::WallSign
-            | Class::RedstoneWire
-            | Class::Repeater
-            | Class::Scaffolding
-            | Class::Seagrass
-            | Class::Snowy
-            | Class::Speleothem
-            | Class::Stair
-            | Class::TripWire
-            | Class::Vine
-            | Class::Wall
-            | Class::WallHangingSign
-            | Class::PotentSulfur
-            | Class::NetherPortal
-    )
+macro_rules! define_update_shape_dispatch {
+    (
+        $this:ident, $class:ident, $depth:ident, $state:ident, $pos:ident, $dir:ident, $npos:ident, $nstate:ident,
+        $b:ident, $p:ident, $t:ident, $n:ident, $table:ident, $air:ident, $block:ident, $sup:ident;
+        $( $( $pat:pat_param )|+ $( if $guard:expr )? => $body:expr ),* $(,)?
+    ) => {
+        /// Whether [`Sim::update_shape_class`] has an override for `class`.
+        ///
+        /// Generated from the single dispatch table below so it cannot drift from
+        /// `update_shape_class`.
+        pub(super) const fn handles_update_shape(class: Class) -> bool {
+            matches!(class, $( $( $pat )|+ )|*)
+        }
+
+        impl<L: LevelAccess + ?Sized> Sim<'_, L> {
+            #[allow(clippy::too_many_arguments)]
+            fn update_shape_class(
+                &mut $this,
+                $class: Class,
+                $depth: usize,
+                $state: BlockStateId,
+                $pos: BlockPos,
+                $dir: Direction,
+                $npos: BlockPos,
+                $nstate: BlockStateId,
+            ) -> Option<BlockStateId> {
+                let $b = $this.b;
+                let $p = $b.props;
+                let $t = &$b.tags;
+                let $n = $b.named;
+                let $table = &$b.table;
+                let $air = $b.air();
+                let $block = $b.block($state);
+                macro_rules! $sup {
+                    () => {
+                        $this.update_shape_at($depth + 1, $state, $pos, $dir, $npos, $nstate)
+                    };
+                }
+                Some(match $class {
+                    $( $( $pat )|+ $( if $guard )? => $body, )*
+                    _ => return None,
+                })
+            }
+        }
+    };
 }
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {
@@ -215,770 +142,788 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         state
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn update_shape_class(
-        &mut self,
-        class: Class,
-        depth: usize,
-        state: BlockStateId,
-        pos: BlockPos,
-        dir: Direction,
-        npos: BlockPos,
-        nstate: BlockStateId,
-    ) -> Option<BlockStateId> {
-        let b = self.b;
-        let p = b.props;
-        let t = &b.tags;
-        let n = b.named;
-        let table = &b.table;
-        let air = b.air();
-        let block = b.block(state);
-        macro_rules! sup {
-            () => {
-                self.update_shape_at(depth + 1, state, pos, dir, npos, nstate)
+define_update_shape_dispatch! {
+    self, class, depth, state, pos, dir, npos, nstate, b, p, t, n, table, air, block, sup;
+    Class::AbstractBed => {
+        if dir == self.bed_neighbour_direction(state) {
+            if b.is_block(nstate, block)
+                && table.text(nstate, p.part) != table.text(state, p.part)
+            {
+                table.set_bool(state, p.occupied, table.bool(nstate, p.occupied))
+            } else {
+                air
+            }
+        } else {
+            sup!()
+        }
+    },
+    Class::AmethystCluster | Class::ShelfMushroom => {
+        if class == Class::AmethystCluster {
+            self.waterlogged_tick(state, pos);
+        }
+        if dir == b.facing(state).opposite() && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::AttachedStem => {
+        if !b
+            .data(state)
+            .link
+            .is_some_and(|fruit| b.is_block(nstate, fruit))
+            && dir == b.facing(state)
+            && let Some(stem) = b.data(state).link2
+        {
+            return Some(table.set_int(b.default_of(stem), p.age, 7));
+        }
+        sup!()
+    },
+    Class::BambooSapling => {
+        if !self.can_survive(state, pos) {
+            air
+        } else if dir == Direction::Up && b.is_block(nstate, n.bamboo) {
+            b.default_of(n.bamboo)
+        } else {
+            sup!()
+        }
+    },
+    Class::BambooStalk => {
+        if !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+        }
+        if dir == Direction::Up
+            && b.is_block(nstate, n.bamboo)
+            && table.int(nstate, p.age) > table.int(state, p.age)
+        {
+            table.cycle(state, p.age)
+        } else {
+            sup!()
+        }
+    },
+    Class::Banner
+    | Class::BasePressurePlate
+    | Class::BaseTorch
+    | Class::Cake
+    | Class::CandleCake
+    | Class::FlowerPot
+    | Class::StandingSign => {
+        if dir == Direction::Down && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::Barrier
+    | Class::BaseRail
+    | Class::Candle
+    | Class::Chain
+    | Class::Conduit
+    | Class::CopperGolemStatue
+    | Class::DecoratedPot
+    | Class::DriedGhast
+    | Class::EnderChest
+    | Class::HeavyCore
+    | Class::Light
+    | Class::LightningRod
+    | Class::MangroveRoots
+    | Class::SculkSensor
+    | Class::SculkShrieker
+    | Class::Shelf
+    | Class::Sign
+    | Class::Slab
+    | Class::SmallDripleaf
+    | Class::TrapDoor
+    | Class::WaterloggedTransparent => {
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::BaseCoralPlantType => {
+        self.waterlogged_tick(state, pos);
+        if dir == Direction::Down && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::BaseCoralWallFan => {
+        self.waterlogged_tick(state, pos);
+        if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
+            air
+        } else {
+            state
+        }
+    },
+    Class::Beehive => sup!(),
+    Class::Bell => {
+        let attachment = table.text(state, p.attachment);
+        let connected = self.bell_connected_direction(state).opposite();
+        if connected == dir && !self.can_survive(state, pos) && attachment != "double_wall"
+        {
+            return Some(air);
+        }
+        if axis_of(dir) == axis_of(b.facing(state)) {
+            if attachment == "double_wall" && !b.is_face_sturdy(nstate, dir) {
+                let single = table.set_text(state, p.attachment, "single_wall");
+                return Some(table.set_dir(single, p.facing, dir.opposite()));
+            }
+            if attachment == "single_wall"
+                && connected.opposite() == dir
+                && b.is_face_sturdy(nstate, b.facing(state))
+            {
+                return Some(table.set_text(state, p.attachment, "double_wall"));
+            }
+        }
+        sup!()
+    },
+    Class::BigDripleaf => {
+        if dir == Direction::Down && !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.waterlogged_tick(state, pos);
+        if dir == Direction::Up && b.is_block(nstate, block) {
+            table.with_properties_of(n.big_dripleaf_stem, state)
+        } else {
+            sup!()
+        }
+    },
+    Class::BigDripleafStem => {
+        if matches!(dir, Direction::Down | Direction::Up) && !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+        }
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::Brushable => {
+        self.schedule_tick(pos, block, 2);
+        sup!()
+    },
+    Class::BubbleColumn => {
+        self.schedule_water_tick(pos);
+        if !self.can_survive(state, pos)
+            || dir == Direction::Down
+            || (dir == Direction::Up
+                && !b.is_block(nstate, block)
+                && self.bubble_column_can_occupy(nstate))
+        {
+            self.schedule_tick(pos, block, 5);
+        }
+        sup!()
+    },
+    Class::Cactus | Class::SugarCane => {
+        if !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+        }
+        sup!()
+    },
+    Class::Campfire => {
+        self.waterlogged_tick(state, pos);
+        if dir == Direction::Down {
+            table.set_bool(state, p.signal_fire, self.is_smoke_source(nstate))
+        } else {
+            sup!()
+        }
+    },
+    Class::Carpet | Class::SnowLayer | Class::Vegetation | Class::Frogspawn => {
+        if !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::SeaPickle => {
+        if !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::CeilingHangingSign | Class::SporeBlossom => {
+        if dir == Direction::Up && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::Chest => {
+        self.waterlogged_tick(state, pos);
+        if self.chest_can_connect_to(state, nstate) && is_horizontal(dir) {
+            let neighbour_type = table.text(nstate, p.kind);
+            if table.text(state, p.kind) == "single"
+                && neighbour_type != "single"
+                && b.facing(state) == b.facing(nstate)
+                && self.chest_connected_direction(nstate) == dir.opposite()
+            {
+                let opposite = if neighbour_type == "left" {
+                    "right"
+                } else {
+                    "left"
+                };
+                return Some(table.set_text(state, p.kind, opposite));
+            }
+        } else if self.chest_connected_direction(state) == dir {
+            return Some(table.set_text(state, p.kind, "single"));
+        }
+        sup!()
+    },
+    Class::CopperChest => {
+        let result = sup!();
+        if self.chest_can_connect_to(state, nstate)
+            && table.text(result, p.kind) != "single"
+            && self.chest_connected_direction(result) == dir
+        {
+            return Some(table.with_properties_of(b.block(nstate), result));
+        }
+        result
+    },
+    Class::ChorusFlower => {
+        if dir != Direction::Up && !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+        }
+        sup!()
+    },
+    Class::ChorusPlant => {
+        if !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+            sup!()
+        } else {
+            let connect = b.is_block(nstate, block)
+                || b.is_block(nstate, n.chorus_flower)
+                || (dir == Direction::Down && b.in_set(nstate, &t.supports_chorus_plant));
+            table.set_bool(state, self.direction_prop(dir), connect)
+        }
+    },
+    // A content mod's connecting block; the chorus plant's PipeBlock
+    // keeps its state (vanilla's has no updateShape).
+    Class::Pipe if b.data(state).class == Class::Pipe => table.set_bool(
+        state,
+        self.direction_prop(dir),
+        self.pipe_connects(state, nstate),
+    ),
+    Class::Cocoa => {
+        if dir == b.facing(state) && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::Comparator => {
+        if dir == Direction::Down && !self.can_support_rigid_block_on(npos, nstate) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::ConcretePowder => {
+        if self.concrete_touches_liquid(pos) {
+            b.data(state)
+                .link
+                .map_or(state, |concrete| b.default_of(concrete))
+        } else {
+            sup!()
+        }
+    },
+    Class::Coral => {
+        if !self.coral_scan_for_water(pos) {
+            let delay = 60 + self.random().next_int_bound(40).unwrap_or(0);
+            self.schedule_tick(pos, block, delay);
+        }
+        sup!()
+    },
+    Class::CoralFan | Class::CoralPlant => {
+        if dir == Direction::Down && !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.coral_try_schedule_die_tick(state, pos);
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::CoralWallFan => {
+        if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.waterlogged_tick(state, pos);
+        self.coral_try_schedule_die_tick(state, pos);
+        sup!()
+    },
+    Class::CreakingHeart => {
+        self.schedule_tick(pos, block, 1);
+        sup!()
+    },
+    Class::Door => {
+        let lower = table.text(state, p.half) == "lower";
+        if dir.normal()[1] == 0 || lower != (dir == Direction::Up) {
+            if lower && dir == Direction::Down && !self.can_survive(state, pos) {
+                air
+            } else {
+                sup!()
+            }
+        } else if b.instance_of(nstate, Class::Door)
+            && table.text(nstate, p.half) != table.text(state, p.half)
+        {
+            table.set_text(nstate, p.half, table.text(state, p.half))
+        } else {
+            air
+        }
+    },
+    Class::DoublePlant => {
+        let half = table.text(state, p.half);
+        let lower = half == "lower";
+        if dir.normal()[1] == 0
+            || lower != (dir == Direction::Up)
+            || (b.is_block(nstate, block) && table.text(nstate, p.half) != half)
+        {
+            if lower && dir == Direction::Down && !self.can_survive(state, pos) {
+                air
+            } else {
+                sup!()
+            }
+        } else {
+            air
+        }
+    },
+    Class::PitcherCrop => {
+        if table.int(state, p.age) >= 3 {
+            sup!()
+        } else if self.can_survive(state, pos) {
+            state
+        } else {
+            air
+        }
+    },
+    Class::FaceAttachedHorizontalDirectional | Class::Lantern => {
+        if class == Class::Lantern {
+            self.waterlogged_tick(state, pos);
+            let connected = if table.bool(state, p.hanging) {
+                Direction::Down
+            } else {
+                Direction::Up
             };
+            if connected.opposite() == dir && !self.can_survive(state, pos) {
+                air
+            } else {
+                sup!()
+            }
+        } else if self.face_attached_connected(state).opposite() == dir
+            && !self.can_survive(state, pos)
+        {
+            air
+        } else {
+            sup!()
         }
-        // `dir == X && !canSurvive ? AIR : super`.
-        macro_rules! survive_or_air {
-            ($cond:expr) => {{
-                if $cond && !self.can_survive(state, pos) {
-                    air
-                } else {
-                    sup!()
-                }
-            }};
+    },
+    Class::FallingBlock => {
+        let delay = if class_is(b, block, Class::DragonEgg) {
+            5
+        } else {
+            2
+        };
+        self.schedule_tick(pos, block, delay);
+        sup!()
+    },
+    Class::Farmland | Class::Path => {
+        if dir == Direction::Up && !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
         }
-        Some(match class {
-            Class::AbstractBed => {
-                if dir == self.bed_neighbour_direction(state) {
-                    if b.is_block(nstate, block)
-                        && table.text(nstate, p.part) != table.text(state, p.part)
-                    {
-                        table.set_bool(state, p.occupied, table.bool(nstate, p.occupied))
-                    } else {
-                        air
-                    }
-                } else {
-                    sup!()
-                }
-            }
-            Class::AmethystCluster | Class::ShelfMushroom => {
-                if class == Class::AmethystCluster {
-                    self.waterlogged_tick(state, pos);
-                }
-                survive_or_air!(dir == b.facing(state).opposite())
-            }
-            Class::AttachedStem => {
-                if !b
-                    .data(state)
-                    .link
-                    .is_some_and(|fruit| b.is_block(nstate, fruit))
-                    && dir == b.facing(state)
-                    && let Some(stem) = b.data(state).link2
-                {
-                    return Some(table.set_int(b.default_of(stem), p.age, 7));
-                }
-                sup!()
-            }
-            Class::BambooSapling => {
-                if !self.can_survive(state, pos) {
-                    air
-                } else if dir == Direction::Up && b.is_block(nstate, n.bamboo) {
-                    b.default_of(n.bamboo)
-                } else {
-                    sup!()
-                }
-            }
-            Class::BambooStalk => {
-                if !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                if dir == Direction::Up
-                    && b.is_block(nstate, n.bamboo)
-                    && table.int(nstate, p.age) > table.int(state, p.age)
-                {
-                    table.cycle(state, p.age)
-                } else {
-                    sup!()
-                }
-            }
-            Class::Banner
-            | Class::BasePressurePlate
-            | Class::BaseTorch
-            | Class::Cake
-            | Class::CandleCake
-            | Class::FlowerPot
-            | Class::StandingSign => survive_or_air!(dir == Direction::Down),
-            Class::Barrier
-            | Class::BaseRail
-            | Class::Candle
-            | Class::Chain
-            | Class::Conduit
-            | Class::CopperGolemStatue
-            | Class::DecoratedPot
-            | Class::DriedGhast
-            | Class::EnderChest
-            | Class::HeavyCore
-            | Class::Light
-            | Class::LightningRod
-            | Class::MangroveRoots
-            | Class::SculkSensor
-            | Class::SculkShrieker
-            | Class::Shelf
-            | Class::Sign
-            | Class::Slab
-            | Class::SmallDripleaf
-            | Class::TrapDoor
-            | Class::WaterloggedTransparent => {
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::BaseCoralPlantType => {
-                self.waterlogged_tick(state, pos);
-                survive_or_air!(dir == Direction::Down)
-            }
-            Class::BaseCoralWallFan => {
-                self.waterlogged_tick(state, pos);
-                if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
-                    air
-                } else {
-                    state
-                }
-            }
-            Class::Beehive => sup!(),
-            Class::Bell => {
-                let attachment = table.text(state, p.attachment);
-                let connected = self.bell_connected_direction(state).opposite();
-                if connected == dir && !self.can_survive(state, pos) && attachment != "double_wall"
-                {
-                    return Some(air);
-                }
-                if axis_of(dir) == axis_of(b.facing(state)) {
-                    if attachment == "double_wall" && !b.is_face_sturdy(nstate, dir) {
-                        let single = table.set_text(state, p.attachment, "single_wall");
-                        return Some(table.set_dir(single, p.facing, dir.opposite()));
-                    }
-                    if attachment == "single_wall"
-                        && connected.opposite() == dir
-                        && b.is_face_sturdy(nstate, b.facing(state))
-                    {
-                        return Some(table.set_text(state, p.attachment, "double_wall"));
-                    }
-                }
-                sup!()
-            }
-            Class::BigDripleaf => {
-                if dir == Direction::Down && !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.waterlogged_tick(state, pos);
-                if dir == Direction::Up && b.is_block(nstate, block) {
-                    table.with_properties_of(n.big_dripleaf_stem, state)
-                } else {
-                    sup!()
-                }
-            }
-            Class::BigDripleafStem => {
-                if matches!(dir, Direction::Down | Direction::Up) && !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::Brushable => {
-                self.schedule_tick(pos, block, 2);
-                sup!()
-            }
-            Class::BubbleColumn => {
-                self.schedule_water_tick(pos);
-                if !self.can_survive(state, pos)
-                    || dir == Direction::Down
-                    || (dir == Direction::Up
-                        && !b.is_block(nstate, block)
-                        && self.bubble_column_can_occupy(nstate))
-                {
-                    self.schedule_tick(pos, block, 5);
-                }
-                sup!()
-            }
-            Class::Cactus | Class::SugarCane => {
-                if !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                sup!()
-            }
-            Class::Campfire => {
-                self.waterlogged_tick(state, pos);
-                if dir == Direction::Down {
-                    table.set_bool(state, p.signal_fire, self.is_smoke_source(nstate))
-                } else {
-                    sup!()
-                }
-            }
-            Class::Carpet | Class::SnowLayer | Class::Vegetation | Class::Frogspawn => {
-                survive_or_air!(true)
-            }
-            Class::SeaPickle => {
-                if !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::CeilingHangingSign | Class::SporeBlossom => {
-                survive_or_air!(dir == Direction::Up)
-            }
-            Class::Chest => {
-                self.waterlogged_tick(state, pos);
-                if self.chest_can_connect_to(state, nstate) && is_horizontal(dir) {
-                    let neighbour_type = table.text(nstate, p.kind);
-                    if table.text(state, p.kind) == "single"
-                        && neighbour_type != "single"
-                        && b.facing(state) == b.facing(nstate)
-                        && self.chest_connected_direction(nstate) == dir.opposite()
-                    {
-                        let opposite = if neighbour_type == "left" {
-                            "right"
-                        } else {
-                            "left"
-                        };
-                        return Some(table.set_text(state, p.kind, opposite));
-                    }
-                } else if self.chest_connected_direction(state) == dir {
-                    return Some(table.set_text(state, p.kind, "single"));
-                }
-                sup!()
-            }
-            Class::CopperChest => {
-                let result = sup!();
-                if self.chest_can_connect_to(state, nstate)
-                    && table.text(result, p.kind) != "single"
-                    && self.chest_connected_direction(result) == dir
-                {
-                    return Some(table.with_properties_of(b.block(nstate), result));
-                }
-                result
-            }
-            Class::ChorusFlower => {
-                if dir != Direction::Up && !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                sup!()
-            }
-            Class::ChorusPlant => {
-                if !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                    sup!()
-                } else {
-                    let connect = b.is_block(nstate, block)
-                        || b.is_block(nstate, n.chorus_flower)
-                        || (dir == Direction::Down && b.in_set(nstate, &t.supports_chorus_plant));
-                    table.set_bool(state, self.direction_prop(dir), connect)
-                }
-            }
-            // A content mod's connecting block; the chorus plant's PipeBlock
-            // keeps its state (vanilla's has no updateShape).
-            Class::Pipe if b.data(state).class == Class::Pipe => table.set_bool(
+        sup!()
+    },
+    Class::Fence => {
+        self.waterlogged_tick(state, pos);
+        if is_horizontal(dir) {
+            let sturdy = b.is_face_sturdy(nstate, dir.opposite());
+            table.set_bool(
                 state,
                 self.direction_prop(dir),
-                self.pipe_connects(state, nstate),
-            ),
-            Class::Cocoa => survive_or_air!(dir == b.facing(state)),
-            Class::Comparator => {
-                if dir == Direction::Down && !self.can_support_rigid_block_on(npos, nstate) {
-                    air
-                } else {
-                    sup!()
-                }
+                self.fence_connects_to(pos, state, nstate, sturdy, dir.opposite()),
+            )
+        } else {
+            sup!()
+        }
+    },
+    Class::IronBars => {
+        self.waterlogged_tick(state, pos);
+        if is_horizontal(dir) {
+            let sturdy = b.is_face_sturdy(nstate, dir.opposite());
+            table.set_bool(
+                state,
+                self.direction_prop(dir),
+                self.bars_attach_to(pos, state, nstate, sturdy, dir),
+            )
+        } else {
+            sup!()
+        }
+    },
+    Class::FenceGate => {
+        if axis_of(clockwise(b.facing(state))) != axis_of(dir) {
+            sup!()
+        } else {
+            let other = self.rel_state(pos, dir.opposite());
+            let in_wall = self.fence_gate_in_wall(nstate) || self.fence_gate_in_wall(other);
+            table.set_bool(state, p.in_wall, in_wall)
+        }
+    },
+    Class::Fire => {
+        if self.can_survive(state, pos) {
+            let age = table.int(state, p.age);
+            self.fire_state_with_age(pos, age)
+        } else {
+            air
+        }
+    },
+    Class::SoulFire => {
+        if self.can_survive(state, pos) {
+            b.default_of(block)
+        } else {
+            air
+        }
+    },
+    Class::GrowingPlantBody => {
+        let growth = b.data(state).growth_direction;
+        if dir == growth.opposite() && !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, 1);
+        }
+        let (head, _) = self.growing_plant_pair(block);
+        if dir == growth && !b.is_block(nstate, block) && !b.is_block(nstate, head) {
+            let age = self.random().next_int_bound(25).unwrap_or(0);
+            let head_state = table.set_int(b.default_of(head), p.age, age);
+            return Some(if class_is(b, block, Class::CaveVinesPlant) {
+                table.set_bool(head_state, p.berries, table.bool(state, p.berries))
+            } else {
+                head_state
+            });
+        }
+        if b.data(state).schedule_fluid_ticks {
+            self.schedule_water_tick(pos);
+        }
+        sup!()
+    },
+    Class::GrowingPlantHead => {
+        let growth = b.data(state).growth_direction;
+        let (_, body) = self.growing_plant_pair(block);
+        let to_body = |sim: &Self| {
+            let body_state = b.default_of(body);
+            if class_is(b, block, Class::CaveVines) {
+                sim.b
+                    .table
+                    .set_bool(body_state, p.berries, table.bool(state, p.berries))
+            } else {
+                body_state
             }
-            Class::ConcretePowder => {
-                if self.concrete_touches_liquid(pos) {
-                    b.data(state)
-                        .link
-                        .map_or(state, |concrete| b.default_of(concrete))
-                } else {
-                    sup!()
-                }
-            }
-            Class::Coral => {
-                if !self.coral_scan_for_water(pos) {
-                    let delay = 60 + self.random().next_int_bound(40).unwrap_or(0);
-                    self.schedule_tick(pos, block, delay);
-                }
-                sup!()
-            }
-            Class::CoralFan | Class::CoralPlant => {
-                if dir == Direction::Down && !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.coral_try_schedule_die_tick(state, pos);
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::CoralWallFan => {
-                if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.waterlogged_tick(state, pos);
-                self.coral_try_schedule_die_tick(state, pos);
-                sup!()
-            }
-            Class::CreakingHeart => {
+        };
+        if dir == growth.opposite() {
+            if !self.can_survive(state, pos) {
                 self.schedule_tick(pos, block, 1);
-                sup!()
+            } else {
+                let next = self.rel_state(pos, growth);
+                if b.is_block(next, block) || b.is_block(next, body) {
+                    return Some(to_body(self));
+                }
             }
-            Class::Door => {
-                let lower = table.text(state, p.half) == "lower";
-                if dir.normal()[1] == 0 || lower != (dir == Direction::Up) {
-                    if lower && dir == Direction::Down && !self.can_survive(state, pos) {
-                        air
-                    } else {
-                        sup!()
-                    }
-                } else if b.instance_of(nstate, Class::Door)
-                    && table.text(nstate, p.half) != table.text(state, p.half)
-                {
-                    table.set_text(nstate, p.half, table.text(state, p.half))
-                } else {
+        }
+        if dir != growth || (!b.is_block(nstate, block) && !b.is_block(nstate, body)) {
+            if b.data(state).schedule_fluid_ticks {
+                self.schedule_water_tick(pos);
+            }
+            sup!()
+        } else {
+            to_body(self)
+        }
+    },
+    Class::HangingMoss => {
+        let above_state = self.above_state(pos);
+        if !(self.multiface_can_attach_at(above(pos), Direction::Up)
+            || b.is_block(above_state, block))
+        {
+            self.schedule_tick(pos, block, 1);
+        }
+        table.set_bool(state, p.tip, !b.is_block(self.below_state(pos), block))
+    },
+    Class::HangingRoots => {
+        if dir == Direction::Up && !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::HugeMushroom => {
+        if b.is_block(nstate, block) {
+            table.set_bool(state, self.direction_prop(dir), false)
+        } else {
+            sup!()
+        }
+    },
+    Class::Ladder => {
+        if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        self.waterlogged_tick(state, pos);
+        sup!()
+    },
+    Class::Leaves => {
+        self.waterlogged_tick(state, pos);
+        let distance = self.leaf_distance_at(nstate) + 1;
+        if distance != 1 || table.int(state, p.distance) != distance {
+            self.schedule_tick(pos, block, 1);
+        }
+        state
+    },
+    Class::Liquid => {
+        let fluid = b.fluid(state);
+        if fluid.is_source() || b.fluid(nstate).is_source() {
+            let delay = self.fluid_tick_delay(fluid.kind(), pos);
+            self.schedule_fluid_tick(pos, fluid.kind(), delay);
+        }
+        if dir == Direction::Down && self.should_bubble_column_occupy(state) {
+            self.try_schedule_bubble_column(pos, nstate, block);
+        }
+        sup!()
+    },
+    Class::MangrovePropagule => {
+        self.waterlogged_tick(state, pos);
+        if dir == Direction::Up && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::MossyCarpet => {
+        if !self.can_survive(state, pos) {
+            return Some(air);
+        }
+        let updated = self.mossy_carpet_updated_state(state, pos, false);
+        if self.mossy_carpet_has_faces(updated) {
+            updated
+        } else {
+            air
+        }
+    },
+    Class::Multiface => {
+        self.waterlogged_tick(state, pos);
+        if !Direction::ALL
+            .into_iter()
+            .any(|d| self.multiface_has_face(state, d))
+        {
+            air
+        } else if self.multiface_has_face(state, dir)
+            && !self.multiface_can_attach_at(rel(pos, dir), dir)
+        {
+            let removed = table.set_bool(state, self.direction_prop(dir), false);
+            if Direction::ALL
+                .into_iter()
+                .any(|d| self.multiface_has_face(removed, d))
+            {
+                removed
+            } else {
+                air
+            }
+        } else {
+            state
+        }
+    },
+    Class::PistonHead => {
+        if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::Note => {
+        if dir.normal()[1] != 0 {
+            self.note_block_instrument(pos, state)
+        } else {
+            sup!()
+        }
+    },
+    Class::Observer => {
+        if b.facing(state) == dir && !table.bool(state, p.powered) {
+            self.observer_start_signal(pos, block);
+        }
+        sup!()
+    },
+    Class::RedstoneWallTorch
+    | Class::WallTorch
+    | Class::TripWireHook
+    | Class::WallBanner
+    | Class::WallSign => {
+        let attached = dir.opposite() == b.facing(state);
+        let fails = attached && !self.can_survive(state, pos);
+        match class {
+            Class::RedstoneWallTorch | Class::WallTorch => {
+                if fails {
                     air
-                }
-            }
-            Class::DoublePlant => {
-                let half = table.text(state, p.half);
-                let lower = half == "lower";
-                if dir.normal()[1] == 0
-                    || lower != (dir == Direction::Up)
-                    || (b.is_block(nstate, block) && table.text(nstate, p.half) != half)
-                {
-                    if lower && dir == Direction::Down && !self.can_survive(state, pos) {
-                        air
-                    } else {
-                        sup!()
-                    }
-                } else {
-                    air
-                }
-            }
-            Class::PitcherCrop => {
-                if table.int(state, p.age) >= 3 {
-                    sup!()
-                } else if self.can_survive(state, pos) {
-                    state
-                } else {
-                    air
-                }
-            }
-            Class::FaceAttachedHorizontalDirectional | Class::Lantern => {
-                if class == Class::Lantern {
-                    self.waterlogged_tick(state, pos);
-                    let connected = if table.bool(state, p.hanging) {
-                        Direction::Down
-                    } else {
-                        Direction::Up
-                    };
-                    survive_or_air!(connected.opposite() == dir)
-                } else {
-                    survive_or_air!(self.face_attached_connected(state).opposite() == dir)
-                }
-            }
-            Class::FallingBlock => {
-                let delay = if class_is(b, block, Class::DragonEgg) {
-                    5
-                } else {
-                    2
-                };
-                self.schedule_tick(pos, block, delay);
-                sup!()
-            }
-            Class::Farmland | Class::Path => {
-                if dir == Direction::Up && !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                sup!()
-            }
-            Class::Fence => {
-                self.waterlogged_tick(state, pos);
-                if is_horizontal(dir) {
-                    let sturdy = b.is_face_sturdy(nstate, dir.opposite());
-                    table.set_bool(
-                        state,
-                        self.direction_prop(dir),
-                        self.fence_connects_to(pos, state, nstate, sturdy, dir.opposite()),
-                    )
-                } else {
-                    sup!()
-                }
-            }
-            Class::IronBars => {
-                self.waterlogged_tick(state, pos);
-                if is_horizontal(dir) {
-                    let sturdy = b.is_face_sturdy(nstate, dir.opposite());
-                    table.set_bool(
-                        state,
-                        self.direction_prop(dir),
-                        self.bars_attach_to(pos, state, nstate, sturdy, dir),
-                    )
-                } else {
-                    sup!()
-                }
-            }
-            Class::FenceGate => {
-                if axis_of(clockwise(b.facing(state))) != axis_of(dir) {
-                    sup!()
-                } else {
-                    let other = self.rel_state(pos, dir.opposite());
-                    let in_wall = self.fence_gate_in_wall(nstate) || self.fence_gate_in_wall(other);
-                    table.set_bool(state, p.in_wall, in_wall)
-                }
-            }
-            Class::Fire => {
-                if self.can_survive(state, pos) {
-                    let age = table.int(state, p.age);
-                    self.fire_state_with_age(pos, age)
-                } else {
-                    air
-                }
-            }
-            Class::SoulFire => {
-                if self.can_survive(state, pos) {
-                    b.default_of(block)
-                } else {
-                    air
-                }
-            }
-            Class::GrowingPlantBody => {
-                let growth = b.data(state).growth_direction;
-                if dir == growth.opposite() && !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, 1);
-                }
-                let (head, _) = self.growing_plant_pair(block);
-                if dir == growth && !b.is_block(nstate, block) && !b.is_block(nstate, head) {
-                    let age = self.random().next_int_bound(25).unwrap_or(0);
-                    let head_state = table.set_int(b.default_of(head), p.age, age);
-                    return Some(if class_is(b, block, Class::CaveVinesPlant) {
-                        table.set_bool(head_state, p.berries, table.bool(state, p.berries))
-                    } else {
-                        head_state
-                    });
-                }
-                if b.data(state).schedule_fluid_ticks {
-                    self.schedule_water_tick(pos);
-                }
-                sup!()
-            }
-            Class::GrowingPlantHead => {
-                let growth = b.data(state).growth_direction;
-                let (_, body) = self.growing_plant_pair(block);
-                let to_body = |sim: &Self| {
-                    let body_state = b.default_of(body);
-                    if class_is(b, block, Class::CaveVines) {
-                        sim.b
-                            .table
-                            .set_bool(body_state, p.berries, table.bool(state, p.berries))
-                    } else {
-                        body_state
-                    }
-                };
-                if dir == growth.opposite() {
-                    if !self.can_survive(state, pos) {
-                        self.schedule_tick(pos, block, 1);
-                    } else {
-                        let next = self.rel_state(pos, growth);
-                        if b.is_block(next, block) || b.is_block(next, body) {
-                            return Some(to_body(self));
-                        }
-                    }
-                }
-                if dir != growth || (!b.is_block(nstate, block) && !b.is_block(nstate, body)) {
-                    if b.data(state).schedule_fluid_ticks {
-                        self.schedule_water_tick(pos);
-                    }
-                    sup!()
-                } else {
-                    to_body(self)
-                }
-            }
-            Class::HangingMoss => {
-                let above_state = self.above_state(pos);
-                if !(self.multiface_can_attach_at(above(pos), Direction::Up)
-                    || b.is_block(above_state, block))
-                {
-                    self.schedule_tick(pos, block, 1);
-                }
-                table.set_bool(state, p.tip, !b.is_block(self.below_state(pos), block))
-            }
-            Class::HangingRoots => {
-                if dir == Direction::Up && !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::HugeMushroom => {
-                if b.is_block(nstate, block) {
-                    table.set_bool(state, self.direction_prop(dir), false)
-                } else {
-                    sup!()
-                }
-            }
-            Class::Ladder => {
-                if dir.opposite() == b.facing(state) && !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                self.waterlogged_tick(state, pos);
-                sup!()
-            }
-            Class::Leaves => {
-                self.waterlogged_tick(state, pos);
-                let distance = self.leaf_distance_at(nstate) + 1;
-                if distance != 1 || table.int(state, p.distance) != distance {
-                    self.schedule_tick(pos, block, 1);
-                }
-                state
-            }
-            Class::Liquid => {
-                let fluid = b.fluid(state);
-                if fluid.is_source() || b.fluid(nstate).is_source() {
-                    let delay = self.fluid_tick_delay(fluid.kind(), pos);
-                    self.schedule_fluid_tick(pos, fluid.kind(), delay);
-                }
-                if dir == Direction::Down && self.should_bubble_column_occupy(state) {
-                    self.try_schedule_bubble_column(pos, nstate, block);
-                }
-                sup!()
-            }
-            Class::MangrovePropagule => {
-                self.waterlogged_tick(state, pos);
-                survive_or_air!(dir == Direction::Up)
-            }
-            Class::MossyCarpet => {
-                if !self.can_survive(state, pos) {
-                    return Some(air);
-                }
-                let updated = self.mossy_carpet_updated_state(state, pos, false);
-                if self.mossy_carpet_has_faces(updated) {
-                    updated
-                } else {
-                    air
-                }
-            }
-            Class::Multiface => {
-                self.waterlogged_tick(state, pos);
-                if !Direction::ALL
-                    .into_iter()
-                    .any(|d| self.multiface_has_face(state, d))
-                {
-                    air
-                } else if self.multiface_has_face(state, dir)
-                    && !self.multiface_can_attach_at(rel(pos, dir), dir)
-                {
-                    let removed = table.set_bool(state, self.direction_prop(dir), false);
-                    if Direction::ALL
-                        .into_iter()
-                        .any(|d| self.multiface_has_face(removed, d))
-                    {
-                        removed
-                    } else {
-                        air
-                    }
                 } else {
                     state
                 }
             }
-            Class::PistonHead => survive_or_air!(dir.opposite() == b.facing(state)),
-            Class::Note => {
-                if dir.normal()[1] != 0 {
-                    self.note_block_instrument(pos, state)
-                } else {
-                    sup!()
-                }
-            }
-            Class::Observer => {
-                if b.facing(state) == dir && !table.bool(state, p.powered) {
-                    self.observer_start_signal(pos, block);
-                }
-                sup!()
-            }
-            Class::RedstoneWallTorch
-            | Class::WallTorch
-            | Class::TripWireHook
-            | Class::WallBanner
-            | Class::WallSign => {
-                let attached = dir.opposite() == b.facing(state);
-                let fails = attached && !self.can_survive(state, pos);
-                match class {
-                    Class::RedstoneWallTorch | Class::WallTorch => {
-                        if fails {
-                            air
-                        } else {
-                            state
-                        }
-                    }
-                    _ => {
-                        if fails {
-                            air
-                        } else {
-                            sup!()
-                        }
-                    }
-                }
-            }
-            Class::RedstoneWire => self.redstone_wire_update_shape(state, pos, dir, npos, nstate),
-            Class::Repeater => {
-                if dir == Direction::Down && !self.can_support_rigid_block_on(npos, nstate) {
+            _ => {
+                if fails {
                     air
-                } else if !self.level.is_client_side() && axis_of(dir) != axis_of(b.facing(state)) {
-                    let locked = self.diode_is_locked(pos, state);
-                    table.set_bool(state, p.locked, locked)
                 } else {
                     sup!()
                 }
             }
-            Class::Scaffolding => {
-                self.waterlogged_tick(state, pos);
-                self.schedule_tick(pos, block, 1);
-                state
+        }
+    },
+    Class::RedstoneWire => self.redstone_wire_update_shape(state, pos, dir, npos, nstate),
+    Class::Repeater => {
+        if dir == Direction::Down && !self.can_support_rigid_block_on(npos, nstate) {
+            air
+        } else if !self.level.is_client_side() && axis_of(dir) != axis_of(b.facing(state)) {
+            let locked = self.diode_is_locked(pos, state);
+            table.set_bool(state, p.locked, locked)
+        } else {
+            sup!()
+        }
+    },
+    Class::Scaffolding => {
+        self.waterlogged_tick(state, pos);
+        self.schedule_tick(pos, block, 1);
+        state
+    },
+    Class::Seagrass => {
+        let result = sup!();
+        if !b.is_air(result) {
+            self.schedule_water_tick(pos);
+        }
+        result
+    },
+    Class::Snowy => {
+        if dir == Direction::Up {
+            table.set_bool(state, p.snowy, b.in_set(nstate, &t.snow))
+        } else {
+            sup!()
+        }
+    },
+    Class::Speleothem => {
+        self.waterlogged_tick(state, pos);
+        if !matches!(dir, Direction::Up | Direction::Down) {
+            return Some(state);
+        }
+        let tip = table
+            .dir(state, p.vertical_direction)
+            .unwrap_or(Direction::Up);
+        if tip == Direction::Down && self.ticks.has_block_tick(pos, block) {
+            return Some(state);
+        }
+        if dir == tip.opposite() && !self.can_survive(state, pos) {
+            self.schedule_tick(pos, block, if tip == Direction::Down { 2 } else { 1 });
+            state
+        } else {
+            let merge = table.text(state, p.thickness) == "tip_merge";
+            let thickness = self.speleothem_thickness(pos, tip, merge);
+            table.set_text(state, p.thickness, thickness)
+        }
+    },
+    Class::Stair => {
+        self.waterlogged_tick(state, pos);
+        if is_horizontal(dir) {
+            let shape = self.stairs_shape(state, pos);
+            table.set_text(state, p.shape, shape)
+        } else {
+            sup!()
+        }
+    },
+    Class::TripWire => {
+        if is_horizontal(dir) {
+            let connect = self.tripwire_should_connect_to(nstate, dir);
+            table.set_bool(state, self.direction_prop(dir), connect)
+        } else {
+            sup!()
+        }
+    },
+    Class::Vine => {
+        if dir == Direction::Down {
+            sup!()
+        } else {
+            let updated = self.vine_updated_state(state, pos);
+            if self.vine_count_faces(updated) == 0 {
+                air
+            } else {
+                updated
             }
-            Class::Seagrass => {
-                let result = sup!();
-                if !b.is_air(result) {
-                    self.schedule_water_tick(pos);
-                }
-                result
+        }
+    },
+    Class::Wall => {
+        self.waterlogged_tick(state, pos);
+        match dir {
+            Direction::Down => sup!(),
+            Direction::Up => {
+                let sides = [
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ]
+                .map(|d| table.text(state, self.direction_prop(d)) != "none");
+                self.wall_shape(state, npos, nstate, sides)
             }
-            Class::Snowy => {
-                if dir == Direction::Up {
-                    table.set_bool(state, p.snowy, b.in_set(nstate, &t.snow))
-                } else {
-                    sup!()
-                }
-            }
-            Class::Speleothem => {
-                self.waterlogged_tick(state, pos);
-                if !matches!(dir, Direction::Up | Direction::Down) {
-                    return Some(state);
-                }
-                let tip = table
-                    .dir(state, p.vertical_direction)
-                    .unwrap_or(Direction::Up);
-                if tip == Direction::Down && self.ticks.has_block_tick(pos, block) {
-                    return Some(state);
-                }
-                if dir == tip.opposite() && !self.can_survive(state, pos) {
-                    self.schedule_tick(pos, block, if tip == Direction::Down { 2 } else { 1 });
-                    state
-                } else {
-                    let merge = table.text(state, p.thickness) == "tip_merge";
-                    let thickness = self.speleothem_thickness(pos, tip, merge);
-                    table.set_text(state, p.thickness, thickness)
-                }
-            }
-            Class::Stair => {
-                self.waterlogged_tick(state, pos);
-                if is_horizontal(dir) {
-                    let shape = self.stairs_shape(state, pos);
-                    table.set_text(state, p.shape, shape)
-                } else {
-                    sup!()
-                }
-            }
-            Class::TripWire => {
-                if is_horizontal(dir) {
-                    let connect = self.tripwire_should_connect_to(nstate, dir);
-                    table.set_bool(state, self.direction_prop(dir), connect)
-                } else {
-                    sup!()
-                }
-            }
-            Class::Vine => {
-                if dir == Direction::Down {
-                    sup!()
-                } else {
-                    let updated = self.vine_updated_state(state, pos);
-                    if self.vine_count_faces(updated) == 0 {
-                        air
+            _ => {
+                let opposite = dir.opposite();
+                let sides = [
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ]
+                .map(|d| {
+                    if d == dir {
+                        self.wall_connects_to(
+                            pos,
+                            state,
+                            nstate,
+                            b.is_face_sturdy(nstate, opposite),
+                            opposite,
+                        )
                     } else {
-                        updated
+                        table.text(state, self.direction_prop(d)) != "none"
                     }
-                }
+                });
+                let above_pos = above(pos);
+                let above_state = self.state(above_pos);
+                self.wall_shape(state, above_pos, above_state, sides)
             }
-            Class::Wall => {
-                self.waterlogged_tick(state, pos);
-                match dir {
-                    Direction::Down => sup!(),
-                    Direction::Up => {
-                        let sides = [
-                            Direction::North,
-                            Direction::East,
-                            Direction::South,
-                            Direction::West,
-                        ]
-                        .map(|d| table.text(state, self.direction_prop(d)) != "none");
-                        self.wall_shape(state, npos, nstate, sides)
-                    }
-                    _ => {
-                        let opposite = dir.opposite();
-                        let sides = [
-                            Direction::North,
-                            Direction::East,
-                            Direction::South,
-                            Direction::West,
-                        ]
-                        .map(|d| {
-                            if d == dir {
-                                self.wall_connects_to(
-                                    pos,
-                                    state,
-                                    nstate,
-                                    b.is_face_sturdy(nstate, opposite),
-                                    opposite,
-                                )
-                            } else {
-                                table.text(state, self.direction_prop(d)) != "none"
-                            }
-                        });
-                        let above_pos = above(pos);
-                        let above_state = self.state(above_pos);
-                        self.wall_shape(state, above_pos, above_state, sides)
-                    }
-                }
-            }
-            Class::WallHangingSign => {
-                survive_or_air!(axis_of(dir) == axis_of(clockwise(b.facing(state))))
-            }
-            Class::PotentSulfur => {
-                let next = self.potent_sulfur_state(state, pos);
-                // validBlockState: a block that was no geyser starts its
-                // block entity's countdown over when it becomes dormant.
-                if table.text(next, p.potent_sulfur_state) == "dormant"
-                    && !matches!(
-                        table.text(state, p.potent_sulfur_state),
-                        "erupting" | "dormant"
-                    )
-                {
-                    self.level.reset_potent_sulfur_countdown(pos);
-                }
-                next
-            }
-            Class::NetherPortal => {
-                let x_axis = table.text(state, p.axis) == "x";
-                let update_axis = axis_of(dir);
-                let wrong_axis =
-                    update_axis != if x_axis { Axis::X } else { Axis::Z } && update_axis != Axis::Y;
-                if !wrong_axis
-                    && !b.is_block(nstate, block)
-                    && !self.find_portal_shape(pos, x_axis).is_complete()
-                {
-                    air
-                } else {
-                    sup!()
-                }
-            }
-            _ => return None,
-        })
-    }
+        }
+    },
+    Class::WallHangingSign => {
+        if axis_of(dir) == axis_of(clockwise(b.facing(state))) && !self.can_survive(state, pos) {
+            air
+        } else {
+            sup!()
+        }
+    },
+    Class::PotentSulfur => {
+        let next = self.potent_sulfur_state(state, pos);
+        // validBlockState: a block that was no geyser starts its
+        // block entity's countdown over when it becomes dormant.
+        if table.text(next, p.potent_sulfur_state) == "dormant"
+            && !matches!(
+                table.text(state, p.potent_sulfur_state),
+                "erupting" | "dormant"
+            )
+        {
+            self.level.reset_potent_sulfur_countdown(pos);
+        }
+        next
+    },
+    Class::NetherPortal => {
+        let x_axis = table.text(state, p.axis) == "x";
+        let update_axis = axis_of(dir);
+        let wrong_axis =
+            update_axis != if x_axis { Axis::X } else { Axis::Z } && update_axis != Axis::Y;
+        if !wrong_axis
+            && !b.is_block(nstate, block)
+            && !self.find_portal_shape(pos, x_axis).is_complete()
+        {
+            air
+        } else {
+            sup!()
+        }
+    },
+}
 
+impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     // ---- family helpers ----
 
     /// `PotentSulfurBlock.validBlockState` (the geyser block-entity countdown
