@@ -2942,16 +2942,16 @@ fn score_target_holder<'a>(
         Value::String(name) => (name == "this").then_some(this).flatten(),
         Value::Object(o) => match o
             .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("minecraft:context")
+            .and_then(Value::as_str)?
             .trim_start_matches("minecraft:")
         {
             "fixed" => o.get("name").and_then(Value::as_str),
-            _ => o
+            "context" => o
                 .get("target")
                 .and_then(Value::as_str)
                 .filter(|name| *name == "this")
                 .and(this),
+            _ => None,
         },
         _ => None,
     }
