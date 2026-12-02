@@ -935,6 +935,7 @@ fn player_slots_follow_the_container_slots_in_menu_order() {
                 id: "test:player_slots",
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory,
                 player_equipment: false,
                 data_slots: 0,
@@ -1068,4 +1069,72 @@ fn player_slots_follow_the_container_slots_in_menu_order() {
     assert_eq!(bare.slot_move_count(), 0);
     assert_eq!(bare.visible_slots().collect::<Vec<_>>(), [base]);
     assert_eq!(set(&bare, 1, Some([26.0, 18.0])), Ok(()));
+}
+
+/// A menu whose whole layout is the opening player's own slots (`player_slots`): its menu
+/// slots are those inventory indices in declared order, over the inventory grid, and the
+/// screen draws each player slot once.
+#[test]
+fn declared_player_slots_are_the_menus_whole_layout() {
+    use mod_api::ScreenSlotRefusal::NoSuchSlot;
+    let indices = [39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40];
+    let kind: &'static sunrise_level::containers::ModMenuType =
+        Box::leak(Box::new(sunrise_level::containers::ModMenuType {
+            id: "test:tweaker",
+            owner: "test",
+            slots: 0,
+            player_slots: indices.to_vec(),
+            player_inventory: false,
+            player_equipment: false,
+            data_slots: 0,
+            owned_slots: None,
+            results: vec![],
+            inputs: Vec::new(),
+            links: None,
+            crafting: None,
+        }));
+    let s = OpenNativeScreen {
+        menu: OpenNativeMenu {
+            key: (0, 0, 0),
+            window: 1,
+            generation: 1,
+            name: "test:tweaker".into(),
+            title: None,
+            block: None,
+            pos: None,
+            mod_type: Some(kind),
+            data: Vec::new(),
+        },
+        slot_moves: Default::default(),
+        layout_revision: 0,
+        shown: true,
+        detached: false,
+        screen: mod_api::__private::OwnedMenuScreen::new(
+            "test",
+            0,
+            mod_api::MenuScreen::new(mod_api::MenuScreenLayout {
+                width: 176.0,
+                height: 166.0,
+                inventory_x: 8.0,
+                inventory_y: 84.0,
+                ..Default::default()
+            }),
+        ),
+    };
+    // Declared order, starting on the inventory grid nine to a row.
+    assert_eq!(s.declared_slot(0), Some(Some([8.0, 84.0])));
+    assert_eq!(s.declared_slot(8), Some(Some([152.0, 84.0])));
+    assert_eq!(s.declared_slot(9), Some(Some([8.0, 102.0])));
+    assert_eq!(s.declared_slot(13), Some(Some([80.0, 102.0])));
+    assert_eq!(s.declared_slot(14), None);
+    assert_eq!(
+        s.slot_moves.set(14, s.declared_slot(14), None),
+        Err(NoSuchSlot)
+    );
+    // The type shows only these player slots; the inventory's own grid is not added.
+    assert_eq!(s.player_menu_slot(9), None);
+    assert_eq!(
+        s.visible_slots().collect::<Vec<_>>(),
+        [500, 501, 502, 503, 0, 1, 2, 3, 4, 5, 6, 7, 8, 504]
+    );
 }

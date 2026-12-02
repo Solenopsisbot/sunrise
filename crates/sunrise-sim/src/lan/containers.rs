@@ -643,10 +643,16 @@ impl Hub {
         let Some(menu) = &self.guests[i].menu else {
             return;
         };
-        for j in 0..menu.player_slots() + menu.equipment_slots() {
-            items.push(self.guests[i].menu_slot(menu_player_slot(j)));
+        for slot in menu.size..menu.slot_count() {
+            let Some(slot) = menu.player_menu_slot(slot) else {
+                continue;
+            };
+            items.push(self.guests[i].menu_slot(slot));
         }
         let (window, state) = (menu.window, (menu.state + 1) & 0x7FFF);
+        let declared: Vec<usize> = menu
+            .mod_type
+            .map_or_else(Vec::new, |kind| kind.player_slots.clone());
         self.send_menu_snapshot(i, window, state, &items);
         self.guests.update(i, |g| {
             let Some(menu) = g.menu.as_mut() else {
@@ -655,12 +661,13 @@ impl Hub {
             menu.state = state;
             menu.sent = items;
             let equipment = menu.equipment_slots() != 0;
-            if menu.player_slots() != 0 {
+            if menu.inventory_slots() != 0 {
                 g.inventory_told();
             }
             if equipment {
                 g.equipment_told();
             }
+            g.declared_player_slots_told(&declared);
         });
     }
 
@@ -942,7 +949,9 @@ impl Hub {
         let g = &self.guests[i];
         match &g.menu {
             Some(m) if slot < m.size => m.slots.get(world, g, slot),
-            Some(m) if slot < m.slot_count() => g.menu_slot(menu_player_slot(slot - m.size)),
+            Some(m) if slot < m.slot_count() => {
+                m.player_menu_slot(slot).and_then(|slot| g.menu_slot(slot))
+            }
             Some(_) => None,
             None => g.menu_slot(slot),
         }
@@ -1402,6 +1411,12 @@ impl Hub {
         let resend = self.sync_click_prediction(i, p, &mut state, &items, |slot| {
             changed.contains(&slot) || sent_changes.get(slot).copied().unwrap_or(false)
         });
+        // The inventory menu slot each open menu slot tells, when a click settles it.
+        let player_menu_slots: Vec<Option<usize>> =
+            match self.guests[i].menu.as_ref().filter(|_| in_menu) {
+                Some(menu) => (0..total).map(|slot| menu.player_menu_slot(slot)).collect(),
+                None => Vec::new(),
+            };
         // What the client now believes equals the server's state.
         self.guests.update(i, |g| {
             if in_menu {
@@ -1415,7 +1430,9 @@ impl Hub {
                     .chain(changed.iter().copied())
                     .chain(resend.iter().copied());
                 for slot in settled.filter(|&s| (own..total).contains(&s)) {
-                    g.menu_sent[menu_player_slot(slot - own)] = items[slot].clone();
+                    if let Some(Some(target)) = player_menu_slots.get(slot) {
+                        g.menu_sent[*target] = items[slot].clone();
+                    }
                 }
                 if let Some(m) = g.menu.as_mut() {
                     m.state = state;
@@ -1557,7 +1574,7 @@ impl Hub {
 /// The inventory menu's slot (`InventoryMenu`'s numbering) of the n-th player slot of a
 /// container menu: the 27 main slots, the hotbar, then a mod menu type's armour from head to
 /// feet and off hand (`player_equipment`).
-fn menu_player_slot(n: usize) -> usize {
+pub(crate) fn menu_player_slot(n: usize) -> usize {
     match n {
         0..36 => n + 9,
         36..40 => n - 31,
@@ -1624,6 +1641,7 @@ mod tests {
                 id: MENU,
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: true,
                 data_slots: 0,

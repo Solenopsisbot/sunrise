@@ -490,7 +490,7 @@ impl crate::game::ServerGame<'_> {
                         && usize::try_from(click.slot).is_ok_and(|slot| slot < menu.slot_count())
                 })
                 .and_then(|menu| {
-                    if menu.mod_type.is_some() && menu.player_slots() == 0 {
+                    if menu.mod_type.is_some() && menu.inventory_slots() == 0 {
                         Some(ClickReply::Inventory)
                     } else if click.button == OFFHAND_BUTTON
                         && (menu.mod_type.is_some() || menu.slots == Slots::Native)

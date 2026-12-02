@@ -64,6 +64,7 @@ fn a_mod_menu_part_decides_whether_its_menu_stays_open() {
         id: "test:shell",
         owner: "test",
         slots: 27,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,

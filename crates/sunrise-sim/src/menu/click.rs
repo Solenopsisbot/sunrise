@@ -228,7 +228,7 @@ struct MenuSlotTarget<'a, 'e> {
 impl StackedSlotTarget for MenuSlotTarget<'_, '_> {
     fn slot_kind(&self) -> StackedSlotKind {
         match self.menu.state.slots[self.slot].role {
-            Role::Inert | Role::Hidden => StackedSlotKind::Inert,
+            Role::Inert | Role::Hidden | Role::ModDisplay => StackedSlotKind::Inert,
             Role::Output => StackedSlotKind::Output,
             Role::Potion => StackedSlotKind::Potion,
             Role::CraftResult

@@ -673,15 +673,27 @@ impl crate::game::ClientGame<'_> {
         };
         let inventory_x = self.native_screen_inventory_x().unwrap_or(8.0);
         match i {
-            // A mod screen's committed move of a player slot, else the grid below.
-            0..36 if let Some(p) = self.native_screen_player_slot(i) => p,
+            // A mod screen's committed move of a declared player slot, then a player slot.
+            0..36
+                if let Some(p) = self
+                    .native_screen_declared_player_slot(i)
+                    .or_else(|| self.native_screen_player_slot(i)) =>
+            {
+                p
+            }
             0..9 => (inventory_x + i as f32 * 18.0, 142.0 + shift),
             9..36 => (
                 inventory_x + ((i - 9) % 9) as f32 * 18.0,
                 84.0 + shift + ((i - 9) / 9) as f32 * 18.0,
             ),
-            // A mod screen's armour and off hand (`player_equipment`).
-            500..505 if let Some(p) = self.native_screen_equipment_slot(i) => p,
+            // A mod screen's armour and off hand (`player_equipment`), declared first.
+            500..505
+                if let Some(p) = self
+                    .native_screen_declared_player_slot(i)
+                    .or_else(|| self.native_screen_equipment_slot(i)) =>
+            {
+                p
+            }
             500..504 => (8.0, 8.0 + (i - 500) as f32 * 18.0),
             // InventoryMenu: the shield slot.
             504 => (77.0, 62.0),

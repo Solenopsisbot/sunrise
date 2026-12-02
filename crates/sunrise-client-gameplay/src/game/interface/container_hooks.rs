@@ -598,6 +598,7 @@ mod tests {
             id: "test:big",
             owner: "test",
             slots: 201,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,

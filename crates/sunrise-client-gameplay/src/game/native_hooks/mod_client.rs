@@ -660,7 +660,7 @@ impl crate::game::ClientGame<'_> {
             let [x, y] = s.layout().title_label.unwrap_or([8.0, 6.0]);
             batch.text_styled(atlas, &title, ox + x, oy + y, grey, false);
         }
-        if s.player_slots() != 0 {
+        if s.inventory_slots() != 0 {
             let inventory = self.translate_with_fallback("container.inventory", "Inventory");
             let [x, y] = s
                 .layout()
@@ -2394,6 +2394,16 @@ impl crate::game::ClientGame<'_> {
     /// declaring `player_equipment`.
     pub(in crate::game) fn native_screen_equipment_slot(&self, slot: usize) -> Option<(f32, f32)> {
         let [x, y] = self.shown_native_screen()?.equipment_slot_position(slot)?;
+        Some((x, y))
+    }
+
+    /// Where the open mod screen puts a declared `player_slots` entry backing game slot
+    /// `slot` (0..36 the inventory, 500..505 the armour and off hand).
+    pub(in crate::game) fn native_screen_declared_player_slot(
+        &self,
+        slot: usize,
+    ) -> Option<(f32, f32)> {
+        let [x, y] = self.shown_native_screen()?.declared_player_position(slot)?;
         Some((x, y))
     }
 

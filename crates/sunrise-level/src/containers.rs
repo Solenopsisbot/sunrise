@@ -29,14 +29,19 @@ pub fn mod_container_insert_allowed(
 
 /// A content mod's menu type (`data/<id>/sunrise/menu/`, vanilla's
 /// `MenuType`): its container slots, its data slots (`ContainerData`) and the
-/// slots players only take from. Its slots are the container's, then the player's
-/// 27 main and 9 hotbar slots, then the player's armour (head to feet) and off hand.
+/// slots players only take from. Its slots are the container's, then the opening player's
+/// declared `player_slots`, then the player's 27 main and 9 hotbar slots, then the player's
+/// armour (head to feet) and off hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModMenuType {
     pub id: &'static str,
     /// Package ID, which need not match the menu's namespace.
     pub owner: &'static str,
     pub slots: usize,
+    /// The opening player's own `Inventory` indices this menu shows, in menu order, as
+    /// display-only slots backed by `MenuSlotBacking::Player(n)`: 0..36 the inventory,
+    /// 36..40 the armour from feet to head, 40 the off hand.
+    pub player_slots: Vec<usize>,
     /// Whether this menu appends the player's main inventory and hotbar.
     pub player_inventory: bool,
     /// Whether this menu appends the player's armour and off hand after the inventory
@@ -57,7 +62,7 @@ pub struct ModMenuType {
 
 impl ModMenuType {
     /// The player's main inventory and hotbar slots this menu shows: 36 or none.
-    pub fn player_slots(&self) -> usize {
+    pub fn inventory_slots(&self) -> usize {
         if self.player_inventory { 36 } else { 0 }
     }
 
@@ -66,17 +71,28 @@ impl ModMenuType {
         if self.player_equipment { 5 } else { 0 }
     }
 
-    pub fn slot_count(&self) -> usize {
-        self.slots + self.player_slots() + self.equipment_slots()
+    /// The player slots this menu appends after its container slots: the declared
+    /// `player_slots` first, then the inventory and equipment groups.
+    pub fn player_slot_total(&self) -> usize {
+        self.player_slots.len() + self.inventory_slots() + self.equipment_slots()
     }
 
-    /// The player's `Inventory` index menu slot `slot` shows: 9 to 35 for the 27 main
-    /// slots, 0 to 8 for the hotbar, 39 down to 36 for the armour from head to feet and
-    /// 40 for the off hand. None for a container slot or one past the menu.
+    pub fn slot_count(&self) -> usize {
+        self.slots + self.player_slot_total()
+    }
+
+    /// The player's `Inventory` index menu slot `slot` shows, in menu order: the declared
+    /// `player_slots`, then the 27 main slots (9 to 35), the hotbar (0 to 8), the armour from
+    /// head to feet (39 down to 36) and the off hand (40). None for a container slot or one
+    /// past the menu.
     pub fn player_index(&self, slot: usize) -> Option<usize> {
         let n = slot.checked_sub(self.slots)?;
+        if let Some(&index) = self.player_slots.get(n) {
+            return Some(index);
+        }
+        let n = n - self.player_slots.len();
         Some(match n {
-            _ if n >= self.player_slots() + self.equipment_slots() => return None,
+            _ if n >= self.inventory_slots() + self.equipment_slots() => return None,
             0..27 => n + 9,
             27..36 => n - 27,
             36..40 => 75 - n,
@@ -161,6 +177,7 @@ impl From<ModMenuTypeEntry> for ModMenuType {
             id: Box::leak(id.into_boxed_str()),
             owner: Box::leak(owner.into_boxed_str()),
             slots,
+            player_slots: Vec::new(),
             player_inventory,
             player_equipment: false,
             data_slots,
@@ -1130,6 +1147,58 @@ pub fn block_menu_type(block: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use sunrise_core::random::{LegacyRandom, RandomSource};
+
+    /// A declared `player_slots` list is the menu's own prefix, in its order, backed by those
+    /// `Inventory` indices; the inventory and equipment groups follow it unchanged.
+    #[test]
+    fn declared_player_slots_are_the_menus_own_backings_in_order() {
+        let menu = |player_slots: Vec<usize>, player_inventory: bool| ModMenuType {
+            id: "test:tweaker",
+            owner: "test",
+            slots: 2,
+            player_slots,
+            player_inventory,
+            player_equipment: false,
+            data_slots: 0,
+            owned_slots: None,
+            results: Vec::new(),
+            inputs: Vec::new(),
+            crafting: None,
+            links: None,
+        };
+        let tweaker = menu(vec![39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40], false);
+        assert_eq!(tweaker.slot_count(), 16);
+        assert_eq!(tweaker.player_slot_total(), 14);
+        assert_eq!(
+            (0..16).map(|s| tweaker.player_index(s)).collect::<Vec<_>>(),
+            [
+                None,
+                None,
+                Some(39),
+                Some(38),
+                Some(37),
+                Some(36),
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8),
+                Some(40),
+            ]
+        );
+        assert_eq!(tweaker.player_index(16), None);
+        // With the whole inventory group as well, its 36 slots follow the declared ones.
+        let both = menu(vec![40, 36, 27], true);
+        assert_eq!(both.slot_count(), 2 + 3 + 36);
+        assert_eq!(both.player_index(2), Some(40));
+        assert_eq!(both.player_index(4), Some(27));
+        assert_eq!(both.player_index(5), Some(9));
+        assert_eq!(both.player_index(5 + 27), Some(0));
+    }
 
     #[test]
     fn stock_item_factories_construct_the_slots_their_type_coverage_promises() {

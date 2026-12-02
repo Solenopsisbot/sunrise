@@ -5,6 +5,7 @@
 //! menu are returned for the game to drop.
 #[path = "menu/backing.rs"]
 mod backing;
+use super::containers::menu_player_slot;
 use super::guest::{Guest, LiveGuestView};
 use crate::menu::linked::{linked_stacks, shown};
 pub use crate::menu::{LinkedSlots, linked_slot_count};
@@ -157,9 +158,15 @@ pub fn asks_still_valid(mod_type: Option<&crate::containers::ModMenuType>, menu:
 }
 
 impl Menu {
-    pub fn player_slots(&self) -> usize {
+    pub fn inventory_slots(&self) -> usize {
         self.mod_type
-            .map_or(36, crate::containers::ModMenuType::player_slots)
+            .map_or(36, crate::containers::ModMenuType::inventory_slots)
+    }
+
+    /// The player's own inventory slots this menu type declared (`player_slots`), in menu
+    /// order before the inventory group.
+    pub fn declared_player_slots(&self) -> usize {
+        self.mod_type.map_or(0, |kind| kind.player_slots.len())
     }
 
     /// The player's armour and off-hand slots after the inventory: a mod menu type's
@@ -170,7 +177,20 @@ impl Menu {
     }
 
     pub fn slot_count(&self) -> usize {
-        self.size + self.player_slots() + self.equipment_slots()
+        self.size + self.declared_player_slots() + self.inventory_slots() + self.equipment_slots()
+    }
+
+    /// The inventory menu's slot (`ServerPlayer.inventoryMenu` numbering) that menu slot
+    /// `slot` shows, for a slot past the container's. None for a container slot or one past
+    /// the menu.
+    pub fn player_menu_slot(&self, slot: usize) -> Option<usize> {
+        match self.mod_type {
+            Some(kind) => kind.player_index(slot).map(inventory_menu_slot),
+            None => {
+                let n = slot.checked_sub(self.size)?;
+                (n < self.inventory_slots()).then(|| menu_player_slot(n))
+            }
+        }
     }
 
     /// Stack limits for an explicitly declared transient container; owned types are blockless.
@@ -1185,6 +1205,18 @@ impl crate::menu::SlotView for HostedSlotView<'_, '_> {
 /// Inventory index of the n-th player slot of a container menu (27 main, then hotbar).
 fn player_slot(n: usize) -> usize {
     if n < 27 { 9 + n } else { n - 27 }
+}
+
+/// The inventory menu's slot (`ServerPlayer.inventoryMenu` numbering) of the player's
+/// `Inventory` index `index`: hotbar 0..9, main 9..36, armour 36..40 from feet to head, off
+/// hand 40.
+pub(crate) fn inventory_menu_slot(index: usize) -> usize {
+    match index {
+        0..9 => index + 36,
+        9..36 => index,
+        36..40 => 44 - index,
+        _ => 45,
+    }
 }
 
 /// Inventory.add-like merge of `stack` into slots `range` (moveItemStackTo).
@@ -2438,6 +2470,7 @@ pub(crate) mod tests {
             id: "test:station",
             owner: "test",
             slots: 5,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -2604,6 +2637,7 @@ pub(crate) mod tests {
             id: "test:station",
             owner: "test",
             slots: 6,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -3955,6 +3989,7 @@ pub(crate) mod tests {
             id: "test:result_menu",
             owner: "test",
             slots: 1,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -4456,6 +4491,7 @@ pub(crate) mod tests {
                 id: "test:live_slots",
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -4633,6 +4669,7 @@ pub(crate) mod tests {
                 id: "test:processor",
                 owner: "test",
                 slots: 3,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -4647,6 +4684,7 @@ pub(crate) mod tests {
                 id: "test:filter",
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,

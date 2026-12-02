@@ -2377,7 +2377,7 @@ fn a_block_menu_click_commits_only_the_replacement_or_a_fresh_default() {
                         g.offhand = offhand.clone();
                     });
                     let menu = hub.guests[0].menu.as_ref().unwrap();
-                    assert_eq!(menu.player_slots(), 36);
+                    assert_eq!(menu.inventory_slots(), 36);
                     let state = menu.state;
                     let expected = hub.stack(&offhand);
                     assert!(expected.is_some());

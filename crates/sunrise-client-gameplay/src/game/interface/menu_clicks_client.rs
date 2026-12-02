@@ -533,6 +533,10 @@ impl crate::game::ClientGame<'_> {
                 };
                 let map = MenuSlotMap {
                     container: count,
+                    player_slots: match kind {
+                        Kind::Mod(t) => t.player_slots.as_slice(),
+                        _ => &[],
+                    },
                     base: if matches!(kind, Kind::Mod(_)) {
                         sunrise_gameplay_common::game::inventory_slots::MOD_MENU_SLOT_BASE
                     } else {
@@ -548,6 +552,7 @@ impl crate::game::ClientGame<'_> {
                 let table = self.common.craft_size == 3;
                 let map = MenuSlotMap {
                     container: 0,
+                    player_slots: &[],
                     base: 300,
                     table,
                     cells: self.common.craft_size * self.common.craft_size,
@@ -985,6 +990,9 @@ fn menu_index_of(
 #[derive(Clone, Copy)]
 struct MenuSlotMap {
     container: usize,
+    /// A mod menu type's declared player slots (the opening player's `Inventory` indices),
+    /// in menu order after the container slots.
+    player_slots: &'static [usize],
     base: usize,
     table: bool,
     cells: usize,
@@ -1014,17 +1022,27 @@ impl MenuSlotMap {
                 _ => None,
             }
         } else {
+            use sunrise_gameplay_common::game::inventory_slots::player_slot_id;
             match g {
                 g if g >= self.base && g < self.base + self.container => Some(g - self.base),
-                9..36 => Some(main + g - 9),
-                0..9 => Some(main + 27 + g),
-                500..505 if self.equipment => Some(main + 36 + g - 500),
+                _ if let Some(n) = self
+                    .player_slots
+                    .iter()
+                    .position(|&index| player_slot_id(index) == g) =>
+                {
+                    Some(self.container + n)
+                }
+                9..36 => Some(main + self.player_slots.len() + g - 9),
+                0..9 => Some(main + self.player_slots.len() + 27 + g),
+                500..505 if self.equipment => Some(main + self.player_slots.len() + 36 + g - 500),
                 _ => None,
             }
         }
     }
     fn to_game(self, i: usize) -> Option<usize> {
+        use sunrise_gameplay_common::game::inventory_slots::player_slot_id;
         let main = self.main();
+        let declared = self.player_slots.len();
         if self.plain {
             match i {
                 0 => None,
@@ -1037,13 +1055,15 @@ impl MenuSlotMap {
             }
         } else if i < self.container {
             Some(self.base + i)
-        } else if i < self.container + 27 {
-            Some(9 + i - self.container)
-        } else if i < self.container + 36 {
-            Some(i - self.container - 27)
+        } else if i < self.container + declared {
+            Some(player_slot_id(self.player_slots[i - self.container]))
+        } else if i < self.container + declared + 27 {
+            Some(9 + i - self.container - declared)
+        } else if i < self.container + declared + 36 {
+            Some(i - self.container - declared - 27)
         } else {
             // `equipment`: the armour from head to feet, then the off hand.
-            Some(500 + i - self.container - 36)
+            Some(500 + i - self.container - declared - 36)
         }
     }
 }

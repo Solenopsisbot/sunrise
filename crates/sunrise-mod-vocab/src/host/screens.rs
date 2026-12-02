@@ -67,12 +67,15 @@ pub trait ScreensClientHost {
     /// Moves menu slot `slot` of the open screen of mod menu type `menu` to `pos`, or
     /// deactivates/hides it with None, as a Java screen that lays its slots out again sets
     /// `Slot.x`/`Slot.y` or toggles `Slot.isActive()` (Tinkers' station layouts). `slot`
-    /// ranges over `0..(container_len + player_slots + equipment)`, in menu order
+    /// ranges over `0..(container_len + declared + player_slots + equipment)`, in menu order
     /// (`AbstractContainerMenu.addStandardInventorySlots`): `0..container_len` indexes
     /// `MenuScreenLayout::slots` (including slots declared `None` at open, which start
-    /// inactive and may be activated later with `Some([x, y])`), and the `player_slots` the
-    /// menu declared (`MenuScreenOpen::player_slots`) follow: the main inventory's three rows,
-    /// then the hotbar. A player slot starts at the screen's `inventory_x`/`inventory_y` grid.
+    /// inactive and may be activated later with `Some([x, y])`), the opening player's
+    /// declared `player_slots` follow (`MenuScreenOpen::declared_player_slots`), then the
+    /// `player_slots` the menu declared (`MenuScreenOpen::player_slots`): the main
+    /// inventory's three rows, then the hotbar. A player slot starts at the screen's
+    /// `inventory_x`/`inventory_y` grid; a declared player slot starts there too, in its
+    /// declared order.
     /// A menu type declaring `player_equipment` adds 5 more (`equipment`; 0 otherwise): the
     /// armour from head to feet, from `armor_x`/`armor_y`, then the off hand at
     /// `offhand_x`/`offhand_y`.

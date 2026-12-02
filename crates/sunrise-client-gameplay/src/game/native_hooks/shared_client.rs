@@ -234,10 +234,15 @@ impl OpenNativeScreen {
         }
     }
 
-    pub(in crate::game) fn player_slots(&self) -> usize {
+    pub(in crate::game) fn inventory_slots(&self) -> usize {
         self.menu
             .mod_type
-            .map_or(36, sunrise_level::containers::ModMenuType::player_slots)
+            .map_or(36, sunrise_level::containers::ModMenuType::inventory_slots)
+    }
+
+    /// The opening player's own slots the type declared (`player_slots`): 0 or more.
+    fn declared_player_slots(&self) -> usize {
+        self.menu.mod_type.map_or(0, |kind| kind.player_slots.len())
     }
 
     /// The armour and off-hand slots after the inventory (`player_equipment`): 5 or none.
@@ -247,9 +252,9 @@ impl OpenNativeScreen {
             .map_or(0, sunrise_level::containers::ModMenuType::equipment_slots)
     }
 
-    /// Where the screen declared menu slot `slot` (container slots, then the
-    /// player's main inventory and hotbar, then its armour from head to feet and
-    /// off hand, as `AbstractContainerMenu.slots` holds them): Some(None) for a
+    /// Where the screen declared menu slot `slot` (container slots, then the type's declared
+    /// player slots, then the player's main inventory and hotbar, then its armour from head to
+    /// feet and off hand, as `AbstractContainerMenu.slots` holds them): Some(None) for a
     /// container slot declared inactive, None for no such slot.
     pub fn declared_slot(&self, slot: usize) -> Option<Option<[f32; 2]>> {
         let layout = self.layout();
@@ -257,8 +262,20 @@ impl OpenNativeScreen {
             return Some(declared.as_ref().map(|slot| slot.position));
         }
         let player = slot - layout.slots.len();
-        if player >= self.player_slots() {
-            return match player - self.player_slots() {
+        let declared = self.declared_player_slots();
+        if player < declared {
+            // A declared player slot starts on the inventory grid, in its declared order; the
+            // screen moves it with `set_screen_slot`.
+            let column = player % 9;
+            let row = player / 9;
+            return Some(Some([
+                layout.inventory_x + column as f32 * 18.0,
+                layout.inventory_y + row as f32 * 18.0,
+            ]));
+        }
+        let player = player - declared;
+        if player >= self.inventory_slots() {
+            return match player - self.inventory_slots() {
                 n if n >= self.equipment_slots() => None,
                 n @ 0..4 => Some(Some([layout.armor_x, layout.armor_y + n as f32 * 18.0])),
                 _ => Some(Some([layout.offhand_x, layout.offhand_y])),
@@ -283,7 +300,8 @@ impl OpenNativeScreen {
         } else {
             MAIN_INVENTORY_SLOTS + slot
         };
-        (player < self.player_slots()).then(|| self.layout().slots.len() + player)
+        (player < self.inventory_slots())
+            .then(|| self.layout().slots.len() + self.declared_player_slots() + player)
     }
 
     /// Where this frame puts the player's inventory slot `slot`: where the
@@ -300,7 +318,7 @@ impl OpenNativeScreen {
         let n = slot
             .checked_sub(500)
             .filter(|&n| n < self.equipment_slots())?;
-        Some(self.layout().slots.len() + self.player_slots() + n)
+        Some(self.layout().slots.len() + self.declared_player_slots() + self.inventory_slots() + n)
     }
 
     /// Where this frame puts equipment slot `slot` (500..505), as
@@ -309,6 +327,32 @@ impl OpenNativeScreen {
         let menu_slot = self.equipment_menu_slot(slot)?;
         self.slot_moves
             .position(menu_slot, self.declared_slot(menu_slot)?)
+    }
+
+    /// Menu slot of the declared `player_slots` that show the player's game slot `slot`
+    /// (0..36 the inventory, 500..505 the armour and off hand), in declared order.
+    fn declared_player_menu_slot(&self, slot: usize) -> Option<usize> {
+        use sunrise_gameplay_common::game::inventory_slots::player_slot_id;
+        let kind = self.menu.mod_type?;
+        let n = kind
+            .player_slots
+            .iter()
+            .position(|&index| player_slot_id(index) == slot)?;
+        Some(self.layout().slots.len() + n)
+    }
+
+    /// Where this frame puts the declared player slot backing game slot `slot`, when the
+    /// screen shows one.
+    fn declared_player_position(&self, slot: usize) -> Option<[f32; 2]> {
+        let menu_slot = self.declared_player_menu_slot(slot)?;
+        self.slot_moves
+            .position(menu_slot, self.declared_slot(menu_slot)?)
+    }
+
+    /// Whether a declared `player_slots` entry backs the player's game slot `slot`, so the
+    /// inventory or equipment group does not draw it a second time.
+    fn shows_declared_player_game_slot(&self, slot: usize) -> bool {
+        self.declared_player_menu_slot(slot).is_some()
     }
 
     pub(in crate::game) fn visible_container_slots(&self) -> impl Iterator<Item = usize> + '_ {
@@ -325,11 +369,20 @@ impl OpenNativeScreen {
     }
 
     pub fn visible_slots(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.player_slots())
+        use sunrise_gameplay_common::game::inventory_slots::player_slot_id;
+        let declared = self
+            .menu
+            .mod_type
+            .map_or(&[][..], |kind| kind.player_slots.as_slice());
+        let shows_declared = |slot: usize| self.shows_declared_player_game_slot(slot);
+        (0..self.inventory_slots())
+            .filter(move |&slot| !shows_declared(slot))
             .filter(move |&slot| self.player_slot_position(slot).is_some())
+            .chain(declared.iter().map(|&index| player_slot_id(index)))
             .chain(self.visible_container_slots())
             .chain(
                 (500..500 + self.equipment_slots())
+                    .filter(move |&slot| !shows_declared(slot))
                     .filter(move |&slot| self.equipment_slot_position(slot).is_some()),
             )
     }
