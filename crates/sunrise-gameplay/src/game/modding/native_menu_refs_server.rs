@@ -762,7 +762,10 @@ impl crate::game::ServerGame<'_> {
                     && !sunrise_level::containers::mod_menu_block_slots(&open.registry_id)
                         .is_empty()
                 {
-                    mapped = open.slots.read(world, guest).unwrap_or_default();
+                    let Some(read) = open.slots.read(world, guest) else {
+                        return None;
+                    };
+                    mapped = read;
                     main = &mapped;
                 }
                 let (grid, result) = if let Kind::Mod(layout) = kind
