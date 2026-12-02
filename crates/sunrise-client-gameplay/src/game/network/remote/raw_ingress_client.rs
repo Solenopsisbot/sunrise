@@ -44,11 +44,6 @@ impl crate::game::ClientGame<'_> {
         // teleport at 32 chunks) is forgotten at once, before whatever follows it.
         let mut forgotten = sunrise_level::fast_hash::FxHashSet::default();
         let mut forgotten_credits = Vec::new();
-        // A run of RemoveEntities packets coalesces into one batch when no mod
-        // observes per-packet or intermediate removal hooks and no live spectated
-        // camera entity needs per-packet detachment ordering.
-        let mut pending_removals: Vec<i32> = Vec::new();
-        let mut pending_removal_credits = Vec::new();
         let mut turn = ListenerTurn::default();
         while let Some(item) = events.pop_front() {
             // PacketProcessor checks eligibility for the queued outer action,
@@ -69,47 +64,13 @@ impl crate::game::ClientGame<'_> {
             if let Received::Event(Event::Packet(packet), _) = &item
                 && let C::ForgetLevelChunk(p) = &**packet
             {
-                if !pending_removals.is_empty() {
-                    let ids = std::mem::take(&mut pending_removals);
-                    self.handle_packet(C::RemoveEntities(play::RemoveEntities { ids }))?;
-                    pending_removal_credits.clear();
-                }
                 self.observe_client_packet(packet);
                 forgotten.insert((p.pos[0], p.pos[1]));
                 forgotten_credits.push(item.into_event_credit());
                 continue;
             }
-            if let Received::Event(Event::Packet(packet), _) = &item
-                && let C::RemoveEntities(p) = &**packet
-                && !mod_api::__private::listened(mod_api::HookId::EntityLeaveLevel)
-                && !mod_api::__private::listened(mod_api::HookId::ClientPacket)
-                && self
-                    .client
-                    .remote
-                    .as_ref()
-                    .is_none_or(|r| r.camera.is_none() || r.detached_camera.is_some())
-            {
-                if !forgotten.is_empty() {
-                    sunrise_level::spans::time("pr_forget", || {
-                        self.forget_remote_packets(&mut forgotten)
-                    });
-                    forgotten_credits.clear();
-                }
-                pending_removals.extend_from_slice(&p.ids);
-                pending_removal_credits.push(item.into_event_credit());
-                continue;
-            }
-            if !forgotten.is_empty() {
-                sunrise_level::spans::time("pr_forget", || {
-                    self.forget_remote_packets(&mut forgotten)
-                });
-                forgotten_credits.clear();
-            }
-            if !pending_removals.is_empty() {
-                let ids = std::mem::take(&mut pending_removals);
-                self.handle_packet(C::RemoveEntities(play::RemoveEntities { ids }))?;
-                pending_removal_credits.clear();
-            }
+            sunrise_level::spans::time("pr_forget", || self.forget_remote_packets(&mut forgotten));
+            forgotten_credits.clear();
             let chunk = matches!(item, Received::Chunk(_, _));
             if chunk && !overdue && !before_tick && *chunks >= CHUNK_PACKETS_PER_FRAME {
                 events.push_front(item);
@@ -197,17 +158,7 @@ impl crate::game::ClientGame<'_> {
             return Ok(());
         }
         if self.client.remote.is_some() {
-            if !forgotten.is_empty() {
-                sunrise_level::spans::time("pr_forget", || {
-                    self.forget_remote_packets(&mut forgotten)
-                });
-                forgotten_credits.clear();
-            }
-            if !pending_removals.is_empty() {
-                let ids = std::mem::take(&mut pending_removals);
-                self.handle_packet(C::RemoveEntities(play::RemoveEntities { ids }))?;
-                pending_removal_credits.clear();
-            }
+            sunrise_level::spans::time("pr_forget", || self.forget_remote_packets(&mut forgotten));
         }
         if let Some(r) = self.client.remote.as_mut() {
             r.backlog_since = if events.is_empty() {
