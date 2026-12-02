@@ -68,8 +68,8 @@ pub use crate::parts::ItemKeyError;
 pub use data_maps::FakeDataMaps;
 pub use journal::FakeJournal;
 pub use level::{
-    FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
-    FakeTank,
+    FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
+    FakeLevel, FakeSound, FakeTank,
 };
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
 pub use recipes::FakeRecipes;
@@ -288,6 +288,10 @@ pub struct FakeHost {
     pub sounds: Vec<FakeSound>,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
+    /// The block updates the level was told about (`set_break_progress`, `send_block_updated`,
+    /// `block_event` and the neighbour notices), in call order and outside the journal, as the
+    /// game sends them at once.
+    pub block_updates: Vec<FakeBlockUpdate>,
     /// The holders' attachments: a lone map answers for any holder, and is the map of the level
     /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
@@ -377,6 +381,15 @@ impl FakeHost {
             },
         });
     }
+    /// Records `update` in call order: at once outside a transaction, as the game sends it, and
+    /// with what waits for the outermost commit inside one, which an abort drops with the level.
+    fn record_block_update(&mut self, update: FakeBlockUpdate) {
+        if self.journal.depth() == 0 {
+            self.block_updates.push(update);
+        } else {
+            self.level.block_updates.push(update);
+        }
+    }
     fn container_slot(&self, at: BlockSide, slot: usize) -> Option<&ItemStack> {
         let items = self.level.standing(at.level, at.pos)?.items.as_ref()?;
         items.slots.get(slot)?.as_ref()
@@ -463,6 +476,8 @@ impl FakeHost {
             for queued in std::mem::take(&mut self.level.fluid_effects) {
                 self.play_fluid_effects(queued);
             }
+            let queued = std::mem::take(&mut self.level.block_updates);
+            self.block_updates.extend(queued);
         }
         Ok((committed, published))
     }
@@ -1142,6 +1157,7 @@ crate::impl_backend_areas!(
         fluids_energy,
         items,
         keys,
+        level_block_updates,
         level_blocks,
         level_ticking,
         player_inventory,
@@ -1530,17 +1546,102 @@ crate::impl_backend_mut_areas!(
     )
 );
 
-/// The fake is a mock backend without push invalidation, so a capability cache there asks again
-/// rather than being told a position changed, as the read's own contract says.
+/// The fake answers the `level_block_updates` area from its own level: the capability
+/// generation a test invalidates, and the block updates a test's code sends, which the fake
+/// records instead of delivering. Its listener answer is the documented one for a mock backend
+/// without push invalidation, so a [`BlockCapabilityCache`](crate::BlockCapabilityCache) there
+/// polls: it compares the level's facts at every `get` and looks its capability up again when
+/// one of them moves.
+impl crate::prelude::LevelBlockUpdatesBackend for FakeHost {
+    fn level_capability_generation(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64> {
+        self.level.capability_generation(level, pos)
+    }
+}
 impl crate::prelude::LevelBlockUpdatesBackendMut for FakeHost {
+    fn level_invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        self.level.invalidate_capabilities(level, pos)
+    }
     fn level_register_capability_listener(
         &mut self,
-        _: crate::BlockSide,
-    ) -> Option<(
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-    )> {
+        _: BlockSide,
+    ) -> Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::atomic::AtomicBool>)>
+    {
         None
+    }
+    fn level_set_break_progress(
+        &mut self,
+        level: LevelRef,
+        breaker: i32,
+        pos: [i32; 3],
+        progress: i32,
+    ) -> bool {
+        if !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BreakProgress {
+            level,
+            breaker,
+            pos,
+            progress,
+        });
+        true
+    }
+    fn level_send_block_updated(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        if !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BlockUpdated { level, pos });
+        true
+    }
+    fn level_block_event(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        block: crate::BlockKey,
+        a: i32,
+        b: i32,
+    ) -> bool {
+        if !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BlockEvent {
+            level,
+            pos,
+            block,
+            a,
+            b,
+        });
+        true
+    }
+    fn level_update_neighbors(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        source: crate::BlockState,
+        update: crate::NeighbourUpdate,
+    ) -> Result<bool, crate::LevelWriteError> {
+        if !self.level.loaded(level, pos) {
+            return Ok(false);
+        }
+        self.record_block_update(FakeBlockUpdate::NeighborsUpdated {
+            level,
+            pos,
+            source,
+            update,
+        });
+        Ok(true)
+    }
+    fn level_neighbor_changed(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        source: crate::BlockState,
+    ) -> Result<bool, crate::LevelWriteError> {
+        if !self.level.loaded(level, pos) {
+            return Ok(false);
+        }
+        self.record_block_update(FakeBlockUpdate::NeighborChanged { level, pos, source });
+        Ok(true)
     }
 }
 
@@ -1645,6 +1746,10 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "testing/data_maps_tests.rs"]
 mod data_maps_tests;
+
+#[cfg(test)]
+#[path = "testing/block_updates_tests.rs"]
+mod block_updates_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
