@@ -49,6 +49,9 @@ impl SideOps for crate::game::client_side::ClientState {
     fn side_clicker(game: &mut Self::Game<'_>) -> (u128, i32) {
         game.client_clicker()
     }
+    fn side_click_sneaking(game: &mut Self::Game<'_>) -> bool {
+        game.remote_shift_down()
+    }
     fn side_acting_or_local_player(game: &Self::Game<'_>) -> Option<PlayerRef> {
         game.client_acting_or_local_player()
     }

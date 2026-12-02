@@ -9,6 +9,7 @@ pub fn block_click<'a>(
     hand: crate::Hand,
     stack: Option<&'a crate::ItemStack>,
     player: (u128, i32),
+    sneaking: bool,
 ) -> crate::BlockClick<'a> {
     crate::BlockClick {
         side,
@@ -19,6 +20,7 @@ pub fn block_click<'a>(
         stack,
         player: player.0,
         player_entity_id: player.1,
+        sneaking,
     }
 }
 /// Build the `item_fished` event view (the bobber's id and position) at its vocabulary boundary.

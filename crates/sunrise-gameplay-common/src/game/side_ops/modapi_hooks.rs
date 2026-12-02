@@ -52,6 +52,13 @@ pub trait ModapiHooksSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_clicker(self)
     }
 
+    /// Whether the clicking player's sneak is held for this click, as the click itself
+    /// reads it: the acting player's flag on a server, the local player's last-tick
+    /// input on a client.
+    fn side_click_sneaking(&mut self) -> bool {
+        <Self::State as SideOps>::side_click_sneaking(self)
+    }
+
     fn side_acting_or_local_player(&self) -> Option<PlayerRef> {
         <Self::State as SideOps>::side_acting_or_local_player(self)
     }
@@ -91,6 +98,7 @@ pub trait SideOps: Sized {
     fn side_ask_swim_eligibility(game: &Self::Game<'_>, check: SwimmingCheck) -> Option<bool>;
     fn side_acting_id(game: &mut Self::Game<'_>) -> u128;
     fn side_clicker(game: &mut Self::Game<'_>) -> (u128, i32);
+    fn side_click_sneaking(game: &mut Self::Game<'_>) -> bool;
     fn side_acting_or_local_player(game: &Self::Game<'_>) -> Option<PlayerRef>;
     fn side_chunks_loaded(game: &mut Self::Game<'_>);
     fn side_chunks_unloaded(game: &mut Self::Game<'_>, unloaded: &[Arc<Chunk>]);

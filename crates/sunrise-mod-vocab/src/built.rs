@@ -209,6 +209,7 @@ pub struct BlockClick<'a> {
     pub stack: Option<&'a ItemStack>,
     pub player: u128,
     pub player_entity_id: i32,
+    pub sneaking: bool,
 }
 impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
     fn from(v: BlockClick<'a>) -> Self {
@@ -221,6 +222,7 @@ impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
             stack,
             player,
             player_entity_id,
+            sneaking,
         } = v;
         Self {
             side,
@@ -231,6 +233,7 @@ impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
             stack,
             player,
             player_entity_id,
+            sneaking,
         }
     }
 }

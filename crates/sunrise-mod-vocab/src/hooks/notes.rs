@@ -395,7 +395,9 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   player's state is swapped in, so `host.players().acting_player`, `PlayerRef::tell` and the item helpers reach them.
 - **`right_click_block(click, use_block, use_item, cancellation_result, canceled)`** : NeoForge's `PlayerInteractEvent.RightClickBlock`, a player's right click on a
   block, once per hand where `useItemOn` starts, on the clicking client and on the server (`click.side`). `click`
-  (`BlockClick`) names the level, block, hit, hand, held stack and the player's UUID and entity id. `use_block`
+  (`BlockClick`) names the level, block, hit, hand, held stack, the player's UUID and entity id, and
+  whether the player sneaks (`click.sneaking`, `Player.isShiftKeyDown` at the click: a plain click and a
+  sneak click can mean different things to a block). `use_block`
   and `use_item` (`TriState`) force the block's use or the item's `useOn` off, or on (the block even while
   sneaking with something in either hand, the item even with an empty hand or while it cools down).   Default skips sneak with either hand full (both-stacks bypass remains open in #2934) and requires a held item off cooldown; forced empty use reaches `ItemAfterBlock` with no stack or Part.
   Adventure restrictions still apply. Cancelling skips both and answers `cancellation_result` (`InteractionResult`, default `Pass`, which goes on to the item's own use and the other

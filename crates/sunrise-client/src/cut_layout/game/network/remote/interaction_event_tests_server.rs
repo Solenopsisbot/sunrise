@@ -1416,6 +1416,62 @@ fn right_click_block_explicit_allow_overrides_sneak_skip_on_both_sides() {
 #[cfg(feature = "client")]
 #[test]
 #[ignore = "daily"]
+fn right_click_block_carries_the_players_sneak_state_on_both_sides() {
+    fn run<'g, S: InteractionSide<'g>>(observer: &Observer, game: &mut S) {
+        let registry = game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let lever = game
+            .with_props(
+                registry.default_state("minecraft:lever").unwrap(),
+                &[("face", "floor")],
+            )
+            .unwrap();
+        game.world.set(0, 63, 0, stone).unwrap();
+        game.set_test_forced_hit(Some(hit()));
+        *observer.0.lock().unwrap() = Controls {
+            use_block: TriState::False,
+            use_item: TriState::False,
+            ..Controls::default()
+        };
+        // The click event hears the sneak held for the click itself, so a block can
+        // tell a plain click from a sneak click. Every hand's click carries it.
+        for sneaking in [false, true] {
+            S::interaction_set_sneak(game, sneaking);
+            game.world.set(0, 64, 0, lever).unwrap();
+            use_block(game);
+            let state = observer.0.lock().unwrap();
+            assert!(
+                !state.click_sneaks.is_empty(),
+                "{:?}: the click fired",
+                S::LOGICAL_SIDE
+            );
+            assert!(
+                state.click_sneaks.iter().all(|heard| *heard == sneaking),
+                "{:?}: a click with sneak {sneaking} heard {:?}",
+                S::LOGICAL_SIDE,
+                state.click_sneaks
+            );
+            drop(state);
+            observer.0.lock().unwrap().click_sneaks.clear();
+        }
+    }
+
+    let observer = Observer::default();
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "sneak_click_observer",
+        Box::new(observer.clone()),
+    )]
+    .into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        with_interaction_server_game(|game| run(&observer, game));
+        with_interaction_client_game(|game| run(&observer, game));
+    });
+}
+
+#[cfg(feature = "client")]
+#[test]
+#[ignore = "daily"]
 fn right_click_block_forced_item_use_reaches_empty_hand_on_both_sides() {
     fn run<'g, S: InteractionSide<'g>>(observer: &Observer, game: &mut S) {
         let side = S::LOGICAL_SIDE;
