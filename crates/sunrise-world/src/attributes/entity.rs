@@ -84,37 +84,6 @@ pub struct Catalog {
     ids: BTreeMap<String, AttributeId>,
     defaults: BTreeMap<String, Arc<[Option<f64>]>>,
 }
-/// The attributes `LivingEntity.createLivingAttributes` puts on every living
-/// entity, at their defaults, plus the follow range `Mob.createMobAttributes`
-/// adds: the supplier a `Mob` starts from (`Catalog::with_mob_row`).
-const BARE_MOB_ATTRIBUTES: &[&str] = &[
-    "minecraft:air_drag_modifier",
-    "minecraft:armor",
-    "minecraft:armor_toughness",
-    "minecraft:attack_knockback",
-    "minecraft:below_name_distance",
-    "minecraft:bounciness",
-    "minecraft:burning_time",
-    "minecraft:camera_distance",
-    "minecraft:entity_interaction_range",
-    "minecraft:explosion_knockback_resistance",
-    "minecraft:fall_damage_multiplier",
-    "minecraft:friction_modifier",
-    "minecraft:gravity",
-    "minecraft:jump_strength",
-    "minecraft:knockback_resistance",
-    "minecraft:max_absorption",
-    "minecraft:max_health",
-    "minecraft:movement_efficiency",
-    "minecraft:movement_speed",
-    "minecraft:name_tag_distance",
-    "minecraft:oxygen_bonus",
-    "minecraft:safe_fall_distance",
-    "minecraft:scale",
-    "minecraft:step_height",
-    "minecraft:water_movement_efficiency",
-    "minecraft:waypoint_transmit_range",
-];
 /// A row `Catalog::with_entity_row` or `Catalog::with_entity_additions`
 /// refused: an override names an attribute the catalog does not know, or the
 /// template (or, for additions, the entity type itself) has no row of its own.
@@ -124,6 +93,7 @@ pub enum EntityRowError {
     UnknownAttribute { entity: String, attribute: String },
     UnknownTemplate { entity: String, template: String },
     UnknownEntity { entity: String },
+    MissingMobSupplier,
 }
 impl fmt::Display for EntityRowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -143,6 +113,10 @@ impl fmt::Display for EntityRowError {
                     "entity {entity} has no attribute row to add to (a mod's type needs a declared set first)"
                 )
             }
+            Self::MissingMobSupplier => write!(
+                f,
+                "the attribute catalog has no vanilla mob supplier row"
+            ),
         }
     }
 }
@@ -329,8 +303,9 @@ impl Catalog {
         )
     }
     /// A copy of the catalog with `entity`'s supplier built from the bare `Mob`'s
-    /// own attributes (`Mob.createMobAttributes`: every `LivingEntity` attribute
-    /// at its default, plus `minecraft:follow_range` 16) and `overrides`: a
+    /// own attributes (`Mob.createMobAttributes`: the attributes common to the
+    /// loaded vanilla living suppliers at their registered defaults, plus the
+    /// follow range attribute's registered default) and `overrides`: a
     /// template-less living type a code mod declared
     /// (`Registrar::declare_living_entity`). An override id the catalog does not
     /// know refuses, naming the entity.
@@ -340,14 +315,21 @@ impl Catalog {
         overrides: &[(String, f64)],
     ) -> Result<Catalog, EntityRowError> {
         let mut bases = vec![None; self.attributes.len()];
-        for name in BARE_MOB_ATTRIBUTES {
-            if let Some(id) = self.ids.get(*name) {
-                bases[id.0] = Some(self.attributes[id.0].definition.default_value());
+        if self.defaults.is_empty() {
+            return Err(EntityRowError::MissingMobSupplier);
+        }
+        // The vanilla exporter records every living type's supplier in this
+        // catalog. Their intersection is LivingEntity.createLivingAttributes,
+        // without copying a hand-maintained list of attribute ids.
+        for id in 0..self.attributes.len() {
+            if self.defaults.values().all(|row| row[id].is_some()) {
+                bases[id] = Some(self.attributes[id].definition.default_value());
             }
         }
-        // `Mob.createMobAttributes` adds the follow range on top of the living set.
+        // `Mob.createMobAttributes` adds follow range on top of that set. Its
+        // base comes from the registered attribute definition, as vanilla does.
         if let Some(id) = self.ids.get("minecraft:follow_range") {
-            bases[id.0] = Some(16.0);
+            bases[id.0] = Some(self.attributes[id.0].definition.default_value());
         }
         self.with_bases(
             entity,
@@ -669,9 +651,10 @@ mod row_tests {
     }
 
     /// A template-less living type starts from the bare `Mob`'s supplier
-    /// (`Mob.createMobAttributes`): every `LivingEntity` attribute the catalog
-    /// knows, at its default, plus a follow range of 16 — never a vanilla mob's
-    /// row — with the declaration's own bases on top.
+    /// (`Mob.createMobAttributes`): the attributes common to the loaded vanilla
+    /// living suppliers at their registered defaults, plus follow range at its
+    /// registered default — never a vanilla mob's row — with the declaration's
+    /// own bases on top.
     #[test]
     fn a_template_less_row_starts_from_the_bare_mob() {
         let catalog = catalog();
@@ -689,8 +672,9 @@ mod row_tests {
         // An attribute the `Mob` has takes `LivingEntity.createLivingAttributes`'
         // default (the catalog's 0.0 armor), not a template's.
         assert_eq!(row.type_default("mymod:robit", "armor"), Some(0.0));
-        // `Mob.createMobAttributes` adds the follow range at 16, not the catalog's 32.
-        assert_eq!(row.type_default("mymod:robit", "follow_range"), Some(16.0));
+        // `Mob.createMobAttributes` uses follow range's registered default,
+        // not a value copied from a vanilla mob row.
+        assert_eq!(row.type_default("mymod:robit", "follow_range"), Some(32.0));
         // A declared base outside `LivingEntity`'s own set still lands.
         assert_eq!(row.type_default("mymod:robit", "luck"), Some(2.0));
         // An attribute the catalog does not know refuses, naming the type.

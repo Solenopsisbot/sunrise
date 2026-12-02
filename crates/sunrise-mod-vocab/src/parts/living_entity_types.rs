@@ -129,10 +129,11 @@ pub trait LivingEntityTypesRegistrar {
     /// and its other hooks run for it as they do for any mob.
     ///
     /// `description.attributes` are attribute bases on top of the bare `Mob`'s
-    /// own set (`Mob.createMobAttributes`: `LivingEntity`'s attributes at their
-    /// defaults, plus a follow range of 16); an attribute omitted keeps that
-    /// base. An attribute the game does not know refuses the resource load,
-    /// naming the type.
+    /// own set (`Mob.createMobAttributes`: the attributes common to the loaded
+    /// vanilla living suppliers at their registered defaults, plus follow range
+    /// at its registered default); an attribute omitted keeps that base. An
+    /// attribute the game does not know refuses the resource load, naming the
+    /// type.
     ///
     /// Returns the type's registered [`EntityTypeKey`](crate::EntityTypeKey), the same key
     /// `r.entity_type_key` resolves for that id.

@@ -565,7 +565,12 @@ mod living_entity_type_tests {
             .into(),
             Default::default(),
             crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
-            crate::RuntimeEnvironment::new(crate::Dist::Client, "26.3".into(), "test".into(), false),
+            crate::RuntimeEnvironment::new(
+                crate::Dist::Client,
+                sunrise_core::VANILLA_VERSION.into(),
+                "test".into(),
+                false,
+            ),
         );
         crate::load_state::with_test_registration_data(data, || {
             let (_phase, mut registrar) = registrar();
