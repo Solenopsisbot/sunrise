@@ -4,8 +4,8 @@ ids = [
     "type:LivingEntityType",
     "type:LivingEntityTypeDeclaration",
     "type:LivingEntityRegistrationError",
-    "type:MobCategory.name",
-    "type:MobCategory.from_name",
+    "method:MobCategory::name",
+    "method:MobCategory::from_name",
 ]
 why = "Adds a typed registration surface for a template-less living entity type. A code mod declares a PathfinderMob-based type with its category, dimensions, tracking settings and attribute base overrides. Omitted attributes come from the bare Mob supplier read from the loaded vanilla attribute catalog, and the type receives no vanilla mob's goals, sounds, model or saved class fields. Invalid identifiers, duplicates, non-finite values, malformed attributes and late registration return typed refusals."
 migrate = "New surface. Register the type through LivingEntityTypesRegistrar::declare_living_entity during startup, handle LivingEntityRegistrationError, and rebuild native mods against the new SDK. The mod API lead's approval is pending."
