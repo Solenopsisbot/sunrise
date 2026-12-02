@@ -1079,6 +1079,10 @@ pub fn parse_runtime_fluid_ingredient(
 pub mod ingredient_parser;
 #[path = "__private/platform.rs"]
 pub mod platform;
+/// What a registration run declared, for tests that must run one without installing it.
+#[cfg(any(test, feature = "testing"))]
+#[path = "__private/recorded_registration.rs"]
+pub mod recorded_registration;
 
 /// Side- and override-filtered ordinary dependency rows, in their original direction.
 /// Host-only: this is not the author-facing package inventory.
