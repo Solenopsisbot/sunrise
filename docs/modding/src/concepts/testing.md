@@ -62,7 +62,15 @@ through the game's own parse — `host.recipe_ingredient`, `host.recipes_of_type
 bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer through `host.block_states()`, and
 `host.registries.fluid_bucket(fluid, item)` the bucket the game registers for it, which `FluidKey::bucket` answers
 and `ItemKey::bucket_fluid` answers back through `host.block_states()`, so the empty bucket's `ITEM_FLUIDS` fills
-to it and the filled one drains.
+to it and the filled one drains. `FluidKey::id(host)` names a fluid the test resolved, the same answer the game's
+registry gives, so a tank's save and load round trip.
+
+Game rules answer from the fake level's `game_rules`, seeded with vanilla's defaults: `level.game_rule(host,
+"keep_inventory")` (namespaced or bare), the typed `level.game_rule_bool`/`level.game_rule_int` for a rule your mod
+declared, and `level.visit_game_rules(host, &mut visit)` for all of them with their values. `level.set_game_rule(host,
+rule, value)` writes the table inside the transaction, refusing an unknown rule and a value of the other kind or
+outside the rule's range as `/gamerule` does, so an aborted transaction puts the rule back. The fake fires no hook
+from a write: `dispatch_game_rule_changed` is what a test calls to reach a listener.
 
 A fake's constructors do not install or resolve entity types. Declare its entities with
 `host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.This freezes the current load's table with requested mod keys, the player type and every kind in
