@@ -1322,7 +1322,8 @@ pub mod tests {
         let sticks = |n| Some(stack("minecraft:stick", n, 0));
         let apples = Some(stack("minecraft:apple", 3, 0));
         let mut world = two_chests([sticks(5), apples, sticks(4)]);
-        let only_sticks = |r: &ItemResource| r.item() == fixture_item_key("minecraft:stick");
+        let only_sticks =
+            |_: &dyn crate::Host, r: &ItemResource| r.item() == fixture_item_key("minecraft:stick");
         let moved = |world: &mut FakeHost, max| {
             let host: &mut dyn ServerHost = world;
             let from = here().capability(host, &ITEMS, FROM, None).unwrap();
@@ -1362,7 +1363,7 @@ pub mod tests {
                 Some("doubler"),
             );
         let moved =
-            host.transaction(|host, tx| move_resources(host, &from, &liar, |_| true, 64, Some(tx)));
+            host.transaction(|host, tx| move_resources(host, &from, &liar, |_, _| true, 64, Some(tx)));
         let owner = "doubler".to_owned();
         assert_eq!(
             moved,

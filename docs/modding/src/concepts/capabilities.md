@@ -79,7 +79,9 @@ Use `resource_util::move_resources` rather than moving the two sides independent
 extraction and rolls it back before insertion, then commits a step only if the source can give
 exactly what the destination accepted. An overanswer rolls back the whole helper call, even if
 the caller later commits the enclosing transaction. Pass capability references to keep provider
-names in an overanswer diagnostic. Stacking variants try occupied destination slots first.
+names in an overanswer diagnostic. The filter is given the host and the candidate, so a
+container's own insertion rule can decide which resource moves. Stacking variants try occupied
+destination slots first.
 See [Capability answer limits](#capability-answer-limits) and the `resource_util` module in
 the [generated API reference](../reference/api.md) for scans, wrappers and composition.
 

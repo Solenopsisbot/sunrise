@@ -415,7 +415,7 @@ pub mod tests {
             let source = here().capability(host, &FLUIDS, from, from_side).unwrap();
             let target = here().capability(host, &FLUIDS, to, to_side).unwrap();
             match host.transaction(|host, tx| {
-                move_resources(host, &source, &target, |_| true, max, Some(tx))
+                move_resources(host, &source, &target, |_, _| true, max, Some(tx))
             }) {
                 Ok(moved) => Ok(moved),
                 Err(crate::TransactionError::Aborted(over)) => Err(over),
@@ -784,8 +784,8 @@ pub mod tests {
             // first move through the liar fails, and its error aborts the transaction, so
             // every tank holds what it held.
             let moved = host.transaction(|host, tx| {
-                let first = move_resources(host, &other, &tank, |_| true, 300, Some(tx))?;
-                let second = move_resources(host, &source, &tank, |_| true, 300, Some(tx))?;
+                let first = move_resources(host, &other, &tank, |_, _| true, 300, Some(tx))?;
+                let second = move_resources(host, &source, &tank, |_, _| true, 300, Some(tx))?;
                 Ok::<_, crate::TransactionError<Overanswered>>(first + second)
             });
             let crate::TransactionError::Aborted(crate::TransactionError::Aborted(error)) =
