@@ -1052,6 +1052,26 @@ pub trait BaseGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .collect();
         Ok((ingredient.items.is_empty() || !known.is_empty()).then(|| Ingredient::of(known)))
     }
+    /// A sized fluid ingredient from recipe-file JSON text, resolved against
+    /// the current authoritative fluid tags (`Tags::fluids`) and fluid registry
+    /// (`BlockStatesHost::fluid_key`). Existing-empty tags retain an empty
+    /// ingredient; invalid JSON returns `RecipeJsonError::InvalidJson`.
+    fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<mod_api::SizedFluidIngredient>, mod_api::RecipeJsonError> {
+        let fluid_tags = crate::game::tables::WorldTablesExt::native_tag_items(self)
+            .filter(|items| items.tags_loaded(sunrise_items::items::TagRegistry::Fluid));
+        mod_api::__private::parse_runtime_fluid_ingredient(
+            json,
+            &|tag| {
+                fluid_tags?
+                    .tag_members(sunrise_items::items::TagRegistry::Fluid, tag)
+                    .map(|members| members.to_vec())
+            },
+            &|id| self.common().fluid_key(id),
+        )
+    }
     /// A stack as a recipe's `result` names it: `id` (a bare one as
     /// `minecraft:`), `count` (1 by default, up to 99) and `components`. None
     /// without an `id`, for an item the game doesn't know or a count outside

@@ -143,41 +143,37 @@ pub struct FluidIngredient {
     fluids: Vec<FluidKey>,
 }
 
+fn canonical_fluid_id(id: &str) -> std::borrow::Cow<'_, str> {
+    if id.contains(':') {
+        std::borrow::Cow::Borrowed(id)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{id}"))
+    }
+}
+
 impl FluidIngredient {
-    /// Parse a fluid, tag, list or standard shape against this load's fluid registry.
-    /// Invalid shapes or unknown names return a typed error; a list holding an entry
-    /// that isn't a fluid name or `#tag` is `Invalid`, never shortened.
-    pub fn from_json(
+    fn parse_with(
         v: &serde_json::Value,
-        context: &dyn DataLoadContext,
+        tag_members: &dyn Fn(&str) -> Option<Vec<String>>,
+        fluid_key: &dyn Fn(&str) -> Option<FluidKey>,
+        allow_empty_tags: bool,
     ) -> Result<Self, FluidIngredientError> {
-        let mut tags = std::collections::HashMap::new();
-        if let Some(list) = context.fluid_tags() {
-            tags.reserve(list.len());
-            for (tag, fluids) in list.iter() {
-                tags.insert(tag.clone(), fluids.iter().cloned().collect());
-            }
-        }
         // A custom kind is the item ingredient's hook; a fluid one fails
         // the file, as a kind outside these does.
         let keys = std::cell::RefCell::new(std::collections::HashMap::new());
         let unknown = std::cell::RefCell::new(None);
-        let source = WalkedIngredient::<()>::walk_resolved(
+        let source = WalkedIngredient::<()>::walk_resolved_tags(
             v,
-            &tags,
-            &|_| None,
-            &|_, _| None,
-            &|_| None,
+            &|tag| {
+                let canonical = canonical_fluid_id(tag);
+                tag_members(canonical.as_ref())
+            },
             &|id| {
-                let Some(key) = context.fluid_key(id) else {
+                let Some(key) = fluid_key(id) else {
                     *unknown.borrow_mut() = Some(id.to_owned());
                     return None;
                 };
-                let canonical = if id.contains(':') {
-                    id.to_owned()
-                } else {
-                    format!("minecraft:{id}")
-                };
+                let canonical = canonical_fluid_id(id).into_owned();
                 keys.borrow_mut().insert(canonical.clone(), key);
                 Some(canonical)
             },
@@ -189,7 +185,12 @@ impl FluidIngredient {
                     .as_ref()
                     .is_none_or(|(_, children)| children.iter().all(nonempty_tree))
         }
-        let source = source.filter(nonempty_tree).ok_or_else(|| {
+        let source = if allow_empty_tags {
+            source
+        } else {
+            source.filter(nonempty_tree)
+        }
+        .ok_or_else(|| {
             unknown.into_inner().map_or(
                 FluidIngredientError::Invalid,
                 FluidIngredientError::UnknownFluid,
@@ -198,6 +199,26 @@ impl FluidIngredient {
         let keys = keys.into_inner();
         let fluids = source.order.iter().map(|id| keys[id]).collect();
         Ok(Self { fluids })
+    }
+    /// Parse a fluid, tag, list or standard shape against this load's fluid registry.
+    /// Invalid shapes or unknown names return a typed error; a list holding an entry
+    /// that isn't a fluid name or `#tag` is `Invalid`, never shortened.
+    pub fn from_json(
+        v: &serde_json::Value,
+        context: &dyn DataLoadContext,
+    ) -> Result<Self, FluidIngredientError> {
+        let fluid_tags = context.fluid_tags();
+        Self::parse_with(
+            v,
+            &|tag| {
+                fluid_tags?
+                    .iter()
+                    .find(|(name, _)| name == tag)
+                    .map(|(_, fluids)| fluids.to_vec())
+            },
+            &|id| context.fluid_key(id),
+            false,
+        )
     }
     /// `FluidIngredient.test`: the stack's fluid among the ones the source
     /// named — and for a shape, each child its own way (any for
@@ -231,18 +252,52 @@ pub struct SizedFluidIngredient {
 }
 
 impl SizedFluidIngredient {
-    /// The sized ingredient of `v`, from its JSON form:
-    /// `{"ingredient": <fluid ingredient>, "amount": n}` — `amount`
-    /// defaults to a bucket (1000 mB) and must be positive.
-    pub fn from_json(v: &serde_json::Value, context: &dyn DataLoadContext) -> Option<Self> {
+    fn parse_with(
+        v: &serde_json::Value,
+        tag_members: &dyn Fn(&str) -> Option<Vec<String>>,
+        fluid_key: &dyn Fn(&str) -> Option<FluidKey>,
+        allow_empty_tags: bool,
+    ) -> Option<Self> {
         let o = v.as_object()?;
-        let ingredient = FluidIngredient::from_json(o.get("ingredient")?, context).ok()?;
+        let ingredient = FluidIngredient::parse_with(
+            o.get("ingredient")?,
+            tag_members,
+            fluid_key,
+            allow_empty_tags,
+        )
+        .ok()?;
         // `ExtraCodecs.POSITIVE_INT` with the bucket default.
         let amount = match o.get("amount") {
             Some(a) => u32::try_from(a.as_u64()?).ok().filter(|n| *n > 0)?,
             None => BUCKET_VOLUME,
         };
         Some(Self { ingredient, amount })
+    }
+    /// The sized ingredient of `v`, from its JSON form:
+    /// `{"ingredient": <fluid ingredient>, "amount": n}` — `amount`
+    /// defaults to a bucket (1000 mB) and must be positive.
+    pub fn from_json(v: &serde_json::Value, context: &dyn DataLoadContext) -> Option<Self> {
+        let fluid_tags = context.fluid_tags();
+        Self::parse_with(
+            v,
+            &|tag| {
+                fluid_tags?
+                    .iter()
+                    .find(|(name, _)| name == tag)
+                    .map(|(_, fluids)| fluids.to_vec())
+            },
+            &|id| context.fluid_key(id),
+            false,
+        )
+    }
+    pub(crate) fn parse_runtime_json(
+        json: &str,
+        tag_members: &dyn Fn(&str) -> Option<Vec<String>>,
+        fluid_key: &dyn Fn(&str) -> Option<FluidKey>,
+    ) -> Result<Option<Self>, crate::RecipeJsonError> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| crate::RecipeJsonError::InvalidJson)?;
+        Ok(Self::parse_with(&value, tag_members, fluid_key, true))
     }
     /// `SizedFluidIngredient.test`: the stack matches the ingredient and
     /// carries at least `amount` of it.

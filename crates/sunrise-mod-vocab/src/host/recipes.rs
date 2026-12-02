@@ -45,6 +45,22 @@ pub trait RecipesHost {
     fn recipe_ingredient(&self, json: &str) -> Result<Option<Ingredient>, RecipeJsonError>;
     /// Side: both.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// A sized fluid ingredient from recipe-file JSON text:
+    /// `{"ingredient": <fluid ingredient>, "amount": n}` — where `<fluid ingredient>`
+    /// is a fluid id (a bare one as `minecraft:`), a `#tag`, a list of them, or
+    /// `neoforge:compound`, `neoforge:intersection` or `neoforge:difference` over them,
+    /// and `amount` defaults to one bucket (1000 mB) and must be positive.
+    /// `#tag` resolves through the current authoritative fluid tags ([`Tags::fluids`]);
+    /// an existing-empty tag returns an empty ingredient whose `test` answers `false`.
+    /// Unknown fluid ids, missing or unavailable tags, invalid shapes, custom kinds and
+    /// non-positive amounts return `Ok(None)`. Invalid JSON is refused with
+    /// `RecipeJsonError::InvalidJson`.
+    fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<SizedFluidIngredient>, RecipeJsonError>;
+    /// Side: both.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// A stack from recipe-file `result` JSON text: `id` (a bare one as
     /// `minecraft:`), `count` (1 by default, up to 99) and `components`. None
     /// without an `id`, for an item the game doesn't know or a count outside

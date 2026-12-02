@@ -81,9 +81,15 @@ impl<A> WalkedIngredient<A> {
         custom: CustomIds<'_, A>,
         convert: IngredientData<'_>,
     ) -> Option<Self> {
-        Self::walk_resolved_with_components(v, tags, block_tags, custom, convert, convert, &|id| {
-            Some(id.to_owned())
-        })
+        Self::walk_resolved_with_components(
+            v,
+            &|tag| tags.get(tag).cloned(),
+            block_tags,
+            custom,
+            convert,
+            convert,
+            &|id| Some(id.to_owned()),
+        )
     }
 
     /// Walk `v` with separate converters for `neoforge:components` patches and
@@ -101,7 +107,7 @@ impl<A> WalkedIngredient<A> {
     ) -> Option<Self> {
         Self::walk_resolved_with_components(
             v,
-            tags,
+            &|tag| tags.get(tag).cloned(),
             block_tags,
             custom,
             convert_components,
@@ -120,12 +126,37 @@ impl<A> WalkedIngredient<A> {
         convert: IngredientData<'_>,
         resolve: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Self> {
-        Self::walk_resolved_with_components(v, tags, block_tags, custom, convert, convert, resolve)
+        Self::walk_resolved_with_components(
+            v,
+            &|tag| tags.get(tag).cloned(),
+            block_tags,
+            custom,
+            convert,
+            convert,
+            resolve,
+        )
+    }
+
+    /// Walk `v` with on-demand `#tag` and element resolution, without copying a tag table.
+    pub(crate) fn walk_resolved_tags(
+        v: &Value,
+        tags: &dyn Fn(&str) -> Option<Vec<String>>,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        Self::walk_resolved_with_components(
+            v,
+            tags,
+            &|_| None,
+            &|_, _| None,
+            &|_| None,
+            &|_| None,
+            resolve,
+        )
     }
 
     fn walk_resolved_with_components(
         v: &Value,
-        tags: &std::collections::HashMap<String, Vec<String>>,
+        tags: &dyn Fn(&str) -> Option<Vec<String>>,
         block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
         custom: CustomIds<'_, A>,
         convert_components: IngredientData<'_>,
@@ -138,8 +169,8 @@ impl<A> WalkedIngredient<A> {
         let mut add = |s: &str| {
             named = true;
             let more: Vec<String> = match s.strip_prefix('#') {
-                Some(tag) => match tags.get(tag) {
-                    Some(items) => items.clone(),
+                Some(tag) => match tags(tag) {
+                    Some(items) => items,
                     None => {
                         valid = false;
                         return;
@@ -215,7 +246,7 @@ impl<A> WalkedIngredient<A> {
     fn walk_object(
         v: &Value,
         o: &serde_json::Map<String, Value>,
-        tags: &std::collections::HashMap<String, Vec<String>>,
+        tags: &dyn Fn(&str) -> Option<Vec<String>>,
         block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
         custom: CustomIds<'_, A>,
         convert_components: IngredientData<'_>,

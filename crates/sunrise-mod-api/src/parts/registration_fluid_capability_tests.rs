@@ -267,4 +267,67 @@ mod tests {
         assert_eq!(both.order, ["minecraft:stone"]);
         assert!(parse(&json(r#"{"type":"minecraft:future_shape"}"#), None).is_none());
     }
+
+    /// Runtime `SizedFluidIngredient` parsing shares the same shape walk and
+    /// retains an existing-empty tag as an empty ingredient that tests false.
+    #[test]
+    fn runtime_sized_fluid_ingredient_parses_live_tags_and_empty_tags() {
+        let reader = load();
+        let tags = reader.tags.unwrap();
+        let parse = |json: &str| {
+            crate::__private::parse_runtime_fluid_ingredient(
+                json,
+                &|tag| {
+                    tags.iter()
+                        .find(|(name, _)| name == tag)
+                        .map(|(_, members)| members.to_vec())
+                },
+                &mod_vocab::__private::fluid_key,
+            )
+        };
+        let combined =
+            parse(r##"{"ingredient":["#minecraft:water","minecraft:lava"],"amount":1000}"##)
+                .unwrap()
+                .unwrap();
+        assert!(combined.test(&stack("minecraft:water", 1000)));
+        assert!(combined.test(&stack("minecraft:lava", 1000)));
+        assert!(!combined.test(&stack("minecraft:water", 999)));
+        assert!(!combined.test(&stack("minecraft:milk", 1000)));
+        // Unknown fluid id -> Ok(None); invalid JSON -> Err(InvalidJson).
+        assert!(
+            parse(r#"{"ingredient":"minecraft:no_such_fluid","amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse("not json").unwrap_err(),
+            crate::RecipeJsonError::InvalidJson
+        );
+        // Existing empty tag gives an empty ingredient that tests false;
+        // missing tag and direct empty list give Ok(None).
+        let emptied = parse(r##"{"ingredient":"#fixture:empty","amount":1000}"##)
+            .unwrap()
+            .unwrap();
+        assert!(emptied.ingredient.fluids().is_empty());
+        assert!(!emptied.test(&stack("minecraft:water", 1000)));
+        assert!(
+            parse(r##"{"ingredient":"#fixture:missing","amount":1000}"##)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse(r#"{"ingredient":[],"amount":1000}"#)
+                .unwrap()
+                .is_none()
+        );
+        // Default bucket amount and nested standard shapes work identically.
+        let diff = parse(
+            r##"{"ingredient":{"type":"neoforge:difference","base":"#water","subtracted":"flowing_water"}}"##,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(diff.amount, 1000);
+        assert!(diff.test(&stack("minecraft:water", 1000)));
+        assert!(!diff.test(&stack("minecraft:flowing_water", 1000)));
+    }
 }
