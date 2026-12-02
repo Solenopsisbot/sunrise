@@ -10,3 +10,4 @@ sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside
 sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::mob_inside_hurt_teleports_before_the_next_callback lib daily child-process
 sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::item_tick_places_vanilla_fire_inside_the_ignition_slot lib daily child-process
 sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::burning_mob_sweeping_into_dry_powder_snow_melts_it_and_draws_the_hiss lib daily child-process
+sunrise-client cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms lib daily child-process

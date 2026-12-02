@@ -544,6 +544,19 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
                 },
             );
         },
+        fluid_inside_listens: || mod_api::__private::has_scoped_hook(mod_api::HookId::FluidEntityInside),
+        fluid_inside_fire: |level, dimension, fluid, effects| {
+            HitLevel(level.reborrow()).native_fluid_entity_inside(
+                crate::game::native_hooks::fire::FluidEntityInsideCall {
+                    dimension,
+                    entity: fluid.entity,
+                    kind: fluid.kind,
+                    fluid: fluid.fluid,
+                    pos: fluid.position,
+                    effects,
+                },
+            );
+        },
         state_to_api: |id| id.try_into_api().ok(),
         state_to_engine: |state| state.try_into_engine(&()).ok(),
         fall_on: |dimension, level, c, distance, damage_multiplier, writes| {
