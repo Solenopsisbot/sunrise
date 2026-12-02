@@ -1467,20 +1467,34 @@ impl GameLevel<'_> {
         if &*self.facts.get(old).name == "minecraft:end_gateway" {
             self.positions.gateways.remove(&[pos.x, pos.y, pos.z]);
         }
-        let (kind, neighbour_updates) = match removal {
+        let (kind, neighbour_updates, generation) = match removal {
             RemovingBlockEntity::OwnTick | RemovingBlockEntity::Saved => return 0,
             RemovingBlockEntity::Resident {
                 kind,
                 neighbor_updates,
-                ..
-            } => (kind, neighbor_updates),
+                generation,
+            } => (kind, neighbor_updates, generation),
         };
         let entity = self.world.block_entities.remove(&key);
         self.positions.hoppers.remove(&key);
         self.world.block_names.remove(&key);
         self.world.forget_block_entity_source(key);
-        // BlockEntity.setRemoved: a jukebox always reports its song stopping,
-        // a beacon plays its deactivation.
+        // BlockEntity.setRemoved: the parts of a mod block entity hear the instance go,
+        // before the template's own removal effects below.
+        if let Some(BlockEntity::Mod(row)) = &entity
+            && let Some(generation) = generation
+            && let Some(level) = self.api_level
+            && mod_api::__private::block_entity_type_listens(mod_api::HookId::SetRemoved, row.id())
+            && let Some(removed_kind) = mod_api::__private::block_entity_type_key(row.id())
+        {
+            let removed = mod_api::__private::game::block_entity_ref(
+                level,
+                [pos.x, pos.y, pos.z],
+                generation,
+            );
+            self.native_set_removed(removed_kind, pos, removed);
+        }
+        // a jukebox always reports its song stopping, a beacon plays its deactivation.
         match kind {
             PreRemove::Jukebox => self.jukebox_stopped(pos, old),
             PreRemove::Beacon => self.events.push(LevelEvent::Sound {

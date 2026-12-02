@@ -865,6 +865,9 @@ pub struct RemovedBlockEntityEffects {
     pub beacon: bool,
     pub gateway: bool,
     pub had_shapes: bool,
+    /// The mod block entity an explicit remove took out, for its parts' `set_removed`
+    /// notice: its declared type and the departing instance's handle.
+    pub removed_mod: Option<(mod_api::BlockEntityTypeKey, mod_api::BlockEntityRef)>,
 }
 
 pub enum After {
