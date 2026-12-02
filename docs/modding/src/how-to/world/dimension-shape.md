@@ -388,7 +388,7 @@ While an entity pass or held-out row is borrowed, synchronous saving refuses wit
 `commands.save.failed` feedback and a failed command result, without writing a partial snapshot.
 Requested saves wait for a settled start-of-tick boundary.
 
-## Resolve an entity by UUID
+## Resolve an entity by UUID or network id
 
 In a server hook, wrap a saved `u128` in `EntityUuid` and ask the level that
 should hold the entity with `LevelRef::entity_by_uuid`. The level may be the one
@@ -396,6 +396,13 @@ in place or a parked one; the lookup returns `None` if the entity is unloaded or
 in another level. To search every level, do as vanilla's
 `ServerLevel.getEntityInAnyDimension` does: ask the hook's own level first, then
 each other level `host.levels()` lists.
+
+A payload that names an entity carries its network id (`Entity.getId`, a VarInt),
+not its UUID: `LevelRef::entity_by_network_id` is vanilla's `Level.getEntity(int)`
+for it, on both sides. Ask the level the id belongs to. An id is unique within one
+level, not across the world, so a handler asks the level it accepts the payload
+for (the hook's own level) and an entity that moved elsewhere is gone from it. The
+read is one row of the level's id index, not a walk over the level.
 
 ```rust,ignore
 use mod_api::prelude::*;
@@ -414,6 +421,10 @@ fn find_in_any_level(host: &dyn ServerHost, own: LevelRef, saved_uuid: u128) -> 
             .filter(|level| *level != own)
             .find_map(|level| level.entity_by_uuid(host, uuid))
     })
+}
+
+fn find_payload_entity(host: &dyn Host, level: LevelRef, network_id: u32) -> Option<EntityRef> {
+    level.entity_by_network_id(host, network_id)
 }
 
 fn entity_identity(host: &mut dyn ServerHost, entity: EntityRef) -> Option<EntityUuid> {

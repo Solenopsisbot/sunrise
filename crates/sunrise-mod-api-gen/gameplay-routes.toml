@@ -789,6 +789,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
 
+[host.client."LevelEntitiesBackend::level_entity_by_network_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."LevelEntitiesBackend::level_ray_trace_nearest_entity"]
 borrow = "shared"
 kind = "shared_trait"
@@ -2023,6 +2028,11 @@ owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelR
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
+
+[host.server."LevelEntitiesBackend::level_entity_by_network_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
 [host.server."LevelEntitiesBackend::level_ray_trace_nearest_entity"]
 borrow = "shared"
