@@ -1951,7 +1951,23 @@ impl crate::game::ServerGame<'_> {
                 // above use their movement's flyDist/nextFlap threshold.
                 MobEvent::GameEvent { .. } => {}
                 MobEvent::WeaponAttack(hit) => {
+                    // `Mob.doHurtTarget` records the target once the blow landed, an
+                    // enchanted weapon's included. A spear's `Stab` writes its memory
+                    // through `StabMemory` instead.
+                    let attacker = hit.source.attacker;
+                    let target = hit.target;
+                    let melee = matches!(hit.attack, sunrise_sim::mobs::WeaponAttack::Melee { .. });
                     self.server.combat.0.hit_landed = self.mob_weapon_attack(hit);
+                    if melee
+                        && self.server.combat.0.hit_landed
+                        && let Some(Who::Mob(id)) = attacker
+                    {
+                        let target = match target {
+                            Who::Player => self.common.player.as_ref().map(|p| p.entity_id as u32),
+                            Who::Mob(id) => Some(id),
+                        };
+                        self.remember_mob_target(id, target);
+                    }
                 }
                 MobEvent::AttackPlayer(amount, from, attacker) => {
                     self.server.combat.0.hit_landed =

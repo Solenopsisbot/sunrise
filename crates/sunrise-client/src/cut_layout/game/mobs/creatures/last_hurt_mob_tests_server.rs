@@ -14,6 +14,7 @@ use sunrise_gameplay::game::creatures::last_hurt_mob_tests::shoot;
 use sunrise_gameplay_common::game::Dim;
 use sunrise_level::chunk::Chunk;
 use sunrise_sim::mobs::Damage;
+use sunrise_sim::mobs::Mob;
 use sunrise_sim::mobs::MobEvent;
 use sunrise_sim::mobs::Who;
 use sunrise_sim::motion::PlayerMotion;
@@ -238,3 +239,142 @@ fn last_hurt_mob_follows_the_attacking_entity() {
 use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+/// A later mob reads the record the attacker set in its own turn: the borrowed pass settles a
+/// landed hit (and `setLastHurtMob` with it) before the next mob ticks, and a refused hit leaves
+/// the previous record alone.
+const SAME_PASS_ZOMBIE: u32 = 81;
+const SAME_PASS_PIG: u32 = 82;
+const SAME_PASS_OBSERVER: u32 = 83;
+const SAME_PASS_OLD_TARGET: u32 = 84;
+
+struct SamePassProbe {
+    attacker: u32,
+    observer: u32,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<Option<(u32, i32)>>>>,
+}
+
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for SamePassProbe {
+    fn entity_tick_pre(
+        &self,
+        host: mod_api::HostSide<'_>,
+        event: &mut mod_api::EntityTickPreEvent<'_>,
+    ) -> mod_api::Flow {
+        if let mod_api::HostSide::Server(host) = host
+            && event.entity == self.observer
+        {
+            let record = host
+                .entity(self.attacker)
+                .and_then(|entity| host.living(entity))
+                .and_then(|living| living.last_hurt_mob(host))
+                .map(|(target, tick)| (target.id(), tick));
+            self.seen.lock().unwrap().push(record);
+        }
+        mod_api::Flow::Continue
+    }
+}
+
+fn push_same_pass_mob(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    id: u32,
+    kind: &str,
+    x: f64,
+    ai: bool,
+) {
+    let kind = game.res.mob_types().get(kind).unwrap().clone();
+    let mut mob = Mob::new(id, kind, Vec3::new(x, 80.0, 0.5), 0.0);
+    mob.no_ai = !ai;
+    mob.no_gravity = true;
+    mob.ground.on_ground = true;
+    game.entities.mobs.push(mob);
+}
+
+fn run_same_pass_case(
+    refused: bool,
+    previous: Option<u32>,
+) -> (Option<(u32, i32)>, Option<(u32, i32)>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "same-pass-last-hurt",
+        Box::new(SamePassProbe {
+            attacker: SAME_PASS_ZOMBIE,
+            observer: SAME_PASS_OBSERVER,
+            seen: seen.clone(),
+        }),
+    )]
+    .into();
+    let mut observed = None;
+    let mut recorded = None;
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            game.enter_level(Dim::Overworld).unwrap();
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            assert!(game.entity_ticking_area()(1, 0));
+            game.world.game_time = 6000;
+            // The attacker, its victim, the observer that runs after both, and a live body the
+            // refused hit must keep remembering.
+            push_same_pass_mob(game, SAME_PASS_ZOMBIE, "minecraft:zombie", 1.0, true);
+            push_same_pass_mob(game, SAME_PASS_PIG, "minecraft:pig", 2.0, false);
+            push_same_pass_mob(game, SAME_PASS_OLD_TARGET, "minecraft:pig", 10.0, false);
+            push_same_pass_mob(game, SAME_PASS_OBSERVER, "minecraft:pig", 3.0, false);
+            let zombie = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|mob| mob.core.id == SAME_PASS_ZOMBIE)
+                .unwrap();
+            zombie.ai.target = Some(Who::Mob(SAME_PASS_PIG));
+            zombie.last_hurt_mob = previous.map(|id| (id, 7));
+            game.entities
+                .mobs
+                .iter_mut()
+                .find(|mob| mob.core.id == SAME_PASS_PIG)
+                .unwrap()
+                .invulnerable_flag = refused;
+
+            game.tick_creature_entities().unwrap();
+            observed = seen.lock().unwrap().first().copied().flatten();
+            recorded = game
+                .entities
+                .mobs
+                .iter()
+                .find(|mob| mob.core.id == SAME_PASS_ZOMBIE)
+                .unwrap()
+                .last_hurt_mob;
+        });
+    });
+    (observed, recorded)
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_later_mob_sees_the_target_the_attacker_hit_in_the_same_pass() {
+    let (observed, recorded) = run_same_pass_case(false, None);
+    assert_eq!(
+        observed.map(|(id, _)| id),
+        Some(SAME_PASS_PIG),
+        "the observer's goal read the target in the attacker's own turn"
+    );
+    assert_eq!(recorded.map(|(id, _)| id), Some(SAME_PASS_PIG));
+    assert_eq!(
+        observed.map(|(_, tick)| tick),
+        recorded.map(|(_, tick)| tick),
+        "the observer read the timestamp the attacker wrote"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_refused_hit_leaves_the_previous_target_in_the_same_pass() {
+    let (observed, recorded) = run_same_pass_case(true, Some(SAME_PASS_OLD_TARGET));
+    assert_eq!(
+        observed,
+        Some((SAME_PASS_OLD_TARGET, 7)),
+        "a refused hit leaves the previous record for the later goal"
+    );
+    assert_eq!(recorded, Some((SAME_PASS_OLD_TARGET, 7)));
+}

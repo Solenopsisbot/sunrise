@@ -2299,6 +2299,26 @@ impl MobEvent {
             _ => false,
         }
     }
+    /// Whether this event settles a hit whose outcome a living attacker records in its own
+    /// turn (`LivingEntity.setLastHurtMob` in `Mob.doHurtTarget`, `stabAttack`'s memory), or
+    /// reads the outcome the hit just wrote (`ZombieIgnite`, `StabMemory`). The borrowed pass
+    /// delivers these before the next mob ticks, so a later goal or listener sees the record
+    /// the attacking mob set, as it does in vanilla.
+    pub fn settles_hurt_before_next_mob(&self) -> bool {
+        match self {
+            Self::AttackMob {
+                remember_target, ..
+            } => *remember_target,
+            Self::AttackMobWithEffect { .. }
+            | Self::AttackPlayer(..)
+            | Self::AttackPlayerWithEffect { .. }
+            | Self::WeaponAttack(_)
+            | Self::StabMemory { .. }
+            | Self::ZombieIgnite(..) => true,
+            _ => false,
+        }
+    }
+
     /// `level.playSound(null, m, sound, source, volume, pitch)` from where
     /// `m` stands.
     pub fn bound_sound(

@@ -493,6 +493,8 @@ impl crate::game::ServerGame<'_> {
             let mut retry_rider = None;
             let mut removing_vehicle = None;
             let mut pending_effects: Vec<MobEvent> = Vec::new();
+            // Guest-directed hits settled with the host ones, as the pass end delivers them.
+            let mut pending_guests: Vec<(u32, u32, MobEvent)> = Vec::new();
             let mut removal = None;
             let mut stand_cut = None;
             let mut lid_push = None;
@@ -1367,7 +1369,23 @@ impl crate::game::ServerGame<'_> {
                         true,
                     );
                     views_dirty |= mobs.stamp() != before_brain;
-                    if sting.is_none()
+                    // A hit that settles the attacker's `lastHurtMob` (or reads the outcome it
+                    // just wrote) must reach the owner before the next mob ticks, as
+                    // `Mob.doHurtTarget` does inside the attacker's own turn. The whole tail so
+                    // far goes with it, in order, so the events that ride a blow (its knockback,
+                    // ignite, stab memory) keep their place.
+                    if pause.is_none()
+                        && sting.is_none()
+                        && (events[from..]
+                            .iter()
+                            .any(|e| e.settles_hurt_before_next_mob())
+                            || guest_events
+                                .iter()
+                                .any(|(_, _, e)| e.settles_hurt_before_next_mob()))
+                    {
+                        pending_effects.append(&mut events);
+                        pending_guests.append(&mut guest_events);
+                    } else if sting.is_none()
                         && events[from..]
                             .iter()
                             .any(|e| matches!(e, MobEvent::EffectMob { .. }))
@@ -1394,6 +1412,7 @@ impl crate::game::ServerGame<'_> {
                         || section_hint.is_some()
                         || tell_post.is_some()
                         || !pending_effects.is_empty()
+                        || !pending_guests.is_empty()
                         || removal.is_some()
                         || lid_push.is_some()
                     {
@@ -1417,6 +1436,7 @@ impl crate::game::ServerGame<'_> {
                 && tick_enchantments.is_none()
                 && tell_post.is_none()
                 && pending_effects.is_empty()
+                && pending_guests.is_empty()
                 && removal.is_none()
             {
                 break;
@@ -1449,7 +1469,8 @@ impl crate::game::ServerGame<'_> {
                     sunrise_sim::mobs::apply_mob_pushes(m, &mut pushes);
                 }
             }
-            let same_rows = !settle && !gone_rows && pending_effects.is_empty();
+            let same_rows =
+                !settle && !gone_rows && pending_effects.is_empty() && pending_guests.is_empty();
             if !same_rows
                 && pushes.is_empty()
                 && !applied_pushes
@@ -1525,6 +1546,9 @@ impl crate::game::ServerGame<'_> {
                             if !pending_effects.is_empty() {
                                 let _ =
                                     game.handle_mob_events(std::mem::take(&mut pending_effects));
+                            }
+                            if !pending_guests.is_empty() {
+                                game.lan_guest_mob_events(&mut pending_guests);
                             }
                             if removal.is_some() || breeding {
                                 // Consume completed removals before calling a listener which can unwind.
