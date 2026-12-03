@@ -1587,16 +1587,12 @@ impl ParticleEngine {
         override_limiter: bool,
         always_show: bool,
     ) -> bool {
-        let type_override = options
-            .typed_particle
-            .as_ref()
-            .map_or_else(|| options.ty.override_limiter(), |(_, flag)| *flag);
         self.do_add_particle(
             level,
             options,
             p,
             v,
-            override_limiter || type_override,
+            override_limiter || options.override_limiter,
             always_show,
         )
     }

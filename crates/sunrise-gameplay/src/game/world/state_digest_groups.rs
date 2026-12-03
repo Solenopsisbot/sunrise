@@ -1081,7 +1081,7 @@ fn particle_options(
         &p.mod_particle,
         p.typed_particle
             .as_ref()
-            .map(|(typed, limit)| (typed.key(), limit)),
+            .map(|typed| (typed.key(), p.override_limiter)),
         &p.source,
     )
         .hash(h);

@@ -20,7 +20,7 @@ impl ClientGame<'_> {
     ) -> Option<std::borrow::Cow<'a, ParticleOptions>> {
         use std::borrow::Cow;
         use sunrise_gameplay_common::game::api_values::TryIntoEngine;
-        let Some((value, _)) = &options.typed_particle else {
+        let Some(value) = &options.typed_particle else {
             return Some(Cow::Borrowed(options));
         };
         if !self.client.particles.0.is_item_fragment(value.key()) {
@@ -28,6 +28,9 @@ impl ClientGame<'_> {
         }
         let stack = mod_api::__private::item_stack_of(value)?;
         let stack = stack.try_into_engine(self.common.res.items()).ok()?;
-        Some(Cow::Owned(self.item_particle(&stack)))
+        Some(Cow::Owned(ParticleOptions {
+            override_limiter: options.override_limiter,
+            ..self.item_particle(&stack)
+        }))
     }
 }

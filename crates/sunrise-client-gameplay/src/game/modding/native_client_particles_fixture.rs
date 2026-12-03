@@ -689,7 +689,15 @@ mod tests {
                         Vec3::new(at[0], at[1], at[2]),
                     ));
 
-                    // A client half spawning its own type.
+                    // Minimal particles suppress an ordinary crumb at the same position.
+                    game.client.particles.0.particle_level = 2;
+                    let host: &mut dyn ClientHost = game;
+                    let ordinary = host.item_particle_options(&stack).unwrap();
+                    assert!(host.add_particle(&ordinary, at, [0.0; 3]));
+                    game.particle_fixture_tick();
+                    assert!(crumb(game).is_empty());
+
+                    // The registered type overrides Minimal for local and packet spawns.
                     let host: &mut dyn ClientHost = game;
                     assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
                     game.particle_fixture_tick();

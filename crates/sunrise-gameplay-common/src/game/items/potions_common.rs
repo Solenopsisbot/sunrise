@@ -131,7 +131,7 @@ pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -
         map.remove(&"custom_particle".into());
         if let Some(particle) = &potion.custom_particle {
             let saved = match &particle.options.typed_particle {
-                Some((value, _)) => match mod_api::__private::encode_particle_map(value) {
+                Some(value) => match mod_api::__private::encode_particle_map(value) {
                     Ok(fields) => Some(Tag::Compound(fields)),
                     Err(error) => {
                         log::warn!(

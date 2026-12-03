@@ -98,11 +98,7 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
             return Err(ParticleValueError::ColorRange);
         }
         Ok(EngineOptions {
-            polytone_seed: None,
-            source: None,
-            ty,
             mod_particle: custom,
-            typed_particle: None,
             block: self.block.clone(),
             color: self.color,
             scale: self.scale,
@@ -124,6 +120,7 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
                 .transpose()?,
             geyser: self.geyser,
             vibration: self.vibration.clone(),
+            ..EngineOptions::simple(ty)
         })
     }
 }
@@ -131,7 +128,7 @@ impl TryIntoApi for EngineOptions {
     type Api = ApiOptions;
     type Error = ParticleValueError;
     fn try_into_api(&self) -> Result<Self::Api, Self::Error> {
-        if let Some((value, _)) = &self.typed_particle {
+        if let Some(value) = &self.typed_particle {
             return Ok(ApiOptions::from_typed(value.clone()));
         }
         let key = match self.mod_particle.as_deref() {
@@ -363,7 +360,7 @@ mod tests {
         let engine = ApiOptions::item_stack(key, stack.clone())
             .try_into_engine(&())
             .unwrap();
-        let (value, _) = engine
+        let value = engine
             .typed_particle
             .expect("the stack is the type's value");
         assert_eq!(value.key(), key);
