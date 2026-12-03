@@ -76,27 +76,38 @@ of its listeners, edges or retained entries; later mods can still register. This
 initial client load as well as later client and server reloads.
 
 Use `host.open_resource(pack_type, &identifier)` on a `Host` or `ReloadContext` to open one file
-from the published stack: `PackType::ServerData` takes `mymod:machines/furnace.json` from `data/`, and
-`PackType::ClientResources` takes `mymod:models/block/furnace.json` from `assets/`. As with
+from the published stack: `PackType::ServerData` reads the logical server's published merged,
+filtered data-pack view (including `data_pack_files` contributions) and takes
+`mymod:machines/furnace.json` from `data/`, while `PackType::ClientResources` reads the client's
+selected asset stack and takes `mymod:models/block/furnace.json` from `assets/`. As with
 `ResourceManager.getResource`, each selected pack in priority order first gets to supply its own
 file, then its `filter.block` can hide lower files. Opening reads the original file, not a merged
-file such as the language table. It never reloads packs or substitutes a lower pack's file if
-the winner fails.
+file such as the language table. It never reloads packs, falls back to raw layers, or substitutes
+a lower pack's file if the winner fails.
+
+`PackType::ClientResources` is available only on a client; `PackType::ServerData` is available
+only on a logical server once it has published its merged data-pack view. On a client, on a
+logical server before its first data-pack publish (such as during initial
+`add_server_reload_listeners` or `data_pack_files`), and after world close, `PackType::ServerData`
+reports an absent stack (`Ok(None)`, empty `resource_stack`, and empty `list_resources`). During a
+subsequent reload, reads continue seeing the previously published view until the new view is
+published.
 
 - `Ok(Some(reader))` gives a `std::io::Read` scoped to the host's published pack generation. Pass it
   to a streaming decoder, or call `reader.read_to_end(&mut bytes)` to fill a `Vec<u8>` when you need owned bytes.
   Opening does not load the whole resource or set a file-size limit; apply your codec's own limits
   when reading. The reader can report I/O or archive decoding errors, and the consumer reports its
   own format errors.
-- `Ok(None)` means no matching resource or pack stack, including a resource hidden by a pack filter.
+- `Ok(None)` means no matching resource or published pack stack, including a resource hidden by a pack filter.
 - `Err(error)` means lookup or opening failed. `ResourceOpenError::Io` preserves the original error.
 
 `host.resource_stack(pack_type, &identifier)` gives every selected pack's copy of a file instead,
 lowest first and the highest pack's last (`ResourceManager.getResourceStack`), as bytes: a copy that
-cannot be read or is over 64 MiB is left out. `host.list_resources(pack_type, "textures/item", ".png")`
+cannot be read is left out. `host.list_resources(pack_type, "textures/item", ".png")`
 names the files under that folder of every namespace that end in the suffix, in identifier order
-(`ResourceManager.listResources`); metadata files (`.mcmeta`) are never listed. Use a reload
-listener for parsing at reload time; these reads never reload packs.
+(`ResourceManager.listResources`); metadata files (`.mcmeta`) are never listed. Both return empty
+when the side has no published stack for `pack_type`. Use a reload listener for parsing at reload
+time; these reads never reload packs.
 
 Use a reload listener to process a whole folder or parse resources when the packs change. Directory
 packs follow vanilla's symlink behavior: linked resource files are read through the pack.

@@ -28,7 +28,9 @@ pub struct Scheduled {
 pub struct FnState {
     pub store: DataStore,
     pub packs: Vec<Arc<DataPack>>,
-    pub data: Arc<DataPacks>,
+    /// The published merged, filtered server data-pack view (`DataPacks`), or `None` before
+    /// the logical server's first publish and after world close.
+    pub data: Option<Arc<DataPacks>>,
     /// Enabled pack ids, in load order (later overrides earlier).
     pub enabled: Vec<String>,
     pub loaded: bool,
@@ -141,15 +143,6 @@ pub(in crate::game) fn overlay_files(data: &DataPacks) -> OverlayFiles {
 }
 
 impl FnState {
-    pub(in crate::game) fn enabled_packs(&self) -> impl DoubleEndedIterator<Item = &DataPack> {
-        self.enabled.iter().filter_map(|id| {
-            self.packs
-                .iter()
-                .find(|pack| &pack.id == id)
-                .map(Arc::as_ref)
-        })
-    }
-
     /// The enabled world packs in resource priority order, highest first: a
     /// later selected pack overrides an earlier one (`PackRepository` order).
     pub(in crate::game) fn enabled_packs_highest_first(&self) -> impl Iterator<Item = &DataPack> {
@@ -554,10 +547,10 @@ impl crate::game::ServerGame<'_> {
         // ones the world's worldgen is built from.
         // World load checks condition errors before these completions read the accepted IDs.
         if let Some(tables) = &self.server.world_tables.0 {
-            let (overrides, _) = sunrise_level::datapack::worldgen_overrides(
-                &self.server.fns.0.data,
-                &tables.conditions,
-            );
+            let empty = DataPacks::default();
+            let data = self.server.fns.0.data.as_deref().unwrap_or(&empty);
+            let (overrides, _) =
+                sunrise_level::datapack::worldgen_overrides(data, &tables.conditions);
             for (bundle, registry) in [
                 ("biomes", "minecraft:worldgen/biome"),
                 ("structures", "minecraft:worldgen/structure"),
@@ -2740,6 +2733,11 @@ mod tests {
         assert_eq!(read("data_maps/item/p.json").unwrap(), b"{\"a\":1}");
         assert_eq!(read("worldgen/biome/p.json").unwrap(), b"{\"b\":2}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fn_state_has_no_published_data_packs_before_first_load() {
+        assert!(FnState::default().data.is_none());
     }
 }
 

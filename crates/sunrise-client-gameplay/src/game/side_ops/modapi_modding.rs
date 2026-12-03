@@ -4,20 +4,6 @@ impl SideOps for crate::game::client_side::ClientState {
     type Game<'g> = crate::game::ClientGame<'g>;
 
     fn side_visit_parked_dimensions(&self, visit: impl FnMut(Dim)) {}
-    fn side_open_server_data_resource<'a>(
-        &'a self,
-        logical_server: bool,
-        content: &'a ResourceSource,
-        vanilla: Option<&'a ResourceSource>,
-        id: &mod_api::Identifier,
-    ) -> std::io::Result<Option<Box<dyn std::io::Read + 'a>>> {
-        sunrise_level::datapack::open_resource(
-            std::iter::empty(),
-            std::iter::once(content).chain(vanilla),
-            id,
-        )
-    }
-    fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>) {}
     fn side_server_data_packs(&self) -> Option<&sunrise_level::datapack::DataPacks> {
         None
     }
@@ -28,9 +14,6 @@ impl SideOps for crate::game::client_side::ClientState {
         None
     }
     fn side_slot_source_tag_contains(&self, tag: &str, id: &str) -> bool {
-        false
-    }
-    fn side_vanilla_data_disabled(&self) -> bool {
         false
     }
     fn side_allow_custom_components(&self) -> bool {
@@ -526,7 +509,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
-use sunrise_assets::resource_source::ResourceSource;
 use sunrise_core::identifier::Identifier;
 use sunrise_gameplay_common::game::Dim;
 use sunrise_gameplay_common::game::commands_common::Target;

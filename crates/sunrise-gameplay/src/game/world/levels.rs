@@ -1139,7 +1139,9 @@ impl crate::game::ServerGame<'_> {
                         &self.common.options.resources,
                         &enabled,
                     )?;
-                super::world_loading::worldgen_overrides_of(&self.server.fns.0.data, &conditions)?.0
+                let empty = sunrise_level::datapack::DataPacks::default();
+                let data = self.server.fns.0.data.as_deref().unwrap_or(&empty);
+                super::world_loading::worldgen_overrides_of(data, &conditions)?.0
             }
         };
         let (streaming, save, locator, generator_type) = super::world_loading::make_streaming(

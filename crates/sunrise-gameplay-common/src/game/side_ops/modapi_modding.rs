@@ -10,7 +10,6 @@ use mod_api::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use sunrise_assets::resource_source::ResourceSource;
 use sunrise_core::identifier::Identifier;
 use sunrise_items::items::{ItemStack, Items};
 use sunrise_level::world::World;
@@ -24,11 +23,6 @@ pub enum FunctionRegistry {
 }
 
 pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
-    #[inline(always)]
-    fn side_vanilla_data_disabled(&self) -> bool {
-        <Self::State as SideOps>::side_vanilla_data_disabled(self.side_state())
-    }
-
     #[inline(always)]
     fn side_allow_custom_components(&self) -> bool {
         <Self::State as SideOps>::side_allow_custom_components(self.side_state())
@@ -492,26 +486,17 @@ pub trait SideOps: Sized {
     type Game<'g>;
 
     fn side_visit_parked_dimensions(&self, visit: impl FnMut(Dim));
-    fn side_open_server_data_resource<'a>(
-        &'a self,
-        logical_server: bool,
-        content: &'a ResourceSource,
-        vanilla: Option<&'a ResourceSource>,
-        id: &mod_api::Identifier,
-    ) -> std::io::Result<Option<Box<dyn std::io::Read + 'a>>>;
-    fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>);
-    /// The logical server's selected, merged, filtered data-pack view (`DataPacks`, what
-    /// vanilla's `ResourceManager` reads), once it has one; `None` on a client and before the
-    /// server's first data load. The mod API's server-data reads prefer this view, so a higher
-    /// pack's `filter`, a mod's `DataPackFiles` contribution and the staged selection are all
-    /// what the game itself sees. A `None` falls back to the raw `data_source` layers.
+    /// The logical server's published merged, filtered data-pack view (`DataPacks`, what
+    /// vanilla's `ResourceManager` reads), or `None` on a client, before the logical server's
+    /// first data-pack publish, and after world close. The mod API's `PackType::ServerData`
+    /// reads go strictly through this view with no raw-layer fallback: `None` reports the
+    /// server-data stack as absent (`Ok(None)` / empty stack / empty listing).
     fn side_server_data_packs(&self) -> Option<&sunrise_level::datapack::DataPacks>;
     fn side_function_registry(
         &self,
         registry: FunctionRegistry,
     ) -> Option<&BTreeMap<String, serde_json::Value>>;
     fn side_slot_source_tag_contains(&self, tag: &str, id: &str) -> bool;
-    fn side_vanilla_data_disabled(&self) -> bool;
     fn side_allow_custom_components(&self) -> bool;
     fn side_native_player_body<'a>(
         game: &'a Self::Game<'_>,

@@ -27,7 +27,7 @@ impl crate::game::ServerGame<'_> {
             datapack_vanilla_values,
             data,
         } = prepared;
-        self.server.fns.0.data = data;
+        self.server.fns.0.data = Some(data);
         self.close_stonecutters_for_reload();
         lan::sync::forget_server_sources();
         if let Some(tables) = &tables
@@ -182,7 +182,7 @@ impl crate::game::ServerGame<'_> {
         self.common.health_resources = staged.health;
         self.common.mods.datapack_registries = staged.datapack_registries.map(Arc::new);
         self.common.mods.datapack_vanilla_values = staged.datapack_vanilla_values.map(Arc::new);
-        self.server.fns.0.data = staged.data;
+        self.server.fns.0.data = Some(staged.data);
         self.common.adv.tree = staged.advancements;
         self.common.adv.reset_tree();
         self.load_server_loot();

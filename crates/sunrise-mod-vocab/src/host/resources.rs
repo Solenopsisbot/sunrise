@@ -9,9 +9,15 @@ pub trait ResourcesHost {
     /// Open the original file from the winning pack, as `ResourceManager.getResource`
     /// and `Resource.open` do, not the bytes merged for a renderer or reload listener.
     /// In priority order, each pack can supply its own file or block lower files
-    /// with `filter.block`. Client resources come from the selected asset packs
-    /// over the game's assets; server data comes from the selected world data packs
-    /// over the game's and mods' data, with `minecraft:vanilla` kept unless disabled.
+    /// with `filter.block`. Client resources come from the client's selected asset packs
+    /// over the game's assets and are absent on a server; server data comes strictly from
+    /// the logical server's published merged, filtered data-pack view (vanilla unless
+    /// disabled, content mods, `data_pack_files` contributions, and selected world packs).
+    /// On a client, on a logical server before its first data-pack publish (for example,
+    /// during initial `add_server_reload_listeners` or `data_pack_files`), and after world
+    /// close, there is no published server-data stack and reads return `Ok(None)` without
+    /// falling back to raw layers. During a subsequent reload, reads keep seeing the
+    /// previously published generation until the new view is published.
     /// `identifier` is the resource ID (e.g. `minecraft:models/block/stone.json`
     /// or `mymod:machines/furnace.json`), without the pack's directory prefix.
     ///
@@ -28,22 +34,28 @@ pub trait ResourcesHost {
     ) -> Result<Option<Box<dyn std::io::Read + '_>>, ResourceOpenError>;
 
     /// Side: both.
-    /// Every selected pack's copy of resource `identifier` in `pack_type`'s stack, lowest first
-    /// and the highest pack's last, as `ResourceManager.getResourceStack` answers it; empty where
-    /// no pack supplies it. The stack and the names are those of the selected packs;
+    /// Every selected pack's copy of resource `identifier` in `pack_type`'s published stack,
+    /// lowest first and the highest pack's last, as `ResourceManager.getResourceStack` answers
+    /// it; empty where no pack supplies it or when the side has no published stack for
+    /// `pack_type` (a server for [`PackType::ClientResources`], or a client, a logical server
+    /// before its first data-pack publish, and a closed world for [`PackType::ServerData`]).
+    /// The stack and the names are those of the published packs;
     /// [`open_resource`](Self::open_resource) opens the highest pack's own file. A copy that
     /// can't be read is left out, so the last entry can be a lower pack's copy than the one
-    /// `open_resource` opens. This read never reloads packs.
+    /// `open_resource` opens. This read never reloads packs or falls back to raw layers.
     fn resource_stack(&self, pack_type: PackType, identifier: &Identifier) -> Vec<Vec<u8>>;
 
     /// Side: both.
-    /// The resources of `pack_type`'s stack under folder `directory` of every namespace whose
-    /// path ends in `suffix`, one each, in identifier order, as `ResourceManager.listResources`
-    /// answers it: `list_resources(PackType::ClientResources, "textures/item", ".png")` gives
+    /// The resources of `pack_type`'s published stack under folder `directory` of every
+    /// namespace whose path ends in `suffix`, one each, in identifier order, as
+    /// `ResourceManager.listResources` answers it:
+    /// `list_resources(PackType::ClientResources, "textures/item", ".png")` gives
     /// `minecraft:textures/item/apple.png` and the rest. An empty `directory` lists a whole
     /// namespace. Metadata files (`.mcmeta`) are never listed, and a name that isn't a valid
-    /// identifier is skipped. A side without that stack, or a `directory` that leaves its
-    /// namespace, lists nothing. This read never reloads packs.
+    /// identifier is skipped. A side without that published stack (a server for
+    /// [`PackType::ClientResources`], or a client, a logical server before its first data-pack
+    /// publish, and a closed world for [`PackType::ServerData`]), or a `directory` that leaves
+    /// its namespace, lists nothing. This read never reloads packs or falls back to raw layers.
     fn list_resources(&self, pack_type: PackType, directory: &str, suffix: &str)
     -> Vec<Identifier>;
 }
