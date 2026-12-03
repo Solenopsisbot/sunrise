@@ -683,27 +683,12 @@ pub(super) fn translate_inner(
     // it undeclared too, the varying carries the game's value for both stages (so a pack reading
     // `dhMaterialId` in both stages sees one declaration); when only the vertex stage reads it,
     // `implicit_inputs` gives it a plain global instead so no varying is consumed.
-    let mut dh_varying = None;
-    if dh {
-        let declares = |stage: &Stage, name: &str| {
-            stage.globals.contains(name) || stage.declared.contains(name)
-        };
-        let f_reads = uses_name(fragment.code(), DH_MATERIAL_ID) && !declares(&f, DH_MATERIAL_ID);
-        if f_reads {
-            let v_declares = declares(&v, DH_MATERIAL_ID);
-            let v_outputs = v.outs.iter().any(|o| o.name == DH_MATERIAL_ID);
-            if !v_declares {
-                v.builtin_varying(DH_MATERIAL_ID.to_owned(), "flat int");
-                let given = gbuffers
-                    .and_then(|g| g.attributes.iter().find(|(name, _)| name == DH_MATERIAL_ID))
-                    .map(|(_, value)| value.as_str())
-                    .unwrap_or("0");
-                dh_varying = Some(format!("int({given})"));
-            }
-            if !v_declares || v_outputs {
-                f.builtin_varying(DH_MATERIAL_ID.to_owned(), "flat int");
-            }
-        }
+    let declares =
+        |stage: &Stage, name: &str| stage.globals.contains(name) || stage.declared.contains(name);
+    let v_declares_dh = dh && declares(&v, DH_MATERIAL_ID);
+    let v_outputs_dh = dh && v.outs.iter().any(|o| o.name == DH_MATERIAL_ID);
+    if dh && uses_name(fragment.code(), DH_MATERIAL_ID) && !declares(&f, DH_MATERIAL_ID) {
+        f.builtin_varying(DH_MATERIAL_ID.to_owned(), "flat int");
     }
 
     let varyings::Varyings {
@@ -712,16 +697,63 @@ pub(super) fn translate_inner(
         private,
     } = varyings::assign(&v, &f, &mut errors, limits.inter_stage_variables as usize);
 
+    // How a `dh_*` program's vertex stage feeds an active `int` `dhMaterialId` varying when the
+    // vertex stage does not declare an `out` varying of that name: directly when the vertex stage
+    // does not declare `dhMaterialId`, or via a separate `hz_dhMaterialId` output at the same
+    // location when the vertex stage already declares `dhMaterialId` (e.g. `in int dhMaterialId;`,
+    // forwarding the resolved vertex attribute without a duplicate declaration).
+    const DH_MATERIAL_LINK: &str = "hz_dhMaterialId";
+    enum DhVertexLink {
+        Direct(String),
+        Separate(String),
+    }
+    let dh_link = if dh
+        && !v_outputs_dh
+        && let Some((_, decl)) = locations.get(DH_MATERIAL_ID)
+        && decl
+            .split_whitespace()
+            .filter(|w| {
+                !matches!(
+                    *w,
+                    "flat" | "smooth" | "noperspective" | "centroid" | "sample"
+                )
+            })
+            .eq(["int", "@;"])
+    {
+        let given = || {
+            gbuffers
+                .and_then(|g| g.attributes.iter().find(|(name, _)| name == DH_MATERIAL_ID))
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("0")
+        };
+        if !v_declares_dh {
+            Some(DhVertexLink::Direct(format!("int({})", given())))
+        } else if v
+            .attributes
+            .iter()
+            .any(|(name, _, ty)| name == DH_MATERIAL_ID && ty == "int")
+        {
+            Some(DhVertexLink::Separate(DH_MATERIAL_ID.to_owned()))
+        } else {
+            Some(DhVertexLink::Separate(format!("int({})", given())))
+        }
+    } else {
+        None
+    };
+
     // Inputs the game gives that the vertex stage reads without declaring them (terrain's
     // fade, a line program's `vaPosition`...): injected only when the renderer provides the
     // value; a declared attribute and an authored global of that name keep their own.
+    let vertex_has_dh_varying = (locations.contains_key(DH_MATERIAL_ID)
+        && !matches!(dh_link, Some(DhVertexLink::Separate(_))))
+        || split.contains_key(DH_MATERIAL_ID);
     let implicit = implicit_inputs(
         gbuffers
             .map(|g| g.attributes.as_slice())
             .unwrap_or_default(),
         vertex,
         &v,
-        dh && dh_varying.is_none(),
+        dh && !vertex_has_dh_varying,
     );
     let header = |stage: &Stage| {
         let mut h = resources(&uniforms, &samplers, &images);
@@ -756,10 +788,18 @@ pub(super) fn translate_inner(
             "in"
         };
         for (name, (location, decl)) in &locations {
+            let emitted = if stage.kind == ShaderStage::Vertex
+                && name == DH_MATERIAL_ID
+                && matches!(dh_link, Some(DhVertexLink::Separate(_)))
+            {
+                DH_MATERIAL_LINK
+            } else {
+                name.as_str()
+            };
             writeln!(
                 h,
                 "layout(location = {location}) {direction} {}",
-                decl.replace("@", name)
+                decl.replace("@", emitted)
             )
             .unwrap();
         }
@@ -799,9 +839,6 @@ pub(super) fn translate_inner(
     for (name, given, ty) in &implicit {
         writeln!(vertex_main, "    {name} = {ty}({given});").unwrap();
     }
-    if let Some(value) = &dh_varying {
-        writeln!(vertex_main, "    {DH_MATERIAL_ID} = {value};").unwrap();
-    }
     if let Some((solid, _)) = parts {
         writeln!(vertex_main, "    hz_cutout = ({solid}) ? 0u : 1u;").unwrap();
         vertex_main.push_str(part_ref.as_deref().unwrap_or_default());
@@ -817,6 +854,15 @@ pub(super) fn translate_inner(
             },
         };
         writeln!(vertex_main, "    {name} = {value};").unwrap();
+    }
+    match &dh_link {
+        Some(DhVertexLink::Direct(value)) => {
+            writeln!(vertex_main, "    {DH_MATERIAL_ID} = {value};").unwrap();
+        }
+        Some(DhVertexLink::Separate(value)) => {
+            writeln!(vertex_main, "    {DH_MATERIAL_LINK} = {value};").unwrap();
+        }
+        None => {}
     }
     vertex_main.push_str(fog);
     if run_again {
@@ -5715,13 +5761,198 @@ in VertexData {{ {member} }} vIn;
         let inputs = GbuffersInputs::default();
         let fsh = "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(1.0);\n}\n";
         let attribute = "#version 130\nin int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_GRASS));\n}\n";
-        dh_material_program(attribute, fsh, &inputs, true)
+        let p_attr = dh_material_program(attribute, fsh, &inputs, true)
             .unwrap_or_else(|e| panic!("a declared vertex attribute: {e:?}"));
+        assert!(!p_attr.varyings.contains_key(DH_MATERIAL_ID));
         let varying_vsh = "#version 130\nflat out int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(1.0);\n    dhMaterialId = 3;\n}\n";
         let varying_fsh = "#version 130\nflat in int dhMaterialId;\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId));\n}\n";
         let p = dh_material_program(varying_vsh, varying_fsh, &inputs, true)
             .unwrap_or_else(|e| panic!("a declared varying pair: {e:?}"));
         assert!(p.varyings.contains_key(DH_MATERIAL_ID));
+    }
+
+    /// Whether `module` carries a `flat` signed-32-bit integer stage interface variable at
+    /// `location`: checked on vertex entry-point outputs and fragment entry-point inputs.
+    fn has_flat_i32_varying(module: &naga::Module, location: u32) -> bool {
+        let matches = |ty: naga::Handle<naga::Type>, binding: Option<&naga::Binding>| {
+            matches!(
+                binding,
+                Some(naga::Binding::Location {
+                    location: loc,
+                    interpolation: Some(naga::Interpolation::Flat),
+                    ..
+                }) if *loc == location
+            ) && module.types[ty].inner == naga::TypeInner::Scalar(naga::Scalar::I32)
+        };
+        let entry = &module.entry_points[0];
+        match entry.stage {
+            ShaderStage::Vertex => entry.function.result.as_ref().is_some_and(|result| {
+                if matches(result.ty, result.binding.as_ref()) {
+                    return true;
+                }
+                matches!(
+                    &module.types[result.ty].inner,
+                    naga::TypeInner::Struct { members, .. }
+                        if members.iter().any(|m| matches(m.ty, m.binding.as_ref()))
+                )
+            }),
+            ShaderStage::Fragment => entry
+                .function
+                .arguments
+                .iter()
+                .any(|arg| matches(arg.ty, arg.binding.as_ref())),
+            _ => false,
+        }
+    }
+
+    /// A `dh_*` program whose vertex stage explicitly declares `in int dhMaterialId` while its
+    /// fragment stage reads `dhMaterialId` undeclared emits a separate `flat int` vertex output at
+    /// `dhMaterialId`'s varying location, forwards the resolved vertex attribute into it, and
+    /// validates cleanly across both stages.
+    #[test]
+    fn explicit_vertex_dh_material_id_links_to_undeclared_fragment_read() {
+        let vsh = "#version 130\nin int dhMaterialId;\nout vec2 uv;\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_GRASS));\n    uv = vec2(1.0, 0.0);\n}\n";
+        let fsh = "#version 130\nin vec2 uv;\nvoid main() {\n    gl_FragData[0] = vec4(uv, float(dhMaterialId == DH_BLOCK_LEAVES), 1.0);\n}\n";
+        let cases = [
+            GbuffersInputs::default(),
+            GbuffersInputs {
+                declarations: "layout(location = 0) in uint dh_mat;\n".into(),
+                attributes: vec![(DH_MATERIAL_ID.to_owned(), "dh_mat".to_owned())],
+                ..Default::default()
+            },
+        ];
+        for inputs in &cases {
+            let p = dh_material_program(vsh, fsh, inputs, true).unwrap_or_else(|e| {
+                panic!("explicit vertex `in int dhMaterialId` + undeclared fragment read: {e:?}")
+            });
+            let loc = *p
+                .varyings
+                .get(DH_MATERIAL_ID)
+                .unwrap_or_else(|| panic!("expected dhMaterialId varying: {:?}", p.varyings));
+            assert!(
+                has_flat_i32_varying(&p.vertex, loc),
+                "vertex must output flat i32 at location {loc}"
+            );
+            assert!(
+                has_flat_i32_varying(&p.fragment, loc),
+                "fragment must read flat i32 at location {loc}"
+            );
+            let attr_handle = p
+                .vertex
+                .global_variables
+                .iter()
+                .find(|(_, g)| g.name.as_deref() == Some(DH_MATERIAL_ID))
+                .map(|(h, _)| h)
+                .expect("vertex keeps its explicit dhMaterialId attribute global");
+            let link_handle = p
+                .vertex
+                .global_variables
+                .iter()
+                .find(|(_, g)| g.name.as_deref() == Some("hz_dhMaterialId"))
+                .map(|(h, _)| h)
+                .expect("vertex emits a separate hz_dhMaterialId flat output");
+            let (_, hz_vertex) = p
+                .vertex
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(VERTEX_RUN))
+                .expect("hz_vertex function exists");
+            let forwards_attribute = hz_vertex.body.iter().any(|s| match s {
+                naga::Statement::Store { pointer, value } => {
+                    matches!(
+                        hz_vertex.expressions[*pointer],
+                        naga::Expression::GlobalVariable(h) if h == link_handle
+                    ) && matches!(
+                        hz_vertex.expressions[*value],
+                        naga::Expression::Load { pointer: src }
+                            if matches!(
+                                hz_vertex.expressions[src],
+                                naga::Expression::GlobalVariable(h) if h == attr_handle
+                            )
+                    )
+                }
+                _ => false,
+            });
+            assert!(
+                forwards_attribute,
+                "hz_vertex must copy the resolved dhMaterialId attribute into hz_dhMaterialId"
+            );
+            check_shipped_writers(&p.vertex);
+            check_shipped_writers(&p.fragment);
+        }
+        let Err(errors) = dh_material_program(vsh, fsh, &cases[0], false) else {
+            panic!("a non-dh fragment must not receive dhMaterialId");
+        };
+        assert!(errors.iter().any(|e| e.message.contains(DH_MATERIAL_ID)));
+    }
+
+    /// Covers the remaining explicit/undeclared combinations across paired `dh_*` stages:
+    /// - vertex `in int dhMaterialId` + fragment explicit `flat in int dhMaterialId`
+    /// - vertex `flat out int dhMaterialId` + fragment undeclared read
+    /// - vertex undeclared (reading or not) + fragment explicit `flat in int dhMaterialId`
+    /// - vertex non-attribute global (`const int dhMaterialId`) + fragment undeclared read
+    #[test]
+    fn explicit_dh_material_id_combinations_link_cleanly() {
+        let with_attr = GbuffersInputs {
+            attributes: vec![(DH_MATERIAL_ID.to_owned(), "7".to_owned())],
+            ..Default::default()
+        };
+        let cases = [
+            (
+                "vertex in int + fragment flat in int",
+                "#version 130\nin int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_GRASS));\n}\n",
+                "#version 130\nflat in int dhMaterialId;\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n",
+                true,
+            ),
+            (
+                "vertex flat out int + fragment undeclared",
+                "#version 130\nflat out int dhMaterialId;\nvoid main() {\n    gl_Position = vec4(1.0);\n    dhMaterialId = DH_BLOCK_LEAVES;\n}\n",
+                "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n",
+                false,
+            ),
+            (
+                "vertex unused undeclared + fragment flat in int",
+                "#version 130\nvoid main() {\n    gl_Position = vec4(1.0);\n}\n",
+                "#version 130\nflat in int dhMaterialId;\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n",
+                false,
+            ),
+            (
+                "vertex undeclared read + fragment flat in int",
+                "#version 130\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId == DH_BLOCK_WATER));\n}\n",
+                "#version 130\nflat in int dhMaterialId;\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n",
+                false,
+            ),
+            (
+                "vertex const + fragment undeclared read",
+                "#version 130\nconst int dhMaterialId = 1;\nvoid main() {\n    gl_Position = vec4(float(dhMaterialId));\n}\n",
+                "#version 130\nvoid main() {\n    gl_FragData[0] = vec4(float(dhMaterialId == DH_BLOCK_LEAVES));\n}\n",
+                true,
+            ),
+        ];
+        for (label, vsh, fsh, expects_separate_link) in cases {
+            let p = dh_material_program(vsh, fsh, &with_attr, true)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let loc = *p
+                .varyings
+                .get(DH_MATERIAL_ID)
+                .unwrap_or_else(|| panic!("{label}: missing varying: {:?}", p.varyings));
+            assert!(
+                has_flat_i32_varying(&p.vertex, loc),
+                "{label}: vertex missing flat i32 varying at {loc}"
+            );
+            assert!(
+                has_flat_i32_varying(&p.fragment, loc),
+                "{label}: fragment missing flat i32 varying at {loc}"
+            );
+            let has_separate = p
+                .vertex
+                .global_variables
+                .iter()
+                .any(|(_, g)| g.name.as_deref() == Some("hz_dhMaterialId"));
+            assert_eq!(has_separate, expects_separate_link, "{label}");
+            check_shipped_writers(&p.vertex);
+            check_shipped_writers(&p.fragment);
+        }
     }
 
     /// The built-in's programs are Iris's `ProgramGroup.Dh` four, and nothing else.
