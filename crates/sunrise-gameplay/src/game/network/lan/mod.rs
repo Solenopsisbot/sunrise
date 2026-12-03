@@ -1874,7 +1874,7 @@ impl crate::game::ServerGame<'_> {
         if self.server.level_pass.packets_drained {
             return;
         }
-        // The encoder's update-tag host holds this pass's level and time (see
+        // The encoder's update-tag send level holds this pass's level and time (see
         // `sync_encoder_send_level`).
         self.sync_encoder_send_level();
         let Some(mut host) = self.server.lan.take() else {
@@ -2415,7 +2415,7 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()
                 .is_some_and(|host| !host.hub.guests.is_empty());
             self.fill_move_solids(&mut solids, guests);
-            // The encoder's update-tag host holds this pass's level and time (see
+            // The encoder's update-tag send level holds this pass's level and time (see
             // `sync_encoder_send_level`).
             self.sync_encoder_send_level();
             let (events, last) = {

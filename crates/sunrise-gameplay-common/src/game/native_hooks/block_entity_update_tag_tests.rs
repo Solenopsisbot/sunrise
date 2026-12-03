@@ -228,4 +228,137 @@ mod tests {
             );
         });
     }
+
+    /// `ChunkEncoder` carries only the plain `Copy` `ModSendLevel`: encoding a chunk without
+    /// a matching mod block entity never builds `ChunkSendHost`, while both chunk send and
+    /// single-block update (`change_tag`) construct it on the stack at dispatch with the
+    /// exact `LevelRef`, times, and freeze state.
+    #[test]
+    fn chunk_send_and_single_block_update_build_host_only_at_dispatch() {
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use sunrise_level::chunk::{Chunk, MIN_Y};
+        use sunrise_level::containers::BlockEntity;
+        use sunrise_protocol::registry::Builtin;
+        use sunrise_sim::block_entity_types::BlockEntityTypes;
+        use sunrise_sim::lan::chunks::{ChunkEncoder, ModSendLevel};
+
+        static BUILT_HOSTS: AtomicUsize = AtomicUsize::new(0);
+        BUILT_HOSTS.store(0, Ordering::SeqCst);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        with_probe(&seen, || {
+            let builtin = Builtin::parse(
+                r#"{"minecraft:block_entity_type":{"entries":{"test:probe":{"protocol_id":49}}}}"#,
+            )
+            .unwrap();
+            let types = BlockEntityTypes::new(
+                [("test:probe".into(), "test:probe".into())].into(),
+                builtin
+                    .get("minecraft:block_entity_type")
+                    .unwrap()
+                    .names
+                    .clone(),
+                ["test:probe".into()],
+            );
+            let states =
+                ["minecraft:air", "test:probe"].map(|n| (Arc::<str>::from(n), false, None));
+            let mut encoder = ChunkEncoder::with_types(
+                states,
+                &builtin,
+                &[],
+                &[],
+                Some(&types),
+                Default::default(),
+            );
+            encoder.mod_update_tag = Some(|pos, entity, send| {
+                BUILT_HOSTS.fetch_add(1, Ordering::SeqCst);
+                let data = ResidentReadBlockEntity::stored(entity);
+                let host = ChunkSendHost::from_send_level(send);
+                let mut tag = None;
+                NativeHookHost { host: &host }.native_block_entity_update_tag(
+                    pos,
+                    mod_api::BlockEntityDataView::new(&data),
+                    send.level,
+                    &mut tag,
+                );
+                tag
+            });
+
+            let nether = LevelRef::with_generation(WorldEpoch::new(11), DimensionKey::NETHER, 2);
+            encoder.set_send_level(ModSendLevel {
+                level: nether,
+                game_time: 500,
+                day_time: 900,
+                tick_frozen: false,
+            });
+
+            // A chunk with no matching mod block entity never constructs the typed host.
+            let empty_chunk = Chunk::empty(0, 0);
+            let empty_entities: HashMap<(i32, i32, i32), BlockEntity> = HashMap::new();
+            let empty_packet = encoder.encode(&empty_chunk, &empty_entities);
+            assert!(empty_packet.chunk.block_entities.is_empty());
+            assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 0);
+            assert!(seen.lock().unwrap().is_empty());
+
+            // Chunk send: matching mod block entity dispatches with the pass's exact level/host.
+            let mut chunk = Chunk::empty(0, 0);
+            let pos = (2, MIN_Y + 4, 5);
+            chunk.set(pos.0, pos.1, pos.2, 1);
+            let entity = ModBlockEntity::new("test:probe".into(), ModBlockEntityFields::default());
+            let entities = HashMap::from([(pos, BlockEntity::Mod(Box::new(entity.clone())))]);
+            let infos = encoder.encode(&chunk, &entities).chunk.block_entities;
+            assert_eq!(infos.len(), 1);
+            assert_eq!(
+                infos[0].tag,
+                Tag::Compound(Compound::from([(
+                    "level".into(),
+                    Tag::String("minecraft:the_nether".into())
+                )]))
+            );
+            assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 1);
+
+            // Single-block update (`change_tag`) on a later pass sees refreshed times/freeze and
+            // merges queued one-shot client update fields over the hook's tag.
+            encoder.set_send_level(ModSendLevel {
+                level: nether,
+                game_time: 700,
+                day_time: 1_100,
+                tick_frozen: true,
+            });
+            entity.set_client_update_fields(Compound::from([("pulse".into(), Tag::Int(42))]));
+            let changed = encoder.change_tag(pos, 1, &BlockEntity::Mod(Box::new(entity)));
+            assert_eq!(
+                changed,
+                Some(Tag::Compound(Compound::from([
+                    ("level".into(), Tag::String("minecraft:the_nether".into())),
+                    ("pulse".into(), Tag::Int(42)),
+                ])))
+            );
+            assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                *seen.lock().unwrap(),
+                vec![
+                    Seen {
+                        pos: [pos.0, pos.1, pos.2],
+                        level: nether,
+                        dimension: "minecraft:the_nether",
+                        in_place: true,
+                        game_time: Some(500),
+                        day_time: Some(900),
+                        frozen: Some(false),
+                    },
+                    Seen {
+                        pos: [pos.0, pos.1, pos.2],
+                        level: nether,
+                        dimension: "minecraft:the_nether",
+                        in_place: true,
+                        game_time: Some(700),
+                        day_time: Some(1_100),
+                        frozen: Some(true),
+                    },
+                ]
+            );
+        });
+    }
 }

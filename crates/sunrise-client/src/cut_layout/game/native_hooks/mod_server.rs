@@ -52,5 +52,9 @@ pub(crate) mod block_entity_tick;
 #[path = "block_entity_save_additional_tests_server.rs"]
 pub(crate) mod block_entity_save_additional_tests;
 
+#[cfg(test)]
+#[path = "block_entity_update_tag_tests_server.rs"]
+pub(crate) mod block_entity_update_tag_tests;
+
 #[path = "base_server.rs"]
 pub(crate) mod base;

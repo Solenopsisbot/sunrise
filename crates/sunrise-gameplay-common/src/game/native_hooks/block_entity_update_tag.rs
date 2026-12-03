@@ -41,8 +41,9 @@ impl NativeHookHost<'_> {
 /// resident row it is given, the level's time and the item data it builds; read the rest from a
 /// tick's own hook.
 ///
-/// Rebuilt by the game before every send pass, so the level, its times and the freeze state are
-/// the ones that pass holds rather than the ones it started with.
+/// Built on the stack at dispatch from the plain `Copy` [`ModSendLevel`](sunrise_sim::lan::chunks::ModSendLevel)
+/// values the game refreshes on the encoder before every send pass, so the level, its times
+/// and the freeze state are the ones that pass holds with zero upfront allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChunkSendHost {
     level: LevelRef,
@@ -55,11 +56,20 @@ impl ChunkSendHost {
     /// The host of `level`'s send boundary, with the times `world` holds for it and the server
     /// clock's freeze state (`TickRateManager.isFrozen`).
     pub fn new(level: LevelRef, world: &World, tick_frozen: bool) -> Self {
-        Self {
+        Self::from_send_level(sunrise_sim::lan::chunks::ModSendLevel {
             level,
             game_time: world.game_time,
             day_time: world.day_time,
             tick_frozen,
+        })
+    }
+    /// Build the read-only host on the stack from the encoder's `Copy` pass values at dispatch.
+    pub fn from_send_level(send: sunrise_sim::lan::chunks::ModSendLevel) -> Self {
+        Self {
+            level: send.level,
+            game_time: send.game_time,
+            day_time: send.day_time,
+            tick_frozen: send.tick_frozen,
         }
     }
     /// The level this boundary sends.
