@@ -1036,10 +1036,16 @@ impl ItemPlace {
                     MenuSlotBacking::Place(place) => {
                         // The place itself owns the transfer: a handler's slot, or a mod's
                         // provider entry, which has no handler.
-                        return place
+                        let moved = place
                             .item_place(menu.player)
                             .moved_at(host, tx, resource, amount, insert, false)
-                            .map_err(Some);
+                            .map_err(Some)?;
+                        if moved > 0 {
+                            backend_mut_of(host)
+                                .ok_or(None)?
+                                .notice_menu_place_write(self);
+                        }
+                        return Ok(moved);
                     }
                     MenuSlotBacking::CraftResult => return Ok(0),
                     _ => {

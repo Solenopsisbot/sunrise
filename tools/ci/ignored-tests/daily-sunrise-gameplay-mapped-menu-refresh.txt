@@ -1,2 +1,3 @@
 sunrise-gameplay game::server_side::native_menu_places::tests::mapped_block_menu_keeps_provider_slots_through_refresh lib daily resources
 sunrise-gameplay game::slot_rules_tests::machine_click_writes_the_mapped_container_slot lib daily resources
+sunrise-gameplay game::server_side::native_menu_places::tests::provider_menu_extract_publishes_only_committed_counts lib daily resources
