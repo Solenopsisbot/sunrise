@@ -55,10 +55,7 @@ impl crate::game::ServerGame<'_> {
         if self.common.world.block_entities.has_pending_on_load()
             || self.common.world.block_entities.has_pending_data_load()
         {
-            // A load callback fired here can stop this slot, or stop and restart it, without
-            // replacing the entity: the restarted position queues a new token and its old slot
-            // must not dispatch. The token names the slot (or queued entry) the loop checked
-            // before it got here.
+            // A load callback can stop this slot or restart it under a new token: compare both.
             let generation = self.common.world.block_entities.generation(&pos);
             let token = self.common.world.block_entities.ticker_token(&pos);
             self.fire_pending_block_entity_loads();

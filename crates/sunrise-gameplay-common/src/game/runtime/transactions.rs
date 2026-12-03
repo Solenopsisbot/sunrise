@@ -244,7 +244,6 @@ impl OpenTransactions {
                 client_update_fields: loan.entity.snapshot_client_update_fields(),
                 taken: None,
                 generation: Some(loan.identity.generation),
-                ticking: None,
                 attachments: loan.attachments.cloned(),
                 hopper,
                 name: name.cloned(),
@@ -671,10 +670,6 @@ pub struct Kept {
     pub client_update_fields: Option<sunrise_core::nbt::Compound>,
     pub taken: Option<sunrise_level::block_entities::TakenLeaseSnapshot>,
     pub generation: Option<u64>,
-    /// The runtime ticker, kept with the entity: removing it cancels the slot, and an abort
-    /// puts back exactly this one, so a stopped entity comes back stopped. `None` where the
-    /// journal has no world to read it from (a lent entity, which is never removed).
-    pub ticking: Option<sunrise_level::block_entities::TickerState>,
     /// None where it had no map: an abort removes one a write made.
     pub attachments: Option<Attachments>,
     pub hopper: Option<HopperState>,
@@ -700,7 +695,6 @@ impl Kept {
                 _ => None,
             },
             generation: world.block_entities.generation(&pos),
-            ticking: Some(world.block_entities.ticker_state(&pos)),
             attachments: world.block_entities.attachments(pos).cloned(),
             hopper: hoppers.get(&pos).copied(),
             name: world.block_names.get(&pos).cloned(),
@@ -724,7 +718,6 @@ impl Kept {
                 _ => None,
             },
             generation: world.block_entities.generation(&pos),
-            ticking: Some(world.block_entities.ticker_state(&pos)),
             attachments: world.block_entities.attachments(pos).cloned(),
             hopper: None,
             name: world.block_names.get(&pos).cloned(),
@@ -755,19 +748,12 @@ impl Kept {
                 world
                     .block_entities
                     .restore_generation(pos, self.generation.unwrap());
-                // The instance it replaced queued a ticker; the restored one keeps its own.
-                if replaced && let Some(ticking) = self.ticking {
-                    world.block_entities.restore_ticker_state(pos, ticking);
-                }
             }
             (Some(entity), None) if replaced || removed => {
                 let generation = self.generation.unwrap();
                 world.block_entities.insert(pos, entity);
                 world.block_entities.restore_generation(pos, generation);
                 world.block_entities.reattach_retired(pos, generation);
-                if let Some(ticking) = self.ticking {
-                    world.block_entities.restore_ticker_state(pos, ticking);
-                }
             }
             (None, None) if replaced && let Some(taken) = self.taken => {
                 let entities = &mut world.block_entities;
@@ -1667,15 +1653,6 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         let Some(level) = entities::open_in(&mut common.transactions, common.dim) else {
             return false;
         };
-        // The ticker this removal is about to cancel, kept with the entity so an abort puts it
-        // back as it is now; `set_ticking` itself is never journaled. Only for the instance the
-        // journal keeps: a replacement the transaction placed in between has its own ticker.
-        if let Some(kept) = level.block_entities.get_mut(&pos)
-            && kept.generation.is_some()
-            && common.world.block_entities.generation(&pos) == kept.generation
-        {
-            kept.ticking = Some(common.world.block_entities.ticker_state(&pos));
-        }
         level.removed_block_entities.entry(pos).or_insert(None);
         level.after.push(After::BlockEntityRemoved(effects));
         true
@@ -1689,15 +1666,6 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             common.world.block_entities.remove(&pos);
             return;
         };
-        // The ticker this removal is about to cancel, kept with the entity so an abort puts it
-        // back as it is now; `set_ticking` itself is never journaled. Only for the instance the
-        // journal keeps: a replacement the transaction placed in between has its own ticker.
-        if let Some(kept) = level.block_entities.get_mut(&pos)
-            && kept.generation.is_some()
-            && common.world.block_entities.generation(&pos) == kept.generation
-        {
-            kept.ticking = Some(common.world.block_entities.ticker_state(&pos));
-        }
         if let Some(After::Block(step)) = level.after.last_mut()
             && step.pos == pos
         {

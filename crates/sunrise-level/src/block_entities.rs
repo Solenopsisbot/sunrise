@@ -111,17 +111,6 @@ pub enum Ticking {
 /// A level side's baked native tick states, indexed by state and attached type's numeric id.
 pub type ModTickerStates = FxHashMap<(u32, u32), Ticking>;
 
-/// The ticker a position has: the live slot that ticks it now, a queued entry that will get
-/// a slot at the next sweep, or neither (stopped). Captured with a block entity so an abort
-/// puts the same one back.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TickerState {
-    /// The slot of the live ticker, when the position ticks now.
-    pub live: Option<u32>,
-    /// Whether a queued entry waits for the next sweep.
-    pub pending: bool,
-}
-
 struct LiveTicker {
     slot: u32,
     /// `BoundTickingBlockEntity.loggedInvalidBlockState`, scoped to the current
@@ -157,6 +146,11 @@ pub struct BlockEntities {
     /// The token of each position's pending entry: an entry whose token is
     /// not here any more was cancelled.
     pending: FxHashMap<Pos, u32>,
+    /// The generation a mod stopped at each position (`set_ticking(false)`). Runtime state
+    /// outside every transaction journal: the same generation put back by an abort, a commit's
+    /// replay or a lease's return stays stopped, and a new one ticks. Kept through `remove` so
+    /// an abort can restore it; dropped when the chunk unloads.
+    stopped: FxHashMap<Pos, u64>,
     next_slot: u32,
     /// Whether a slot was freed since the list was last swept: otherwise
     /// every slot in it is still live, unless its block entity is `out`.
@@ -440,6 +434,10 @@ impl BlockEntities {
             );
             self.generations.insert(pos, generation);
         }
+        // The insertion that brought this instance back queued a ticker under a new generation.
+        if self.stopped_here(&pos) {
+            self.cancel(&pos);
+        }
     }
     fn new_generation(&mut self, pos: Pos) {
         self.generations.insert(pos, next_token());
@@ -564,9 +562,20 @@ impl BlockEntities {
     }
     /// A ticker may be made for `pos` now (`updateBlockEntityTicker`).
     fn add(&mut self, pos: Pos) {
+        if self.stopped_here(&pos) {
+            return;
+        }
         let token = self.next();
         self.pending.insert(pos, token);
         self.added.push((pos, token));
+    }
+    /// Whether a mod stopped the generation now at `pos`.
+    fn stopped_here(&self, pos: &Pos) -> bool {
+        !self.stopped.is_empty()
+            && self
+                .stopped
+                .get(pos)
+                .is_some_and(|stopped| self.generations.get(pos) == Some(stopped))
     }
     /// `removeBlockEntityTicker`: no slot, made or pending.
     fn cancel(&mut self, pos: &Pos) {
@@ -1220,6 +1229,7 @@ impl BlockEntities {
         self.capability_listeners.invalidate_pos(pos);
         self.freed |= self.live.remove(&pos).is_some();
         self.pending.remove(&pos);
+        self.stopped.remove(&pos);
         self.wake_at(&pos);
         unlist(&mut self.mods, pos);
         unlist(&mut self.columns, pos);
@@ -1243,6 +1253,7 @@ impl BlockEntities {
         self.live.clear();
         self.added.clear();
         self.pending.clear();
+        self.stopped.clear();
         self.out.clear();
         self.replaced.clear();
         self.carried.clear();
@@ -1314,6 +1325,7 @@ impl BlockEntities {
             // A new ticker, unless one was made or is pending (rebound).
             Ticking::Yes => {
                 if self.ticker_at(&pos, old) != Ticking::Yes && !self.live.contains_key(&pos) {
+                    self.stopped.remove(&pos);
                     self.add(pos);
                 }
             }
@@ -1335,6 +1347,7 @@ impl BlockEntities {
             {
                 return false;
             }
+            self.stopped.remove(&pos);
             self.add(pos);
             true
         } else {
@@ -1342,15 +1355,10 @@ impl BlockEntities {
                 return false;
             }
             self.cancel(&pos);
+            if let Some(&generation) = self.generations.get(&pos) {
+                self.stopped.insert(pos, generation);
+            }
             true
-        }
-    }
-    /// The ticker `pos` has now, captured with a block entity so an abort puts the same one
-    /// back: the live slot, a queued entry, or neither (stopped).
-    pub fn ticker_state(&self, pos: &Pos) -> TickerState {
-        TickerState {
-            live: self.live.get(pos).map(|ticker| ticker.slot),
-            pending: self.pending.contains_key(pos),
         }
     }
     /// The token that lets `pos` tick next: its live slot or its queued entry's token, `None`
@@ -1361,30 +1369,6 @@ impl BlockEntities {
             .get(pos)
             .map(|ticker| ticker.slot)
             .or_else(|| self.pending.get(pos).copied())
-    }
-    /// Puts back the ticker `state` for the block entity now at `pos`: a live slot ticks, a
-    /// queued entry waits for the next sweep, and a stopped one stays stopped, as
-    /// `removeBlockEntityTicker` left it. A slot the `tickers` list already names is not added
-    /// a second time.
-    pub fn restore_ticker_state(&mut self, pos: Pos, state: TickerState) {
-        self.cancel(&pos);
-        if !self.map.contains_key(&pos) {
-            return;
-        }
-        if let Some(slot) = state.live {
-            if !self.tickers.iter().any(|&(p, s)| p == pos && s == slot) {
-                Arc::make_mut(&mut self.tickers).push((pos, slot));
-            }
-            self.live.insert(
-                pos,
-                LiveTicker {
-                    slot,
-                    warned_generation: None,
-                },
-            );
-        } else if state.pending {
-            self.add(pos);
-        }
     }
     /// The start of `Level.tickBlockEntities`: pending slots join the list
     /// and freed ones leave it. `state` reads the block state at a position.
@@ -1983,40 +1967,44 @@ mod tests {
         assert_eq!(order(&mut b, &s), [p]);
     }
 
-    /// A captured [`TickerState`] puts back exactly the ticker the position had: a stopped one
-    /// stays stopped after a removal and re-insertion, and a live one comes back live without a
-    /// second entry in `tickers`.
+    /// A stop belongs to the generation a mod stopped: the same generation put back after a
+    /// removal (an abort, a commit's replay) stays stopped, a new generation at the position
+    /// ticks, and an explicit start clears the stop.
     #[test]
-    fn restoring_a_ticker_state_puts_the_same_one_back() {
+    fn a_stop_follows_the_generation_back() {
         let mut b = level();
         let mut s = HashMap::new();
         let p = (0, 0, 0);
         s.insert(p, 1);
         b.insert(p, hopper());
-        b.set_ticking(p, false);
-        let stopped = b.ticker_state(&p);
-        assert_eq!(stopped, TickerState::default());
+        assert_eq!(order(&mut b, &s), [p]);
+        let stopped = b.generation(&p).unwrap();
+        assert!(b.set_ticking(p, false));
+        // Removed and put back with its generation, as an abort or a replay does.
         b.remove(&p);
         b.insert(p, hopper());
-        assert_eq!(order(&mut b, &s), [p], "the insertion queued a ticker");
-        b.remove(&p);
-        b.insert(p, hopper());
-        b.restore_ticker_state(p, stopped);
+        b.restore_generation(p, stopped);
         assert!(
-            order(&mut b, &s).is_empty(),
-            "the restored entity stayed stopped"
+            b.ticker_token(&p).is_none(),
+            "the same generation came back stopped"
         );
-        // A live ticker comes back on the same slot, and the list keeps one entry for it.
-        b.set_ticking(p, true);
-        assert_eq!(order(&mut b, &s), [p]);
-        let live = b.ticker_state(&p);
-        let slot = live.live.expect("the ticker is live");
+        assert!(order(&mut b, &s).is_empty());
+        // A new block entity at the position is not the one that was stopped.
         b.remove(&p);
         b.insert(p, hopper());
-        b.restore_ticker_state(p, live);
-        assert!(b.is_live((p, slot)));
-        assert_eq!(b.tickers(|p| s.get(&p).copied().unwrap_or(0)).len(), 1);
-        assert_eq!(order(&mut b, &s), [p]);
+        assert_eq!(order(&mut b, &s), [p], "a new generation ticks");
+        // An explicit start clears the stop for good.
+        let current = b.generation(&p).unwrap();
+        assert!(b.set_ticking(p, false));
+        assert!(b.set_ticking(p, true));
+        b.remove(&p);
+        b.insert(p, hopper());
+        b.restore_generation(p, current);
+        assert_eq!(
+            order(&mut b, &s),
+            [p],
+            "a restarted generation keeps ticking"
+        );
     }
 
     #[test]

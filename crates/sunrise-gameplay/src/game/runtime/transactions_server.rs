@@ -1508,13 +1508,6 @@ impl crate::game::ServerGame<'_> {
                         .world
                         .block_entities
                         .restore_generation(pos, kept.generation.unwrap());
-                    // The instance it replaced queued a ticker; the restored one keeps its own.
-                    if replaced && let Some(ticking) = kept.ticking {
-                        self.common
-                            .world
-                            .block_entities
-                            .restore_ticker_state(pos, ticking);
-                    }
                 }
                 // One this transaction removed comes back.
                 (Some(entity), None)
@@ -1524,14 +1517,6 @@ impl crate::game::ServerGame<'_> {
                         reshaped.push(pos);
                     }
                     self.restore_removed_block_entity(pos, entity, kept.generation.unwrap());
-                    // The removal cancelled the slot; put back the one kept, so an entity
-                    // stopped with `set_ticking(false)` does not start ticking again.
-                    if let Some(ticking) = kept.ticking {
-                        self.common
-                            .world
-                            .block_entities
-                            .restore_ticker_state(pos, ticking);
-                    }
                 }
                 (None, None) if replaced && let Some(taken) = kept.taken => {
                     let entities = &mut self.common.world.block_entities;

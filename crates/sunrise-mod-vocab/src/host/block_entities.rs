@@ -207,11 +207,16 @@ pub trait BlockEntitiesBackendMut {
     /// the shared ticker list gets or loses its slot and nothing else about the entity
     /// changes.
     ///
+    /// Only a ticker on the shared block entity ticker list can be stopped or started: for a
+    /// block entity whose current state has none there (an idle state, or a shulker box,
+    /// whose lid Sunrise ticks separately) both calls return `Ok(false)` and change nothing.
+    ///
     /// Runtime only. Nothing is saved, the chunk is not marked unsaved, no packet is sent,
-    /// and a storage transaction does not journal or roll back the call itself. An abort that
-    /// removes the entity and puts it back restores the ticker the removal cancelled, so a
-    /// stopped entity comes back stopped and a ticking one comes back ticking. A stopped
-    /// entity ticks again when its chunk reloads.
+    /// and a storage transaction neither journals nor rolls the call back. The stop belongs
+    /// to this block entity instance: when a transaction settles by putting the same instance
+    /// back (an abort, a nested commit, the commit of one placed inside it), it stays stopped,
+    /// and a new block entity at the position ticks as usual. A stopped entity ticks again
+    /// when its chunk reloads.
     ///
     /// # A state change between ticking states keeps an explicit stop
     ///
@@ -228,7 +233,9 @@ pub trait BlockEntitiesBackendMut {
     ///   added, as vanilla's `updateBlockEntityTicker` does.
     /// - `Yes -> No` or `Yes -> Idle`: the ticker goes, as vanilla's does.
     ///
-    /// `set_ticking(host, true)` is the one call that starts a stopped ticker again.
+    /// While the block state keeps a ticker, `set_ticking(host, true)` is the one call that
+    /// starts a stopped ticker again; a restarted position joins the end of the queue of new
+    /// tickers, so restarts tick in the order they were made from the next pass on.
     ///
     /// `Ok(true)` when the ticker state actually changed. `Ok(false)` when it was already in
     /// the requested state, or, for `ticking = true`, when the block state or the block

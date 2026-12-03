@@ -613,14 +613,12 @@ impl ServerGame<'_> {
         let key = self
             .native_block_entity_write_key(entity)
             .ok_or(BlockEntityError::Stale)?;
-        // A first-load callback runs before the block entity pass builds its tables: build all
-        // of them here, so the pass does not see a state table alone.
+        // A first-load callback can run before the block entity pass has built its tables.
         self.ensure_block_entity_tables();
-        if ticking {
-            let state = self.common.world.block(key.0, key.1, key.2);
-            if !self.common.world.block_entities.ticks_at(key, state.0) {
-                return Ok(false);
-            }
+        // Only a ticker on the shared list can be stopped or started (not a shulker box's lid).
+        let state = self.common.world.block(key.0, key.1, key.2);
+        if !self.common.world.block_entities.ticks_at(key, state.0) {
+            return Ok(false);
         }
         Ok(self.common.world.block_entities.set_ticking(key, ticking))
     }
@@ -1933,9 +1931,10 @@ mod tests {
             fixture_root, run_fresh_cases, with_game_at,
         };
         use mod_api::{
-            Block, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntitySideScope, BlockPart,
-            BlocksEvent, ENERGY, FLUIDS, Hooks, ITEMS, ModContainer, ModEnergyBuffer, ModEntry,
-            ModFluidTanks, Mods, Registrar, RegistrationContext, ServerHost,
+            Block, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntitySideScope,
+            BlockEntityTickEvent, BlockPart, BlocksEvent, ENERGY, FLUIDS, Hooks, ITEMS,
+            ModContainer, ModEnergyBuffer, ModEntry, ModFluidTanks, Mods, Registrar,
+            RegistrationContext, ServerHost,
         };
         use sunrise_gameplay_common::game::native_hooks::block_entity_on_load::BlockEntityOnLoadGameExt1 as _;
 
@@ -1994,6 +1993,8 @@ mod tests {
         impl BlockPart for Machine {}
         #[mod_api::sunrise_part]
         impl BlockEntityPart for Machine {
+            // A ticker on the shared list, so the stop below has one to stop.
+            fn block_entity_tick(&self, _: &mut BlockEntityTickEvent<'_>) {}
             fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
                 if let BlockEntitySideScope::Server(scope) = &mut event.subject {
                     let handle = scope.with_view(|view| view.handle()).unwrap();
@@ -2222,7 +2223,6 @@ mod tests {
         };
         use std::sync::atomic::{AtomicU32, Ordering};
         use sunrise_gameplay_common::game::api_values::TryIntoApi;
-        use sunrise_level::block_entities::TickerState;
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::an_abort_puts_back_a_stopped_ticker_stopped";
         if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_ABORT_CHILD", &["abort"]) {
@@ -2306,9 +2306,8 @@ mod tests {
                 Some(handle),
                 "the abort put the entity back with its generation"
             );
-            assert_eq!(
-                game.world.block_entities.ticker_state(&pos),
-                TickerState::default(),
+            assert!(
+                game.world.block_entities.ticker_token(&pos).is_none(),
                 "the abort put the stopped ticker back stopped"
             );
             game.tick_block_entities_with(&mut ()).unwrap();
@@ -2354,9 +2353,8 @@ mod tests {
                 Some(handle),
                 "the abort put the original entity back"
             );
-            assert_eq!(
-                game.world.block_entities.ticker_state(&pos),
-                TickerState::default(),
+            assert!(
+                game.world.block_entities.ticker_token(&pos).is_none(),
                 "the replacement's queued ticker did not wake the restored entity"
             );
             game.tick_block_entities_with(&mut ()).unwrap();
@@ -2455,6 +2453,138 @@ mod tests {
             assert_eq!(handle.set_ticking(host, true), Ok(true));
             game.tick_block_entities_with(&mut ()).unwrap();
             assert!(game.world.block_entities.ticker_token(&pos).is_some());
+        });
+    }
+
+    /// A stop holds through every way a transaction settles the same block entity: an outer
+    /// abort after an inner commit removed it, an abort of a bulk replacement after a write had
+    /// journaled it, and the commit of a furnace placed and stopped inside the transaction. A
+    /// shulker box, whose lid Sunrise ticks off the shared list, is refused both ways.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stop_holds_through_every_transaction_settlement() {
+        use super::super::native_entity_refs::tests::{
+            fixture_root, run_fresh_cases, with_game_at,
+        };
+        use mod_api::{BlockEdit, BlockRun, BlockUpdateFlags, Mods};
+
+        const NAME: &str = "game::server_side::native_block_entity_refs::tests::a_stop_holds_through_every_transaction_settlement";
+        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_SETTLE_CHILD", &["settle"]) {
+            return;
+        }
+
+        let mods: Mods = Vec::new().into();
+        mod_platform::__private::install(mods.clone());
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let root =
+            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
+                .unwrap();
+        with_game_at(root.prepared().to_path_buf(), |game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let level = game.level("minecraft:overworld").unwrap();
+            let host: &mut dyn ServerHost = game;
+            let furnace = host.block_state_id("minecraft:furnace").unwrap();
+            let stone = host.block_state_id("minecraft:stone").unwrap();
+            let shulker = host.block_state_id("minecraft:shulker_box").unwrap();
+            let stopped = |game: &crate::game::ServerGame<'_>, at: [i32; 3]| {
+                game.world
+                    .block_entities
+                    .ticker_token(&(at[0], at[1], at[2]))
+                    .is_none()
+            };
+            // A ticking furnace at `at`, and its handle.
+            let place = |game: &mut crate::game::ServerGame<'_>, at: [i32; 3]| {
+                let host: &mut dyn ServerHost = game;
+                assert_eq!(
+                    level.set_block(host, at, furnace, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                game.tick_block_entities_with(&mut ()).unwrap();
+                assert!(!stopped(game, at));
+                game.block_entity(level, at).unwrap()
+            };
+
+            // An inner transaction stops and removes the furnace and commits; the outer one,
+            // which journaled the furnace first, aborts.
+            let a = [1, 64, 1];
+            let handle = place(game, a);
+            let host: &mut dyn ServerHost = game;
+            let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                assert_eq!(handle.set_name(host, Some("outer")), Ok(true));
+                let inner: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    assert_eq!(handle.set_ticking(host, false), Ok(true));
+                    handle.remove(host).unwrap();
+                    Ok(())
+                });
+                assert_eq!(inner, Ok(()));
+                Err(())
+            });
+            assert_eq!(aborted, Err(TransactionError::Aborted(())));
+            assert_eq!(game.block_entity(level, a), Some(handle));
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert!(stopped(game, a), "the outer abort kept the inner stop");
+
+            // A stopped furnace journaled by a write, then replaced by a bulk edit, and aborted.
+            let b = [2, 64, 1];
+            let handle = place(game, b);
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(handle.set_ticking(host, false), Ok(true));
+            let edit = BlockEdit {
+                palette: vec![stone],
+                filters: vec![],
+                runs: vec![BlockRun {
+                    x: b[0],
+                    y: b[1],
+                    z: b[2],
+                    block: 0,
+                    height: 1,
+                    surface: None,
+                    only: None,
+                }],
+            };
+            let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                assert_eq!(handle.set_name(host, Some("bulk")), Ok(true));
+                assert_eq!(level.edit_blocks(host, &edit), Ok(1));
+                Err(())
+            });
+            assert_eq!(aborted, Err(TransactionError::Aborted(())));
+            assert_eq!(game.block_entity(level, b), Some(handle));
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert!(stopped(game, b), "the bulk abort kept the stop");
+
+            // A furnace placed and stopped inside the transaction stays stopped once committed.
+            let c = [3, 64, 1];
+            let host: &mut dyn ServerHost = game;
+            let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                assert_eq!(
+                    level.set_block(host, c, furnace, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                let placed = host.block_entity(level, c).unwrap();
+                assert_eq!(placed.set_ticking(host, false), Ok(true));
+                Ok(())
+            });
+            assert_eq!(committed, Ok(()));
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert!(stopped(game, c), "the commit kept the staged stop");
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert!(stopped(game, c));
+
+            // A shulker box's lid ticks off the shared list: both calls refuse it.
+            let d = [4, 64, 1];
+            let host: &mut dyn ServerHost = game;
+            assert_eq!(
+                level.set_block(host, d, shulker, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            game.tick_block_entities_with(&mut ()).unwrap();
+            let host: &mut dyn ServerHost = game;
+            let shulker_box = host.block_entity(level, d).unwrap();
+            assert_eq!(shulker_box.set_ticking(host, false), Ok(false));
+            assert_eq!(shulker_box.set_ticking(host, true), Ok(false));
         });
     }
 }

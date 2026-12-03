@@ -274,11 +274,10 @@ pub(in crate::game) struct Enclosing<'g, 'a> {
 }
 
 impl ServerGame<'_> {
-    /// Builds every table the block entity pass reads before it promotes a slot: the state
-    /// table and the mod container, fluid and energy tables. One pass over the registry fills
-    /// them together, so a caller that needs only the state table (a mod's
-    /// `BlockEntityRef::set_ticking` from a first-load callback) still leaves the others built
-    /// for the pass that follows.
+    /// Builds every table the block entity pass reads before it promotes a slot (the state
+    /// table and the mod container, fluid and energy tables) together, so a caller that needs
+    /// only the state table, such as `BlockEntityRef::set_ticking` from a first-load callback,
+    /// never leaves the pass a state table alone.
     pub(in crate::game) fn ensure_block_entity_tables(&mut self) {
         if self.common.world.block_entities.has_states() {
             return;

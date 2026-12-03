@@ -118,10 +118,12 @@ with no subscriber skips the tick entirely; pending load notices still come firs
 entity and its block stay as they are. Nothing is saved and no packet is sent, so
 a stopped ticker runs again with its chunk's next load. A state change that keeps
 a ticker (`Yes -> Yes`) leaves the stop in place, while one from a state without a
-ticker (`No -> Yes`, `Idle -> Yes`) adds one; a machine that sleeps while its block
-state still has a ticker must use this call, because Sunrise never wakes it from a
-state change. An abort that removes the entity and puts it back restores the ticker
-the removal cancelled, so a stopped entity stays stopped.
+ticker (`No -> Yes`, `Idle -> Yes`) adds one; while its block state keeps a ticker,
+only `set_ticking(host, true)` wakes a machine stopped this way. The stop belongs to
+the block entity instance, so the same instance put back by a transaction (an abort,
+or the commit of one placed inside it) stays stopped. Only tickers on the shared list
+can be stopped: for a shulker box's lid, or an idle state, both calls return
+`Ok(false)`.
 
 ### Combining subject and world writes in one transaction
 
