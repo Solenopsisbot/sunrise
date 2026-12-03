@@ -12,7 +12,7 @@ pub fn server_particle_from_options(
 ) -> Option<ServerParticle> {
     use ParticleType as T;
     if let Some(name) = &options.mod_particle {
-        let bytes = if let Some((value, _)) = &options.typed_particle {
+        let bytes = if let Some(value) = &options.typed_particle {
             match mod_api::__private::encode_particle_stream(
                 value,
                 sunrise_protocol::frame::MAX_UNCOMPRESSED,

@@ -952,6 +952,7 @@ pub mod tests {
         assert!(decode_mod_particle(name, &[1, 1, 0, 0, 0]).is_none());
         let decoded = decode_mod_particle(name, bytes).unwrap();
         assert_eq!(decoded.typed_particle, options.typed_particle);
+        assert_eq!(decoded.override_limiter, options.override_limiter);
         let mut engine = sunrise_client::particles::ParticleEngine::new(
             &Default::default(),
             &Default::default(),
@@ -964,6 +965,7 @@ pub mod tests {
         assert_eq!(created.len(), 2);
         for request in created.drain(..) {
             assert_eq!(request.0.typed_particle, decoded.typed_particle);
+            assert_eq!(request.0.override_limiter, decoded.override_limiter);
         }
         packet.count = 0;
         packet.dist = [0.1, -0.2, 0.7];

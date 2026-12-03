@@ -2534,7 +2534,7 @@ impl Hub {
         use sunrise_level::particle_options::ParticleType as T;
         // Custom types use the existing Sunrise-only particle envelope.
         if let Some(name) = &options.mod_particle {
-            let bytes = if let Some((value, _)) = &options.typed_particle {
+            let bytes = if let Some(value) = &options.typed_particle {
                 match mod_api::__private::encode_particle_stream(
                     value,
                     sunrise_protocol::frame::MAX_UNCOMPRESSED,

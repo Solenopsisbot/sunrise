@@ -162,7 +162,7 @@ fn typed_particle_commands_suggest_and_execute_the_decoded_value() {
         &mut game,
         "particle test:measured{measure:257} 0.5 100.5 0.5 0 0 0 0 1",
     );
-    let (value, _) = measured.typed_particle.expect("typed particle requested");
+    let value = measured.typed_particle.expect("typed particle requested");
     assert_eq!(
         mod_api::__private::encode_particle_stream(&value, 8).unwrap(),
         [1, 1, 0, 0]
