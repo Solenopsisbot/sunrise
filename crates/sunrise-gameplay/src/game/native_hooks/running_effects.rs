@@ -112,10 +112,7 @@ mod tests {
         RegistrationContext,
     };
     use std::sync::{Arc, Mutex};
-    use sunrise_core::{
-        geometry::Vec3,
-        random::{LegacyRandom, RandomSource as _},
-    };
+    use sunrise_core::{geometry::Vec3, random::RandomSource as _};
     use sunrise_sim::mobs::Mob;
 
     #[derive(Clone, Default)]
@@ -189,18 +186,17 @@ mod tests {
                 assert_eq!(*runner.0.lock().unwrap(), [(12, floor), (13, floor)]);
                 // Both players went through the same server body tick. Only the
                 // continued crumb advanced the player's random for x and z.
-                for conn in [12, 13] {
-                    let mut expected = LegacyRandom::new(7);
-                    if conn == 13 {
-                        expected.next_double();
-                        expected.next_double();
-                    }
+                // Vanilla LegacyRandomSource(7).nextLong() after zero or two nextDouble() calls.
+                for (conn, expected) in [
+                    (12, -4_967_725_919_621_401_576_i64),
+                    (13, 6_425_179_856_112_732_765_i64),
+                ] {
                     let next = game
                         .as_guest(conn, |g| {
                             g.common.player.as_mut().unwrap().random.next_long()
                         })
                         .unwrap();
-                    assert_eq!(next, expected.next_long(), "guest {conn}");
+                    assert_eq!(next, expected, "guest {conn}");
                 }
 
                 let kind = game
