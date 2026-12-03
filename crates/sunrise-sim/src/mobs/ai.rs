@@ -2839,7 +2839,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
             && let Some(dimension) = crate::block_contact::current_level()
         {
             (hooks.fluid_inside_fire)(
-                self.level,
+                crate::block_contact::StepLevel::Server(self.level),
                 dimension,
                 crate::block_contact::FluidInside {
                     entity: self.m.core.id as i32,

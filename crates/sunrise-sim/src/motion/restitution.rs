@@ -42,7 +42,7 @@ impl MotionWorld<'_, '_, '_> {
     }
 
     pub(super) fn part_step_on(&mut self, state: BlockStateId, position: BlockPos) -> Result<()> {
-        use block_contact::{StepContact, StepLevel};
+        use block_contact::StepContact;
         if !block_contact::step_listens(state) {
             return Ok(());
         }
@@ -56,33 +56,47 @@ impl MotionWorld<'_, '_, '_> {
             carefully: self.player.shift_key_down,
             bounds: self.player.bounds(),
         };
-        let blocks = &self.resources.blocks;
-        let mut damage;
-        let level =
-            if self.loop_context.side() == sunrise_world::native_load_context::LoopSide::Server {
-                damage = crate::health::DamageLevel::of(
-                    self.scene,
-                    self.assets.registry,
-                    self.tag_items,
-                    self.block_registries,
-                    self.damage_hooks,
-                );
-                StepLevel::Server(&mut damage)
-            } else {
-                StepLevel::Client(FrictionLevel {
-                    world: self.scene,
-                    registry: self.assets.registry,
-                    context: self.loop_context,
-                    side: self.side,
-                    coefficient: &|id| Some(blocks.get(id).ok()?.coefficients.friction),
-                })
-            };
-        for write in block_contact::step_on(level, step, &mut self.player.velocity) {
+        let writes = self.with_contact_level(None, |level, player| {
+            block_contact::step_on(level, step, &mut player.velocity)
+        });
+        for write in writes {
             if self.player.health.dead_or_dying() {
                 break;
             }
             self.apply_entity_write(write)?;
         }
         Ok(())
+    }
+
+    pub(super) fn with_contact_level<R>(
+        &mut self,
+        reads: Option<crate::health::HitReads<'_>>,
+        f: impl FnOnce(block_contact::StepLevel<'_, '_>, &mut super::PlayerMotion) -> R,
+    ) -> R {
+        use block_contact::StepLevel;
+        if self.loop_context.side() == sunrise_world::native_load_context::LoopSide::Server {
+            let mut level = crate::health::DamageLevel::of(
+                self.scene,
+                self.assets.registry,
+                self.tag_items,
+                self.block_registries,
+                self.damage_hooks,
+            )
+            .with_reads(reads);
+            f(StepLevel::Server(&mut level), self.player)
+        } else {
+            f(
+                StepLevel::Client(FrictionLevel {
+                    world: self.scene,
+                    registry: self.assets.registry,
+                    context: self.loop_context,
+                    side: self.side,
+                    coefficient: &|id| {
+                        Some(self.resources.blocks.get(id).ok()?.coefficients.friction)
+                    },
+                }),
+                self.player,
+            )
+        }
     }
 }

@@ -243,7 +243,7 @@ pub(crate) mod sweep_tests {
         impl mod_api::FluidPart for Hot {
             fn fluid_entity_inside(
                 &self,
-                _: &mut dyn mod_api::LevelRandomHost,
+                _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::FluidEntityInsideEvent<'_>,
             ) {
                 self.0.0.lock().unwrap().push(format!(
@@ -281,11 +281,18 @@ pub(crate) mod sweep_tests {
             }
         }
         let seen = Seen::default();
-        let entry = || mod_api::ModEntry::new("oily", Box::new(Oily(seen.clone())));
-        sunrise_gameplay_common::game::api_values::install_parts(&[entry()]).unwrap();
-        mod_platform::testing::with_mods(vec![entry()].into(), || {
-            sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
-                let _ = sunrise_sim::block_contact::HOOKS.set(BLOCK_CONTACT_HOOKS);
+        let mods: mod_api::Mods =
+            vec![mod_api::ModEntry::new("oily", Box::new(Oily(seen.clone())))].into();
+        mod_platform::__private::install(mods.clone());
+        crate::game::api_values::install_parts(&mods).unwrap();
+        let root = sunrise_gameplay_common::game::mods::content_root(
+            &crate::prepared_test_root::prepared_root(&[]),
+            &Default::default(),
+        )
+        .unwrap();
+        sunrise_gameplay::game::native_entity_refs::tests::with_game_at(
+            root.prepared().into(),
+            |game| {
                 let registry = game.pack.assets.registry;
                 let oil = registry.default_state("oily:oil").unwrap();
                 let flowing = registry
@@ -320,8 +327,8 @@ pub(crate) mod sweep_tests {
                     "block (1, 100, 0); fluid oily:oil (1, 100, 0); \
                      block (2, 100, 0); fluid oily:oil (2, 100, 0); flushed; flushed"
                 );
-            });
-        });
+            },
+        );
     }
 
     /// Set up a single stone block at `(1, 100, 0)` and return an item sweeping strictly
