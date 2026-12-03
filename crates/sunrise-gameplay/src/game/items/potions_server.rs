@@ -292,6 +292,7 @@ impl crate::game::ServerGame<'_> {
             }
             if mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
                 && let Some(key) = key
+                && mod_api::__private::effect_key_listens(mod_api::HookId::OnEffectAdded, key)
                 && let Some(living) = self.effect_living_ref(None)
             {
                 self.native_on_effect_added(key, living, amp);
@@ -392,6 +393,7 @@ impl crate::game::ServerGame<'_> {
             }
             if mod_api::__private::has_scoped_hook(mod_api::HookId::OnEffectAdded)
                 && let Some(key) = key
+                && mod_api::__private::effect_key_listens(mod_api::HookId::OnEffectAdded, key)
                 && let Some(living) = self.effect_living_ref(Some(id as i32))
             {
                 self.native_on_effect_added(key, living, amplifier);
@@ -491,6 +493,12 @@ impl crate::game::ServerGame<'_> {
             });
             return (true, Vec::new());
         };
+        if !mod_api::__private::effect_key_listens(
+            mod_api::HookId::ShouldApplyEffectTickThisTick,
+            effect,
+        ) {
+            return (true, Vec::new());
+        }
         let mut keep = true;
         let mut changes = Vec::new();
         mod_api::__private::dispatch_mob_effect_tick(
@@ -2283,83 +2291,89 @@ impl EffectTickHost for ServerGame<'_> {
             "bad_omen" => self.omen_tick(e),
             "raid_omen" if t == 1 => self.omen_tick(e),
             id if brewing::is_mod_effect(id) => {
-                let Some((holder_id, health, max_health, food)) =
-                    self.common.player.as_mut().map(|player| {
-                        let max_health =
-                            player.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
-                        let food = &player.health.food;
-                        (
-                            player.entity_id as u32,
-                            player.health.health(),
-                            max_health,
-                            Some(PlayerFood::from(mod_api::__private::built::PlayerFood {
-                                level: food.food,
-                                saturation: food.saturation,
-                                exhaustion: food.exhaustion,
-                            })),
-                        )
-                    })
-                else {
+                if self.common.player.is_none() {
                     return OmenTick::Remove;
+                }
+                if !e.registry_index.is_some_and(effect_index_listens_tick) {
+                    return OmenTick::Continue;
+                }
+                let Some(epoch) = self.common.native_lifecycle.epoch() else {
+                    return OmenTick::Continue;
                 };
-                if let Some(epoch) = self.common.native_lifecycle.epoch() {
-                    let holder = LivingRef::new(EntityRef::new(epoch, holder_id));
-                    let dimension = self.common.dim.id();
-                    let mut keys = std::mem::take(&mut self.common.potions.tick_keys);
-                    keys.clear();
-                    keys.extend(
-                        self.common
-                            .potions
-                            .effects
-                            .list
-                            .iter()
-                            .filter_map(|effect| effect.registry_index)
-                            .filter_map(mod_api::__private::effect_key_by_index),
-                    );
-                    let (keep, changes) = self.mod_effect_tick(
-                        dimension,
-                        e.registry_index,
-                        None,
-                        t,
-                        e.amplifier,
-                        holder,
-                        health,
+                let (holder_id, health, max_health, food) = {
+                    let player = self
+                        .common
+                        .player
+                        .as_mut()
+                        .expect("player presence checked above");
+                    let max_health =
+                        player.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
+                    let food = &player.health.food;
+                    (
+                        player.entity_id as u32,
+                        player.health.health(),
                         max_health,
-                        food,
-                        &keys,
-                    );
-                    self.common.potions.tick_keys = keys;
-                    let actions: Vec<EffectAction> = {
-                        let registry = &self.common.health_resources.damage;
-                        changes
-                            .into_iter()
-                            .filter_map(|change| match change {
-                                EffectTickChange::Heal(amount) => Some(EffectAction::Heal(amount)),
-                                // An unregistered damage type hurts nothing.
-                                EffectTickChange::Hurt(source, amount) => {
-                                    NamedDamage::registered(registry, &source)
-                                        .map(|damage| EffectAction::Hurt(damage.name, amount))
-                                }
-                                EffectTickChange::AddExhaustion(amount) => {
-                                    Some(EffectAction::Exhaust(amount))
-                                }
-                                EffectTickChange::Eat(nutrition, saturation) => {
-                                    Some(EffectAction::Eat(nutrition, saturation))
-                                }
-                                _ => unreachable!("EffectTickChange: unhandled variant"),
-                            })
-                            .collect()
-                    };
-                    for action in actions {
-                        self.apply_effect_action(action);
-                    }
-                    if keep {
-                        OmenTick::Continue
-                    } else {
-                        OmenTick::Remove
-                    }
-                } else {
+                        Some(PlayerFood::from(mod_api::__private::built::PlayerFood {
+                            level: food.food,
+                            saturation: food.saturation,
+                            exhaustion: food.exhaustion,
+                        })),
+                    )
+                };
+                let holder = LivingRef::new(EntityRef::new(epoch, holder_id));
+                let dimension = self.common.dim.id();
+                let mut keys = std::mem::take(&mut self.common.potions.tick_keys);
+                keys.clear();
+                keys.extend(
+                    self.common
+                        .potions
+                        .effects
+                        .list
+                        .iter()
+                        .filter_map(|effect| effect.registry_index)
+                        .filter_map(mod_api::__private::effect_key_by_index),
+                );
+                let (keep, changes) = self.mod_effect_tick(
+                    dimension,
+                    e.registry_index,
+                    None,
+                    t,
+                    e.amplifier,
+                    holder,
+                    health,
+                    max_health,
+                    food,
+                    &keys,
+                );
+                self.common.potions.tick_keys = keys;
+                let actions: Vec<EffectAction> = {
+                    let registry = &self.common.health_resources.damage;
+                    changes
+                        .into_iter()
+                        .filter_map(|change| match change {
+                            EffectTickChange::Heal(amount) => Some(EffectAction::Heal(amount)),
+                            // An unregistered damage type hurts nothing.
+                            EffectTickChange::Hurt(source, amount) => {
+                                NamedDamage::registered(registry, &source)
+                                    .map(|damage| EffectAction::Hurt(damage.name, amount))
+                            }
+                            EffectTickChange::AddExhaustion(amount) => {
+                                Some(EffectAction::Exhaust(amount))
+                            }
+                            EffectTickChange::Eat(nutrition, saturation) => {
+                                Some(EffectAction::Eat(nutrition, saturation))
+                            }
+                            _ => unreachable!("EffectTickChange: unhandled variant"),
+                        })
+                        .collect()
+                };
+                for action in actions {
+                    self.apply_effect_action(action);
+                }
+                if keep {
                     OmenTick::Continue
+                } else {
+                    OmenTick::Remove
                 }
             }
             "absorption"
@@ -2405,17 +2419,26 @@ impl EffectTickHost for ServerGame<'_> {
     }
 }
 
+/// Whether this specific resolved effect has a `MobEffectPart` subscribed to
+/// `should_apply_effect_tick_this_tick`.
+fn effect_index_listens_tick(effect: usize) -> bool {
+    mod_api::__private::has_part_hook(mod_api::HookId::ShouldApplyEffectTickThisTick)
+        && mod_api::__private::effect_key_by_index(effect).is_some_and(|key| {
+            mod_api::__private::effect_key_listens(
+                mod_api::HookId::ShouldApplyEffectTickThisTick,
+                key,
+            )
+        })
+}
+
 /// A mob's content mod effects tick in its own tick (`ai::tick_effects_until_hurt`),
-/// which pauses at each one so [`ServerGame::answer_mob_mod_effect`] can dispatch its
-/// Parts with the mob handed back and a writable host.
+/// which pauses only for effects that have a tick Part so [`ServerGame::answer_mob_mod_effect`]
+/// can dispatch their Parts with the mob handed back and a writable host.
 impl sunrise_sim::mobs::ModEffectTicks for ServerGame<'_> {
     fn tick_mod_effect(&self, effect: usize, _: &Mob, _: i32, _: i32) -> ModEffectAnswer {
-        // Hot path: with no Part asking for the cadence the effect keeps ticking
-        // and the mob's tick never pauses for it.
-        if !mod_api::__private::has_part_hook(mod_api::HookId::ShouldApplyEffectTickThisTick)
-            || mod_api::__private::effect_key_by_index(effect).is_none()
-            || self.common.native_lifecycle.epoch().is_none()
-        {
+        // Hot path: with no Part asking for this specific effect's cadence the effect
+        // keeps ticking and the mob's tick never pauses for it.
+        if !effect_index_listens_tick(effect) || self.common.native_lifecycle.epoch().is_none() {
             return ModEffectAnswer::Answered(ModEffectTick {
                 keep: true,
                 actions: Vec::new(),

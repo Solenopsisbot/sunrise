@@ -468,3 +468,153 @@ fn on_effect_added_part_runs_owner_first_and_only_after_validation() {
         },
     );
 }
+
+#[test]
+fn effect_key_listens_is_scoped_to_each_effect_and_hook() {
+    #[derive(Clone)]
+    struct CadenceOnly;
+    #[mod_api::sunrise_part]
+    impl MobEffectPart for CadenceOnly {
+        fn should_apply_effect_tick_this_tick(
+            &self,
+            _: &dyn Host,
+            event: &mut ShouldApplyEffectTickThisTickEvent,
+        ) {
+            event.apply = true;
+        }
+    }
+
+    #[derive(Clone)]
+    struct AddedOnly;
+    #[mod_api::sunrise_part]
+    impl MobEffectPart for AddedOnly {
+        fn on_effect_added(&self, _: &mut dyn ServerHost, _: &mut OnEffectAddedEvent) {}
+    }
+
+    struct RegistrarMod(Trace);
+    #[mod_api::__subscriptions]
+    impl Hooks for RegistrarMod {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let full = r.effect_key("owner:full");
+            r.mob_effect_part(
+                &full,
+                Cadence::<1> {
+                    package: "owner",
+                    trace: self.0.clone(),
+                },
+            )
+            .unwrap();
+            let cadence_only = r.effect_key("owner:cadence_only");
+            r.mob_effect_part(&cadence_only, CadenceOnly).unwrap();
+            let added_only = r.effect_key("owner:added_only");
+            r.mob_effect_part(&added_only, AddedOnly).unwrap();
+        }
+    }
+
+    let mods: Mods = vec![ModEntry::new(
+        "owner",
+        Box::new(RegistrarMod(Arc::new(Mutex::new(Vec::new())))),
+    )]
+    .into();
+    let effects = [
+        "owner:full",
+        "owner:cadence_only",
+        "owner:added_only",
+        "other:unsubscribed",
+    ];
+    crate::load_state::with_test_package_inventory(vec![package("owner", None)], || {
+        crate::testing::with_mods(mods.clone(), || {
+            install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
+            mod_vocab::__private::resolve_effects(
+                effects,
+                |id| effects.iter().position(|known| *known == id),
+                |_| true,
+            )
+            .unwrap();
+            let full = mod_vocab::__private::effect_key_by_index(0).unwrap();
+            let cadence_only = mod_vocab::__private::effect_key_by_index(1).unwrap();
+            let added_only = mod_vocab::__private::effect_key_by_index(2).unwrap();
+            let unsubscribed = mod_vocab::__private::effect_key_by_index(3).unwrap();
+
+            // Before owner validation freezes the per-effect tables, no effect listens.
+            for key in [full, cadence_only, added_only, unsubscribed] {
+                assert!(!mod_vocab::__private::effect_key_listens(
+                    HookId::ShouldApplyEffectTickThisTick,
+                    key,
+                ));
+                assert!(!mod_vocab::__private::effect_key_listens(
+                    HookId::ApplyEffectTick,
+                    key,
+                ));
+                assert!(!mod_vocab::__private::effect_key_listens(
+                    HookId::OnEffectAdded,
+                    key,
+                ));
+            }
+
+            mod_vocab::__private::validate_effect_part_owners(
+                |id| {
+                    if id.starts_with("owner:") {
+                        Some("owner")
+                    } else {
+                        Some("other")
+                    }
+                },
+                |_| true,
+            )
+            .unwrap();
+
+            assert!(mod_vocab::__private::effect_key_listens(
+                HookId::ShouldApplyEffectTickThisTick,
+                full,
+            ));
+            assert!(mod_vocab::__private::effect_key_listens(
+                HookId::ApplyEffectTick,
+                full,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::OnEffectAdded,
+                full,
+            ));
+
+            assert!(mod_vocab::__private::effect_key_listens(
+                HookId::ShouldApplyEffectTickThisTick,
+                cadence_only,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::ApplyEffectTick,
+                cadence_only,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::OnEffectAdded,
+                cadence_only,
+            ));
+
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::ShouldApplyEffectTickThisTick,
+                added_only,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::ApplyEffectTick,
+                added_only,
+            ));
+            assert!(mod_vocab::__private::effect_key_listens(
+                HookId::OnEffectAdded,
+                added_only,
+            ));
+
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::ShouldApplyEffectTickThisTick,
+                unsubscribed,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::ApplyEffectTick,
+                unsubscribed,
+            ));
+            assert!(!mod_vocab::__private::effect_key_listens(
+                HookId::OnEffectAdded,
+                unsubscribed,
+            ));
+        });
+    });
+}
