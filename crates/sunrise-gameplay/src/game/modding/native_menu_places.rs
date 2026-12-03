@@ -83,7 +83,7 @@ impl ServerGame<'_> {
         // A blockless mod menu's slots are all the game's to show (`Slots::Native`); a block
         // menu names the slots it leaves to the mod (`block_slots`), which are the ones a
         // backing fills. A block menu that names none reads only its container.
-        let block_slots = sunrise_level::containers::mod_menu_block_slots(&open.registry_id);
+        let block_slots = open.mapped_block_slots();
         let blockless = open.slots == Slots::Native && open.owned_slots().is_none();
         if !blockless && block_slots.is_empty() {
             return Err(MenuSlotBackRefusal::UnsupportedMenu);
@@ -143,6 +143,20 @@ impl ServerGame<'_> {
             slots[free[index]] = Some(place);
         }
         let entry = &mut lan.menus.entry(conn).or_default().slot_places;
+        if let Some(index) = lan.hub.guests.connection_index(conn)
+            && let Some(shown) = lan.hub.guests.native_menu_mut(index)
+        {
+            shown.resize(size, None);
+            for (slot, item) in shown.iter_mut().enumerate() {
+                if slots[slot].is_some()
+                    || entry.as_ref().is_some_and(|old| {
+                        old.window == window && old.places.get(slot).is_some_and(Option::is_some)
+                    })
+                {
+                    *item = None;
+                }
+            }
+        }
         *entry = (count > 0).then(|| MenuSlotPlaces {
             window,
             places: slots,
@@ -154,12 +168,6 @@ impl ServerGame<'_> {
                     if *owner == uuid && *queued == window)
             }),
         });
-        if let Some(index) = lan.hub.guests.connection_index(conn)
-            && let Some(shown) = lan.hub.guests.native_menu_mut(index)
-        {
-            shown.resize(size, None);
-            shown.fill(None);
-        }
         if transactional && !acting {
             self.after_commit(
                 sunrise_gameplay_common::game::transactions::After::BackedMenuClick(
@@ -304,11 +312,11 @@ impl ServerGame<'_> {
         Some((backed.window, backed.places.len(), backed.locked))
     }
 
-    fn active_menu_places(&self, conn: u32) -> Option<&MenuSlotPlaces> {
+    pub(super) fn active_menu_places(&self, conn: u32) -> Option<&MenuSlotPlaces> {
         let lan = self.server.lan.as_ref()?;
         let backed = lan.menus.get(&conn)?.slot_places.as_ref()?;
         let open = lan.hub.guest(conn)?.menu.as_ref()?;
-        (open.window == backed.window).then_some(backed)
+        (open.window == backed.window && !open.removed && open.has_native_slots()).then_some(backed)
     }
 
     pub(in crate::game::server_side) fn forget_menu_places(&mut self, conn: u32) {
@@ -778,3 +786,7 @@ fn click_quick_move(
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
 use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+
+#[cfg(test)]
+#[path = "native_menu_places_tests.rs"]
+mod tests;

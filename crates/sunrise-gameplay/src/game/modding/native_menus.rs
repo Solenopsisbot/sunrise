@@ -426,7 +426,7 @@ impl crate::game::ServerGame<'_> {
             .guest(conn)?
             .menu
             .as_ref()
-            .filter(|m| m.window == window && m.slots == Slots::Native && !m.removed)?;
+            .filter(|m| m.window == window && m.has_native_slots() && !m.removed)?;
         self.player_container_menu(self.player(uuid)?)
             .filter(|menu| menu.fields().window == window)
     }
@@ -456,39 +456,62 @@ impl crate::game::ServerGame<'_> {
         let open = guest
             .menu
             .as_ref()
-            .filter(|m| m.slots == Slots::Native && !m.removed)
+            .filter(|m| m.has_native_slots() && !m.removed)
             .ok_or(MenuItemsRefusal::NotOpen)?;
         if open.owned_slots().is_some() {
             return Err(MenuItemsRefusal::OwnedSlots);
         }
-        let size = open.size;
         let gi = self.guest_index(conn).ok_or(MenuItemsRefusal::NoPlayer)?;
+        let block_slots = open.mapped_block_slots();
+        if !block_slots.is_empty() && !open.backing_valid(&self.common.world) {
+            return Err(MenuItemsRefusal::NotOpen);
+        }
+        let backed = self.active_menu_places(conn);
         let mut items = items;
-        items.resize(size, None);
+        items.resize(open.size, None);
+        // set_items replaces display slots only. Container slots have no mirror, and
+        // provider mirrors keep their committed value until publication re-reads the place.
+        for (slot, item) in items.iter_mut().enumerate() {
+            if block_slots.get(slot).is_some_and(Option::is_some) {
+                *item = None;
+            } else if backed.is_some_and(|backed| backed.places[slot].is_some()) {
+                item.clone_from(&guest.native_menu[slot]);
+            }
+        }
+        let has_places = backed.is_some();
         let transactional = !self.common.transactions.is_empty();
         if transactional {
             self.journal_menus(player);
-            self.server
-                .lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(gi, |g| g.native_menu = items);
-        } else {
-            self.with_own_record(gi, |host, _, _| {
-                host.hub
-                    .guests
-                    .update(gi, |g| g.native_menu = items.clone());
-                host.hub.send_menu_content(gi, items);
-                Some(())
-            });
         }
-        if transactional {
+        self.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(gi, |g| g.native_menu = items);
+        if has_places {
+            self.after_commit(
+                sunrise_gameplay_common::game::transactions::After::BackedMenuClick(
+                    conn,
+                    player.uuid(),
+                    menu,
+                    window,
+                ),
+            );
+        } else if transactional {
             self.reply_menu_click(
                 conn,
                 sunrise_gameplay_common::game::lan_menu_data::ClickReply::Resend(window),
             );
+        } else {
+            self.with_own_record(gi, |host, _, world| {
+                let guest = &host.hub.guests[gi];
+                let items = guest.menu.as_ref()?.slots.read(world, guest)?;
+                host.hub.send_menu_content(gi, items);
+                Some(())
+            })
+            .ok_or(MenuItemsRefusal::NotOpen)?;
         }
         Ok(())
     }

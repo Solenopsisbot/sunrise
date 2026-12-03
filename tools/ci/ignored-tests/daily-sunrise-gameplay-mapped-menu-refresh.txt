@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::native_menu_places::tests::mapped_block_menu_keeps_provider_slots_through_refresh lib daily resources

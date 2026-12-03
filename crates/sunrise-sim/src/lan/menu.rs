@@ -173,6 +173,20 @@ impl Menu {
         self.size + self.player_slots() + self.equipment_slots()
     }
 
+    /// Which slots of this block menu read the block's container, in menu order.
+    pub fn mapped_block_slots(&self) -> &'static [Option<usize>] {
+        match (self.slots, self.mod_type) {
+            (Slots::Block(_), Some(layout)) => crate::containers::mod_menu_block_slots(layout.id),
+            _ => &[],
+        }
+    }
+
+    /// Whether the guest keeps slot values for this menu (including a mapped block menu's
+    /// display slots and mirrors of places).
+    pub fn has_native_slots(&self) -> bool {
+        self.slots == Slots::Native || !self.mapped_block_slots().is_empty()
+    }
+
     /// Stack limits for an explicitly declared transient container; owned types are blockless.
     pub fn owned_slots(&self) -> Option<&[u8]> {
         self.mod_type?.owned_slots.as_deref()
@@ -501,7 +515,7 @@ impl Slots {
             return Vec::new();
         };
         if let Some(open) = guest.menu.as_ref().filter(|menu| menu.slots == self)
-            && let block_slots = crate::containers::mod_menu_block_slots(&open.registry_id)
+            && let block_slots = open.mapped_block_slots()
             && !block_slots.is_empty()
         {
             let mut rules = vec![ModContainerInsertRule::Any; size];
@@ -624,7 +638,7 @@ impl Slots {
         }
         if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
             && let Slots::Block(pos) = self
-            && let block_slots = crate::containers::mod_menu_block_slots(&open.registry_id)
+            && let block_slots = open.mapped_block_slots()
             && !block_slots.is_empty()
         {
             let values = shown(world, pos)?.into_contiguous();
@@ -679,7 +693,7 @@ impl Slots {
         }
         if let Some(open) = guest.menu.as_ref().filter(|open| open.slots == self)
             && let Slots::Block(pos) = self
-            && let block_slots = crate::containers::mod_menu_block_slots(&open.registry_id)
+            && let block_slots = open.mapped_block_slots()
             && !block_slots.is_empty()
         {
             return block_slots
@@ -704,7 +718,7 @@ impl Slots {
         }
         if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
             && let Slots::Block(pos) = self
-            && let block_slots = crate::containers::mod_menu_block_slots(&open.registry_id)
+            && let block_slots = open.mapped_block_slots()
             && !block_slots.is_empty()
         {
             let values = shown(world, pos)?.into_contiguous();
@@ -749,7 +763,7 @@ impl Slots {
         }
         if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
             && let Slots::Block(pos) = self
-            && let block_slots = crate::containers::mod_menu_block_slots(&open.registry_id)
+            && let block_slots = open.mapped_block_slots()
             && !block_slots.is_empty()
         {
             for (slot, item) in items.into_iter().enumerate() {
