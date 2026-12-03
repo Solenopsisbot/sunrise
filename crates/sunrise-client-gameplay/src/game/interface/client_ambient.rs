@@ -13,7 +13,6 @@ use sunrise_level::effects::effect_particle;
 use sunrise_level::particle_options::{ParticleOptions, ParticleType};
 use sunrise_sim::mobs::MobEvent;
 use sunrise_sim::motion::{LAVA, WATER};
-use sunrise_sim::pose::Pose;
 
 impl ClientGame<'_> {
     pub(in crate::game::client_side) fn tick_client_ambient(&mut self) {
@@ -93,12 +92,7 @@ impl ClientGame<'_> {
         let epoch = self.common.native_lifecycle.epoch();
         // Entity.canSpawnSprintParticle.
         if let Some(p) = self.common.player.as_ref()
-            && p.sprinting
-            && !p.spectator
-            && p.pose != Pose::Crouching
-            && !p.health.dead_or_dying()
-            && !p.fluids.was_touching_water
-            && !p.is_in_lava()
+            && p.can_spawn_sprint_particle()
             && p.fluid_height(WATER) <= 0.0
             && p.fluid_height(LAVA) <= 0.0
         {
@@ -254,23 +248,7 @@ impl ClientGame<'_> {
         entity: Option<EntityRef>,
         offsets: impl FnOnce(&mut Self) -> Option<(f64, f64)>,
     ) {
-        // Entity.getOnPosLegacy: getOnPos(0.2).
-        let below = (position.y - f64::from(0.2f32)).floor() as i32;
-        let tall = |game: &Self, s: [i32; 3]| {
-            let name = game.block_name(s);
-            [
-                "minecraft:fences",
-                "minecraft:walls",
-                "minecraft:fence_gates",
-            ]
-            .iter()
-            .any(|tag| game.named_block_in_tag(tag, &name))
-        };
-        let at = match support {
-            Some(s) if tall(self, s) => s,
-            Some(s) => [s[0], below, s[2]],
-            None => [position.x.floor() as i32, below, position.z.floor() as i32],
-        };
+        let at = self.sprint_particle_pos(position, support);
         let state = self.common.world.block(at[0], at[1], at[2]);
         if self.mod_add_running_effects(state, at, entity) == Some(true) {
             return;
@@ -478,7 +456,7 @@ mod add_running_effects_tests {
         fixture_root, run_fresh_cases, with_game_role_and_facts_client,
     };
     use mod_api::{
-        AddRunningEffectsEvent, BlockPart, BlockPos, ClientHost, Flow, Hooks, ModEntry,
+        AddRunningEffectsEvent, BlockPart, BlockPos, ClientHost, Flow, Hooks, HostSide, ModEntry,
         ParticleKey, ParticleOptions as ModParticle, Registrar, RegistrationContext,
     };
     use std::sync::{Arc, Mutex};
@@ -515,16 +493,22 @@ mod add_running_effects_tests {
     impl BlockPart for Runner {
         fn add_running_effects(
             &self,
-            host: &mut dyn ClientHost,
-            event: &mut AddRunningEffectsEvent<'_>,
+            host: HostSide<'_>,
+            event: &mut AddRunningEffectsEvent,
         ) -> Flow {
+            let HostSide::Client(host) = host else {
+                panic!("expected client runner")
+            };
             let id = event.state.block().id(&*host).unwrap().to_owned();
             self.calls
                 .lock()
                 .unwrap()
                 .push((id, event.pos, event.entity));
             // The client level's random is lent to the callback, as for the other block particles.
-            event.random.next_int();
+            event
+                .level
+                .with_random(host, |random| random.next_int())
+                .unwrap();
             if self.reenter {
                 assert!(event.entity.sprint_particles(host));
                 return Flow::Cancel;

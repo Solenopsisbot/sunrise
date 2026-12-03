@@ -638,6 +638,35 @@ pub fn resume_after_register_behaviors(
     })
 }
 
+/// Resume after the supporting block answered the running effect with the current navigation owner.
+pub fn resume_after_running_effects(
+    mobs: &mut JoinList<Mob>,
+    index: usize,
+    w: &MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    known_speed: sunrise_core::geometry::Vec3,
+    events: &mut Vec<super::MobEvent>,
+    movement: &mut Option<super::ai::MobMovement>,
+) -> super::ai::TickProgress {
+    if mobs[index].removed {
+        return super::ai::TickProgress::Complete(false);
+    }
+    tick_with(mobs, index, w, level, events, |m, w, level, events| {
+        let progress = super::ai::resume_after_running_effects(
+            m,
+            w,
+            level,
+            events,
+            known_speed,
+            Some(movement),
+        );
+        if matches!(progress, super::ai::TickProgress::Complete(_)) {
+            super::neutral_anger::after_tick(m, w.game_time);
+        }
+        progress
+    })
+}
+
 /// Resume after equipment detection with the current navigation owner.
 pub fn resume_after_equipment(
     mobs: &mut JoinList<Mob>,

@@ -53,6 +53,8 @@ pub mod exp_drop;
 #[path = "explosion_notice_containment_server.rs"]
 pub mod explosion_notice_containment;
 
+pub(in crate::game) mod running_effects;
+
 mod general_entity_hurt;
 
 #[path = "general_entity_tick_server.rs"]

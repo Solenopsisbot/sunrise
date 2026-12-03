@@ -210,6 +210,21 @@ impl crate::game::ServerGame<'_> {
             });
         }
         self.guest_sleep_tick(gi, body);
+        let gi = if body
+            && self.server.lan.as_ref().is_some_and(|host| {
+                guest_by_hint(&host.hub.guests, gi, conn).is_some_and(|guest| guest.sprinting)
+            }) {
+            self.as_guest_at(gi, conn, |game| game.player_running_effects());
+            let Some(current) = self.server.lan.as_ref().and_then(|host| {
+                let i = host.hub.guests.connection_index(conn)?;
+                host.hub.here(&host.hub.guests[i]).then_some(i)
+            }) else {
+                return;
+            };
+            current
+        } else {
+            gi
+        };
         let Some(host) = self.server.lan.as_mut() else {
             return;
         };

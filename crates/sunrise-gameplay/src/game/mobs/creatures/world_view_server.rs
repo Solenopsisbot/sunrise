@@ -90,6 +90,7 @@ impl crate::game::ServerGame<'_> {
                     .into_iter()
                     .any(mod_api::__private::listened)
                         || [
+                            mod_api::HookId::AddRunningEffects,
                             mod_api::HookId::CanEntityDestroy,
                             mod_api::HookId::BlockPathType,
                             mod_api::HookId::AdjacentBlockPathType,

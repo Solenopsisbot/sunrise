@@ -464,6 +464,17 @@ pub trait GameHooks<'g>: crate::game::native_hooks::fire::FireHooks<'g> {
         );
     }
 
+    /// The supporting block's running effect, before the entity draws its offsets.
+    fn native_add_running_effects(
+        &mut self,
+        level: LevelRef,
+        state: BlockStateId,
+        pos: BlockPos,
+        entity: EntityRef,
+        cancel: &mut bool,
+    ) {
+        self.fire_add_running_effects(level, state, pos, entity, cancel);
+    }
     /// Before an authoritative server level's tick pass. `dimension` is its ID.
     fn native_level_tick_pre(&mut self, level: LevelRef) {
         let _listeners =
