@@ -1,5 +1,12 @@
 // Included in creatures/mod_server.rs (server-only MobHooks impl).
 impl sunrise_sim::mobs::MobHooks for ServerGame<'_> {
+    fn running_effects_listen(&self, state: sunrise_world::registry::BlockStateId) -> bool {
+        sunrise_gameplay_common::game::api_values::block_state::block_listens(
+            mod_api::HookId::AddRunningEffects,
+            state,
+        )
+    }
+
     fn block_path_type(
         &self,
         state: sunrise_world::registry::BlockStateId,

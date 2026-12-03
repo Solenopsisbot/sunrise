@@ -1135,6 +1135,11 @@ pub struct InsidePause {
 /// A point where the tick needs the owning game before it can continue.
 #[derive(Debug)]
 pub enum Pause {
+    RunningEffects {
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+        known_speed: Vec3,
+    },
     Consumption {
         decision: super::fox::Consumption,
     },
@@ -1425,6 +1430,14 @@ fn settle_hostless(
     pause: Pause,
 ) -> TickProgress {
     match pause {
+        Pause::RunningEffects {
+            state, known_speed, ..
+        } => {
+            if w.facts.get(state).render_shape != crate::blocks::RenderShape::Invisible {
+                consume_sprint_offsets(&mut m.random);
+            }
+            resume_after_running_effects(m, w, level, events, known_speed, None)
+        }
         Pause::Stab { .. } => resume_after_stab(m, w, level, events, None),
         Pause::Consumption { decision } => {
             super::fox::apply_consumption(&decision, w, m, events);
@@ -1530,6 +1543,11 @@ fn finish_base_progress(
     movement: Option<&mut Option<MobMovement>>,
 ) -> TickProgress {
     match progress {
+        BaseTick::RunningEffects { pos, state } => TickProgress::Paused(Pause::RunningEffects {
+            pos,
+            state,
+            known_speed,
+        }),
         BaseTick::Done => after_base_tick(m, w, level, events, known_speed, movement),
         BaseTick::Air(air) => TickProgress::Paused(Pause::Breathing { air, known_speed }),
         BaseTick::AfterDamage { next } => TickProgress::Paused(Pause::AfterDamage(DamageResume {
@@ -3287,9 +3305,15 @@ fn make_oxygen_bonus(m: &mut Mob, w: &MobWorld) {
 /// `base_tick` finished, or stopped at its air update for the owner to ask
 /// the mods (`living_breathe`) with a host.
 enum BaseTick {
+    RunningEffects {
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+    },
     Done,
     Air(AirPause),
-    AfterDamage { next: BaseStage },
+    AfterDamage {
+        next: BaseStage,
+    },
 }
 
 fn base_tick(
@@ -3308,17 +3332,55 @@ fn base_tick(
     let spawn = if m.species() == Species::IronGolem {
         let horizontal =
             m.core.velocity.x * m.core.velocity.x + m.core.velocity.z * m.core.velocity.z;
-        horizontal > f64::from(2.500_000_3e-7_f32) && m.random.next_int_bound(5).unwrap_or(1) == 0
+        horizontal > f64::from(2.500_000_3e-7_f32)
+            && m.random.next_int_bound(5).expect("positive bound") == 0
     } else {
-        m.extra.sprinting && !m.fluids.in_water && !m.fluids.in_lava && m.alive()
+        m.extra.sprinting
+            && m.species() != Species::Rabbit
+            && !m.fluids.in_water
+            && m.pose() != mod_api::Pose::Crouching
+            && (m.first_tick || !m.fluids.in_lava)
+            && m.alive()
     };
     if spawn {
         let at = m.block_on_legacy(w);
         let state = w.world.block(at[0], at[1], at[2]);
+        if w.mob_hooks
+            .is_some_and(|hooks| hooks.running_effects_listen(state))
+        {
+            return BaseTick::RunningEffects { pos: at, state };
+        }
         if w.facts.get(state).render_shape != crate::blocks::RenderShape::Invisible {
-            let _ = (m.random.next_double(), m.random.next_double());
+            consume_sprint_offsets(&mut m.random);
         }
     }
+    base_tick_after_running_effects(m, w, level, events)
+}
+
+/// Even the inert server particle sink evaluates the x and z offsets.
+pub fn consume_sprint_offsets(random: &mut sunrise_core::random::LegacyRandom) {
+    random.next_double();
+    random.next_double();
+}
+
+pub(super) fn resume_after_running_effects(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    known_speed: Vec3,
+    movement: Option<&mut Option<MobMovement>>,
+) -> TickProgress {
+    let progress = base_tick_after_running_effects(m, w, level, events);
+    finish_base_progress(m, w, level, events, progress, known_speed, movement)
+}
+
+fn base_tick_after_running_effects(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+) -> BaseTick {
     // Entity.baseTick: `wasInPowderSnow` keeps last tick's walk, and
     // `isInPowderSnow` waits for this tick's walk to set it.
     m.was_in_powder_snow = m.in_powder_snow;

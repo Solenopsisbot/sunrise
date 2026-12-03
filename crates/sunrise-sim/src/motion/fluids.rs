@@ -337,6 +337,15 @@ impl PlayerMotion {
     pub fn is_under_water(&self) -> bool {
         self.fluids.was_eye_in_water
     }
+    /// `Entity.canSpawnSprintParticle`, at the start of the base tick.
+    pub fn can_spawn_sprint_particle(&self) -> bool {
+        self.sprinting
+            && !self.fluids.was_touching_water
+            && !self.spectator
+            && self.pose != crate::pose::Pose::Crouching
+            && !self.is_in_lava()
+            && !self.health.dead_or_dying()
+    }
     /// `Entity.isInLava`.
     pub fn is_in_lava(&self) -> bool {
         !self.fluids.first_tick && self.fluids.interaction.is_in_fluid(&FluidTags, LAVA)

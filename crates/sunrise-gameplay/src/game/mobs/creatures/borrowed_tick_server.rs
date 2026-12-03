@@ -107,6 +107,7 @@ fn refreshes_selection(pause: Option<&Pause>) -> bool {
         pause,
         Some(
             Pause::AfterDamage(_)
+                | Pause::RunningEffects { .. }
                 | Pause::Equipment { .. }
                 | Pause::RegisterBehaviors { .. }
                 | Pause::Stab { .. }
@@ -999,6 +1000,17 @@ impl crate::game::ServerGame<'_> {
                         super::super::tick_profile::start_mob(&mobs[i].kind)
                     };
                     let run_tick = || match resume.take().map(|frame| frame.continuation) {
+                        Some(Pause::RunningEffects { known_speed, .. }) => {
+                            sunrise_sim::mobs::riders::resume_after_running_effects(
+                                &mut mobs,
+                                i,
+                                &w,
+                                &mut level,
+                                known_speed,
+                                &mut events,
+                                &mut movement,
+                            )
+                        }
                         Some(Pause::Breathing { air, known_speed }) => {
                             sunrise_sim::mobs::riders::resume_after_breathing(
                                 &mut mobs,
@@ -1610,6 +1622,9 @@ impl crate::game::ServerGame<'_> {
                                     }
                                     Pause::Drink { stack, .. } => {
                                         game.finish_mob_drink(id, stack);
+                                    }
+                                    Pause::RunningEffects { pos, state, .. } => {
+                                        game.mob_running_effects(i, *pos, *state);
                                     }
                                     Pause::Breathing { air, .. } => {
                                         air_answer = game.ask_mob_breath(air);
