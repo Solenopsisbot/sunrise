@@ -54,8 +54,9 @@ pub trait ProjectilesServerHost {
     /// level through `entity_join_level` and sets it as the player's
     /// `fishing` hook. The hook starts at the owner's eyes minus 0.3 blocks
     /// along the look direction and is aimed with `Projectile.shoot`'s three
-    /// draws from the hook's own random; the two values are stored as given (as
-    /// vanilla's constructor stores `luck` and `lureSpeed`). None for a client,
+    /// draws from the hook's own random; negative `luck` and `lure` values are
+    /// clamped to zero (as vanilla's `FishingHook` constructor clamps `luck`
+    /// and `lureSpeed` with `Math.max(0, ...)`). None for a client,
     /// a stale, dead or non-player owner, one already holding a hook, or a join a mod
     /// cancels (`canceled`), in which case nothing is cast and the player is
     /// left without one. Does not consume the rod, play its sound, award its

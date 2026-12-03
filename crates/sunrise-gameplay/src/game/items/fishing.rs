@@ -497,9 +497,10 @@ impl crate::game::ServerGame<'_> {
     }
     /// `FishingHook(Player, Level, luck, lure)` and `Level.addFreshEntity`, for
     /// a rod a mod drives (`spawn_fishing_hook`): casts the acting player's hook
-    /// with the given `luck` and `lure`, not read from a stack. None when they
-    /// already hold a hook, have no body, or a mod cancels the join
-    /// (`entity_join_level`); nothing is cast then.
+    /// with `luck` and `lure` clamped to at least zero (matching vanilla's
+    /// `FishingHook` constructor, `Math.max(0, ...)`), not read from a stack.
+    /// None when they already hold a hook, have no body, or a mod cancels the
+    /// join (`entity_join_level`); nothing is cast then.
     pub(in crate::game) fn cast_fishing_hook(
         &mut self,
         luck: i32,
@@ -561,8 +562,9 @@ impl crate::game::ServerGame<'_> {
             fish_angle: 0.0,
             out_of_water: 0,
             open_water: true,
-            luck,
-            lure,
+            // `FishingHook.<init>`: `Math.max(0, luck)` and `Math.max(0, lureSpeed)`.
+            luck: luck.max(0),
+            lure: lure.max(0),
             medium: None,
             lerp: HookLerp::default(),
             random,

@@ -75,7 +75,8 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `FishingRodItem.use`'s cast for a rod a mod drives: the acting player's
-    /// hook, with the given `luck` and `lure`, joined through
+    /// hook, with `luck` and `lure` clamped to at least zero (`Math.max(0, ...)`
+    /// as in vanilla's `FishingHook` constructor), joined through
     /// `entity_join_level` and set as their `fishing`. None for a client, a
     /// stale, dead or non-player owner, one already holding a hook, or a
     /// canceled join; nothing is cast then.
