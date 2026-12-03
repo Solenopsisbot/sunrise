@@ -880,7 +880,7 @@ impl crate::game::ServerGame<'_> {
         let native = (g
             .menu
             .as_ref()
-            .is_some_and(|menu| menu.slots == sunrise_sim::lan::menu::Slots::Native)
+            .is_some_and(sunrise_sim::lan::menu::Menu::has_native_slots)
             && !level.native_menu_slots.contains_key(&g.menu_generation))
         .then(|| (g.menu_generation, g.native_menu.clone()));
         if grid.is_none() && native.is_none() {

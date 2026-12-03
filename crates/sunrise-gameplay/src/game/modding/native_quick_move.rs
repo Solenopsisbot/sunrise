@@ -59,6 +59,7 @@ pub(in crate::game) fn quick_move_slot(
 #[derive(Clone, Copy)]
 enum Source {
     Own(usize),
+    Mapped(usize),
     Player(usize),
     Linked {
         pos: Pos,
@@ -145,6 +146,9 @@ impl crate::game::ServerGame<'_> {
             }
         } else {
             match at {
+                MenuSlot::Container(k) if !menu.mapped_block_slots().is_empty() => {
+                    Source::Mapped(k)
+                }
                 MenuSlot::Container(k) => Source::Own(k),
                 MenuSlot::Inventory(i) => Source::Player(i),
             }
@@ -260,10 +264,14 @@ impl crate::game::ServerGame<'_> {
             game.storage_transaction(|game, _| {
                 game.transactions.last_mut().unwrap().menu_click_active = Some(conn);
                 // Only a listening menu pays for the snapshot.
-                let before = changed_menu.and_then(|_| match game.world.block_entities.get(&pos) {
-                    Some(BlockEntity::Mod(entity)) => Some(entity.items.clone()),
-                    _ => None,
-                });
+                let menu_items = |game: &Self| {
+                    if !admitted.menu(game)?.mapped_block_slots().is_empty() {
+                        game.mapped_menu_contents(conn, window)
+                    } else {
+                        Some(game.world.block_entities.get(&pos)?.slots().to_vec())
+                    }
+                };
+                let before = changed_menu.and_then(|_| menu_items(game));
                 let mut handled = false;
                 let mut access = ResidentBlockEntityAccess::for_handle(game, subject, state);
                 let panicked = sunrise_gameplay_common::game::native_hooks::native_menu_quick_move(
@@ -281,7 +289,14 @@ impl crate::game::ServerGame<'_> {
                 if !live(game) {
                     return Err(QuickMoveOutcome::Rejected);
                 }
+                let mut mapped_items = Vec::new();
                 let source_stack = match source {
+                    Source::Mapped(slot) => {
+                        mapped_items = game
+                            .mapped_menu_contents(conn, window)
+                            .ok_or(QuickMoveOutcome::Rejected)?;
+                        mapped_items.get(slot).and_then(Option::as_ref)
+                    }
                     Source::Own(slot) => game
                         .world
                         .block_entities
@@ -320,6 +335,13 @@ impl crate::game::ServerGame<'_> {
                     });
                 let mut changed = items_changed;
                 match source {
+                    Source::Mapped(slot) => {
+                        mapped_items[slot] = remainder;
+                        game.journal_block_entity(pos);
+                        game.write_mapped_menu_contents(conn, window, mapped_items)
+                            .ok_or(QuickMoveOutcome::Rejected)?;
+                        changed = true;
+                    }
                     Source::Own(slot) => {
                         game.journal_block_entity(pos);
                         let dest = game
@@ -386,9 +408,8 @@ impl crate::game::ServerGame<'_> {
                         .as_ref()
                         .and_then(|host| host.hub.guest(conn))
                         .map(|guest| guest.uuid)
-                    && let Some(BlockEntity::Mod(entity)) = game.world.block_entities.get(&pos)
                 {
-                    let after = entity.items.clone();
+                    let after = menu_items(game).ok_or(QuickMoveOutcome::Rejected)?;
                     let menu = SlotChangedMenu {
                         conn,
                         uuid,

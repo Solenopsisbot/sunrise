@@ -1280,3 +1280,76 @@ use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
 #[cfg(test)]
 use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;
+
+#[cfg(test)]
+#[test]
+#[ignore = "daily"]
+fn machine_click_writes_the_mapped_container_slot() {
+    use crate::game::native_guest_turn_tests::with_guests_at;
+    use sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS};
+    use sunrise_level::containers::{ModMenuType, with_mod_menu_block_slots};
+    use sunrise_protocol::packets::play::ContainerClick;
+
+    const MAP: &[Option<usize>] = &[Some(1), Some(2), Some(0)];
+    static MENU: ModMenuType = ModMenuType {
+        id: "minecraft:generic_9x1",
+        owner: "test",
+        slots: MAP.len(),
+        data_slots: 0,
+        player_inventory: true,
+        player_equipment: false,
+        owned_slots: None,
+        results: Vec::new(),
+        inputs: Vec::new(),
+        crafting: None,
+        links: None,
+    };
+    let root = crate::prepared_test_root::prepared_root(&[
+        WORLDGEN_INPUTS,
+        SERVER_INPUTS,
+        &["movement-properties.nbt"],
+    ]);
+    with_guests_at(root, |game| {
+        with_mod_menu_block_slots([(MENU.id, MAP)], || {
+            let stack = |name, count| Some(ItemStack::new(name, count));
+            let other = stack("minecraft:dirt", 1);
+            open_live_rules_fixture(
+                game,
+                &MENU,
+                vec![other.clone(), None, stack("minecraft:stone", 4)],
+            );
+            let hub = &mut game.server.lan.as_mut().unwrap().hub;
+            let window = hub
+                .update_guest(12, |guest| {
+                    guest.carried = stack("minecraft:stone", 3);
+                    guest.menu.as_ref().unwrap().window
+                })
+                .unwrap();
+            let click = ContainerClick {
+                container: window,
+                state: 0,
+                slot: 1,
+                button: 0,
+                input: 0,
+                changed: Vec::new(),
+                carried: None,
+            };
+            assert_eq!(game.lan_machine_click(12, &click), Some(true));
+            assert_eq!(
+                game.world.block_entities.get(&(1, 64, 1)).unwrap().slots(),
+                [other, None, stack("minecraft:stone", 7)]
+            );
+            assert!(
+                game.server
+                    .lan
+                    .as_ref()
+                    .unwrap()
+                    .hub
+                    .guest(12)
+                    .unwrap()
+                    .carried
+                    .is_none()
+            );
+        })
+    });
+}

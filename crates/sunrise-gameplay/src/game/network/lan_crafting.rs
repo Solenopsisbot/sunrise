@@ -147,19 +147,6 @@ pub(super) fn machine_menu_kind(
     })
 }
 
-/// The machine's working slot storage for an edit, including any empty mod menu slots.
-pub(in crate::game) fn machine_menu(
-    entity: &BlockEntity,
-    mod_type: Option<&'static ModMenuType>,
-) -> Option<(Kind, Vec<Option<ItemStack>>)> {
-    let kind = machine_menu_kind(entity, mod_type)?;
-    let mut items = entity.slots().to_vec();
-    if let Kind::Mod(layout) = kind {
-        items.resize(layout.slots, None);
-    }
-    Some((kind, items))
-}
-
 /// `load_player` back.
 pub(in crate::game) fn store_player(menu: &mut Menu, g: &mut Guest) {
     for i in 0..36 {
@@ -744,34 +731,29 @@ impl crate::game::ServerGame<'_> {
         use sunrise_gameplay_common::game::lan_menu_data::ClickReply;
         let host = self.server.lan.as_ref()?;
         let gi = host.hub.guests.connection_index(conn)?;
-        let (pos, mod_type, menu_id) = host.hub.guests[gi]
+        let guest = &host.hub.guests[gi];
+        let open = guest
             .menu
             .as_ref()
-            .filter(|m| p.container != 0 && m.window == p.container)
-            .and_then(|m| match m.slots {
-                Slots::Block(pos) => Some((
-                    pos,
-                    m.mod_type,
-                    host.hub.registry_name("minecraft:menu", m.kind)?.to_owned(),
-                )),
-                _ => None,
-            })?;
-        // A mod menu type's linked slots show their containers' slots
-        // (`native_menu_links`); those with nothing behind them are left out
-        // of the click, as a hidden slot is.
-        let linked = mod_type.and_then(|t| t.links).map(|l| {
-            let links = host.hub.guests[gi]
-                .menu
-                .as_ref()
-                .map(|m| m.links.clone())
-                .unwrap_or_default();
-            (l, links)
-        });
+            .filter(|m| p.container != 0 && m.window == p.container)?;
+        let Slots::Block(pos) = open.slots else {
+            return None;
+        };
+        let mod_type = open.mod_type;
+        let menu_id = host
+            .hub
+            .registry_name("minecraft:menu", open.kind)?
+            .to_owned();
+        let slots = open.slots;
+        let mapped = !open.mapped_block_slots().is_empty();
+        let linked = mod_type
+            .and_then(|t| t.links)
+            .map(|layout| (layout, open.links.clone()));
         let unlinked = linked
             .as_ref()
             .map(|(l, links)| l.slots().skip(linked_slot_count(&self.common.world, links)));
         let entity = self.common.world.block_entities.get(&pos)?;
-        let (kind, mut items) = machine_menu(entity, mod_type)?;
+        let kind = machine_menu_kind(entity, mod_type)?;
         let listens_take = matches!((kind, entity), (Kind::Mod(_), BlockEntity::Mod(_))
             if mod_api::__private::menu_listens(mod_api::HookId::MenuSlotTake, &menu_id));
         let click = super::lan_pickup::click_of(p);
@@ -781,14 +763,23 @@ impl crate::game::ServerGame<'_> {
                 if mod_api::__private::block_entity_type_listens(mod_api::HookId::MenuQuickMove, entity.id()));
         let listens_changed = matches!((kind, entity), (Kind::Mod(_), BlockEntity::Mod(_))
             if mod_api::__private::menu_listens(mod_api::HookId::MenuSlotChanged, &menu_id));
-        let heard = listens_take || listens_changed;
-        let overlay_links = |world: &sunrise_level::world::World,
-                             items: &mut [Option<ItemStack>]| {
-            if let Some((l, links)) = &linked {
-                LinkedSlots::new(world, *l, links).overlay(items);
+        let backed = mapped && self.menu_places_of(conn).is_some();
+        let transactional_click = listens_take || listens_changed || backed;
+        // Use the same slot projection at click admission and after a listener changes storage.
+        let read_items = |world: &sunrise_level::world::World, guest: &Guest| {
+            if mapped {
+                return slots.read(world, guest);
             }
+            let mut items = world.block_entities.get(&pos)?.slots().to_vec();
+            if let Kind::Mod(layout) = kind {
+                items.resize(layout.slots, None);
+            }
+            if let Some((layout, links)) = &linked {
+                LinkedSlots::new(world, *layout, links).overlay(&mut items);
+            }
+            Some(items)
         };
-        overlay_links(&self.common.world, &mut items);
+        let items = read_items(&self.common.world, guest)?;
         // CrafterBlockEntity.containerData: the disabled slots, then triggered.
         let crafter_data = match self.common.world.block_entities.get(&pos) {
             Some(BlockEntity::Crafter(c)) => Some((c.disabled, c.is_triggered())),
@@ -837,22 +828,19 @@ impl crate::game::ServerGame<'_> {
             }
         }
         let refresh = |game: &crate::game::ServerGame<'_>, menu: &mut Menu| {
-            if generation != game.world.block_entities.generation(&pos)
-                || !game
-                    .server
-                    .lan
-                    .as_ref()
-                    .and_then(|host| host.hub.guest(conn))
-                    .is_some_and(live)
-            {
-                return false;
-            }
-            let Some(BlockEntity::Mod(entity)) = game.world.block_entities.get(&pos) else {
+            let Some(host) = game.server.lan.as_ref() else {
                 return false;
             };
-            let mut actual = entity.items.clone();
-            actual.resize(items.len(), None);
-            overlay_links(&game.world, &mut actual);
+            let Some(gi) = host.hub.guests.connection_index(conn) else {
+                return false;
+            };
+            let guest = &host.hub.guests[gi];
+            if generation != game.world.block_entities.generation(&pos) || !live(guest) {
+                return false;
+            }
+            let Some(actual) = read_items(&game.common.world, guest) else {
+                return false;
+            };
             let old = menu.container_items();
             // `load_container` recomputes from the grid. Keep the current (possibly
             // customized) result when the listener only edited slots outside the grid.
@@ -860,12 +848,6 @@ impl crate::game::ServerGame<'_> {
                 .mod_crafting()
                 .filter(|c| c.grid_slots().all(|k| old[k] == actual[k]))
                 .map(|c| menu.slot(c.result).cloned());
-            let Some(host) = game.server.lan.as_ref() else {
-                return false;
-            };
-            let Some(gi) = host.hub.guests.connection_index(conn) else {
-                return false;
-            };
             let env = game.load_guest_menu(menu, host, gi);
             menu.load_container(&env, &actual, kept_result);
             true
@@ -936,6 +918,9 @@ impl crate::game::ServerGame<'_> {
                 }
                 let mut linked_after = Vec::new();
                 match game.common.world.block_entities.get_mut(&pos) {
+                    Some(BlockEntity::Mod(_)) if mapped => {
+                        game.write_mapped_menu_contents(conn, p.container, menu.container_items())?;
+                    }
                     Some(BlockEntity::Furnace(f)) => {
                         for k in 0..3 {
                             f.items[k] = menu.slot(k).cloned();
@@ -1014,8 +999,9 @@ impl crate::game::ServerGame<'_> {
                         game.after_commit(After::Changed(at));
                     }
                 }
+                Some(())
             };
-        if heard {
+        if transactional_click {
             let host = self.server.lan.as_ref().unwrap();
             let before: Vec<_> = (0..menu.slot_count())
                 .map(|s| host.hub.view_slot(gi, &self.common.world, s))
@@ -1064,7 +1050,7 @@ impl crate::game::ServerGame<'_> {
                             }
                             loop {
                                 let after = menu.container_items();
-                                write_back(game, menu, after != previous);
+                                write_back(game, menu, after != previous)?;
                                 // `AbstractContainerMenu.slotsChanged` after each click step: the
                                 // step's input edits, batched, before any take is heard.
                                 if let Some(target) = &slot_changed {
@@ -1222,7 +1208,7 @@ impl crate::game::ServerGame<'_> {
                             .collect(),
                     )
                 })??;
-                write_back(game, menu, changed.iter().any(|&s| s < items.len()));
+                write_back(game, menu, changed.iter().any(|&s| s < items.len()))?;
                 game.after_commit(After::GuestMenu(
                     conn,
                     Box::new(GuestMenuEffects::take(menu)),

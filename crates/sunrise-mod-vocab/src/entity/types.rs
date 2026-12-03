@@ -1608,9 +1608,7 @@ pub enum MenuItemsRefusal {
     Client,
     /// The menu's player is not online and placed.
     NoPlayer,
-    /// The handle does not name the player's open [`PlayerRef::open_chest_menu`] or
-    /// [`PlayerRef::open_mod_menu`] window: a stale handle, a menu the game opened (a chest, a
-    /// trade), or the inventory menu.
+    /// The handle is stale or the open menu is neither a native window nor a mapped block menu.
     NotOpen,
     /// One of the stacks was refused at the game's item conversion boundary: an item the world
     /// lacks, a count or damage the item does not allow.

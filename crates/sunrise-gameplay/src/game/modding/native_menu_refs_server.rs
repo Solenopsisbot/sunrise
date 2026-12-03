@@ -281,7 +281,7 @@ impl crate::game::ServerGame<'_> {
         }
         let level = self.level(&guest.dimension)?;
         let world = self.native_level_world(level)?;
-        let block_slots = sunrise_level::containers::mod_menu_block_slots(&open.registry_id);
+        let block_slots = open.mapped_block_slots();
         if block_slots.is_empty()
             && open
                 .slots
@@ -304,7 +304,7 @@ impl crate::game::ServerGame<'_> {
         }
         // A block whose menu names each slot's container position: the mod's own places first,
         // then the named container slot, then the slot the mod keeps itself.
-        if !block_slots.is_empty() && open.slots != Slots::Native {
+        if !block_slots.is_empty() {
             if let Some(place) = self.native_menu_place(guest.conn, open.window, slot) {
                 return Some(MenuSlotBacking::Place(place));
             }
@@ -759,14 +759,8 @@ impl crate::game::ServerGame<'_> {
                 }
                 // A menu that names each slot's container position reads in menu order, not
                 // container order, so its rules see the slot it laid out.
-                if open.slots != Slots::Native
-                    && !sunrise_level::containers::mod_menu_block_slots(&open.registry_id)
-                        .is_empty()
-                {
-                    let Some(read) = open.slots.read(world, guest) else {
-                        return None;
-                    };
-                    mapped = read;
+                if !open.mapped_block_slots().is_empty() {
+                    mapped = open.slots.read(world, guest)?;
                     main = &mapped;
                 }
                 let (grid, result) = if let Kind::Mod(layout) = kind
