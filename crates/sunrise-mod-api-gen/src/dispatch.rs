@@ -1348,7 +1348,8 @@ pub(super) fn emit<'a>(
             && host
                 .as_ref()
                 .is_some_and(|(_, param)| param.ty == "&mut dyn LevelWriteHost");
-        let scoped_random_collect = contract == Contract::Collect
+        let scoped_random_collect = hook.dispatch == DispatchStyle::Direct
+            && contract == Contract::Collect
             && scoped.is_some()
             && !observer_routed
             && host

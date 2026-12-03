@@ -117,6 +117,10 @@ impl sunrise_sim::motion::SideLevel for GameSide<'_> {
         )
     }
 
+    fn dimension_id(&self) -> Option<&'static str> {
+        Some(self.dim.id())
+    }
+
     fn world_epoch(&self) -> Option<WorldEpoch> {
         self.level.map(LevelRef::epoch)
     }
