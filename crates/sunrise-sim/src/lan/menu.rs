@@ -769,10 +769,9 @@ impl Slots {
             for (slot, item) in items.into_iter().enumerate() {
                 match block_slots.get(slot).copied().flatten() {
                     Some(block) => {
-                        if let Some(held) = world
-                            .block_entities
-                            .get_mut(&pos)
-                            .and_then(|entity| entity.slot_mut(block))
+                        if let Some(entity) = world.block_entities.get_mut(&pos)
+                            && entity.slots().get(block).and_then(Option::as_ref) != item.as_ref()
+                            && let Some(held) = entity.slot_mut(block)
                         {
                             *held = item;
                         }
