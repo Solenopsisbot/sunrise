@@ -2909,23 +2909,17 @@ impl crate::game::ServerGame<'_> {
         slot: sunrise_core::equipment_slot::EquipmentSlot,
         stack: &sunrise_items::items::ItemStack,
     ) {
-        use sunrise_core::equipment_slot::EquipmentSlot;
         self.award_stat("broken", &stack.item, 1);
-        let event = match slot {
-            EquipmentSlot::MainHand => 47,
-            EquipmentSlot::OffHand => 48,
-            EquipmentSlot::Head => 49,
-            EquipmentSlot::Chest => 50,
-            EquipmentSlot::Legs => 51,
-            EquipmentSlot::Feet => 52,
-            EquipmentSlot::Body => 65,
-            EquipmentSlot::Saddle => 68,
-        };
-        if self.common.player.is_none() {
+        let event = sunrise_sim::mobs::item_break::equipment_break_event(slot);
+        let Some(player) = self.common.player.as_ref() else {
             return;
-        }
+        };
         if self.server.lan_acting.is_some() {
             self.server.guest_equipment_breaks.push(event);
+        } else {
+            let id = player.entity_id;
+            let at = [player.position.x, player.position.y, player.position.z];
+            self.deliver_entity_event(id, event, at);
         }
     }
     /// `ServerPlayer.crit` (or `magicCrit` when `magic`): queues an animation

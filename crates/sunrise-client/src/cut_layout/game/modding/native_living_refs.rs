@@ -172,22 +172,92 @@ pub(crate) mod tests {
         });
     }
     /// `LivingRef::broadcast_item_break`: a mod that has already broken a stack asks the
-    /// game to announce it. A player gets the `broken` statistic once and the slot's break
-    /// event; a mob gets the event alone; a stale handle changes nothing. The notices are
-    /// not journaled, so an aborted transaction still announced the break.
+    /// game to announce it. A local host player (`lan_acting == None`) and a guest each get
+    /// the `broken` statistic once and deliver the slot's `ClientboundEntityEvent` packet to
+    /// tracking observers (and the guest itself); a mob gets the event alone; a stale or
+    /// non-living handle changes nothing. The notices are not journaled, so an aborted
+    /// transaction still announced the break.
     #[test]
     #[ignore = "daily"]
     fn broadcast_item_break_announces_a_caller_broken_stack_once() {
+        use std::sync::{Arc, mpsc};
+        use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
+        use sunrise_protocol::packets::play::Clientbound as C;
+        use sunrise_sim::entities::ItemEntity;
+        use sunrise_sim::lan::{Out, PlayerSender, entity::EntityState};
         use sunrise_sim::mobs::Mob as SimMob;
         use sunrise_sim::motion::PlayerMotion;
-        super::super::native_entity_refs::tests::with_resident_game(|game| {
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
-            sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
-            let living = game.living(game.entity(20).unwrap()).unwrap();
-            // The guest turn the game's own break runs in; `player_equipment_broke` queues
-            // its event for the acting guest.
-            game.server.lan_acting = Some(1);
-            game.server.audio_capture_active = true;
+
+        fn entity_events(rx: &mpsc::Receiver<Out>) -> Vec<(i32, i8)> {
+            rx.try_iter()
+                .flat_map(|out| match out {
+                    Out::Packet(body) => vec![body],
+                    Out::Packets(bodies) => bodies,
+                    _ => Vec::new(),
+                })
+                .filter_map(|body| {
+                    let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                    let id = reader.varint().unwrap();
+                    match C::decode(id, reader.rest()).ok()? {
+                        C::EntityEvent(p) => Some((p.id, p.event)),
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+
+        super::super::native_guest_turn_tests::with_resident_guests(|game| {
+            let (tx12, rx12) = mpsc::channel();
+            let (tx13, rx13) = mpsc::channel();
+            {
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                hub.guests.update(0, |g| {
+                    g.sender = PlayerSender::new(tx12, Arc::default());
+                    g.sent_chunks.insert((0, 0));
+                });
+                hub.guests.update(1, |g| {
+                    g.sender = PlayerSender::new(tx13, Arc::default());
+                    g.sent_chunks.insert((0, 0));
+                });
+            }
+
+            // Place a real local host player (`lan_acting == None`) alongside observer
+            // guest 12 and guest 13, and pair both the host player and guest 13 with the
+            // observer's tracker.
+            let host_at = [3.0, 64.0, 5.0];
+            let mut host_body =
+                PlayerMotion::new(game.motion, Vec3::new(host_at[0], host_at[1], host_at[2]));
+            host_body.entity_id = 99;
+            game.server.next_entity = game.server.next_entity.max(99);
+            game.player = Some(host_body);
+            game.level.player_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(99));
+            game.bind_local_player_residency();
+            assert!(game.server.lan_acting.is_none());
+            assert!(game.server.lan_acting_entity.is_none());
+            {
+                let host_state = EntityState {
+                    id: 99,
+                    uuid: 99,
+                    kind: "minecraft:player".into(),
+                    position: host_at,
+                    ..EntityState::default()
+                };
+                let guest13_state = EntityState {
+                    id: 13,
+                    uuid: 13,
+                    kind: "minecraft:player".into(),
+                    position: host_at,
+                    ..EntityState::default()
+                };
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                hub.note_joined(&[host_state, guest13_state], None);
+                assert!(hub.guests[0].tracker.is_tracking(99));
+                assert!(hub.guests[0].tracker.is_tracking(13));
+            }
+            rx12.try_iter().for_each(drop);
+            rx13.try_iter().for_each(drop);
+
+            let host_living = game.living(game.entity(99).unwrap()).unwrap();
             let stack = {
                 let mut stack = ItemStack::new("minecraft:diamond_pickaxe", 1);
                 stack.damage = game.items().get(&stack.item).unwrap().max_damage;
@@ -204,13 +274,21 @@ pub(crate) mod tests {
                 (EquipmentSlot::Body, 65),
                 (EquipmentSlot::Saddle, 68),
             ] {
-                game.server.guest_equipment_breaks.clear();
+                assert!(game.server.lan_acting.is_none());
                 let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
                 assert!(
-                    living.broadcast_item_break(game, slot, &stack),
-                    "{slot:?} is a slot a player can break in"
+                    host_living.broadcast_item_break(game, slot, &stack),
+                    "{slot:?} is a slot the local host player can break in"
                 );
-                assert_eq!(game.server.guest_equipment_breaks, [event], "{slot:?}");
+                assert_eq!(
+                    entity_events(&rx12),
+                    [(99, event)],
+                    "{slot:?} delivers ClientboundEntityEvent to observer tracking host"
+                );
+                assert!(
+                    game.server.guest_equipment_breaks.is_empty(),
+                    "{slot:?} ran on the local host path, not a guest turn"
+                );
                 assert_eq!(
                     game.stats.get("broken", "minecraft:diamond_pickaxe"),
                     before + 1,
@@ -218,54 +296,131 @@ pub(crate) mod tests {
                 );
             }
 
-            // A mob broadcasts its slot's event, without a statistic or a player notice.
+            // A parked guest runs a real guest turn: both the guest itself and the tracking
+            // observer receive the break event, and the guest's own broken statistic increments.
+            let guest13_living = game.living(game.entity(13).unwrap()).unwrap();
+            let guest_before = game
+                .as_guest(13, |game| {
+                    game.stats.get("broken", "minecraft:diamond_pickaxe")
+                })
+                .unwrap();
+            rx12.try_iter().for_each(drop);
+            rx13.try_iter().for_each(drop);
+            assert!(guest13_living.broadcast_item_break(game, EquipmentSlot::OffHand, &stack));
+            assert_eq!(entity_events(&rx12), [(13, 48)]);
+            assert_eq!(entity_events(&rx13), [(13, 48)]);
+            let guest_after = game
+                .as_guest(13, |game| {
+                    game.stats.get("broken", "minecraft:diamond_pickaxe")
+                })
+                .unwrap();
+            assert_eq!(guest_after, guest_before + 1);
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                base + 8,
+                "guest break does not change the host player's broken statistic"
+            );
+
+            // A mob broadcasts its slot's event to tracking observers, without a statistic.
             let kind = game
                 .res
                 .mob_types()
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            game.entities
-                .mobs
-                .push(SimMob::new(21, kind, Vec3::ZERO, 0.0));
+            game.entities.mobs.push(SimMob::new(
+                21,
+                kind,
+                Vec3::new(host_at[0], host_at[1], host_at[2]),
+                0.0,
+            ));
+            {
+                let mut states = sunrise_sim::lan::entity::States::default();
+                game.lan_entities(&mut states, false, 0, None);
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                hub.note_joined(states.as_slice(), None);
+                assert!(hub.guests[0].tracker.is_tracking(21));
+            }
+            rx12.try_iter().for_each(drop);
             let mob = game.living(game.entity(21).unwrap()).unwrap();
             game.server.lan_queues.entity_events.clear();
             assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
             assert_eq!(game.server.lan_queues.entity_events, [(21, 47)]);
+            game.lan_flush_effects();
+            assert_eq!(entity_events(&rx12), [(21, 47)]);
             assert_eq!(
                 game.stats.get("broken", "minecraft:diamond_pickaxe"),
                 base + 8
             );
 
             // The notices are not journaled: an aborted transaction still announced the
-            // break, as the game's own break paths do.
-            game.server.guest_equipment_breaks.clear();
+            // local host player's break immediately, as the game's own break paths do.
+            rx12.try_iter().for_each(drop);
             let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
             let aborted = game.storage_transaction(|game, _| {
-                let living = game.living(game.entity(20).unwrap()).unwrap();
+                let living = game.living(game.entity(99).unwrap()).unwrap();
                 assert!(living.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
                 Err::<(), ()>(())
             });
             assert!(aborted.is_err());
-            assert_eq!(game.server.guest_equipment_breaks, [47]);
+            assert_eq!(entity_events(&rx12), [(99, 47)]);
             assert_eq!(
                 game.stats.get("broken", "minecraft:diamond_pickaxe"),
                 before + 1
             );
 
-            // A stale handle changes nothing.
+            // A stale handle or a non-living entity handle changes nothing.
             let stale = LivingRef::new(mod_api::EntityRef::new(
-                mod_api::WorldEpoch::new(living.entity().epoch().get() + 1),
-                living.id(),
+                mod_api::WorldEpoch::new(host_living.entity().epoch().get() + 1),
+                host_living.id(),
             ));
-            game.server.guest_equipment_breaks.clear();
             let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
             assert!(!stale.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
-            assert!(game.server.guest_equipment_breaks.is_empty());
+            assert!(entity_events(&rx12).is_empty());
             assert_eq!(
                 game.stats.get("broken", "minecraft:diamond_pickaxe"),
                 before
             );
+
+            game.server.next_entity += 1;
+            let item_id = game.server.next_entity;
+            game.entities.dropped.push(ItemEntity::new(
+                item_id,
+                ItemStack::new("minecraft:stick", 1),
+                Vec3::new(host_at[0], host_at[1], host_at[2]),
+                Vec3::ZERO,
+                0.0,
+            ));
+            let item_entity = game.entity(item_id).unwrap();
+            assert!(game.living(item_entity).is_none());
+            let non_living = LivingRef::new(item_entity);
+            assert!(!non_living.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
+            assert!(entity_events(&rx12).is_empty());
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                before
+            );
+        });
+
+        // Without an open LAN hub, audio capture still records the local host player's
+        // break event on `lan_queues.entity_events`.
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
+            let mut body = PlayerMotion::new(game.motion, Vec3::ZERO);
+            body.entity_id = 20;
+            game.server.next_entity = game.server.next_entity.max(20);
+            game.player = Some(body);
+            game.level.player_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(123));
+            game.bind_local_player_residency();
+            assert!(game.server.lan.is_none());
+            assert!(game.server.lan_acting.is_none());
+            game.server.audio_capture_active = true;
+            game.server.lan_queues.entity_events.clear();
+            let living = game.living(game.entity(20).unwrap()).unwrap();
+            let stack = ItemStack::new("minecraft:diamond_pickaxe", 1)
+                .try_into_api()
+                .unwrap();
+            assert!(living.broadcast_item_break(game, EquipmentSlot::Head, &stack));
+            assert_eq!(game.server.lan_queues.entity_events, [(20, 49)]);
         });
     }
     #[test]

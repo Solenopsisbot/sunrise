@@ -443,6 +443,7 @@ fn run_isolated() {
             // A caller-broken stack asked the game to announce the break
             // (`LivingRef::broadcast_item_break`): `player_destroy_item` reports the original
             // stack and the slot's hand, and the broken statistic is counted once.
+            assert!(game.server.lan_acting.is_none());
             for (slot, hand) in [
                 (mod_api::EquipmentSlot::MainHand, Some(Hand::Main)),
                 (mod_api::EquipmentSlot::OffHand, Some(Hand::Off)),
@@ -452,7 +453,6 @@ fn run_isolated() {
             ] {
                 let original = named_stack("minecraft:diamond_pickaxe", 1);
                 let api = original.try_into_api().unwrap();
-                game.server.lan_acting = Some(1);
                 let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
                 {
                     let server: &mut dyn mod_api::ServerHost = game;
@@ -467,7 +467,6 @@ fn run_isolated() {
                 let notice = take_notice(&observer, hand, "minecraft:diamond_pickaxe", 0);
                 assert_eq!(notice.original, api);
             }
-            game.server.lan_acting = None;
         });
         native_entity_refs::tests::with_client_game(|game| {
             let (local, _peer) = Pipe::pair();
