@@ -262,6 +262,7 @@ mod template_block_entity_tests {
                     state("minecraft:barrier"),
                     state("minecraft:sand"),
                     state("minecraft:suspicious_sand"),
+                    state("minecraft:chest"),
                 ]),
             ),
             (
@@ -273,6 +274,7 @@ mod template_block_entity_tests {
                     ("minecraft:barrier", Tag::Int(3)),
                     ("minecraft:sand", Tag::Int(4)),
                     ("minecraft:suspicious_sand", Tag::Int(5)),
+                    ("minecraft:chest", Tag::Int(6)),
                 ]),
             ),
         ]);
@@ -559,5 +561,109 @@ mod template_block_entity_tests {
         ));
         assert_eq!(nbt.get(&"id".into()), None);
         assert_eq!(world.ensured, vec![[1, 0, 0]]);
+    }
+
+    /// A rule processor that replaces a template chest (whose NBT carries
+    /// `id: "minecraft:chest"` and a loot table) with `suspicious_sand` via
+    /// `passthrough` places the new state and forwards the NBT to
+    /// `set_block_entity` so the live level can load it onto the placed state's
+    /// brushable block entity.
+    #[test]
+    fn a_template_feature_processor_carrying_a_chest_id_onto_suspicious_sand_reaches_the_world() {
+        let registry = registry();
+        let template_bytes = Compression::Gzip
+            .encode(
+                &write_named(
+                    &NamedTag {
+                        name: "".into(),
+                        tag: Tag::compound([
+                            (
+                                "size",
+                                Tag::List(vec![Tag::Int(1), Tag::Int(1), Tag::Int(1)]),
+                            ),
+                            (
+                                "palette",
+                                Tag::List(vec![Tag::compound([(
+                                    "id",
+                                    Tag::String("minecraft:chest".into()),
+                                )])]),
+                            ),
+                            (
+                                "blocks",
+                                Tag::List(vec![Tag::compound([
+                                    (
+                                        "pos",
+                                        Tag::List(vec![Tag::Int(0), Tag::Int(0), Tag::Int(0)]),
+                                    ),
+                                    ("state", Tag::Int(0)),
+                                    (
+                                        "nbt",
+                                        Tag::compound([
+                                            ("id", Tag::String("minecraft:chest".into())),
+                                            (
+                                                "LootTable",
+                                                Tag::String("minecraft:chests/igloo_chest".into()),
+                                            ),
+                                        ]),
+                                    ),
+                                ])]),
+                            ),
+                        ]),
+                    },
+                    Limits::templates(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let resources = Arc::new(
+            StructureResources::new(
+                registry,
+                transforms(registry),
+                std::path::Path::new("/nonexistent"),
+                Default::default(),
+                &Default::default(),
+            )
+            .with_pack_templates([("p:chest_to_sand".to_owned(), template_bytes.into())].into()),
+        );
+        let bindings = FeatureBlockBindings::new(registry, Default::default())
+            .unwrap()
+            .with_structures(resources);
+        let feature = TemplateFeature::decode(
+            r#"{
+                "templates": [{"weight": 1, "data": {"id": "p:chest_to_sand", "rotations": ["none"]}}],
+                "processors": {
+                    "processors": [{
+                        "processor_type": "minecraft:rule",
+                        "rules": [{
+                            "input_predicate": {"predicate_type": "minecraft:block_match", "block": "minecraft:chest"},
+                            "location_predicate": {"predicate_type": "minecraft:always_true"},
+                            "output_state": {"id": "minecraft:suspicious_sand"},
+                            "block_entity_modifier": {"type": "minecraft:passthrough"}
+                        }]
+                    }]
+                }
+            }"#,
+            &bindings,
+        )
+        .unwrap();
+        let mut world = Recording::default();
+        assert!(
+            feature
+                .place(&mut world, &mut LegacyRandom::new(1), [0, 0, 0])
+                .unwrap()
+        );
+        let suspicious = registry.default_state("minecraft:suspicious_sand").unwrap();
+        assert_eq!(world.states.get(&[0, 0, 0]), Some(&suspicious));
+        assert_eq!(world.entities.len(), 1);
+        let (pos, nbt) = &world.entities[0];
+        assert_eq!(*pos, [0, 0, 0]);
+        assert_eq!(
+            nbt.get(&"id".into()),
+            Some(&Tag::String("minecraft:chest".into()))
+        );
+        assert_eq!(
+            nbt.get(&"LootTable".into()),
+            Some(&Tag::String("minecraft:chests/igloo_chest".into()))
+        );
     }
 }

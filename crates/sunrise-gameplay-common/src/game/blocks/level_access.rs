@@ -25,19 +25,16 @@ pub(in crate::game) fn sensor_signal(
 }
 
 /// `StructureTemplate.placeInWorld` loads a placed block's data onto the
-/// block's own entity (`getBlockEntity(pos).loadWithComponents`), so a declared
-/// native block always keeps its declared type, and an NBT that omits its `id` —
-/// such as a processor's `append_loot`/`append_static`/`clear` data on a
-/// suspicious sand block — takes the block's entity type. The same derivation a
-/// generated chunk's pending block entity gets when it is promoted. For
-/// non-declared blocks, an NBT that already names its type is left as it came.
+/// block's own entity (`getBlockEntity(pos).loadWithComponents`), ignoring any
+/// `id` carried over by a processor (such as a `minecraft:chest` whose state a
+/// rule processor replaced with `minecraft:suspicious_sand`). Both declared
+/// native blocks and vanilla entity blocks therefore take the placed block's
+/// own entity type; blocks without a factory leave any existing `id` to
+/// `decode_block_entity_replacing`'s validity check.
 fn with_block_entity_type(block: &str, nbt: &mut sunrise_core::nbt::Compound) {
     use sunrise_core::nbt::Tag;
     if let Some(declared) = sunrise_game_data::block_entity_types::type_for(block) {
         nbt.insert("id".into(), Tag::String(declared.into()));
-        return;
-    }
-    if nbt.contains_key(&"id".into()) {
         return;
     }
     if let Some(id) = sunrise_sim::lan::chunks::block_entity_type(block) {
@@ -1713,25 +1710,51 @@ mod placed_block_entity_type_tests {
         );
     }
 
-    /// An NBT that names its own type is loaded as it came (a saved template
-    /// block entity), never rewritten to the block's factory.
+    /// A processor that replaces one entity block with another (for example a
+    /// chest replaced by suspicious sand with `passthrough`) can carry the old
+    /// block's `id` in `info.nbt`. Vanilla loads that NBT onto the newly placed
+    /// block's entity, so the derived type must overwrite the foreign `id`.
     #[test]
-    fn an_existing_id_is_left_alone() {
+    fn a_mismatched_processor_id_is_overwritten_with_the_placed_blocks_type() {
         let mut nbt = loot_only();
         nbt.insert("id".into(), Tag::String("minecraft:chest".into()));
         with_block_entity_type("minecraft:suspicious_sand", &mut nbt);
         assert_eq!(
             nbt.get(&"id".into()),
-            Some(&Tag::String("minecraft:chest".into()))
+            Some(&Tag::String("minecraft:brushable_block".into()))
+        );
+        let (pos, entity) = sunrise_sim::save::decode_block_entity_for_block(
+            &Tag::Compound(nbt),
+            "minecraft:suspicious_sand",
+        )
+        .expect("the brushable block entity decodes despite the foreign processor id");
+        assert_eq!(pos, (1, 64, 2));
+        let BlockEntity::Brushable(brushable) = entity else {
+            panic!("not a brushable block entity")
+        };
+        assert_eq!(
+            brushable.loot_table,
+            Some(Tag::String("minecraft:archaeology/desert_well".into()))
         );
     }
 
-    /// A block with no block entity gets no id, so nothing decodes.
+    /// A block with no block entity gets no id and still refuses a foreign id.
     #[test]
     fn a_block_without_a_block_entity_gets_none() {
         let mut nbt = loot_only();
         with_block_entity_type("minecraft:stone", &mut nbt);
         assert_eq!(nbt.get(&"id".into()), None);
+
+        let mut foreign = loot_only();
+        foreign.insert("id".into(), Tag::String("minecraft:chest".into()));
+        with_block_entity_type("minecraft:stone", &mut foreign);
+        assert!(
+            sunrise_sim::save::decode_block_entity_for_block(
+                &Tag::Compound(foreign),
+                "minecraft:stone",
+            )
+            .is_none()
+        );
     }
 
     /// A `clear` modifier's empty NBT (with only coordinates) still decodes as

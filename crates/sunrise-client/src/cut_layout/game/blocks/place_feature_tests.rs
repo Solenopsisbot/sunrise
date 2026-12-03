@@ -222,4 +222,58 @@ fn an_inline_feature_draws_the_level_random_as_its_named_twin() {
     );
 }
 
+/// #5126: live `/place feature` of a `minecraft:template` whose rule processor
+/// replaces a template `minecraft:chest` with `minecraft:suspicious_sand` while
+/// carrying an explicit foreign `id: "minecraft:chest"` alongside `LootTable`
+/// must load the payload onto the placed state's `Brushable` block entity
+/// instead of dropping it on the mismatched `id`.
+#[test]
+#[ignore = "daily"]
+fn a_template_feature_replacing_a_chest_with_suspicious_sand_loads_the_brushable_entity() {
+    use sunrise_core::nbt::Tag;
+    use sunrise_level::containers::BlockEntity;
+
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    let feature = r#"{type:"minecraft:template",templates:[{weight:1,data:{id:"minecraft:igloo/bottom",rotations:["none"]}}],processors:{processors:[{processor_type:"minecraft:rule",rules:[{input_predicate:{predicate_type:"minecraft:block_match",block:"minecraft:chest"},location_predicate:{predicate_type:"minecraft:always_true"},output_state:{id:"minecraft:suspicious_sand"},block_entity_modifier:{type:"minecraft:append_static",data:{id:"minecraft:chest",LootTable:"minecraft:archaeology/desert_well"}}}]}]}}"#;
+    let (ok, message) = run(&mut game, &format!("place feature {feature} 8 100 8"));
+    assert!(ok, "place feature failed: {message:?}");
+
+    let suspicious = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:suspicious_sand")
+        .expect("suspicious_sand state");
+    let mut found = Vec::new();
+    for x in 0..=16 {
+        for y in 95..=115 {
+            for z in 0..=16 {
+                if game.world.block(x, y, z) == suspicious {
+                    found.push((x, y, z));
+                }
+            }
+        }
+    }
+    assert!(
+        !found.is_empty(),
+        "expected the replaced chest to place suspicious_sand in the template volume"
+    );
+    for pos in found {
+        let entity = game
+            .world
+            .block_entities
+            .get(&pos)
+            .unwrap_or_else(|| panic!("expected a brushable block entity at {pos:?}"));
+        let BlockEntity::Brushable(brushable) = entity else {
+            panic!("expected Brushable block entity at {pos:?}, got {entity:?}");
+        };
+        assert_eq!(
+            brushable.loot_table,
+            Some(Tag::String("minecraft:archaeology/desert_well".into())),
+            "expected processor-preserved loot table on brushable block at {pos:?}"
+        );
+    }
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
