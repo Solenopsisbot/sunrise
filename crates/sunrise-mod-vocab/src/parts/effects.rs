@@ -199,6 +199,36 @@ pub(crate) fn optional_provider_lost(
         && !provider_admitted(namespace)
 }
 
+/// Whether the resolved Parts attached to `key` subscribe to `hook`.
+pub fn effect_key_listens(hook: HookId, key: crate::EffectKey) -> bool {
+    if !has_part_hook(hook) {
+        return false;
+    }
+    let Some(resolved) = installed().and_then(|installed| installed.effect_ticks.0.get()) else {
+        return false;
+    };
+    match hook {
+        HookId::ShouldApplyEffectTickThisTick => resolved
+            .ticks
+            .get(key.0 as usize)
+            .is_some_and(|parts| !parts.is_empty()),
+        HookId::ApplyEffectTick => resolved.ticks.get(key.0 as usize).is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.part
+                    .effect_subscribed()
+                    .iter()
+                    .flatten()
+                    .any(|subscribed| *subscribed as usize == HookId::ApplyEffectTick as usize)
+            })
+        }),
+        HookId::OnEffectAdded => resolved
+            .added
+            .get(key.0 as usize)
+            .is_some_and(|parts| !parts.is_empty()),
+        _ => false,
+    }
+}
+
 /// Run each effect Part's cadence and action as one pair, sharing the holder snapshots.
 /// Queued writes remain deferred until this entire dispatch returns.
 ///

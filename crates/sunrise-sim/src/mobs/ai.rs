@@ -11340,6 +11340,91 @@ mod hidden_speed_causal_tests {
             assert!(m.extra.effects.is_empty() && m.extra.effect_chains.is_empty());
         }
     }
+
+    #[test]
+    fn effect_pass_pauses_only_for_subscribed_mod_effects_in_same_tick() {
+        const UNSUBSCRIBED_BEFORE: usize = 10;
+        const SUBSCRIBED: usize = 11;
+        const UNSUBSCRIBED_AFTER: usize = 12;
+
+        struct MixedEffects(std::cell::RefCell<Vec<usize>>);
+        impl crate::mobs::ModEffectTicks for MixedEffects {
+            fn effect_expired(&self, _: u32, _: usize, _: i32, _: &mut bool) {}
+            fn tick_mod_effect(
+                &self,
+                effect: usize,
+                _: &Mob,
+                _: i32,
+                _: i32,
+            ) -> crate::mobs::ModEffectAnswer {
+                self.0.borrow_mut().push(effect);
+                if effect == SUBSCRIBED {
+                    crate::mobs::ModEffectAnswer::NeedsHost
+                } else {
+                    crate::mobs::ModEffectAnswer::Answered(crate::mobs::ModEffectTick {
+                        keep: true,
+                        actions: Vec::new(),
+                    })
+                }
+            }
+        }
+
+        let mut m = mob();
+        m.add_effect("h202:unsubscribed_before", 40, 0);
+        m.add_effect("h202:subscribed", 40, 0);
+        m.add_effect("h202:unsubscribed_after", 40, 0);
+        m.extra.effects[0].registry_index = Some(UNSUBSCRIBED_BEFORE);
+        m.extra.effects[1].registry_index = Some(SUBSCRIBED);
+        m.extra.effects[2].registry_index = Some(UNSUBSCRIBED_AFTER);
+
+        let mixed = MixedEffects(std::cell::RefCell::new(Vec::new()));
+        let mut level = crate::health::TestLevel::new(0);
+        let mut dmg = level.level();
+        let pass = EffectPass::new(&m);
+        let paused = tick_effects_until_hurt(
+            &mut m,
+            crate::test_resources::server_loop_context(),
+            &mut dmg,
+            Some(&mixed),
+            &mut |_| {},
+            true,
+            pass,
+        );
+        let Some(EffectPassPause::ModEffect(mut pause)) = paused else {
+            panic!("expected Pause::ModEffect only for the subscribed effect");
+        };
+        assert_eq!(pause.request().effect, SUBSCRIBED);
+        assert_eq!(
+            *mixed.0.borrow(),
+            vec![UNSUBSCRIBED_BEFORE, SUBSCRIBED],
+            "unsubscribed effect ran on the fast path before pausing at the subscribed one"
+        );
+        assert_eq!(m.extra.effects[0].duration, 39);
+        assert_eq!(m.extra.effects[1].duration, 40);
+        assert_eq!(m.extra.effects[2].duration, 40);
+
+        pause.answered(true, Vec::new());
+        let second = tick_effects_until_hurt(
+            &mut m,
+            crate::test_resources::server_loop_context(),
+            &mut dmg,
+            Some(&mixed),
+            &mut |_| {},
+            true,
+            pause.pass,
+        );
+        assert!(
+            second.is_none(),
+            "the trailing unsubscribed effect must stay on the fast path without pausing"
+        );
+        assert_eq!(
+            *mixed.0.borrow(),
+            vec![UNSUBSCRIBED_BEFORE, SUBSCRIBED, UNSUBSCRIBED_AFTER]
+        );
+        assert_eq!(m.extra.effects[0].duration, 39);
+        assert_eq!(m.extra.effects[1].duration, 39);
+        assert_eq!(m.extra.effects[2].duration, 39);
+    }
 }
 
 /// #4190: `LivingEntity.tickEffects` stops the pass after a structural edit while finishing the current instance.
