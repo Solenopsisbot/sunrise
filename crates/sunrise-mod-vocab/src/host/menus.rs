@@ -246,6 +246,10 @@ pub trait MenusClientBackendMut {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait MenusBackendMut {
+    /// Side: server. Refresh the open menu's place mirrors after the root transaction
+    /// commits a transfer through one of its backed slots.
+    #[decline_unavailable]
+    fn notice_menu_place_write(&mut self, place: &ItemPlace);
     /// Side: server.
     /// How many of `stack` the live menu slot holds (`Slot.mayPlace`, then `Slot.getMaxStackSize`),
     /// probing the live [`ResourceHandler`] (`is_valid`, then `capacity_int` as in NeoForge's
