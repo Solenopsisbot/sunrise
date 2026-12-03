@@ -50,6 +50,10 @@ pub trait SideLevel {
         registry: &BlockRegistry,
         entity: mod_api::BlockEntityRef,
     ) -> Option<mod_api::Compound>;
+    /// The dimension this side is simulating, absent from hostless probes.
+    fn dimension_id(&self) -> Option<&'static str> {
+        None
+    }
     /// The world open that owns motion entities on this side.
     fn world_epoch(&self) -> Option<mod_api::WorldEpoch> {
         None
@@ -746,7 +750,7 @@ pub struct Hooks {
     /// `FluidState.entityInside` for a mod fluid's parts, told mid-walk with the
     /// same staged collector as `inside_fire`.
     pub fluid_inside_fire:
-        fn(&mut DamageLevel<'_>, &'static str, FluidInside<'_>, &mut mod_api::InsideEffects),
+        fn(StepLevel<'_, '_>, &'static str, FluidInside<'_>, &mut mod_api::InsideEffects),
     /// Convert an engine block state id to the mod API's `BlockState`.
     pub state_to_api: fn(BlockStateId) -> Option<mod_api::BlockState>,
     /// Convert a mod API `BlockState` to an engine block state id.

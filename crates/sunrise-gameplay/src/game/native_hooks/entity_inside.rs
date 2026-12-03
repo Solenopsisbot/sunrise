@@ -149,3 +149,131 @@ pub mod sweep_tests {
         item
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use sunrise_core::geometry::Vec3;
+    use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases;
+    use sunrise_world::native_load_context::LoopSide;
+
+    type Contacts = Arc<Mutex<Vec<(u32, String)>>>;
+
+    #[derive(Clone, Default)]
+    struct Oil {
+        server: Contacts,
+        client: Contacts,
+    }
+
+    #[mod_api::sunrise_part]
+    impl mod_api::FluidPart for Oil {
+        fn fluid_entity_inside(
+            &self,
+            level: mod_api::LevelRandomSide<'_>,
+            event: &mut mod_api::FluidEntityInsideEvent<'_>,
+        ) {
+            let contacts = match level {
+                mod_api::LevelRandomSide::Server(_) => self.server.clone(),
+                mod_api::LevelRandomSide::Client(_) => self.client.clone(),
+            };
+            event.run_after(mod_api::InsideEffect::LavaIgnite, move |player| {
+                contacts
+                    .lock()
+                    .unwrap()
+                    .push((player.id(), player.kind().into()));
+            });
+        }
+    }
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Oil {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.declare_world_fluid("oil", mod_api::WorldFluid::default());
+            r.fluid_part("oily:oil", self.clone());
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_player_in_mod_fluid_gets_one_callback_per_contact() {
+        let name = std::thread::current();
+        if run_fresh_cases(
+            name.name().unwrap(),
+            "SUNRISE_PLAYER_FLUID_CHILD",
+            &["sweep"],
+        ) {
+            return;
+        }
+        mod_platform::__private::test_platform::install();
+        let oil = Oil::default();
+        let mods: mod_api::Mods =
+            vec![mod_api::ModEntry::new("oily", Box::new(oil.clone()))].into();
+        mod_platform::__private::install(mods.clone());
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let root = sunrise_gameplay_common::game::mods::content_root(
+            &crate::prepared_test_root::prepared_root(&[]),
+            &Default::default(),
+        )
+        .unwrap();
+        crate::game::native_entity_refs::tests::with_game_at(root.prepared().into(), |game| {
+            let state = game.pack.assets.registry.default_state("oily:oil").unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+            game.world
+                .set(1, 100, 0, state)
+                .expect("place the oil source in the resident server chunk");
+            let inside = Vec3::new(1.5, 100.25, 0.5);
+            let mut player = sunrise_sim::motion::PlayerMotion::new(game.motion, inside);
+            player.entity_id = 37;
+            game.player = Some(player);
+            // The early stuck pass and the damage pass see the same movement. Each
+            // tick in the source flushes one callback on the same player.
+            for at in [inside, inside, Vec3::new(1.5, 100.95, 0.5)] {
+                game.player.as_mut().unwrap().position = at;
+                super::sweep_tests::sweep_game_player_live(game, at, true);
+                let seen = std::mem::take(&mut *oil.server.lock().unwrap());
+                if at == inside {
+                    assert_eq!(seen, [(37, "minecraft:player".to_string())]);
+                } else {
+                    // Still inside the liquid block, but above its fluid surface.
+                    assert!(seen.is_empty(), "{seen:?}");
+                }
+            }
+
+            // Prediction collects on the local player's level with a client host.
+            let mut scene = sunrise_level::world::World::test_scene_with_placements(
+                &game.pack.assets,
+                &[(sunrise_core::position::BlockPos::new(1, 100, 0), state)],
+                1,
+            )
+            .expect("build the resident client scene around the oil source");
+            let mut local = sunrise_sim::motion::PlayerMotion::new(game.motion, inside);
+            local.entity_id = 37;
+            local.client_side = true;
+            let context = sunrise_sim::test_resources::loop_context(LoopSide::Client);
+            let mut motion = sunrise_sim::motion::MotionWorld {
+                entities: &[],
+                player: &mut local,
+                scene: &mut scene,
+                assets: &game.pack.assets,
+                collision_binding: game.collision,
+                resources: game.motion,
+                health: &game.health_resources,
+                tag_items: None,
+                loop_context: &context,
+                side: game,
+                damage_hooks: &game.damage_hooks,
+                block_registries: Some(&game.pack.block_registries),
+            };
+            motion.apply_effects_from_blocks().unwrap();
+            assert_eq!(
+                *oil.client.lock().unwrap(),
+                [(37, "minecraft:player".to_string())]
+            );
+            motion.replayed_tick(Default::default(), false).unwrap();
+            assert_eq!(oil.client.lock().unwrap().len(), 1);
+            assert!(oil.server.lock().unwrap().is_empty());
+        });
+    }
+}

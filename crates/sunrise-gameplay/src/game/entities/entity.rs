@@ -1529,7 +1529,7 @@ impl crate::game::ServerGame<'_> {
         .with_effects(crate::game::entity_server::hit_effects_of!(self, None))
         .with_reads(crate::game::entity_server::hit_reads_of!(self));
         (hooks.fluid_inside_fire)(
-            &mut level,
+            sunrise_sim::block_contact::StepLevel::Server(&mut level),
             dimension,
             sunrise_sim::block_contact::FluidInside {
                 entity,

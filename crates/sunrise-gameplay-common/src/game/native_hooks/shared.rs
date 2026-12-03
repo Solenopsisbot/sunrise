@@ -491,6 +491,21 @@ pub const DAMAGE_HOOKS: DamageHooks = DamageHooks {
     shield: Some(shield_block),
     accepted: Some(crate::game::native_hooks::living_death::capture_hit),
 };
+fn with_contact_host<R>(
+    level: sunrise_sim::block_contact::StepLevel<'_, '_>,
+    f: impl FnOnce(mod_api::LevelRandomSide<'_>) -> R,
+) -> R {
+    use sunrise_sim::block_contact::StepLevel;
+    match level {
+        StepLevel::Server(level) => f(mod_api::LevelRandomSide::Server(&mut HitLevel(
+            level.reborrow(),
+        ))),
+        StepLevel::Client(level) => f(mod_api::LevelRandomSide::Client(
+            &crate::game::native_surface::FrictionView(level, None),
+        )),
+    }
+}
+
 /// The contacts of a simulating entity with a block, as the simulation's own code (client-lib)
 /// reports them.
 pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
@@ -500,17 +515,9 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
         },
         step_on: |level, step, movement| {
             use self::bounce_restitution::StepOnView;
-            use sunrise_sim::block_contact::StepLevel;
-            match level {
-                StepLevel::Server(level) => StepOnView(mod_api::LevelRandomSide::Server(
-                    &mut HitLevel(level.reborrow()),
-                ))
-                .native_step_on(step, movement),
-                StepLevel::Client(level) => StepOnView(mod_api::LevelRandomSide::Client(
-                    &crate::game::native_surface::FrictionView(level, None),
-                ))
-                .native_step_on(step, movement),
-            }
+            with_contact_host(level, |host| {
+                StepOnView(host).native_step_on(step, movement)
+            })
         },
         any_inside: || mod_api::__private::has_scoped_hook(mod_api::HookId::EntityInside),
         inside_listens: |state| {
@@ -544,18 +551,22 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
                 },
             );
         },
-        fluid_inside_listens: || mod_api::__private::has_scoped_hook(mod_api::HookId::FluidEntityInside),
+        fluid_inside_listens: || {
+            mod_api::__private::has_scoped_hook(mod_api::HookId::FluidEntityInside)
+        },
         fluid_inside_fire: |level, dimension, fluid, effects| {
-            HitLevel(level.reborrow()).native_fluid_entity_inside(
-                crate::game::native_hooks::fire::FluidEntityInsideCall {
-                    dimension,
-                    entity: fluid.entity,
-                    kind: fluid.kind,
-                    fluid: fluid.fluid,
-                    pos: fluid.position,
-                    effects,
-                },
-            );
+            with_contact_host(level, |host| {
+                fluid_entity_inside::FluidInsideLevel(host).native_fluid_entity_inside(
+                    crate::game::native_hooks::fire::FluidEntityInsideCall {
+                        dimension,
+                        entity: fluid.entity,
+                        kind: fluid.kind,
+                        fluid: fluid.fluid,
+                        pos: fluid.position,
+                        effects,
+                    },
+                )
+            });
         },
         state_to_api: |id| id.try_into_api().ok(),
         state_to_engine: |state| state.try_into_engine(&()).ok(),
