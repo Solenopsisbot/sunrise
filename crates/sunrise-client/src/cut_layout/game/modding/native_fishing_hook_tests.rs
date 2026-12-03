@@ -106,3 +106,69 @@ fn a_mod_casts_and_reels_in_a_players_fishing_hook() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn negative_luck_and_lure_are_clamped_to_zero() {
+    mod_platform::testing::with_mods(Default::default(), || {
+        with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
+            bind_local_player(game, 12, 0x1234);
+            let player = game.player(0x1234).expect("the acting player");
+            let rod = ItemStack::new("minecraft:fishing_rod", 1);
+
+            // Vanilla 26.3 `FishingHook.<init>` clamps both `luck` and
+            // `lureSpeed` with `Math.max(0, ...)`; negative values must not be
+            // stored or reach the catch calculation.
+            let hook = game.spawn_fishing_hook(player, -5, -7).expect("cast");
+            let live = game.common.hook.as_ref().expect("hook out");
+            assert_eq!((live.luck, live.lure), (0, 0));
+            assert_eq!(game.fishing_hook_retrieve(hook, &rod), Some(0));
+
+            let extreme = game
+                .spawn_fishing_hook(player, i32::MIN, -1)
+                .expect("extreme negative cast");
+            let live = game.common.hook.as_ref().expect("hook out");
+            assert_eq!((live.luck, live.lure), (0, 0));
+            assert_eq!(game.fishing_hook_retrieve(extreme, &rod), Some(0));
+
+            // Negative luck clamped to 0 yields the exact same catch roll as
+            // (0, 0) from identical RNG/sequence state (never subtracting luck
+            // from the fishing loot table weights).
+            game.level.seed = 12345;
+            *game.world.random = sunrise_core::random::LegacyRandom::new(12345);
+            let loot = sunrise_world::loot::LootData::load(
+                &game.options.resources,
+                &Default::default(),
+                game.res.item_defaults(),
+            )
+            .unwrap();
+            game.server.server_loot.0.set(Some(Arc::new(loot)));
+
+            let roll_catch =
+                |game: &mut sunrise_gameplay::game::ServerGame<'_>, luck: i32, lure: i32| {
+                    let hook = game.spawn_fishing_hook(player, luck, lure).expect("cast");
+                    let live = game.common.hook.as_mut().expect("hook out");
+                    assert_eq!((live.luck, live.lure), (0, 0));
+                    live.nibble = 1;
+                    live.open_water = true;
+                    let before = game.entities.dropped.len();
+                    assert_eq!(game.fishing_hook_retrieve(hook, &rod), Some(1));
+                    game.entities
+                        .dropped
+                        .iter()
+                        .skip(before)
+                        .map(|item| (item.stack.item.to_string(), item.stack.count))
+                        .collect::<Vec<_>>()
+                };
+            let saved_random = game.common.world.random.clone();
+            let saved_sequences = game.server.rand_sequences.clone();
+            let zero_drops = roll_catch(game, 0, 0);
+            assert!(!zero_drops.is_empty());
+            game.common.world.random = saved_random;
+            game.server.rand_sequences = saved_sequences;
+            let neg_drops = roll_catch(game, -100, -50);
+            assert_eq!(neg_drops, zero_drops);
+        });
+    });
+}
