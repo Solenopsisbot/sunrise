@@ -197,3 +197,9 @@ inherits = "release"
 lto = "off"
 codegen-units = 16
 incremental = true
+
+# Fat-LTO release for PGO builds (tools/build_pgo.py, docs/pgo.md); nothing selects it by default.
+[profile.ship]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
