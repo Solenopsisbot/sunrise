@@ -9,7 +9,7 @@ pub fn obfuscate_seed(world_seed: i64) -> i64 {
     seed_hash::hash(world_seed)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BiomeZoom {
     seed: i64,
 }
@@ -19,6 +19,10 @@ impl BiomeZoom {
         Self {
             seed: obfuscated_seed,
         }
+    }
+    /// The obfuscated biome seed used for quart selection.
+    pub const fn seed(self) -> i64 {
+        self.seed
     }
     /// Choose the closest of eight jittered quart corners, preserving vanilla's
     /// corner order, strict tie comparison and signed coordinate wrapping.

@@ -456,23 +456,25 @@ impl crate::game::ClientGame<'_> {
         }
         (out, runs)
     }
-    /// WeatherEffectRenderer: rain and snow columns within the weather radius.
-    pub(in crate::game::client_side) fn weather_geometry(
+    /// WeatherEffectRenderer: update the compact `32 × 32` weather height/biome/light grid
+    /// (rebuilding only on integer block-boundary crosses or world/lighting changes).
+    /// Returns `true` when at least one precipitation column is active for this frame.
+    pub(in crate::game::client_side) fn weather_grid(
         &mut self,
         camera: glam::DVec3,
         alpha: f64,
-    ) -> Vec<sunrise_client::weather::Vertex> {
+    ) -> bool {
         use sunrise_client::weather;
         let (intensity, _) = self.weather_levels(alpha as f32);
         if intensity <= 0.0 {
-            return Vec::new();
+            return false;
         }
         let atlas = &self.client.gui.atlas;
         let (Some(rain_tex), Some(snow_tex)) = (
             atlas.sprites.get("environment/rain").copied(),
             atlas.sprites.get("environment/snow").copied(),
         ) else {
-            return Vec::new();
+            return false;
         };
         let (cx, cy, cz) = (
             camera.x.floor() as i32,
@@ -481,69 +483,70 @@ impl crate::game::ClientGame<'_> {
         );
         // The 32x32 direction table supports at most a 15-block radius.
         let radius = self.client.settings.weather_radius.clamp(0, 15);
-        let eye = camera.to_array();
         let sea_level = self.weather_sea_level();
         let biome_zoom = self.client.streaming.biome_zoom;
-        let biomes = world_biomes!(self.common);
-        let mut rain = Vec::new();
-        let mut snow_vertices = Vec::new();
-        // Saturation keeps extreme camera coordinates from overflowing the loop.
-        for z in cz.saturating_sub(radius)..=cz.saturating_add(radius) {
-            for x in cx.saturating_sub(radius)..=cx.saturating_add(radius) {
-                let top = self.rain_height(x, z);
+        let dim_tag = match self.common.dim {
+            Dim::Overworld => 0,
+            Dim::Nether => 1,
+            Dim::End => 2,
+            Dim::Extra(k) => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                k.hash(&mut h);
+                h.finish().max(3)
+            }
+        };
+        let key = weather::GridKey {
+            origin: [cx, cy, cz],
+            radius,
+            sea_level,
+            biome_zoom_seed: biome_zoom.seed(),
+            dim_tag,
+            world_revision: self.common.world.revision,
+            chunk_revision: self.common.world.chunks.membership_revision(),
+            light_revision: self.common.world.light_revision,
+        };
+        let rects = [
+            [
+                rain_tex.u0,
+                rain_tex.v0,
+                rain_tex.u1 - rain_tex.u0,
+                rain_tex.v1 - rain_tex.v0,
+            ],
+            [
+                snow_tex.u0,
+                snow_tex.v0,
+                snow_tex.u1 - snow_tex.u0,
+                snow_tex.v1 - snow_tex.v0,
+            ],
+        ];
+        let common = &self.common;
+        let biomes = world_biomes!(common);
+        self.client
+            .weather_grid
+            .prepare(key, camera.to_array(), intensity, rects, |x, z| {
+                let top = sunrise_gameplay_common::game::weather_height::motion_blocking_height(
+                    &common.world,
+                    &common.pack.assets.properties,
+                    x,
+                    z,
+                );
                 let y0 = cy.saturating_sub(radius).max(top);
                 let y1 = cy.saturating_add(radius).max(top);
-                if y1 == y0 {
-                    continue;
+                if y1 <= y0 {
+                    return None;
                 }
-                let Some(snow) = precipitation_at(
-                    &self.common.world,
+                let snow = precipitation_at(
+                    &common.world,
                     biomes,
                     biome_zoom,
                     BlockPos::new(x, cy, z),
                     sea_level,
-                ) else {
-                    continue;
-                };
-                let parameters = self.client.weather_parameters.get(x, z);
-                let light = self.common.world.light(x, top.max(cy), z);
-                let coords = i32::from(light & 15) << 4 | i32::from(light >> 4) << 20;
-                // Only light brightening is needed here; UV phases stay zero.
-                let lc = if snow {
-                    let (block, sky) = (coords >> 4 & 15, coords >> 20 & 15);
-                    ((block * 3 + 15) / 4) << 4 | ((sky * 3 + 15) / 4) << 20
-                } else {
-                    coords
-                };
-                let column = weather::Column {
-                    x,
-                    z,
-                    bottom_y: y0,
-                    top_y: y1,
-                    u_offset: 0.0,
-                    v_offset: 0.0,
-                    light_coords: lc,
-                };
-                let r = if snow { snow_tex } else { rain_tex };
-                let vertices = weather::vertices(
-                    &column,
-                    parameters,
-                    snow,
-                    eye,
-                    radius,
-                    intensity,
-                    [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0],
-                );
-                if snow {
-                    snow_vertices.extend(vertices);
-                } else {
-                    rain.extend(vertices);
-                }
-            }
-        }
-        // Vanilla draws every rain column before the snow ones.
-        rain.extend(snow_vertices);
-        rain
+                )?;
+                let light = common.world.light(x, top.max(cy), z);
+                Some((y0, y1, snow, light))
+            })
+            .is_some()
     }
 }
 

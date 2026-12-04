@@ -133,6 +133,9 @@ pub struct World {
     pub(crate) proto_light_support: crate::fast_hash::FxHashMap<(i32, i32), SectionMask>,
     pub random: LevelRandom,
     pub revision: u64,
+    /// Bumped whenever standalone lighting changes dirty a section, so cached per-block light
+    /// grids (such as the weather grid) invalidate even without a block edit.
+    pub light_revision: u64,
     pub health_rules: HealthRules,
     pub air: BlockStateId,
     /// Sections whose geometry changed and need remeshing.
@@ -395,6 +398,7 @@ impl World {
             proto_light_support: Default::default(),
             random: LevelRandom::for_level(LegacyRandom::new(seed)),
             revision: 0,
+            light_revision: 0,
             health_rules: HealthRules::default(),
             air,
             fast_lava: false,
@@ -516,6 +520,7 @@ impl World {
         }
     }
     fn dirty_light_section(&mut self, x: i32, sy: i32, z: i32) {
+        self.light_revision = self.light_revision.wrapping_add(1);
         let sections = self.layout().sections() as i32;
         for s in (sy - 1).max(0)..=(sy + 1).min(sections - 1) {
             for dz in -1..=1 {

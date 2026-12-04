@@ -157,18 +157,32 @@ impl Renderer {
 
             let size = self.world_post.size().unwrap_or([1, 1]);
             let weather = match &self.hud.atlas_texture {
-                Some(atlas) if pack_draws_weather => self
-                    .pack_weather
-                    .get_or_insert_with(|| pack_weather::PackWeather::new(&self.device))
-                    .prepare(
-                        &self.device,
-                        &mut encoder,
-                        |enc, buf, offset, data| self.uploads.buffer(enc, buf, offset, data),
-                        atlas,
-                        frame.weather,
-                        frame.weather_time,
-                        &self.indices,
-                    ),
+                Some(atlas) if pack_draws_weather => {
+                    let pack_weather = self
+                        .pack_weather
+                        .get_or_insert_with(|| pack_weather::PackWeather::new(&self.device));
+                    if let Some(grid) = frame.weather_grid {
+                        pack_weather.prepare_grid(
+                            &self.device,
+                            &mut encoder,
+                            |enc, buf, offset, data| self.uploads.buffer(enc, buf, offset, data),
+                            atlas,
+                            grid,
+                            frame.weather_time,
+                            &self.indices,
+                        )
+                    } else {
+                        pack_weather.prepare(
+                            &self.device,
+                            &mut encoder,
+                            |enc, buf, offset, data| self.uploads.buffer(enc, buf, offset, data),
+                            atlas,
+                            frame.weather,
+                            frame.weather_time,
+                            &self.indices,
+                        )
+                    }
+                }
                 _ => None,
             };
             post.set_weather(weather);

@@ -214,6 +214,8 @@ pub struct Frame<'a> {
     /// ordinary ones; only when `Renderer::skins_entities` said so.
     pub skin: Option<&'a entity_skin::SkinFrame>,
     pub weather: &'a [crate::weather::Vertex],
+    /// Compact `32 × 32` weather height/biome/light grid for GPU-procedural column expansion.
+    pub weather_grid: Option<&'a crate::weather::Grid>,
     pub weather_time: crate::weather::Time,
     /// Sunrise Extras' dynamic lights, nearest first (`dynamic_light::select`); empty when off.
     pub dynamic_lights: &'a [[f32; 4]],

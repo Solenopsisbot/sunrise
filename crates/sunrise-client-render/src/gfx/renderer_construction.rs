@@ -1085,6 +1085,7 @@ impl Renderer {
             });
         let weather = weather::Weather::new(
             &device,
+            &adapter,
             (frame_format, linear_light),
             &entity_bindings,
             &entity_shader,

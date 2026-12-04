@@ -571,6 +571,7 @@ fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
     let eye = glam::DVec3::new(0.5, 100.0, 0.5);
     Frame {
         weather: &[],
+        weather_grid: None,
         weather_time: client::weather::Time::new(0, 0.0),
         camera: eye,
         yaw: 0.0,

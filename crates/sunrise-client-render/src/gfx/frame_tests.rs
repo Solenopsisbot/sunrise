@@ -16,6 +16,7 @@ pub(in crate::gfx) fn frame(hud: &HudBatch) -> Frame<'_> {
         shadow_scene_revision: (0, 0),
         shadow_cache: false,
         weather: &[],
+        weather_grid: None,
         weather_time: crate::weather::Time::new(0, 0.0),
         camera: glam::DVec3::new(0.5, 100.0, 0.5),
         yaw: 0.0,

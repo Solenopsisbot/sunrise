@@ -219,6 +219,7 @@ pub(in crate::game) fn loading_renderer(
 pub(in crate::game) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
     Frame {
         weather: &[],
+        weather_grid: None,
         weather_time: sunrise_client::weather::Time::new(0, 0.0),
         camera: glam::DVec3::new(0.5, 100.0, 0.5),
         yaw: 0.0,

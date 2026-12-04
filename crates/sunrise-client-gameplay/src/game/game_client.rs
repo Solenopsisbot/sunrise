@@ -4756,11 +4756,12 @@ impl crate::game::ClientGame<'_> {
             self.eye_geometry(camera, &mut entities);
         }
         pr.lap("pr_screen_end");
-        let weather = if !title && self.can_have_weather() && self.client.settings.sunrise.weather {
-            sunrise_level::spans::time("weather", || self.weather_geometry(camera, alpha))
-        } else {
-            Vec::new()
-        };
+        let has_weather =
+            if !title && self.can_have_weather() && self.client.settings.sunrise.weather {
+                sunrise_level::spans::time("weather", || self.weather_grid(camera, alpha))
+            } else {
+                false
+            };
         let border = (!title)
             .then(|| self.border_draw(camera.to_array(), alpha as f32))
             .flatten();
@@ -4851,7 +4852,8 @@ impl crate::game::ClientGame<'_> {
         let boss_world_fog = self.client.boss_overlay.should_create_world_fog();
         let fast_clouds = self.effective_clouds() == "fast";
         let frame = Frame {
-            weather: &weather,
+            weather: &[],
+            weather_grid: has_weather.then_some(self.client.weather_grid.grid()),
             weather_time: sunrise_client::weather::Time::new(
                 self.common.world.game_time,
                 alpha as f32,

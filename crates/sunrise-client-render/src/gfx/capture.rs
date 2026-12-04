@@ -496,6 +496,7 @@ impl FrameInputs {
         let f = self;
         Frame {
             weather: &[],
+            weather_grid: None,
             hand_items: &[],
             weather_time: crate::weather::Time::new(0, 0.0),
             camera: DVec3::from_array(f.camera),

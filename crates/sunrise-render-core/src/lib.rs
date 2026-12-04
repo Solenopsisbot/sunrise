@@ -6,12 +6,18 @@ pub mod frustum;
 pub mod random;
 pub mod stars;
 pub mod terrain;
+pub mod weather;
 
 pub use frustum::{Cull, Frustum, JoinedFrusta, MAX_WORLD_VIEWS};
 pub use terrain::{
     BRIGHT, CHUNK_VISIBILITY_THRESHOLD, EntitySpan, FLAT_NORMAL, INCANDESCENT, LOW, NO_SPECULAR,
     OPAQUE_LAYER, SectionKey, TerrainSource, TerrainVertex, UV_STEPS, VERY_BRIGHT, Vertex, WHOLE,
     WeatherTime, WeatherVertex, chunk_visibility, emitting, fade_millis, section_instance,
+};
+pub use weather::{
+    WEATHER_GRID_CELLS, WEATHER_GRID_SIDE, WEATHER_KIND_NONE, WEATHER_KIND_RAIN, WEATHER_KIND_SNOW,
+    WEATHER_MAX_RADIUS, WeatherGrid, WeatherGridCell, WeatherSnowParam, weather_column_seed,
+    weather_column_size, weather_half_sizes_gpu, weather_rain_params,
 };
 
 pub mod entity;

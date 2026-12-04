@@ -277,6 +277,7 @@ impl Oit {
         terrain: &wgpu::BindGroupLayout,
         flat: Option<&wgpu::BindGroupLayout>,
         features: [&wgpu::BindGroupLayout; 3],
+        weather_grid: Option<&wgpu::BindGroupLayout>,
         clouds: [&wgpu::BindGroupLayout; 2],
         sprites: [f64; 2],
         format: wgpu::TextureFormat,
@@ -609,6 +610,7 @@ impl Oit {
             &layouts,
             features[0],
             features[1],
+            weather_grid,
             features[2],
             format,
         );
@@ -1108,6 +1110,26 @@ mod tests {
                 "fs_oit_cloud_bounds",
                 "fs_oit_cloud_transmittance",
                 "fs_oit_cloud_accumulate",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_weather_gpu_shaders_validate() {
+        validate(
+            &(super::super::entity_shader() + include_str!("../weather_gpu.wgsl")),
+            &["vs_weather_grid", "fs_weather"],
+        );
+        validate(
+            &(super::super::entity_shader()
+                + include_str!("../oit.wgsl")
+                + include_str!("../oit_features.wgsl")
+                + include_str!("../weather_gpu.wgsl")),
+            &[
+                "vs_weather_grid",
+                "fs_oit_weather_bounds",
+                "fs_oit_weather_transmittance",
+                "fs_oit_weather_accumulate",
             ],
         );
     }

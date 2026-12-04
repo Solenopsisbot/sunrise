@@ -26,6 +26,8 @@ pub struct Features {
     pub additive: Set,
     /// `OIT_WEATHER`.
     pub weather: Set,
+    /// `OIT_WEATHER` expanded on the GPU from the compact `32 × 32` weather grid.
+    pub weather_grid: Option<Set>,
     /// `OIT_WORLD_BORDER`.
     pub border: Set,
 }
@@ -56,6 +58,7 @@ impl Features {
         layouts: &[wgpu::BindGroupLayout; 4],
         entity: &wgpu::BindGroupLayout,
         weather: &wgpu::BindGroupLayout,
+        weather_grid: Option<&wgpu::BindGroupLayout>,
         border: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
     ) -> Self {
@@ -255,6 +258,31 @@ impl Features {
                     bias: PLAIN,
                 },
             ),
+            weather_grid: weather_grid.map(|grid_layout| {
+                let weather_grid_module =
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("Sunrise improved transparency GPU weather"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            (super::entity_shader()
+                                + include_str!("../oit.wgsl")
+                                + include_str!("../oit_features.wgsl")
+                                + include_str!("../weather_gpu.wgsl"))
+                            .into(),
+                        ),
+                    });
+                set(
+                    &weather_grid_module,
+                    [Some(entity), Some(grid_layout)],
+                    &[],
+                    Kind {
+                        label: "GPU weather",
+                        name: "weather",
+                        vertex: "vs_weather_grid",
+                        cull: None,
+                        bias: PLAIN,
+                    },
+                )
+            }),
             // `OIT_WORLD_BORDER`: a polygon offset of 3 towards the camera.
             border: set(
                 &border_module,

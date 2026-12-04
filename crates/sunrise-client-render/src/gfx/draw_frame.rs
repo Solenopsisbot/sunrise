@@ -994,10 +994,11 @@ impl Renderer {
                 bytemuck::cast_slice(lines),
             );
         }
-        self.weather.prepare(
+        let weather_legacy_quads = self.weather.prepare(
             &self.device,
             &mut encoder,
             &mut self.uploads,
+            frame.weather_grid,
             frame.weather,
             frame.weather_time,
         );
@@ -1517,7 +1518,9 @@ impl Renderer {
         let ordinary_skin = skin.filter(|_| !pack_skin);
         self.entity_order.prepare(entities, ordinary_skin, oit_on);
         let entity_quads = entity_quads + posed / 4;
-        let weather_quads = frame.weather.len() as u32 / 4;
+        let weather_quads = weather_legacy_quads
+            .max(frame.weather.len() as u32 / 4)
+            .max(frame.weather_grid.map_or(0, |g| g.total_columns()));
         let text_solid_quads = text_offset_solid_quads + text_normal_solid_quads;
         let world_quads = entity_quads
             + text_quads
@@ -2263,6 +2266,7 @@ impl Renderer {
                         layout,
                         flat.as_ref(),
                         [&features[0], &features[1], &features[2]],
+                        self.weather.grid_layout(),
                         [&clouds[0], &clouds[1]],
                         sprites,
                         format,
@@ -3392,8 +3396,12 @@ impl Renderer {
                             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
                         }
                         quads(pass, &f.additive[s], additive_quads, world_quads);
-                        self.weather
-                            .draw_with(pass, &f.weather[s], &self.entity_group);
+                        self.weather.draw_with(
+                            pass,
+                            &f.weather[s],
+                            f.weather_grid.as_ref().map(|g| &g[s]),
+                            &self.entity_group,
+                        );
                         if let Some(b) = frame.border.as_ref().filter(|_| !frame.title) {
                             pass.set_pipeline(&f.border[s]);
                             pass.set_bind_group(0, &self.border_group, &[]);

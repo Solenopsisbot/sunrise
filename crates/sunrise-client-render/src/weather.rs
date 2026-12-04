@@ -35,12 +35,7 @@ pub struct ColumnVertex {
 
 /// The random seed of a column (`extractRenderState`).
 pub fn column_seed(x: i32, z: i32) -> i32 {
-    (x.wrapping_mul(x)
-        .wrapping_mul(3121)
-        .wrapping_add(x.wrapping_mul(45_238_971)))
-        ^ (z.wrapping_mul(z)
-            .wrapping_mul(418_711)
-            .wrapping_add(z.wrapping_mul(13761)))
+    sunrise_render_core::weather_column_seed(x, z)
 }
 
 /// The column's random source, seeded as `random.setSeed(seed)`.
@@ -150,7 +145,185 @@ impl ParameterCache {
     }
 }
 
-pub use sunrise_render_core::{WeatherTime as Time, WeatherVertex as Vertex};
+pub use sunrise_render_core::{
+    WEATHER_GRID_CELLS, WEATHER_GRID_SIDE, WEATHER_KIND_NONE, WEATHER_KIND_RAIN, WEATHER_KIND_SNOW,
+    WEATHER_MAX_RADIUS, WeatherGrid as Grid, WeatherGridCell as GridCell,
+    WeatherSnowParam as SnowParam, WeatherTime as Time, WeatherVertex as Vertex,
+    weather_half_sizes_gpu, weather_rain_params,
+};
+
+/// Invalidation key for [`GridCache`]: the camera's integer block, clamped radius, and world /
+/// biome / lighting revisions that affect column height, precipitation type, or light level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridKey {
+    pub origin: [i32; 3],
+    pub radius: i32,
+    pub sea_level: i32,
+    pub biome_zoom_seed: i64,
+    pub dim_tag: u64,
+    pub world_revision: u64,
+    pub chunk_revision: u64,
+    pub light_revision: u64,
+}
+
+/// Caches the compact `32 × 32` weather column grid (`4 KiB`) across sub-block frames so the
+/// surrounding heightmap, biome precipitation, and block/sky light are queried only when the
+/// camera crosses a block boundary or world/lighting state changes.
+#[derive(Default)]
+pub struct GridCache {
+    key: Option<GridKey>,
+    parameters: ParameterCache,
+    grid: Grid,
+}
+
+impl GridCache {
+    /// Update per-frame camera/intensity/sprite state and rebuild the `32 × 32` grid only when
+    /// `key` changed.
+    ///
+    /// `sample_column(x, z)` returns `Some((bottom_y, top_y, is_snow, raw_light))` for active
+    /// precipitation columns (`top_y > bottom_y`), or `None` when dry/skipped.
+    pub fn prepare(
+        &mut self,
+        key: GridKey,
+        camera: [f64; 3],
+        intensity: f32,
+        rects: [[f32; 4]; 2],
+        mut sample_column: impl FnMut(i32, i32) -> Option<(i32, i32, bool, u8)>,
+    ) -> Option<&Grid> {
+        if intensity <= 0.0 {
+            return None;
+        }
+        let radius = key.radius.clamp(0, WEATHER_MAX_RADIUS);
+        let key = GridKey { radius, ..key };
+        if self.key != Some(key) {
+            self.grid.cells.fill(GridCell::EMPTY);
+            self.grid.snow_params.clear();
+            let [cx, cy, cz] = key.origin;
+            let mut rain_count = 0u32;
+            let mut snow_count = 0u32;
+            for z in cz.saturating_sub(radius)..=cz.saturating_add(radius) {
+                let dz = z - cz;
+                for x in cx.saturating_sub(radius)..=cx.saturating_add(radius) {
+                    let dx = x - cx;
+                    // The camera's own column divides 0/0 in vanilla (`column_size`) and renders
+                    // zero pixels; leaving it empty avoids NaN geometry in GPU/HDR passes.
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let Some((y0, y1, snow, raw_light)) = sample_column(x, z) else {
+                        continue;
+                    };
+                    if y1 <= y0 {
+                        continue;
+                    }
+                    let slot = Grid::index(dx, dz);
+                    if snow {
+                        let params = self.parameters.get(x, z);
+                        let snow_idx = self.grid.snow_params.len() as u32;
+                        self.grid
+                            .snow_params
+                            .push(SnowParam::new(params.snow_base, params.snow_drift));
+                        self.grid.cells[slot] =
+                            GridCell::pack(y0 - cy, y1 - cy, raw_light, true, snow_idx);
+                        snow_count += 1;
+                    } else {
+                        self.grid.cells[slot] =
+                            GridCell::pack(y0 - cy, y1 - cy, raw_light, false, 0);
+                        rain_count += 1;
+                    }
+                }
+            }
+            self.grid.origin = key.origin;
+            self.grid.radius = radius;
+            self.grid.rain_count = rain_count;
+            self.grid.snow_count = snow_count;
+            self.grid.generation = self.grid.generation.wrapping_add(1).max(1);
+            self.key = Some(key);
+        }
+        self.grid.camera = camera;
+        self.grid.intensity = intensity;
+        self.grid.rects = rects;
+        (!self.grid.is_empty()).then_some(&self.grid)
+    }
+
+    /// The last built grid, if any.
+    pub fn grid(&self) -> &Grid {
+        &self.grid
+    }
+}
+
+/// CPU fallback / reference expansion of a compact [`Grid`] into legacy [`Vertex`] quads (rain
+/// first, then snow, in exact vanilla `(z, x)` order).
+pub fn expand_grid_to_vertices(grid: &Grid) -> Vec<Vertex> {
+    if grid.is_empty() {
+        return Vec::new();
+    }
+    let [cx, cy, cz] = grid.origin;
+    let radius = grid.radius.clamp(0, WEATHER_MAX_RADIUS);
+    let mut out = Vec::with_capacity(grid.total_columns() as usize * 4);
+    for (pass_kind, snow) in [(WEATHER_KIND_RAIN, false), (WEATHER_KIND_SNOW, true)] {
+        if (!snow && grid.rain_count == 0) || (snow && grid.snow_count == 0) {
+            continue;
+        }
+        let rect = grid.rects[usize::from(snow)];
+        for dz in -radius..=radius {
+            let Some(z) = cz.checked_add(dz) else {
+                continue;
+            };
+            for dx in -radius..=radius {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                let Some(x) = cx.checked_add(dx) else {
+                    continue;
+                };
+                let cell = grid.cells[Grid::index(dx, dz)];
+                if cell.kind() != pass_kind {
+                    continue;
+                }
+                let column = Column {
+                    x,
+                    z,
+                    bottom_y: cy + cell.bottom_rel(),
+                    top_y: cy + cell.top_rel(),
+                    u_offset: 0.0,
+                    v_offset: 0.0,
+                    light_coords: cell.light_coords(snow),
+                };
+                let parameters = if snow {
+                    let sp = grid.snow_params[cell.snow_index() as usize];
+                    Parameters {
+                        rain_speed: 0.0,
+                        rain_tick_offset: 0.0,
+                        snow_base: [
+                            f64::from_bits(u64::from(sp.u_lo) | (u64::from(sp.u_hi) << 32)),
+                            f64::from_bits(u64::from(sp.v_lo) | (u64::from(sp.v_hi) << 32)),
+                        ],
+                        snow_drift: [sp.drift_u, sp.drift_v],
+                    }
+                } else {
+                    let (rain_speed, rain_tick_offset) = weather_rain_params(x, z);
+                    Parameters {
+                        rain_speed,
+                        rain_tick_offset,
+                        snow_base: [0.0, 0.0],
+                        snow_drift: [0.0, 0.0],
+                    }
+                };
+                out.extend(vertices(
+                    &column,
+                    parameters,
+                    snow,
+                    grid.camera,
+                    radius,
+                    grid.intensity,
+                    rect,
+                ));
+            }
+        }
+    }
+    out
+}
 
 /// Emit a single quad, retaining column_quad's position, fade, UV rounding and
 /// light semantics. The zero phase leaves the shader to animate both UV axes.
@@ -257,15 +430,7 @@ pub fn snow_column(
 /// The constructor's 32x32 table of horizontal column half-widths, indexed
 /// relative to the camera block. The camera's own column divides 0 by 0.
 fn column_size(index: usize) -> (f32, f32) {
-    static SIZES: std::sync::LazyLock<[(f32, f32); 32 * 32]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|index| {
-            let delta_x = (index % 32) as f32 - 16.0;
-            let delta_z = (index / 32) as f32 - 16.0;
-            let distance = f64::from(delta_x * delta_x + delta_z * delta_z).sqrt() as f32;
-            (-delta_z / distance, delta_x / distance)
-        })
-    });
-    SIZES[index]
+    sunrise_render_core::weather_column_size(index)
 }
 
 /// `prepareInstances` for one column: rain uses `max_alpha` 1, snow 0.8.
@@ -531,6 +696,310 @@ mod tests {
             assert!(vertex.pos[0].is_nan());
             assert!(vertex.pos[2].is_nan());
             assert!(vertex.pos[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn weather_grid_packing_and_expansion_matches_cpu_reference_bit_for_bit() {
+        let rain_rect = [0.1, 0.2, 0.015625, 0.0625];
+        let snow_rect = [0.3, 0.4, 0.015625, 0.0625];
+        let rects = [rain_rect, snow_rect];
+
+        for &(cx, cy, cz, radius, mode) in &[
+            (10, 70, -25, 10, 0u8),                   // rain-only
+            (-500, 120, 900, 10, 1u8),                // snow-only
+            (100, 64, -100, 15, 2u8),                 // mixed rain + snow at max radius 15
+            (i32::MAX - 5, 80, i32::MIN + 5, 5, 2u8), // extreme world coordinates
+        ] {
+            let camera = [
+                f64::from(cx) + 0.37,
+                f64::from(cy) + 0.62,
+                f64::from(cz) + 0.81,
+            ];
+            let intensity = 0.75;
+            let sample = |x: i32, z: i32| -> Option<(i32, i32, bool, u8)> {
+                let top = cy - 4 + ((x.wrapping_mul(3) ^ z.wrapping_mul(5)) & 7);
+                let y0 = cy.saturating_sub(radius).max(top);
+                let y1 = cy.saturating_add(radius).max(top);
+                if y1 <= y0 {
+                    return None;
+                }
+                let snow = match mode {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        let m = (x.wrapping_add(z)).rem_euclid(3);
+                        if m == 0 {
+                            return None;
+                        }
+                        m == 2
+                    }
+                };
+                let raw_light = (x ^ z) as u8;
+                Some((y0, y1, snow, raw_light))
+            };
+
+            // CPU reference (exact pre-grid weather_geometry logic, skipping camera column).
+            let mut param_cache = ParameterCache::default();
+            let mut ref_rain = Vec::new();
+            let mut ref_snow = Vec::new();
+            for z in cz.saturating_sub(radius)..=cz.saturating_add(radius) {
+                for x in cx.saturating_sub(radius)..=cx.saturating_add(radius) {
+                    if x == cx && z == cz {
+                        continue;
+                    }
+                    let Some((y0, y1, snow, raw_light)) = sample(x, z) else {
+                        continue;
+                    };
+                    let parameters = param_cache.get(x, z);
+                    let coords = i32::from(raw_light & 15) << 4 | i32::from(raw_light >> 4) << 20;
+                    let lc = if snow {
+                        let (block, sky) = (coords >> 4 & 15, coords >> 20 & 15);
+                        ((block * 3 + 15) / 4) << 4 | ((sky * 3 + 15) / 4) << 20
+                    } else {
+                        coords
+                    };
+                    let column = Column {
+                        x,
+                        z,
+                        bottom_y: y0,
+                        top_y: y1,
+                        u_offset: 0.0,
+                        v_offset: 0.0,
+                        light_coords: lc,
+                    };
+                    let verts = vertices(
+                        &column,
+                        parameters,
+                        snow,
+                        camera,
+                        radius,
+                        intensity,
+                        rects[usize::from(snow)],
+                    );
+                    if snow {
+                        ref_snow.extend(verts);
+                    } else {
+                        ref_rain.extend(verts);
+                    }
+                }
+            }
+            ref_rain.extend(ref_snow);
+
+            let mut grid_cache = GridCache::default();
+            let key = GridKey {
+                origin: [cx, cy, cz],
+                radius,
+                sea_level: 63,
+                biome_zoom_seed: 0,
+                dim_tag: 0,
+                world_revision: 1,
+                chunk_revision: 1,
+                light_revision: 1,
+            };
+            let grid = grid_cache
+                .prepare(key, camera, intensity, rects, sample)
+                .expect("active weather grid");
+            assert_eq!(
+                std::mem::size_of_val(grid.cells.as_slice()),
+                4096,
+                "32x32 grid must be exactly 4 KiB"
+            );
+            if mode == 0 {
+                assert!(grid.snow_params.is_empty(), "rain-only needs 0 snow params");
+            }
+            let got = expand_grid_to_vertices(grid);
+            assert_eq!(got.len(), ref_rain.len());
+            for (i, (g, r)) in got.iter().zip(&ref_rain).enumerate() {
+                assert_eq!(g.pos.map(f32::to_bits), r.pos.map(f32::to_bits), "pos {i}");
+                assert_eq!(g.uv.map(f32::to_bits), r.uv.map(f32::to_bits), "uv {i}");
+                assert_eq!(
+                    g.rect.map(f32::to_bits),
+                    r.rect.map(f32::to_bits),
+                    "rect {i}"
+                );
+                assert_eq!(g.color, r.color, "color {i}");
+                assert_eq!(g.light, r.light, "light {i}");
+                assert_eq!(g.snow, r.snow, "snow {i}");
+                if g.snow == 0 {
+                    assert_eq!(
+                        g.animation[0].to_bits(),
+                        r.animation[0].to_bits(),
+                        "rain_speed {i}"
+                    );
+                    assert_eq!(
+                        g.animation[1].to_bits(),
+                        r.animation[1].to_bits(),
+                        "rain_tick_offset {i}"
+                    );
+                } else {
+                    assert_eq!(
+                        g.animation[2].to_bits(),
+                        r.animation[2].to_bits(),
+                        "snow_du {i}"
+                    );
+                    assert_eq!(
+                        g.animation[3].to_bits(),
+                        r.animation[3].to_bits(),
+                        "snow_dv {i}"
+                    );
+                    assert_eq!(g.bases, r.bases, "snow_bases {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weather_grid_cache_reuses_grid_within_block_and_invalidates_on_changes() {
+        let mut cache = GridCache::default();
+        let rects = [[0.0, 0.0, 0.1, 0.1], [0.1, 0.1, 0.1, 0.1]];
+        let mut key = GridKey {
+            origin: [10, 70, 20],
+            radius: 5,
+            sea_level: 63,
+            biome_zoom_seed: 0,
+            dim_tag: 0,
+            world_revision: 1,
+            chunk_revision: 1,
+            light_revision: 1,
+        };
+        let mut queries = 0usize;
+        let gen1 = cache
+            .prepare(key, [10.1, 70.1, 20.1], 1.0, rects, |_, _| {
+                queries += 1;
+                Some((65, 75, false, 0xF0))
+            })
+            .unwrap()
+            .generation;
+        assert!(queries > 0);
+        let first_queries = queries;
+
+        // Smooth sub-block movement and intensity changes must NOT re-query world or bump generation.
+        for (fx, fy, fz, intensity) in [
+            (10.5, 70.2, 20.9, 0.8),
+            (10.99, 70.99, 20.01, 0.4),
+            (10.0, 70.0, 20.0, 1.0),
+        ] {
+            let g = cache
+                .prepare(key, [fx, fy, fz], intensity, rects, |_, _| {
+                    queries += 1;
+                    Some((65, 75, false, 0xF0))
+                })
+                .unwrap();
+            assert_eq!(g.generation, gen1);
+            assert_eq!(queries, first_queries);
+            assert_eq!(g.intensity, intensity);
+        }
+
+        // Crossing a block boundary or bumping any revision invalidates and advances generation.
+        key.origin[0] = 11;
+        let gen2 = cache
+            .prepare(key, [11.01, 70.1, 20.1], 1.0, rects, |_, _| {
+                queries += 1;
+                Some((65, 75, false, 0xF0))
+            })
+            .unwrap()
+            .generation;
+        assert_ne!(gen2, gen1);
+        assert!(queries > first_queries);
+
+        key.light_revision += 1;
+        let gen3 = cache
+            .prepare(key, [11.01, 70.1, 20.1], 1.0, rects, |_, _| {
+                Some((65, 75, false, 0xE2))
+            })
+            .unwrap()
+            .generation;
+        assert_ne!(gen3, gen2);
+    }
+
+    #[test]
+    fn wgsl_48bit_rain_params_match_legacy_random_bit_for_bit() {
+        // Exact Rust mirror of `weather_mul48` + `weather_rain_params` in `weather_gpu.wgsl`.
+        fn mul48(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32) -> (u32, u32) {
+            let a0 = a_lo & 0xffff;
+            let a1 = a_lo >> 16;
+            let b0 = b_lo & 0xffff;
+            let b1 = b_lo >> 16;
+            let p00 = a0.wrapping_mul(b0);
+            let p01 = a0.wrapping_mul(b1);
+            let p10 = a1.wrapping_mul(b0);
+            let p11 = a1.wrapping_mul(b1);
+            let mid = (p00 >> 16)
+                .wrapping_add(p01 & 0xffff)
+                .wrapping_add(p10 & 0xffff);
+            let lo = (p00 & 0xffff) | ((mid & 0xffff) << 16);
+            let hi = (mid >> 16)
+                .wrapping_add(p01 >> 16)
+                .wrapping_add(p10 >> 16)
+                .wrapping_add(p11)
+                .wrapping_add(a_lo.wrapping_mul(b_hi))
+                .wrapping_add(a_hi.wrapping_mul(b_lo));
+            (lo, hi & 0xffff)
+        }
+        fn wgsl_rain_params(x: i32, z: i32) -> (f32, f32) {
+            let xu = x as u32;
+            let zu = z as u32;
+            let ax = xu
+                .wrapping_mul(xu)
+                .wrapping_mul(3121)
+                .wrapping_add(xu.wrapping_mul(45_238_971));
+            let bz = zu
+                .wrapping_mul(zu)
+                .wrapping_mul(418_711)
+                .wrapping_add(zu.wrapping_mul(13_761));
+            let seed_u = ax ^ bz;
+            let seed_hi = if (seed_u & 0x8000_0000) != 0 {
+                0xffff
+            } else {
+                0
+            };
+            const MULT_LO: u32 = 0xdeec_e66d;
+            const MULT_HI: u32 = 0x0005;
+            let (p_lo, p_hi) = mul48(
+                seed_u ^ MULT_LO,
+                (seed_hi ^ MULT_HI) & 0xffff,
+                MULT_LO,
+                MULT_HI,
+            );
+            let n_lo = p_lo.wrapping_add(11);
+            let carry = u32::from(n_lo < p_lo);
+            let n_hi = p_hi.wrapping_add(carry) & 0xffff;
+            let bits24 = (n_lo >> 24) | (n_hi << 8);
+            let speed = 3.0 + bits24 as f32 * (1.0 / 16_777_216.0);
+            let tick_offset = (ax.wrapping_add(bz) & 255) as f32;
+            (speed, tick_offset)
+        }
+
+        let mut coords = vec![
+            (0, 0),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (i32::MAX, i32::MIN),
+            (i32::MIN, i32::MAX),
+            (i32::MAX, i32::MAX),
+            (i32::MIN, i32::MIN),
+        ];
+        for i in 0..4096i32 {
+            coords.push((
+                i.wrapping_mul(45_238_971),
+                i.wrapping_mul(-418_711).wrapping_add(i32::MIN),
+            ));
+        }
+        for (x, z) in coords {
+            let p = Parameters::new(x, z);
+            let (speed, tick_offset) = wgsl_rain_params(x, z);
+            assert_eq!(
+                speed.to_bits(),
+                p.rain_speed.to_bits(),
+                "speed at ({x},{z})"
+            );
+            assert_eq!(
+                tick_offset.to_bits(),
+                p.rain_tick_offset.to_bits(),
+                "tick_offset at ({x},{z})"
+            );
         }
     }
 }

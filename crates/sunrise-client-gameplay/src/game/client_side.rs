@@ -1281,7 +1281,7 @@ pub struct ClientState {
     /// `LocalPlayer.itemActivation`: the totem flying up to the screen.
     pub(in crate::game::client_side) item_activation:
         sunrise_client::item_activation::ItemActivation,
-    pub(in crate::game::client_side) weather_parameters: sunrise_client::weather::ParameterCache,
+    pub(in crate::game::client_side) weather_grid: sunrise_client::weather::GridCache,
     pub(in crate::game::client_side) panorama_rotation: sunrise_client::gfx::panorama::Rotation,
     /// Whether the view's columns have all arrived, and how new it is: large
     /// translucent pages wait for both before they shrink (`set_terrain_loading`).
@@ -2056,7 +2056,7 @@ impl ClientState {
             fog: effects.fog,
             screen_fx: Default::default(),
             item_activation: Default::default(),
-            weather_parameters: Default::default(),
+            weather_grid: Default::default(),
             panorama_rotation: Default::default(),
             view_arrival: Default::default(),
             drop_spam_throttler: Default::default(),

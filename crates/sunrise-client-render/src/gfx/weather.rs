@@ -1,5 +1,268 @@
-//! Weather's unsplit quads, using the entity atlas/lightmap resources.
-use crate::weather::{Time, Vertex};
+//! Weather's unsplit quads (legacy fallback) and GPU-procedural `32 × 32` weather grid expander
+//! (`weather_gpu.wgsl`), using the entity atlas/lightmap resources.
+use crate::weather::{
+    Grid, SnowParam, Time, Vertex, WEATHER_GRID_CELLS, WEATHER_KIND_RAIN, WEATHER_KIND_SNOW,
+    expand_grid_to_vertices, weather_half_sizes_gpu,
+};
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GridUniform {
+    time: [f32; 4],
+    origin_offset_intensity: [f32; 4],
+    rain_rect: [f32; 4],
+    snow_rect: [f32; 4],
+    origin_block_radius: [i32; 4],
+    dispatch: [u32; 4],
+}
+
+struct GpuGrid {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    cells: wgpu::Buffer,
+    snow: wgpu::Buffer,
+    snow_capacity: usize,
+    sizes: wgpu::Buffer,
+    uploaded_generation: u64,
+    instances: u32,
+}
+
+impl GpuGrid {
+    fn new(
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        (format, linear): (wgpu::TextureFormat, bool),
+        entities: &wgpu::BindGroupLayout,
+    ) -> Option<Self> {
+        let downlevel = adapter.get_downlevel_capabilities().flags;
+        if !downlevel.contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+            || device.limits().max_storage_buffers_per_shader_stage < 2
+            || std::env::var_os("SUNRISE_NO_GPU_WEATHER").is_some()
+        {
+            return None;
+        }
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty,
+            count: None,
+        };
+        let uniform_ty = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let storage_ty = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("GPU weather grid layout"),
+            entries: &[
+                entry(3, uniform_ty),
+                entry(4, storage_ty),
+                entry(5, storage_ty),
+                entry(6, uniform_ty),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("GPU weather grid pipeline layout"),
+            bind_group_layouts: &[Some(entities), Some(&layout)],
+            ..Default::default()
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("GPU weather grid"),
+            source: wgpu::ShaderSource::Wgsl(
+                (super::entity_shader() + include_str!("../weather_gpu.wgsl")).into(),
+            ),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("GPU weather"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_weather_grid"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(depth_stencil()),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_weather"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &super::linear_blend::frame_constants(format, linear),
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GPU weather grid uniform"),
+            size: std::mem::size_of::<GridUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cells = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GPU weather grid cells"),
+            size: (WEATHER_GRID_CELLS * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let snow_capacity = 64;
+        let snow = Self::snow_buffer(device, snow_capacity);
+        let half_sizes = weather_half_sizes_gpu();
+        let sizes = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("GPU weather half sizes"),
+            contents: bytemuck::cast_slice(&half_sizes),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let group = Self::bind(device, &layout, &uniform, &cells, &snow, &sizes);
+
+        let internal_err = pollster::block_on(internal.pop());
+        if let Some(e) = internal_err.or(pollster::block_on(validation.pop())) {
+            log::warn!("Sunrise renderer: falling back to CPU weather vertices ({e})");
+            return None;
+        }
+        Some(Self {
+            pipeline,
+            layout,
+            group,
+            uniform,
+            cells,
+            snow,
+            snow_capacity,
+            sizes,
+            uploaded_generation: 0,
+            instances: 0,
+        })
+    }
+
+    fn snow_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("GPU weather snow params"),
+            size: (capacity.max(1) * std::mem::size_of::<SnowParam>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+        cells: &wgpu::Buffer,
+        snow: &wgpu::Buffer,
+        sizes: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("GPU weather grid"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: cells.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: snow.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: sizes.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::upload::Uploads,
+        grid: &Grid,
+        time: Time,
+    ) {
+        if grid.is_empty() {
+            self.instances = 0;
+            return;
+        }
+        if grid.generation != self.uploaded_generation {
+            uploads.buffer(
+                encoder,
+                &self.cells,
+                0,
+                bytemuck::cast_slice(grid.cells.as_slice()),
+            );
+            if !grid.snow_params.is_empty() {
+                if grid.snow_params.len() > self.snow_capacity {
+                    self.snow_capacity = grid.snow_params.len().next_power_of_two();
+                    self.snow = Self::snow_buffer(device, self.snow_capacity);
+                    self.group = Self::bind(
+                        device,
+                        &self.layout,
+                        &self.uniform,
+                        &self.cells,
+                        &self.snow,
+                        &self.sizes,
+                    );
+                }
+                uploads.buffer(
+                    encoder,
+                    &self.snow,
+                    0,
+                    bytemuck::cast_slice(&grid.snow_params),
+                );
+            }
+            self.uploaded_generation = grid.generation;
+        }
+
+        let span = (grid.radius * 2 + 1) as u32;
+        let stride = span * span;
+        let (first_kind, passes) = match (grid.rain_count > 0, grid.snow_count > 0) {
+            (true, true) => (WEATHER_KIND_RAIN, 2u32),
+            (true, false) => (WEATHER_KIND_RAIN, 1u32),
+            (false, true) => (WEATHER_KIND_SNOW, 1u32),
+            (false, false) => {
+                self.instances = 0;
+                return;
+            }
+        };
+        let off = grid.origin_offset();
+        let uniform = GridUniform {
+            time: time.values,
+            origin_offset_intensity: [off[0], off[1], off[2], grid.intensity],
+            rain_rect: grid.rects[0],
+            snow_rect: grid.rects[1],
+            origin_block_radius: [grid.origin[0], grid.origin[1], grid.origin[2], grid.radius],
+            dispatch: [span, stride, first_kind, 0],
+        };
+        uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
+        self.instances = stride * passes;
+    }
+}
 
 pub(crate) struct Weather {
     pipeline: wgpu::RenderPipeline,
@@ -8,11 +271,14 @@ pub(crate) struct Weather {
     vertices: wgpu::Buffer,
     capacity: usize,
     count: u32,
+    gpu_grid: Option<GpuGrid>,
+    grid_active: bool,
 }
 impl Weather {
     /// The weather's pipeline onto a frame of `format`, holding linear light when `linear`.
     pub fn new(
         device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
         (format, linear): (wgpu::TextureFormat, bool),
         entities: &wgpu::BindGroupLayout,
         shader: &wgpu::ShaderModule,
@@ -86,6 +352,7 @@ impl Weather {
                 resource: uniform.as_entire_binding(),
             }],
         });
+        let gpu_grid = GpuGrid::new(device, adapter, (format, linear), entities);
         Self {
             pipeline,
             group,
@@ -93,6 +360,8 @@ impl Weather {
             vertices: Self::buffer(device, 4),
             capacity: 4,
             count: 0,
+            gpu_grid,
+            grid_active: false,
         }
     }
     fn buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -103,7 +372,41 @@ impl Weather {
             mapped_at_creation: false,
         })
     }
+    /// Prepare either the GPU-procedural `32 × 32` weather grid (preferred when `grid` is provided
+    /// and vertex storage is supported) or the legacy vertex buffer fallback. Returns the number
+    /// of legacy quads that need the shared quad index buffer (`0` on the GPU-procedural path).
     pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut super::upload::Uploads,
+        grid: Option<&Grid>,
+        vertices: &[Vertex],
+        time: Time,
+    ) -> u32 {
+        self.grid_active = false;
+        self.count = 0;
+        if let Some(grid) = grid {
+            if grid.is_empty() {
+                if let Some(gpu) = &mut self.gpu_grid {
+                    gpu.instances = 0;
+                }
+                return 0;
+            }
+            if let Some(gpu) = &mut self.gpu_grid {
+                gpu.prepare(device, encoder, uploads, grid, time);
+                self.grid_active = gpu.instances > 0;
+                return 0;
+            }
+            // Downlevel fallback without vertex storage: expand compact grid on CPU.
+            let expanded = expand_grid_to_vertices(grid);
+            self.prepare_vertices(device, encoder, uploads, &expanded, time);
+            return expanded.len() as u32 / 4;
+        }
+        self.prepare_vertices(device, encoder, uploads, vertices, time);
+        vertices.len() as u32 / 4
+    }
+    fn prepare_vertices(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -126,17 +429,32 @@ impl Weather {
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
     }
-    /// `draw` with another pipeline of the same layouts and vertex format.
+    /// The GPU-procedural weather `@group(1)` layout, when supported.
+    pub fn grid_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.gpu_grid.as_ref().map(|g| &g.layout)
+    }
+    /// `draw` with another pipeline pair (`legacy`, `gpu_grid`) matching `Oit`'s feature stages.
     pub fn draw_with(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &wgpu::RenderPipeline,
+        legacy_pipeline: &wgpu::RenderPipeline,
+        grid_pipeline: Option<&wgpu::RenderPipeline>,
         entities: &wgpu::BindGroup,
     ) {
+        if self.grid_active
+            && let (Some(gpu), Some(pipeline)) = (&self.gpu_grid, grid_pipeline)
+            && gpu.instances > 0
+        {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, entities, &[]);
+            pass.set_bind_group(1, &gpu.group, &[]);
+            pass.draw(0..6, 0..gpu.instances);
+            return;
+        }
         if self.count == 0 {
             return;
         }
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(legacy_pipeline);
         pass.set_bind_group(0, entities, &[]);
         pass.set_bind_group(1, &self.group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -144,6 +462,16 @@ impl Weather {
     }
     /// Draws the streaks.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, entities: &wgpu::BindGroup) {
+        if self.grid_active
+            && let Some(gpu) = &self.gpu_grid
+            && gpu.instances > 0
+        {
+            pass.set_pipeline(&gpu.pipeline);
+            pass.set_bind_group(0, entities, &[]);
+            pass.set_bind_group(1, &gpu.group, &[]);
+            pass.draw(0..6, 0..gpu.instances);
+            return;
+        }
         if self.count == 0 {
             return;
         }
