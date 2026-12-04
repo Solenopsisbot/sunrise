@@ -103,6 +103,7 @@ mod terrain_model;
 pub mod test_gpu;
 #[cfg(feature = "test-support")]
 pub use test_gpu::lock as lock_test_gpu;
+mod clouds_gpu;
 mod weather;
 mod world_text;
 use cull::occlusion_culling_requested;
@@ -553,10 +554,17 @@ impl Renderer {
     /// The first-person hand's quads, which follow `first` quads of the entity buffer.
     /// Unmarks the clouds just drawn (`fs_hdr_cloud_mark_plain`).
     fn mark_clouds(&self, pass: &mut wgpu::RenderPass<'_>, ranges: &[std::ops::Range<u32>]) {
-        if ranges.is_empty()
-            || !light_marks(self.output.frame.format, self.hdr.is_some())
+        if !light_marks(self.output.frame.format, self.hdr.is_some())
             || self.hdr.as_ref().is_none_or(|h| !h.lighting)
         {
+            return;
+        }
+        if let Some(gpu) = self.gpu_clouds.as_ref().filter(|g| g.active()) {
+            gpu.draw_hdr_mark(pass, &self.entity_group);
+            pass.set_bind_group(0, &self.group, &[]);
+            return;
+        }
+        if ranges.is_empty() {
             return;
         }
         pass.set_pipeline(&self.hdr_cloud_mark_pipeline);

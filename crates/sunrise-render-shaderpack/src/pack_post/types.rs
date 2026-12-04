@@ -614,12 +614,13 @@ pub struct Lines {
 }
 
 /// This frame's clouds, when the pack draws them: their vertices, uniform, quad indices and
-/// quad count.
+/// quad count, or a GPU-generated indirect draw buffer + byte offset (`indirect`).
 pub struct Clouds {
     pub vertices: wgpu::Buffer,
     pub group: wgpu::BindGroup,
     pub indices: wgpu::Buffer,
     pub quads: u32,
+    pub indirect: Option<(wgpu::Buffer, u64)>,
 }
 
 /// Shadow cache: the key of the shadow map the shadow targets hold. Matching the key is necessary

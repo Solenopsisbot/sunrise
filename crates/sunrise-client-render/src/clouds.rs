@@ -171,6 +171,7 @@ struct MeshKey {
 pub(crate) struct Uniform {
     offset: [f32; 4],
     colors: [[f32; 4]; 4],
+    uv: [f32; 4],
 }
 
 impl Uniform {
@@ -180,6 +181,251 @@ impl Uniform {
     }
 }
 
+/// Packed 8-byte GPU cloud face record emitted by `clouds_gpu.wgsl` and expanded by
+/// `vs_cloud_gpu_plain` / `vs_cloud_gpu_oit` / `cloud_expand_pack`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuFace {
+    /// Signed 16-bit `(dx, dz)` cell offsets relative to `(cell_x, cell_z)` packed as
+    /// `(dx as u16 as u32) | ((dz as u16 as u32) << 16)`.
+    pub xz: u32,
+    /// `0..6`: fancy exterior (DOWN, UP, NORTH, SOUTH, WEST, EAST);
+    /// `6..12`: fancy interior (reversed winding & normal);
+    /// `12`: fast flat bottom (downward winding, shade 0);
+    /// `13`: fast flat top (upward winding, shade 0).
+    pub face_code: u32,
+}
+
+pub const CLOUD_FACE_FLAT_DOWN: u32 = 12;
+pub const CLOUD_FACE_FLAT_UP: u32 = 13;
+
+impl GpuFace {
+    #[inline]
+    pub const fn pack(dx: i32, dz: i32, face_code: u32) -> Self {
+        let lo = (dx as i16 as u16) as u32;
+        let hi = (dz as i16 as u16) as u32;
+        Self {
+            xz: lo | (hi << 16),
+            face_code,
+        }
+    }
+
+    #[inline]
+    pub const fn dx(self) -> i32 {
+        (self.xz as u16 as i16) as i32
+    }
+
+    #[inline]
+    pub const fn dz(self) -> i32 {
+        ((self.xz >> 16) as u16 as i16) as i32
+    }
+
+    /// Expand this compact 8-byte face into the exact 4 [`crate::mesher::Vertex`] corners
+    /// matching [`emit_face`] / [`emit_flat_cell`].
+    pub fn vertices(self, uv: [f32; 2]) -> [crate::mesher::Vertex; 4] {
+        let mut out = Vec::with_capacity(4);
+        let x0 = self.dx() as f32 * 12.0;
+        let z0 = self.dz() as f32 * 12.0;
+        match self.face_code {
+            0..=5 => emit_face(&mut out, self.face_code as usize, false, x0, z0, uv),
+            6..=11 => emit_face(&mut out, (self.face_code - 6) as usize, true, x0, z0, uv),
+            CLOUD_FACE_FLAT_DOWN => {
+                let (x1, z1) = (x0 + 12.0, z0 + 12.0);
+                let p = [[x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1], [x0, 0.0, z0]];
+                push_quad(&mut out, p, 0, [0; 4], uv);
+            }
+            CLOUD_FACE_FLAT_UP => {
+                let (x1, z1) = (x0 + 12.0, z0 + 12.0);
+                let p = [[x0, 0.0, z0], [x0, 0.0, z1], [x1, 0.0, z1], [x1, 0.0, z0]];
+                push_quad(&mut out, p, 0, [0; 4], uv);
+            }
+            _ => unreachable!("invalid GpuFace face_code {}", self.face_code),
+        }
+        [out[0], out[1], out[2], out[3]]
+    }
+}
+
+/// Bit-pack `clouds.png`'s filled cells (`1 bit` per cell, **8 KiB** for a `256 × 256` texture).
+/// Returns `(packed_u32_words, filled_cell_count)`.
+pub fn pack_occupancy_bits(width: u32, height: u32, filled: &[bool]) -> (Vec<u32>, u32) {
+    let total = (width as usize)
+        .saturating_mul(height as usize)
+        .min(filled.len());
+    let mut words = vec![0u32; total.div_ceil(32).max(1)];
+    let mut count = 0u32;
+    for (i, &cell) in filled.iter().take(total).enumerate() {
+        if cell {
+            words[i >> 5] |= 1u32 << (i & 31);
+            count += 1;
+        }
+    }
+    (words, count)
+}
+
+/// Total Manhattan diamond candidates covering every cell in `dx² + dz² <= radius²`.
+#[inline]
+pub fn manhattan_candidates(radius: i32) -> u32 {
+    if radius < 0 {
+        return 0;
+    }
+    let r = u64::from(radius as u32);
+    let r_max = (2 * r * r).isqrt();
+    (1 + 2 * r_max * (r_max + 1)) as u32
+}
+
+/// Closed-form Manhattan ring bijection (`tid -> (dx, dz)`), mirroring `clouds_gpu.wgsl`.
+/// Filtering `dx*dx + dz*dz <= radius*radius` over `0..manhattan_candidates(radius)` produces
+/// the exact sequence of [`CellIter::new`].
+#[inline]
+pub fn manhattan_cell(tid: u32) -> (i32, i32) {
+    if tid == 0 {
+        return (0, 0);
+    }
+    let two_t = 2u64 * u64::from(tid) - 1;
+    let mut r = (1 + two_t.isqrt()) >> 1;
+    if r == 0 {
+        r = 1;
+    }
+    while 2 * r * (r + 1) < u64::from(tid) {
+        r += 1;
+    }
+    while r > 1 && 1 + 2 * (r - 1) * r > u64::from(tid) {
+        r -= 1;
+    }
+    let start = 1 + 2 * (r - 1) * r;
+    let k = u64::from(tid) - start;
+    let ri = r as i32;
+    if k == 0 {
+        return (-ri, 0);
+    }
+    if k == 4 * r - 1 {
+        return (ri, 0);
+    }
+    let km1 = k - 1;
+    let dx = -ri + 1 + (km1 >> 1) as i32;
+    let z_abs = ri - dx.abs();
+    let dz = if (km1 & 1) == 0 { -z_abs } else { z_abs };
+    (dx, dz)
+}
+
+/// Safe upper bound on the number of faces emitted within `radius` (for sizing GPU buffers).
+#[inline]
+pub fn max_faces_upper_bound(radius: i32, fast: bool, inside_layer: bool) -> u32 {
+    let r = radius.max(0) as u64;
+    // Gauss circle upper bound: N(r) <= ceil(pi * (r + 1)^2) + 4.
+    let circle_cells = ((std::f64::consts::PI * ((r + 1) as f64).powi(2)).ceil() as u64) + 4;
+    let faces = if fast {
+        circle_cells * 2
+    } else {
+        let per_cell = if inside_layer { 4 } else { 3 };
+        circle_cells * per_cell + 54
+    };
+    faces.max(1) as u32
+}
+
+/// Per-frame GPU cloud dispatch parameters computed on the CPU in O(1) (`snap = 1`, exact
+/// vanilla 26.3 cell origin and radius).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GpuState {
+    pub origin_x: i32,
+    pub origin_z: i32,
+    pub width: u32,
+    pub height: u32,
+    pub radius: i32,
+    pub fast: bool,
+    pub show_up: bool,
+    pub show_down: bool,
+}
+
+/// CPU reference mirror of `clouds_gpu.wgsl` (reading packed 1-bit occupancy mask in exact
+/// [`manhattan_cell`] ring order), for bit-exact differential verification and benchmarking.
+pub fn reference_gpu_faces(
+    input: &Input<'_>,
+    frustum: Option<&sunrise_render_core::frustum::Frustum>,
+) -> Vec<GpuFace> {
+    let (w, h, filled) = input.texture;
+    if *w == 0 || *h == 0 || filled.is_empty() {
+        return Vec::new();
+    }
+    let (words, filled_count) = pack_occupancy_bits(*w, *h, filled);
+    if filled_count == 0 {
+        return Vec::new();
+    }
+    let (state, uniform) = input.gpu_state();
+    let (wi, hi) = (state.width as i32, state.height as i32);
+    let bit_filled = |cx: i32, cz: i32| -> bool {
+        let ix = cx.rem_euclid(wi) as usize;
+        let iz = cz.rem_euclid(hi) as usize;
+        let bit_idx = iz * state.width as usize + ix;
+        ((words[bit_idx >> 5] >> (bit_idx & 31)) & 1) != 0
+    };
+    let r2 = state.radius * state.radius;
+    let off = uniform.offset();
+    let total = manhattan_candidates(state.radius);
+    let mut out = Vec::new();
+    for tid in 0..total {
+        let (dx, dz) = manhattan_cell(tid);
+        if dx * dx + dz * dz > r2 {
+            continue;
+        }
+        if let Some(f) = frustum {
+            let min = glam::Vec3::new(dx as f32 * 12.0 + off[0], off[1], dz as f32 * 12.0 + off[2]);
+            let max = glam::Vec3::new(
+                (dx + 1) as f32 * 12.0 + off[0],
+                off[1] + if state.fast { 0.0 } else { 4.0 },
+                (dz + 1) as f32 * 12.0 + off[2],
+            );
+            if !f.intersects(min, max) {
+                continue;
+            }
+        }
+        let (cx, cz) = (state.origin_x + dx, state.origin_z + dz);
+        if !bit_filled(cx, cz) {
+            continue;
+        }
+        if state.fast {
+            out.push(GpuFace::pack(dx, dz, CLOUD_FACE_FLAT_DOWN));
+            out.push(GpuFace::pack(dx, dz, CLOUD_FACE_FLAT_UP));
+            continue;
+        }
+        let mut mask = 0u16;
+        if state.show_up {
+            mask |= 1 << 1;
+        }
+        if state.show_down {
+            mask |= 1;
+        }
+        if dz > 0 && !bit_filled(cx, cz - 1) {
+            mask |= 1 << 2;
+        }
+        if dz < 0 && !bit_filled(cx, cz + 1) {
+            mask |= 1 << 3;
+        }
+        if dx > 0 && !bit_filled(cx - 1, cz) {
+            mask |= 1 << 4;
+        }
+        if dx < 0 && !bit_filled(cx + 1, cz) {
+            mask |= 1 << 5;
+        }
+        if dx.abs() <= 1 && dz.abs() <= 1 {
+            mask |= 63 << 6;
+        }
+        for d in [1u32, 0, 2, 3, 4, 5] {
+            if mask & (1 << d) != 0 {
+                out.push(GpuFace::pack(dx, dz, d));
+            }
+        }
+        if mask >> 6 != 0 {
+            for d in 0u32..6 {
+                if mask & (1 << (d + 6)) != 0 {
+                    out.push(GpuFace::pack(dx, dz, 6 + d));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// How far the clouds have drifted, in ticks: the game time within one trip across the cloud
 /// texture (`width` cells of 400 ticks), plus the partial tick (`CloudRenderer.prepare`).
 pub fn drift(time: i64, partial_tick: f64, width: u32) -> f64 {
@@ -187,6 +433,36 @@ pub fn drift(time: i64, partial_tick: f64, width: u32) -> f64 {
 }
 
 impl Input<'_> {
+    /// Exact vanilla `snap = 1` cell origin, layer visibility flags, and cloud uniform for the
+    /// GPU-procedural cloud emitter.
+    pub(crate) fn gpu_state(&self) -> (GpuState, Uniform) {
+        let (key, uniform) = self.state(1);
+        let (w, h, _) = self.texture;
+        let origin_x = if *w == 0 {
+            0
+        } else {
+            key.cell_x.rem_euclid(i64::from(*w)) as i32
+        };
+        let origin_z = if *h == 0 {
+            0
+        } else {
+            key.cell_z.rem_euclid(i64::from(*h)) as i32
+        };
+        (
+            GpuState {
+                origin_x,
+                origin_z,
+                width: *w,
+                height: *h,
+                radius: key.radius,
+                fast: key.fast,
+                show_up: key.top,
+                show_down: key.bottom,
+            },
+            uniform,
+        )
+    }
+
     /// The mesh around the camera's cell snapped to `snap` cells (1: vanilla's own mesh, which a
     /// pack's `core/clouds` shader reads).
     fn state(&self, snap: i64) -> (MeshKey, Uniform) {
@@ -242,6 +518,7 @@ impl Input<'_> {
                     0.0,
                 ],
                 colors,
+                uv: [self.uv[0], self.uv[1], 0.0, 0.0],
             },
         )
     }
@@ -1266,6 +1543,225 @@ mod tests {
                         assert!(
                             (got[c] - want[c]).abs() < 1e-5,
                             "cam ({cam_x},{cam_y},{cam_z}) deg={deg} dy={dy}: got {got:?} != untiled order {want:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manhattan_bijection_matches_cell_iter_across_radii() {
+        for radius in [0, 1, 2, 3, 4, 8, 16, 43, 86, 171] {
+            let expected: Vec<(i32, i32)> = cells(radius).collect();
+            let r2 = radius * radius;
+            let actual: Vec<(i32, i32)> = (0..manhattan_candidates(radius))
+                .map(manhattan_cell)
+                .filter(|&(dx, dz)| dx * dx + dz * dz <= r2)
+                .collect();
+            assert_eq!(actual, expected, "radius {radius}");
+        }
+    }
+
+    #[test]
+    fn occupancy_bit_packing_size_and_wrapping() {
+        let mut raw = vec![false; 256 * 256];
+        for i in (0..raw.len()).step_by(3) {
+            raw[i] = true;
+        }
+        let (words, filled_count) = pack_occupancy_bits(256, 256, &raw);
+        assert_eq!(words.len() * 4, 8192, "256x256 clouds.png packs to 8 KiB");
+        assert_eq!(filled_count as usize, raw.iter().filter(|&&b| b).count());
+        for (i, &want) in raw.iter().enumerate() {
+            let got = ((words[i >> 5] >> (i & 31)) & 1) != 0;
+            assert_eq!(got, want, "bit {i}");
+        }
+
+        // Non-power-of-two texture and empty texture.
+        let non_pow2 = (0..(17 * 29)).map(|i| (i * 7) % 5 == 0).collect::<Vec<_>>();
+        let (np_words, np_count) = pack_occupancy_bits(17, 29, &non_pow2);
+        assert_eq!(np_count as usize, non_pow2.iter().filter(|&&b| b).count());
+        for (i, &want) in non_pow2.iter().enumerate() {
+            assert_eq!(((np_words[i >> 5] >> (i & 31)) & 1) != 0, want);
+        }
+
+        let (empty_words, empty_count) = pack_occupancy_bits(1, 1, &[false]);
+        assert_eq!(empty_count, 0);
+        assert_eq!(empty_words, vec![0]);
+    }
+
+    #[test]
+    fn gpu_cloud_faces_match_vanilla_cpu_reference_fast_and_fancy() {
+        let mut pattern = vec![false; 24 * 32];
+        for z in 0..32 {
+            for x in 0..24 {
+                pattern[z * 24 + x] = ((x + z) & 1 == 0) || (x % 5 == 0);
+            }
+        }
+        let texture = (24u32, 32u32, pattern);
+        let filled =
+            |cx: i64, cz: i64| texture.2[(cz.rem_euclid(32) * 24 + cx.rem_euclid(24)) as usize];
+        let uv = [0.375, 0.625];
+
+        for &fast in &[false, true] {
+            for &(cam_x, cam_y, cam_z, time, partial) in &[
+                // Below layer, negative coordinates & wrap.
+                (-5000.3, 120.0, -3210.7, 123_456i64, 0.75),
+                // Exactly at bottom boundary (bottom == 0.0 -> both UP & DOWN visible).
+                (15.2, f64::from(CLOUD_HEIGHT), 27.8, 0, 0.0),
+                // Inside layer (bottom == -2.0 -> inner 3x3 inward faces visible).
+                (99_999.7, f64::from(CLOUD_HEIGHT) + 2.0, -44.1, 9_999, 0.25),
+                // Exactly at top boundary (bottom + 4.0 == 0.0).
+                (-1.0, f64::from(CLOUD_HEIGHT) + 4.0, 0.0, 400, 0.5),
+                // Above layer.
+                (400.0, 260.0, 800.0, 77_777, 0.9),
+            ] {
+                let input = Input {
+                    texture: &texture,
+                    uv,
+                    camera: glam::DVec3::new(cam_x, cam_y, cam_z),
+                    time,
+                    partial_tick: partial,
+                    range: 6,
+                    fast,
+                    color: [0.95, 0.9, 0.85, 0.8],
+                    height: CLOUD_HEIGHT,
+                };
+                let (key, uniform) = input.state(1);
+                let mut ref_verts = Vec::new();
+                for (dx, dz) in cells(key.radius) {
+                    let (cx, cz) = (key.cell_x + i64::from(dx), key.cell_z + i64::from(dz));
+                    if !filled(cx, cz) {
+                        continue;
+                    }
+                    let x0 = dx as f32 * 12.0;
+                    let z0 = dz as f32 * 12.0;
+                    if fast {
+                        emit_flat_cell(&mut ref_verts, x0, z0, uv);
+                    } else {
+                        let mask = face_mask(
+                            dx,
+                            dz,
+                            uniform.offset[1],
+                            [
+                                !filled(cx, cz - 1),
+                                !filled(cx, cz + 1),
+                                !filled(cx - 1, cz),
+                                !filled(cx + 1, cz),
+                            ],
+                        );
+                        emit_faces(&mut ref_verts, mask, x0, z0, uv);
+                    }
+                }
+
+                let gpu_faces = reference_gpu_faces(&input, None);
+                let mut gpu_verts = Vec::with_capacity(gpu_faces.len() * 4);
+                for f in &gpu_faces {
+                    gpu_verts.extend(f.vertices(uv));
+                }
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&gpu_verts),
+                    bytemuck::cast_slice::<_, u8>(&ref_verts),
+                    "fast={fast} cam=({cam_x},{cam_y},{cam_z}) time={time}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_cloud_frustum_cull_has_zero_false_culls_and_preserves_ring_order() {
+        let texture = (32, 32, vec![true; 32 * 32]);
+        let input = Input {
+            texture: &texture,
+            uv: [0.5, 0.5],
+            camera: glam::DVec3::new(3.2, 120.0, -7.4),
+            time: 100,
+            partial_tick: 0.25,
+            range: 32,
+            fast: false,
+            color: [1.0, 1.0, 1.0, 0.8],
+            height: CLOUD_HEIGHT,
+        };
+        let (_, uniform) = input.gpu_state();
+        let off = glam::Vec3::from_array(uniform.offset());
+        let view = crate::gfx::View::screen(0.0, 0.0, 70.0, 16.0 / 9.0, 4096.0);
+        let frustum = sunrise_render_core::frustum::Frustum::from_planes(
+            sunrise_render_core::frustum::frustum_planes_from_view_proj(
+                view.view_proj(glam::Mat4::IDENTITY),
+            ),
+        );
+
+        let all_faces = reference_gpu_faces(&input, None);
+        let culled_faces = reference_gpu_faces(&input, Some(&frustum));
+        assert!(!culled_faces.is_empty());
+        assert!(
+            culled_faces.len() < all_faces.len() / 2,
+            "expected >50% culled, kept {}/{}",
+            culled_faces.len(),
+            all_faces.len()
+        );
+        // Culled output must stay in ascending Manhattan ring order.
+        assert!(
+            culled_faces
+                .windows(2)
+                .all(|w| w[0].dx().abs() + w[0].dz().abs() <= w[1].dx().abs() + w[1].dz().abs())
+        );
+        // Zero false culls: every face whose shifted quad AABB intersects the frustum must be kept.
+        let kept: std::collections::HashSet<(i32, i32, u32)> = culled_faces
+            .iter()
+            .map(|f| (f.dx(), f.dz(), f.face_code))
+            .collect();
+        for f in &all_faces {
+            let verts = f.vertices(input.uv);
+            let mut qmin = glam::Vec3::splat(f32::INFINITY);
+            let mut qmax = glam::Vec3::splat(f32::NEG_INFINITY);
+            for v in verts {
+                let p = glam::Vec3::from_array(v.pos) + off;
+                qmin = qmin.min(p);
+                qmax = qmax.max(p);
+            }
+            if frustum.intersects(qmin, qmax) {
+                assert!(
+                    kept.contains(&(f.dx(), f.dz(), f.face_code)),
+                    "visible face ({}, {}, {}) was falsely culled",
+                    f.dx(),
+                    f.dz(),
+                    f.face_code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn max_faces_upper_bound_covers_worst_case_cloud_disks() {
+        // Checkerboard maximizes side faces (every filled cell has all 4 neighbors empty).
+        let checker = (
+            16u32,
+            16u32,
+            (0..256).map(|i| ((i / 16) + (i % 16)) % 2 == 0).collect(),
+        );
+        let solid = (16u32, 16u32, vec![true; 256]);
+        for tex in [&checker, &solid] {
+            for &range in &[2, 12, 32, 64, 128] {
+                for &fast in &[false, true] {
+                    for &(cam_y, inside) in &[(100.0, false), (f64::from(CLOUD_HEIGHT) + 2.0, true)]
+                    {
+                        let input = Input {
+                            texture: tex,
+                            uv: [0.5, 0.5],
+                            camera: glam::DVec3::new(0.0, cam_y, 0.0),
+                            time: 0,
+                            partial_tick: 0.0,
+                            range,
+                            fast,
+                            color: [1.0; 4],
+                            height: CLOUD_HEIGHT,
+                        };
+                        let actual = reference_gpu_faces(&input, None).len() as u32;
+                        let bound = max_faces_upper_bound(radius_cells(range), fast, inside);
+                        assert!(
+                            actual <= bound,
+                            "range={range} fast={fast} inside={inside}: actual {actual} > bound {bound}"
                         );
                     }
                 }
