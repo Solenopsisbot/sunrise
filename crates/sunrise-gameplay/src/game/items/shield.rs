@@ -22,7 +22,7 @@ impl ServerGame<'_> {
         amount: f32,
         p: &sunrise_sim::projectiles::Projectile,
     ) -> bool {
-        self.server.combat.0.piercing_hit = p.arrow.as_ref().is_some_and(|a| a.pierce > 0);
+        self.server.combat.0.piercing_hit = p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) > 0);
         self.mob_hits_player(
             amount,
             [p.previous.x, p.previous.y, p.previous.z],
@@ -110,7 +110,7 @@ impl ServerGame<'_> {
             return;
         }
         if self
-            .hurt_blocking_item(slot, outcome.shield_damage)
+            .hurt_blocking_item(slot, &stack, outcome.shield_damage)
             .is_some()
         {
             return;
@@ -190,17 +190,13 @@ impl ServerGame<'_> {
         );
     }
 
-    /// `BlocksAttacks.hurtBlockingItem` for the item used from inventory `slot`: the use counts
-    /// (`Player.awardStat`, `ITEM_USED`), and the stack loses `item_damage` durability, a break
-    /// ending the use, breaking the equipment it was used from and destroying the item. The
-    /// broken stack. A creative player's wear does nothing, `hurtAndBreak`'s
-    /// `hasInfiniteMaterials` check, its award included.
+    /// `BlocksAttacks.hurtBlockingItem` for `stack` in `slot`: counts `ITEM_USED` and applies positive wear.
     pub(in crate::game) fn hurt_blocking_item(
         &mut self,
         slot: usize,
+        stack: &ItemStack,
         item_damage: i32,
     ) -> Option<ItemStack> {
-        let stack = self.common.stack_in(slot)?.clone();
         if self.common.is_logical_server() && !self.common.creative {
             self.award_stat("used", &stack.item, 1);
         }
@@ -208,8 +204,8 @@ impl ServerGame<'_> {
         if item_damage <= 0 || self.common.creative {
             return None;
         }
-        let (updated, broken) = self.damage_stack(&stack, item_damage, true);
-        if self.common.stack_in(slot) != Some(&stack) {
+        let (updated, broken) = self.damage_stack(stack, item_damage, true);
+        if self.common.stack_in(slot) != Some(stack) {
             return None;
         }
         *self.common.stack_in_mut(slot) = updated;
@@ -222,7 +218,7 @@ impl ServerGame<'_> {
             sunrise_core::equipment_slot::EquipmentSlot::MainHand
         };
         self.player_equipment_broke(hand, &broken);
-        self.player_item_destroyed(&stack, self.common.item_slot_hand(slot));
+        self.player_item_destroyed(stack, self.common.item_slot_hand(slot));
         self.award_stat("broken", &broken.item, 1);
         Some(broken)
     }

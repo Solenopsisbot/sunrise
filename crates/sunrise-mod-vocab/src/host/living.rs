@@ -260,22 +260,12 @@ pub trait LivingBackend {
     /// player's only. None for armor stands and the dragon, and for a stale handle.
     fn living_is_blocking(&self, living: LivingRef) -> Option<bool>;
     /// Side: server.
-    /// What the item the entity raises would stop of a hit of `damage` of `damage_type`
-    /// arriving from `from`, before the hit lands: `BlocksAttacks.resolveBlockedDamage`
-    /// over the item's `blocks_attacks` reductions (nothing for a damage type it bypasses,
-    /// or for `direct` when that is a piercing arrow) and the item damage of what it stops
-    /// (`BlocksAttacks.ItemDamageFunction`, what `hurtBlockingItem` wears).
+    /// Preview `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` for a hit of `damage` of `damage_type` from `from` before it lands, without firing `living_shield_block`, wearing durability, or hurting the entity.
     ///
-    /// This is the resolution the hit itself runs (`LivingEntity.applyItemBlocking`), so the
-    /// numbers are the ones the hit will use: a caller that pays for a hit it applies by
-    /// another path charges for `blocked` and then [`Self`]'s
-    /// [`hurt_blocking_item`](crate::LivingRef::hurt_blocking_item).
-    ///
-    /// It reads only: no `living_shield_block` fires, the item keeps its durability and the
-    /// entity is not hurt. `from` is the source's position (`DamageSource.getSourcePosition`),
-    /// `None` when the source names none, which blocks nothing, as in vanilla.
-    /// None when the entity raises no item (the same rule `is_blocking` uses: an item with
-    /// `blocks_attacks` in use past its block delay), for a stale handle, and on a client.
+    /// Returns `None` when the hit skips the blocking item (non-positive or non-finite `damage`, no item with `blocks_attacks` raised past its block delay, `damage_type` matched by `bypassed_by`, or `direct` resolving to a live same-level `AbstractArrow` with signed pierce level > 0), for a stale handle, or on a client.
+    /// Returns `Some(BlockedHit)` whenever the hit reaches the raised item and would invoke `hurtBlockingItem`, even when reductions resolve to `0.0` (e.g. a hit from behind or `from: None`, which uses vanilla's `(float) Math.PI` fallback angle).
+    /// `BlockedHit::damage` is `damage - blocked` against the supplied `damage` (before difficulty scaling, armor, enchantments, or effects), and `BlockedHit::shield_damage` is the non-negative durability `BlocksAttacks.hurtBlockingItem` would wear (`ItemDamageFunction::apply(blocked).max(0)` for players; `0` for non-player living entities).
+    /// A caller that pays for the damage it actually delivers charges for `damage` and then calls [`LivingRef::hurt_blocking_item`](crate::LivingRef::hurt_blocking_item).
     #[forward_api_output]
     fn living_resolve_blocked_damage(
         &self,
@@ -592,18 +582,10 @@ pub trait LivingBackendMut {
         amount: i32,
     ) -> Option<ItemStack>;
     /// Side: server.
-    /// `BlocksAttacks.hurtBlockingItem` for the item the entity raises: it counts the use
-    /// (`Player.awardStat`, `ITEM_USED`, for a player) and loses `shield_damage` durability,
-    /// 0 or below meaning vanilla's `ItemDamageFunction` of `blocked` (what
-    /// [`resolve_blocked_damage`](crate::LivingRef::resolve_blocked_damage) predicted). A
-    /// broken item ends the use, breaks the equipment (`onEquippedItemBroken`) and is
-    /// destroyed, as a shield's own break in the hit is.
+    /// `BlocksAttacks.hurtBlockingItem` for a player's raised blocking item: awards `ITEM_USED` (unless creative) and applies positive durability wear (`shield_damage` when `>= 0`; below `0`, recomputes vanilla's `ItemDamageFunction` of `blocked`; values `<= 0` wear no durability and never repair), clearing active use and breaking equipment on destruction.
     ///
-    /// This is the wear the hit itself runs after `applyItemBlocking`, so a caller that
-    /// resolved a hit it then applies another way charges the raised item exactly once. It
-    /// deals no damage, plays no sound and disables nothing: those are the hit's.
-    /// False when the entity raises no item (see `resolve_blocked_damage`), for a stale
-    /// handle, and on a client.
+    /// Deals no damage, plays no sound, and disables nothing.
+    /// Matching vanilla 26.3 (`user instanceof Player`), returns `false` without modifying equipment for non-player living entities, when no blocking item is raised past its block delay, for a stale handle, or on a client.
     fn living_hurt_blocking_item(
         &mut self,
         living: LivingRef,

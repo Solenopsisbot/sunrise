@@ -1615,7 +1615,9 @@ sunrise-client cut_layout::game::server_side::native_living_absorption_server::t
 sunrise-client cut_layout::game::server_side::native_living_absorption_server::tests::an_aborted_transaction_restores_the_absorption_of_a_player_and_a_mob lib daily resources
 sunrise-client cut_layout::game::native_living_blocking::tests::a_raised_shield_blocks_after_its_delay_for_a_player_and_a_mob lib daily resources
 sunrise-client cut_layout::game::native_living_blocking::tests::hurt_blocking_item_charges_the_predicted_wear_once lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::resolve_and_wear_match_yaw_for_rotated_local_player_and_lan_guest lib daily resources
 sunrise-client cut_layout::game::native_living_blocking::tests::resolve_blocked_damage_is_the_hit_s_own_resolution lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::resolve_blocked_damage_validates_direct_arrow_and_mob_wear_is_player_only lib daily resources
 sunrise-client cut_layout::game::client_side::native_living_effects_client::tests::a_client_reads_the_local_players_effect_blend_factors lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::a_mob_takes_effects_by_the_games_own_paths lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::active_effect_ids_are_load_owned_slots lib daily resources

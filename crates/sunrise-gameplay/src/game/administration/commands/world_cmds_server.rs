@@ -838,11 +838,14 @@ impl crate::game::ServerGame<'_> {
                 .map(|g| sunrise_gameplay_common::game::combat_common::PlayerCredit(g.uuid));
                 let now = self.common.world.game_time;
                 let attack = self.current_attack();
+                let pierce = self.target_level(target) == self.common.dim
+                    && by.is_some_and(|direct| self.direct_target_pierces(direct));
                 self.for_player(target, |g| {
                     g.with_attack(attack, |g| {
                         if let Some(name) = named {
                             g.note_direct_entity(ty, name);
                         }
+                        g.server.combat.0.piercing_hit = pierce;
                         let hurt = g.hurt_player_from(amount, from, ty, attacker, creative_source);
                         if hurt && let Some(credit) = by_player {
                             g.server.combat.0.note_hurt_by_player(credit, now);

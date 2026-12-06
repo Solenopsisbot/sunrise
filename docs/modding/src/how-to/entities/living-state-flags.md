@@ -32,20 +32,25 @@ Villagers use `start_sleeping`/`stop_sleeping`, not the raw player position sett
 ## What a raised item would stop
 
 `is_blocking` says whether an item is up; `resolve_blocked_damage(host, damage_type, damage,
-direct, from)` says what it would stop of a hit that has not landed yet. It is the hit's own
-`LivingEntity.applyItemBlocking`: `BlockedHit` holds the `blocked` damage that
-`BlocksAttacks.resolveBlockedDamage` gives for `damage_type` (nothing for a type the component
-bypasses or a piercing `direct` arrow), the `damage` still landing, and the `shield_damage` its
-`ItemDamageFunction` wears. `from` is the source's position; `None` names none, and nothing
-blocks a source with no position, as in vanilla. The read fires no `living_shield_block`, keeps
-the item's durability and hurts nobody.
+direct, from)` previews what `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage`
+would stop before the hit lands. It returns `None` when the hit skips the item (non-positive or
+non-finite `damage`, no raised item past its block delay, `damage_type` matched by `bypassed_by`,
+or `direct` resolving to a live same-level `AbstractArrow` with signed pierce level > 0). When the
+hit reaches the item, it returns `Some(BlockedHit { blocked, damage, shield_damage })`, even when
+reductions resolve to `0.0` (for example from behind or `from: None`, which uses vanilla's
+`(float) Math.PI` fallback angle): `damage` is `damage - blocked` against the supplied incoming
+damage, and `shield_damage` is the non-negative durability `hurtBlockingItem` would wear
+(`ItemDamageFunction::apply(blocked).max(0)` for players; `0` for non-player living entities).
+The read fires no `living_shield_block`, keeps durability unchanged, and hurts nobody.
 
-`hurt_blocking_item(host, blocked, shield_damage)` applies that cost, the wear the hit itself
-runs (`BlocksAttacks.hurtBlockingItem`): the used item counts a use (`ITEM_USED` for a player)
-and loses `shield_damage` durability (below 0, the item damage of `blocked`), a break ending the
-use and breaking it. A mod whose own resource pays for the damage it deals resolves the hit
-first, charges for what `damage` says it delivers, and calls this once for the item; a hit it
-applies with `EntityRef::hurt` needs no call, the hit wears the item itself.
+`hurt_blocking_item(host, blocked, shield_damage)` applies vanilla's player-only
+`BlocksAttacks.hurtBlockingItem`: the player's raised item counts a use (`ITEM_USED`, unless
+creative) and loses positive durability (`shield_damage` when `>= 0`; below `0`, recomputes
+`ItemDamageFunction::apply(blocked)`), clearing active use and breaking it on destruction; for
+non-player living entities it leaves equipment untouched and returns `false`. A mod whose own
+resource pays for the damage it delivers resolves the hit first, charges for what `damage` says it
+delivers, and calls this once when `resolve_blocked_damage` returned `Some`; a hit applied with
+`EntityRef::hurt` wears the item itself.
 
 ## Sprinting
 

@@ -3,10 +3,7 @@
 use mod_api::{EquipmentSlot, Hand, LivingRef};
 
 pub trait NativeLivingBlockingGameExt1<'__sg>: crate::game::SideGame<'__sg> {
-    /// The item the entity raises (`LivingEntity.getItemBlockingWith`): `read` gets its
-    /// `blocks_attacks` and the hand it is held in, once the component's block delay passed
-    /// and while the entity still holds it. None when it raises no item, for a stale handle
-    /// and on a client.
+    /// Calls `read` with the raised item's `blocks_attacks` component and hand once its block delay has passed.
     fn with_blocking_item<R>(
         &self,
         living: LivingRef,

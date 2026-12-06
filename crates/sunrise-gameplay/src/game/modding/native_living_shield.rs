@@ -1,16 +1,66 @@
-//! The item a living entity raises, for native mods before a hit lands: what
-//! `BlocksAttacks.resolveBlockedDamage` would stop of it and what `hurtBlockingItem` wears,
-//! through a `LivingRef` (`LivingEntity.applyItemBlocking`'s own resolution, so a mod that
-//! applies a hit by another path charges the same numbers the hit would).
-use super::commands::Target;
+//! Blocking-item preview (`BlocksAttacks.resolveBlockedDamage`) and wear (`hurtBlockingItem`) for `LivingRef`.
+use super::{Dim, commands::Target};
 use crate::game::ServerGame;
 use mod_api::{BlockedHit, EntityRef, LivingRef};
-use sunrise_gameplay_common::game::native_equipment_read::hand_slot;
 
 impl ServerGame<'_> {
-    /// `BlocksAttacks.resolveBlockedDamage` for a hit of `damage` of `damage_type` arriving
-    /// from `from`, over the item the entity raises: the hit's own `applyItemBlocking`
-    /// resolution, without the hurt, the durability or `living_shield_block`.
+    /// Whether `target` in the current level is an `AbstractArrow` with signed pierce level > 0.
+    pub(in crate::game::server_side) fn direct_target_pierces(&self, target: Target) -> bool {
+        let Target::Projectile(id) = target else {
+            return false;
+        };
+        Self::projectile_list_pierces(&self.common.entities.projectiles, id)
+    }
+
+    fn projectile_list_pierces(
+        projectiles: &[sunrise_sim::projectiles::Projectile],
+        id: u32,
+    ) -> bool {
+        projectiles
+            .iter()
+            .find(|p| p.core.id == id)
+            .and_then(|p| p.arrow.as_ref())
+            .is_some_and(|a| (a.pierce as i8) > 0)
+    }
+
+    fn direct_entity_pierces_in(&self, direct: EntityRef, victim_dim: Dim) -> bool {
+        let Ok((Target::Projectile(id), _)) =
+            self.resolve_server_entity_in(direct, victim_dim.key())
+        else {
+            return false;
+        };
+        if victim_dim == self.common.dim {
+            Self::projectile_list_pierces(&self.common.entities.projectiles, id)
+        } else {
+            self.server
+                .levels
+                .0
+                .parked
+                .get(&victim_dim)
+                .is_some_and(|parked| {
+                    Self::projectile_list_pierces(&parked.entities.projectiles, id)
+                })
+        }
+    }
+
+    /// Authoritative yaw matching live blocking (`self.common.yaw` for players, `head_yaw` for mobs).
+    fn blocking_yaw(&self, target: Target) -> Option<f32> {
+        match target {
+            Target::Player => Some(self.common.yaw),
+            Target::Guest(conn) => Some(self.command_guest(conn)?.yaw),
+            Target::Mob(id) => Some(
+                self.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)?
+                    .head_yaw,
+            ),
+            _ => None,
+        }
+    }
+
+    /// `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` without mutating state.
     pub(in crate::game) fn living_resolve_blocked_damage(
         &self,
         living: LivingRef,
@@ -19,45 +69,38 @@ impl ServerGame<'_> {
         direct: Option<EntityRef>,
         from: Option<[f64; 3]>,
     ) -> Option<BlockedHit> {
-        if !self.common.is_logical_server() {
+        if !self.common.is_logical_server() || !damage.is_finite() || damage <= 0.0 {
             return None;
         }
-        let entity = living.entity();
-        // `applyItemBlocking`: a direct entity that is an arrow with piercing passes the item.
-        let pierce = direct.is_some_and(|direct| {
-            self.common.entities.projectiles.iter().any(|projectile| {
-                projectile.core.id == direct.id()
-                    && projectile.is_arrow()
-                    && projectile
-                        .arrow
-                        .as_ref()
-                        .is_some_and(|arrow| arrow.pierce > 0)
-            })
-        });
+        let target = self.native_living_target(living)?;
+        let victim_dim = self.target_level(target);
+        // `applyItemBlocking` skips wear when the direct entity is a piercing `AbstractArrow`.
+        if direct.is_some_and(|direct| self.direct_entity_pierces_in(direct, victim_dim)) {
+            return None;
+        }
+        let yaw = self.blocking_yaw(target)?;
+        let [x, y, z] = self.entity_position(living.entity())?;
+        let is_player = matches!(target, Target::Player | Target::Guest(_));
         self.with_blocking_item(living, |component, _| {
-            let [x, y, z] = self.entity_position(entity)?;
-            let yaw = self.entity_head_yaw(entity)?;
-            let blocking = self.blocking_inputs(
+            let (blocked, item_damage) = self.resolve_blocking_component(
                 component,
                 damage_type,
+                damage,
                 sunrise_core::geometry::Vec3::new(x, y, z),
                 yaw,
                 from,
-                pierce,
-            );
-            let blocked = blocking.blocked(damage);
+                false,
+            )?;
             Some(BlockedHit {
                 blocked,
                 damage: damage - blocked,
-                shield_damage: blocking.rules.item_damage.apply(blocked),
+                // Vanilla `BlocksAttacks.hurtBlockingItem` only wears a `Player`'s item.
+                shield_damage: if is_player { item_damage } else { 0 },
             })
         })?
     }
 
-    /// `BlocksAttacks.hurtBlockingItem` for the item the entity raises: the use counts and the
-    /// stack loses `shield_damage` durability, below 0 the item damage of what it stopped
-    /// (`blocked`). This is the wear the hit itself runs, so a mod that applied a hit another
-    /// way charges the item once.
+    /// `BlocksAttacks.hurtBlockingItem`: player-only `ITEM_USED` stat and positive durability wear.
     pub(in crate::game) fn living_hurt_blocking_item(
         &mut self,
         living: LivingRef,
@@ -70,39 +113,45 @@ impl ServerGame<'_> {
         let Some(target) = self.native_living_target(living) else {
             return false;
         };
-        let Some((item_damage, hand)) = self.with_blocking_item(living, |component, hand| {
-            let item_damage = if shield_damage < 0 {
-                self.item_damage_function(component).apply(blocked)
-            } else {
-                shield_damage
-            };
-            (item_damage, hand)
-        }) else {
-            return false;
-        };
         match target {
-            // A player's own wear: the `ITEM_USED` award, the slot it used and a break that
-            // ends the use, as the hit's `hurtBlockingItem` does.
+            // Resolve the raised stack inside `for_player` so a level-open hook cannot be bypassed.
             Target::Player | Target::Guest(_) => self
                 .for_player(target, |game| {
-                    let Some((slot, _)) = game.common.using else {
+                    let Some((slot, ticks)) = game.common.using else {
                         return false;
                     };
-                    game.hurt_blocking_item(slot, item_damage);
+                    let item_damage = {
+                        let Some(stack) = game.common.stack_in(slot) else {
+                            return false;
+                        };
+                        let Some(component) = game.raised_blocking_component(stack, ticks) else {
+                            return false;
+                        };
+                        if shield_damage < 0 {
+                            game.item_damage_function(&component).apply(blocked)
+                        } else {
+                            shield_damage
+                        }
+                    };
+                    let Some(stack) = game.common.stack_in(slot).cloned() else {
+                        return false;
+                    };
+                    game.hurt_blocking_item(slot, &stack, item_damage);
                     true
                 })
                 .unwrap_or(false),
-            // A mob, an armor stand, the dragon: the same equipment wear without a stat.
-            _ => {
-                self.living_hurt_and_break(living, hand_slot(hand), item_damage);
-                true
-            }
+            // Vanilla `BlocksAttacks.hurtBlockingItem` is a no-op outside `entity instanceof Player`.
+            _ => false,
         }
     }
 }
+
+use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_living_blocking::NativeLivingBlockingGameExt1 as _;
 
-use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+use sunrise_gameplay_common::game::native_entity_refs_common::{
+    NativeEntityRefsCommonGameExt1 as _, NativeEntityRefsCommonGameExt5 as _,
+};
