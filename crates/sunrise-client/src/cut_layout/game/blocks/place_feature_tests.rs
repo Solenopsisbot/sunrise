@@ -15,10 +15,7 @@ use sunrise_level::chunk::Chunk;
 fn game(
     resources: &mut Option<std::sync::Arc<Resources>>,
 ) -> sunrise_gameplay::game::ServerGame<'_> {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-    );
+    let root = crate::prepared_test_root::prepared_root(&[]);
     let settings = Settings::default();
     let loaded = load_resources(
         sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
@@ -178,7 +175,7 @@ fn an_inline_feature_draws_the_level_random_as_its_named_twin() {
     use sunrise_core::random::RandomSource;
     let mut game_resources = None;
     let mut game = game(&mut game_resources);
-    let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let root = crate::prepared_test_root::prepared_root(&[]);
     let json =
         std::fs::read_to_string(root.join("data/minecraft/worldgen/feature/flower_default.json"))
             .expect("the vanilla feature");
@@ -222,11 +219,7 @@ fn an_inline_feature_draws_the_level_random_as_its_named_twin() {
     );
 }
 
-/// #5126: live `/place feature` of a `minecraft:template` whose rule processor
-/// replaces a template `minecraft:chest` with `minecraft:suspicious_sand` while
-/// carrying an explicit foreign `id: "minecraft:chest"` alongside `LootTable`
-/// must load the payload onto the placed state's `Brushable` block entity
-/// instead of dropping it on the mismatched `id`.
+/// Live `/place feature` with a foreign `id: "minecraft:chest"` on `suspicious_sand` loads onto `Brushable`.
 #[test]
 #[ignore = "daily"]
 fn a_template_feature_replacing_a_chest_with_suspicious_sand_loads_the_brushable_entity() {
@@ -274,6 +267,86 @@ fn a_template_feature_replacing_a_chest_with_suspicious_sand_loads_the_brushable
             "expected processor-preserved loot table on brushable block at {pos:?}"
         );
     }
+}
+
+/// NBT-free template suspicious sand over a sculk sensor or creaking heart survives deferred cleanup.
+#[test]
+#[ignore = "daily"]
+fn a_template_feature_placing_nbt_free_suspicious_sand_over_a_sculk_sensor_keeps_the_brushable_entity()
+ {
+    use sunrise_level::containers::BlockEntity;
+
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    game.sculk_prepare();
+    assert!(game.run_command("setblock 6 100 6 minecraft:sculk_sensor"));
+    assert!(matches!(
+        game.world.block_entities.get(&(6, 100, 6)),
+        Some(BlockEntity::Sculk(_))
+    ));
+
+    let nbt_free = r#"{type:"minecraft:template",templates:[{weight:1,data:{id:"minecraft:empty",rotations:["none"]}}],processors:{processors:[{processor_type:"minecraft:rule",rules:[{input_predicate:{predicate_type:"minecraft:block_match",block:"minecraft:air"},location_predicate:{predicate_type:"minecraft:always_true"},output_state:{id:"minecraft:suspicious_sand"},block_entity_modifier:{type:"minecraft:passthrough"}}]}]}}"#;
+    let (ok, message) = run(&mut game, &format!("place feature {nbt_free} 6 100 6"));
+    assert!(ok, "place feature failed: {message:?}");
+    assert!(block_is(&mut game, "6 100 6", "minecraft:suspicious_sand"));
+    assert!(
+        !game.world.watched_writes.is_empty(),
+        "expected deferred sculk cleanup to be queued"
+    );
+    assert!(
+        matches!(
+            game.world.block_entities.get(&(6, 100, 6)),
+            Some(BlockEntity::Brushable(_))
+        ),
+        "expected default Brushable entity immediately after replacing sculk sensor"
+    );
+
+    // Replacing a sculk sensor with an NBT-bearing sculk shrieker must survive sculk_sync_writes too.
+    assert!(game.run_command("setblock 7 100 6 minecraft:sculk_sensor"));
+    let shrieker_nbt = r#"{type:"minecraft:template",templates:[{weight:1,data:{id:"minecraft:empty",rotations:["none"]}}],processors:{processors:[{processor_type:"minecraft:rule",rules:[{input_predicate:{predicate_type:"minecraft:block_match",block:"minecraft:air"},location_predicate:{predicate_type:"minecraft:always_true"},output_state:{id:"minecraft:sculk_shrieker"},block_entity_modifier:{type:"minecraft:append_static",data:{warning_level:3}}}]}]}}"#;
+    let (ok, message) = run(&mut game, &format!("place feature {shrieker_nbt} 7 100 6"));
+    assert!(ok, "shrieker place feature failed: {message:?}");
+
+    // Deferred sculk cleanup must retire the old sensor without deleting the replacement entities.
+    game.sculk_sync_index();
+    game.tick_sculk_entities();
+    assert!(game.world.watched_writes.is_empty());
+    assert!(
+        matches!(
+            game.world.block_entities.get(&(6, 100, 6)),
+            Some(BlockEntity::Brushable(_))
+        ),
+        "expected Brushable entity to survive deferred sculk cleanup"
+    );
+    let (ok, data) = run(&mut game, "data get block 6 100 6 id");
+    assert!(ok, "data get block failed: {data:?}");
+    assert!(
+        data.as_deref()
+            .is_some_and(|line| line.contains("minecraft:brushable_block")),
+        "unexpected brushable id output: {data:?}"
+    );
+    let Some(BlockEntity::Sculk(shrieker)) = game.world.block_entities.get(&(7, 100, 6)) else {
+        panic!("expected sculk shrieker at (7, 100, 6)");
+    };
+    assert_eq!(shrieker.warning_level, 3);
+    assert_eq!(shrieker.id(), "minecraft:sculk_shrieker");
+
+    // Replacing a creaking heart with NBT-free suspicious sand must also survive its deferred tick.
+    assert!(game.run_command("setblock 8 100 6 minecraft:creaking_heart"));
+    assert!(matches!(
+        game.world.block_entities.get(&(8, 100, 6)),
+        Some(BlockEntity::CreakingHeart(_))
+    ));
+    let (ok, message) = run(&mut game, &format!("place feature {nbt_free} 8 100 6"));
+    assert!(ok, "place feature over creaking heart failed: {message:?}");
+    game.tick_creaking_heart((8, 100, 6)).unwrap();
+    assert!(
+        matches!(
+            game.world.block_entities.get(&(8, 100, 6)),
+            Some(BlockEntity::Brushable(_))
+        ),
+        "expected Brushable entity to survive creaking heart tick"
+    );
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

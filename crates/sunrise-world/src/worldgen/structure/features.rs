@@ -354,10 +354,7 @@ mod template_block_entity_tests {
         }
     }
 
-    /// A `minecraft:template` feature whose template carries a suspicious sand's
-    /// block entity data (a loot table, as a processor attaches it) hands that
-    /// data to the world's `set_block_entity`: the feature path the live
-    /// `/place feature`, like a generated chunk, commits a block entity from.
+    /// Template block-entity NBT reaches the world's `set_block_entity` sink.
     #[test]
     fn a_template_features_block_entity_reaches_the_world() {
         let registry = registry();
@@ -452,10 +449,7 @@ mod template_block_entity_tests {
         );
     }
 
-    /// Repro for #5126: a `minecraft:template` feature with a `rule` processor
-    /// that turns a marker `sand` block into `suspicious_sand` via `append_loot`
-    /// attaches a loot-only NBT (no `id`) via `set_block_entity`, while a bare
-    /// block with no NBT asks the world to ensure its default block entity.
+    /// Rule `append_loot` forwards ID-less NBT via `set_block_entity`, while NBT-free blocks ensure defaults.
     #[test]
     fn a_template_feature_processor_attaching_loot_to_suspicious_sand_reaches_the_world() {
         let registry = registry();
@@ -563,11 +557,7 @@ mod template_block_entity_tests {
         assert_eq!(world.ensured, vec![[1, 0, 0]]);
     }
 
-    /// A rule processor that replaces a template chest (whose NBT carries
-    /// `id: "minecraft:chest"` and a loot table) with `suspicious_sand` via
-    /// `passthrough` places the new state and forwards the NBT to
-    /// `set_block_entity` so the live level can load it onto the placed state's
-    /// brushable block entity.
+    /// Rule `passthrough` replacing chest with `suspicious_sand` forwards its NBT to `set_block_entity`.
     #[test]
     fn a_template_feature_processor_carrying_a_chest_id_onto_suspicious_sand_reaches_the_world() {
         let registry = registry();

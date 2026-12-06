@@ -177,8 +177,8 @@ pub struct World {
     /// States (by id) whose writes are recorded in `watched_writes` (sculk
     /// blocks, which need a block entity).
     pub watched: Vec<bool>,
-    /// Writes of watched states: position, previous and new state.
-    pub watched_writes: Vec<((i32, i32, i32), u32, u32)>,
+    /// Writes of watched states: position, previous/new state and block-entity generation.
+    pub watched_writes: Vec<((i32, i32, i32), u32, u32, Option<u64>)>,
     /// `ChunkAccess.inhabitedTime` of resident chunks: ticks a player spent
     /// within spawning range (local difficulty).
     pub inhabited: FxHashMap<(i32, i32), i64>,
@@ -832,7 +832,9 @@ impl World {
                 .state_changed((x, y, z), previous, state.0);
             let watches = |id: u32| self.watched.get(id as usize).copied().unwrap_or(false);
             if watches(previous) || watches(state.0) {
-                self.watched_writes.push(((x, y, z), previous, state.0));
+                let generation = self.block_entities.generation(&(x, y, z));
+                self.watched_writes
+                    .push(((x, y, z), previous, state.0, generation));
             }
             self.revision = self.revision.wrapping_add(1);
             if notify && let Some(log) = &mut self.block_log {

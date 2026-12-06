@@ -24,13 +24,7 @@ pub(in crate::game) fn sensor_signal(
     }
 }
 
-/// `StructureTemplate.placeInWorld` loads a placed block's data onto the
-/// block's own entity (`getBlockEntity(pos).loadWithComponents`), ignoring any
-/// `id` carried over by a processor (such as a `minecraft:chest` whose state a
-/// rule processor replaced with `minecraft:suspicious_sand`). Both declared
-/// native blocks and vanilla entity blocks therefore take the placed block's
-/// own entity type; blocks without a factory leave any existing `id` to
-/// `decode_block_entity_replacing`'s validity check.
+/// Derive block-entity `"id"` from the placed block state (`StructureTemplate.placeInWorld`).
 fn with_block_entity_type(block: &str, nbt: &mut sunrise_core::nbt::Compound) {
     use sunrise_core::nbt::Tag;
     if let Some(declared) = sunrise_game_data::block_entity_types::type_for(block) {
@@ -1605,13 +1599,25 @@ impl LevelAccess for GameLevel<'_> {
         let name = &block.name;
         with_block_entity_type(name, &mut nbt);
         let tag = Tag::Compound(nbt);
-        let previous = self.world.block_entities.get(&(pos.x, pos.y, pos.z));
+        let key = (pos.x, pos.y, pos.z);
+        let previous = self.world.block_entities.get(&key);
+        let previous_present = previous.is_some();
+        let previous_fits = previous.is_some_and(|existing| existing.fits(name));
         if let Some((key, entity)) =
             sunrise_sim::save::decode_block_entity_replacing(&tag, name, previous)
         {
-            self.world.block_entities.insert(key, entity);
+            let needs_loot = sunrise_sim::save::randomizable_container(&entity, name)
+                && tag.get("LootTable").is_some();
+            if previous_present && !previous_fits {
+                self.world.forget_block_entity_source(key);
+            }
+            if matches!(entity, BlockEntity::Sculk(_)) || !previous_fits {
+                self.world.block_entities.replace(key, entity);
+            } else {
+                self.world.block_entities.insert(key, entity);
+            }
             self.notify_block_entity_load_additional(key);
-            if tag.get("LootTable").is_some() {
+            if needs_loot {
                 self.emit(LevelEvent::ContainerLootTable { pos, tag });
             }
         }
@@ -1619,12 +1625,20 @@ impl LevelAccess for GameLevel<'_> {
     #[inline]
     fn ensure_default_block_entity(&mut self, pos: BlockPos) {
         let key = (pos.x, pos.y, pos.z);
-        if self.world.block_entities.contains_key(&key) {
-            return;
-        }
         let state = self.world.block(pos.x, pos.y, pos.z);
+        let Some(block) = self.registry.state(state) else {
+            return;
+        };
+        let incompatible = match self.world.block_entities.get(&key) {
+            Some(existing) if existing.fits(&block.name) => return,
+            Some(_) => true,
+            None => false,
+        };
         if let Some(entity) = self.new_block_entity_for_state(state) {
-            self.world.block_entities.insert(key, entity);
+            if incompatible {
+                self.world.forget_block_entity_source(key);
+            }
+            self.world.block_entities.replace(key, entity);
         }
     }
     #[inline]
@@ -1670,8 +1684,7 @@ mod placed_block_entity_type_tests {
     use sunrise_core::nbt::{Compound, Tag};
     use sunrise_level::containers::BlockEntity;
 
-    /// A processor's loot-only data on a placed block: no `id`, just the table
-    /// (with the `x`/`y`/`z` `load_block_entity` adds).
+    /// Build loot-only processor NBT with coordinates and no `id`.
     fn loot_only() -> Compound {
         Compound::from([
             (
@@ -1684,9 +1697,7 @@ mod placed_block_entity_type_tests {
         ])
     }
 
-    /// The live `/place feature` path: with no `id` the placed block entity is
-    /// the block's own (`getBlockEntity(pos).loadWithComponents`), so the
-    /// brushable block keeps its loot table instead of the data being dropped.
+    /// ID-less placed block entity NBT takes the placed block's own type and keeps its loot table.
     #[test]
     fn a_loot_only_placed_block_entity_takes_the_blocks_type_and_keeps_its_table() {
         let mut nbt = loot_only();
@@ -1710,10 +1721,7 @@ mod placed_block_entity_type_tests {
         );
     }
 
-    /// A processor that replaces one entity block with another (for example a
-    /// chest replaced by suspicious sand with `passthrough`) can carry the old
-    /// block's `id` in `info.nbt`. Vanilla loads that NBT onto the newly placed
-    /// block's entity, so the derived type must overwrite the foreign `id`.
+    /// A foreign processor `id` is overwritten with the newly placed block's own entity type.
     #[test]
     fn a_mismatched_processor_id_is_overwritten_with_the_placed_blocks_type() {
         let mut nbt = loot_only();
@@ -1757,8 +1765,7 @@ mod placed_block_entity_type_tests {
         );
     }
 
-    /// A `clear` modifier's empty NBT (with only coordinates) still decodes as
-    /// the block's default brushable block entity.
+    /// Empty `clear`-modifier NBT decodes as the block's default brushable block entity.
     #[test]
     fn an_empty_placed_block_entity_decodes_as_default_brushable() {
         let mut nbt = Compound::from([
@@ -1776,5 +1783,23 @@ mod placed_block_entity_type_tests {
             panic!("not a brushable block entity")
         };
         assert_eq!(brushable.loot_table, None);
+    }
+
+    /// Copper chests derive `minecraft:chest` even when processor NBT carries a foreign `id`.
+    #[test]
+    fn a_copper_chest_derives_chest_entity_type() {
+        let mut nbt = loot_only();
+        nbt.insert("id".into(), Tag::String("minecraft:brushable_block".into()));
+        with_block_entity_type("minecraft:waxed_oxidized_copper_chest", &mut nbt);
+        assert_eq!(
+            nbt.get(&"id".into()),
+            Some(&Tag::String("minecraft:chest".into()))
+        );
+        let (_, entity) = sunrise_sim::save::decode_block_entity_for_block(
+            &Tag::Compound(nbt),
+            "minecraft:waxed_oxidized_copper_chest",
+        )
+        .expect("copper chest decodes");
+        assert!(matches!(entity, BlockEntity::Chest(slots) if slots.len() == 27));
     }
 }

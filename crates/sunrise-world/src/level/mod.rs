@@ -1513,8 +1513,7 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// placed at `pos` (`BlockEntity.loadWithComponents`): a bee nest a grown
     /// tree placed gets its bees. Levels without block entities drop it.
     fn load_block_entity(&mut self, _pos: BlockPos, _nbt: sunrise_core::nbt::Compound) {}
-    /// Ensure a template-placed block with no NBT gets its default block entity
-    /// (`EntityBlock.newBlockEntity`), matching generated chunks' default pass.
+    /// Ensure a template-placed block with no NBT gets its default block entity (`EntityBlock.newBlockEntity`).
     fn ensure_default_block_entity(&mut self, _pos: BlockPos) {}
     fn create_feature_spawner(&mut self, _pos: BlockPos, _nbt: sunrise_core::nbt::Compound) {}
     /// Biome identifier at `pos` (`minecraft:plains`), for features placed by

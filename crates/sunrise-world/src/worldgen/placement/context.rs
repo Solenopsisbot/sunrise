@@ -399,9 +399,7 @@ pub trait PlacementContext {
     ) -> Result<(), PlacementQueryError> {
         Ok(())
     }
-    /// Ensure a template-placed block that carried no block-entity NBT gets its
-    /// default block entity (`EntityBlock.newBlockEntity`) on a live level;
-    /// generated chunks create missing defaults during chunk promotion.
+    /// Ensure an NBT-free template-placed block gets its default block entity on live levels.
     fn ensure_template_block_entity(
         &mut self,
         _position: [i32; 3],

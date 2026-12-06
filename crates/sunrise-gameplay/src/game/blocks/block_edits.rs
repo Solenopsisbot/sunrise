@@ -246,7 +246,8 @@ fn make_block_entities<S: Eq + std::hash::Hash>(
 fn publish_tracked(world: &mut World, pos: (i32, i32, i32), old: u32, new: u32) {
     let watches = |id: u32| world.watched.get(id as usize).copied().unwrap_or(false);
     if watches(old) || watches(new) {
-        world.watched_writes.push((pos, old, new));
+        let generation = world.block_entities.generation(&pos);
+        world.watched_writes.push((pos, old, new, generation));
     }
     world.block_entities.state_changed(pos, old, new);
 }

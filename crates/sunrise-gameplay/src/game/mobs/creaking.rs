@@ -314,6 +314,12 @@ impl crate::game::ServerGame<'_> {
     /// stays while uprooted, so that a heart whose block went away is still
     /// found here and lets go of its protector.
     pub fn tick_creaking_heart(&mut self, key: Pos) -> Result<()> {
+        if !matches!(
+            self.world.block_entities.get(&key),
+            Some(BlockEntity::CreakingHeart(_))
+        ) {
+            return Ok(());
+        }
         let Some((lease, BlockEntity::CreakingHeart(mut heart))) =
             self.common.world.block_entities.take(&key)
         else {
