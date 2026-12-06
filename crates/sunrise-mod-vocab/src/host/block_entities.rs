@@ -235,12 +235,15 @@ pub trait BlockEntitiesBackendMut {
     ///
     /// While the block state keeps a ticker, `set_ticking(host, true)` is the one call that
     /// starts a stopped ticker again; a restarted position joins the end of the queue of new
-    /// tickers, so restarts tick in the order they were made from the next pass on.
+    /// tickers, so restarts tick in the order they were made from the next ticker snapshot on
+    /// (a restart made during a pass's initial pending-load callbacks enters that pass's
+    /// snapshot).
     ///
     /// `Ok(true)` when the ticker state actually changed. `Ok(false)` when it was already in
     /// the requested state, or, for `ticking = true`, when the block state or the block
     /// entity's type has no server ticker callback. `BlockEntityError::Stale` for an
     /// invalidated, parked or unwritable handle.
+    #[decline_unavailable]
     fn block_entity_set_ticking(
         &mut self,
         entity: BlockEntityRef,

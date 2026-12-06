@@ -1920,6 +1920,25 @@ mod tests {
         });
     }
 
+    fn run_set_ticking_child(name: &str, flag: &str, case: &str) -> bool {
+        if std::env::var_os(flag).is_some() {
+            return false;
+        }
+        let prepared = crate::prepared_test_root::prepared_root(&[])
+            .canonicalize()
+            .expect("prepared test resources are available");
+        let prepared = prepared
+            .to_str()
+            .expect("prepared test resources path must be valid UTF-8");
+        super::super::native_entity_refs::tests::run_fresh_cases_with_env(
+            name,
+            flag,
+            &[case],
+            1,
+            &[("SUNRISE_TEST_RESOURCES", prepared)],
+        )
+    }
+
     /// `set_ticking` called from a first-load callback builds every machine table, not just the
     /// state table, so the block entity pass does not skip the container, fluid and energy
     /// tables it guards with the same check. The machine's capabilities still resolve, and the
@@ -1927,9 +1946,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn set_ticking_from_a_first_load_callback_builds_every_machine_table() {
-        use super::super::native_entity_refs::tests::{
-            fixture_root, run_fresh_cases, with_game_at,
-        };
+        use super::super::native_entity_refs::tests::with_game_at;
         use mod_api::{
             Block, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntitySideScope,
             BlockEntityTickEvent, BlockPart, BlocksEvent, ENERGY, FLUIDS, Hooks, ITEMS,
@@ -1939,7 +1956,7 @@ mod tests {
         use sunrise_gameplay_common::game::native_hooks::block_entity_on_load::BlockEntityOnLoadGameExt1 as _;
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::set_ticking_from_a_first_load_callback_builds_every_machine_table";
-        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_LOAD_CHILD", &["tables"]) {
+        if run_set_ticking_child(NAME, "SUNRISE_SET_TICKING_LOAD_CHILD", "tables") {
             return;
         }
 
@@ -2006,9 +2023,9 @@ mod tests {
         let mods: Mods = vec![ModEntry::new("set_ticking_load", Box::new(Machine))].into();
         mod_platform::__private::install(mods.clone());
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[]);
         let root =
-            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
-                .unwrap();
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -2057,9 +2074,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_load_callback_that_stops_the_slot_keeps_that_pass_from_ticking_it() {
-        use super::super::native_entity_refs::tests::{
-            fixture_root, run_fresh_cases, with_game_at,
-        };
+        use super::super::native_entity_refs::tests::with_game_at;
         use mod_api::{
             Block, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntitySideScope,
             BlockEntityTickEvent, BlockPart, BlocksEvent, Hooks, ModEntry, Mods, Registrar,
@@ -2069,7 +2084,7 @@ mod tests {
         use std::sync::atomic::{AtomicU8, Ordering};
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::a_load_callback_that_stops_the_slot_keeps_that_pass_from_ticking_it";
-        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_STOP_CHILD", &["stop"]) {
+        if run_set_ticking_child(NAME, "SUNRISE_SET_TICKING_STOP_CHILD", "stop") {
             return;
         }
 
@@ -2131,9 +2146,9 @@ mod tests {
         let mods: Mods = vec![ModEntry::new("set_ticking_stop", Box::new(part.clone()))].into();
         mod_platform::__private::install(mods.clone());
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[]);
         let root =
-            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
-                .unwrap();
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -2167,8 +2182,7 @@ mod tests {
             let handle = game.block_entity(level, [1, 64, 1]).unwrap();
             *part.target.lock().unwrap() = Some(handle);
 
-            // A load for B fires while the loop is on A and stops A's slot: this pass must not
-            // dispatch it.
+            // A load for B stops A's slot mid-pass: this pass must not dispatch it.
             place(game, b);
             part.action.store(STOP, Ordering::Relaxed);
             assert!(!game.tick_mod_block_entity(a));
@@ -2181,8 +2195,7 @@ mod tests {
             );
             assert_eq!(ticks_of([2, 64, 1]), 1, "the placed machine ticks");
 
-            // Stop and restart in the callback: the old slot must not dispatch, and the
-            // restarted one ticks exactly once on each later pass.
+            // Stop and restart in the callback: skip the old slot, tick the restarted one once per pass.
             part.action.store(NONE, Ordering::Relaxed);
             let host: &mut dyn ServerHost = game;
             assert_eq!(handle.set_ticking(host, true), Ok(true));
@@ -2214,9 +2227,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_abort_puts_back_a_stopped_ticker_stopped() {
-        use super::super::native_entity_refs::tests::{
-            fixture_root, run_fresh_cases, with_game_at,
-        };
+        use super::super::native_entity_refs::tests::with_game_at;
         use mod_api::{
             Block, BlockEntityPart, BlockEntityTickEvent, BlockPart, BlockUpdateFlags, BlocksEvent,
             Hooks, ModEntry, Mods, Registrar, RegistrationContext, ServerHost,
@@ -2225,7 +2236,7 @@ mod tests {
         use sunrise_gameplay_common::game::api_values::TryIntoApi;
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::an_abort_puts_back_a_stopped_ticker_stopped";
-        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_ABORT_CHILD", &["abort"]) {
+        if run_set_ticking_child(NAME, "SUNRISE_SET_TICKING_ABORT_CHILD", "abort") {
             return;
         }
 
@@ -2263,9 +2274,9 @@ mod tests {
         let mods: Mods = vec![ModEntry::new("set_ticking_abort", Box::new(part.clone()))].into();
         mod_platform::__private::install(mods.clone());
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[]);
         let root =
-            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
-                .unwrap();
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -2318,8 +2329,7 @@ mod tests {
                 "the restored entity stayed stopped"
             );
 
-            // A replacement the transaction placed and then removed queued a ticker of its own;
-            // the abort must not lend it to the restored stopped entity.
+            // A replacement placed and removed in the tx must not wake the restored stopped entity.
             let api_block = state.try_into_api().unwrap();
             let api_air = game
                 .pack
@@ -2365,6 +2375,41 @@ mod tests {
                 "the restored entity stayed stopped after the replacement"
             );
 
+            // Stopping a replacement inside the tx must not overwrite the original's stop on abort.
+            let host: &mut dyn ServerHost = game;
+            let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                handle.remove(host).unwrap();
+                assert_eq!(
+                    level.set_block(host, [1, 64, 1], api_air, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                assert_eq!(
+                    level.set_block(host, [1, 64, 1], api_block, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                let replacement = host.block_entity(level, [1, 64, 1]).unwrap();
+                assert_ne!(replacement, handle);
+                assert_eq!(replacement.set_ticking(host, false), Ok(true));
+                Err(())
+            });
+            assert_eq!(aborted, Err(TransactionError::Aborted(())));
+            assert_eq!(
+                game.block_entity(level, [1, 64, 1]),
+                Some(handle),
+                "the abort put the original entity back after stopping its replacement"
+            );
+            assert!(
+                game.world.block_entities.ticker_token(&pos).is_none(),
+                "stopping the replacement did not wake the restored original entity"
+            );
+            game.tick_block_entities_with(&mut ()).unwrap();
+            game.tick_block_entities_with(&mut ()).unwrap();
+            assert_eq!(
+                part.ticks.load(Ordering::Relaxed),
+                1,
+                "the restored entity stayed stopped after stopping its replacement"
+            );
+
             // The explicit start still works after the abort.
             let host: &mut dyn ServerHost = game;
             assert_eq!(handle.set_ticking(host, true), Ok(true));
@@ -2380,22 +2425,20 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_ticking_to_ticking_state_change_keeps_a_stopped_ticker_stopped() {
-        use super::super::native_entity_refs::tests::{
-            fixture_root, run_fresh_cases, with_game_at,
-        };
+        use super::super::native_entity_refs::tests::with_game_at;
         use mod_api::{BlockUpdateFlags, Mods};
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::a_ticking_to_ticking_state_change_keeps_a_stopped_ticker_stopped";
-        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_STATE_CHILD", &["state"]) {
+        if run_set_ticking_child(NAME, "SUNRISE_SET_TICKING_STATE_CHILD", "state") {
             return;
         }
 
         let mods: Mods = Vec::new().into();
         mod_platform::__private::install(mods.clone());
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[]);
         let root =
-            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
-                .unwrap();
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -2463,22 +2506,20 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_stop_holds_through_every_transaction_settlement() {
-        use super::super::native_entity_refs::tests::{
-            fixture_root, run_fresh_cases, with_game_at,
-        };
+        use super::super::native_entity_refs::tests::with_game_at;
         use mod_api::{BlockEdit, BlockRun, BlockUpdateFlags, Mods};
 
         const NAME: &str = "game::server_side::native_block_entity_refs::tests::a_stop_holds_through_every_transaction_settlement";
-        if run_fresh_cases(NAME, "SUNRISE_SET_TICKING_SETTLE_CHILD", &["settle"]) {
+        if run_set_ticking_child(NAME, "SUNRISE_SET_TICKING_SETTLE_CHILD", "settle") {
             return;
         }
 
         let mods: Mods = Vec::new().into();
         mod_platform::__private::install(mods.clone());
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[]);
         let root =
-            sunrise_gameplay_common::game::mods::content_root(&fixture_root(), &Default::default())
-                .unwrap();
+            sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -2507,8 +2548,7 @@ mod tests {
                 game.block_entity(level, at).unwrap()
             };
 
-            // An inner transaction stops and removes the furnace and commits; the outer one,
-            // which journaled the furnace first, aborts.
+            // Inner tx stops, removes and commits; outer tx journaled the furnace first and aborts.
             let a = [1, 64, 1];
             let handle = place(game, a);
             let host: &mut dyn ServerHost = game;
