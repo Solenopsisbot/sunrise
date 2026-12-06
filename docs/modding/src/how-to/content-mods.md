@@ -1251,8 +1251,8 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
   fields are the entry's. A dispatch over a registry is required: it has no default (the variants it
   could default to are unknown when the schema is validated), so declare the field
   `DatapackField::optional` to let an entry leave it out;
-- Four vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries) into
-  small `Copy` handles you copy out of `level.datapack_read` and evaluate afterwards:
+- Five vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries),
+  read from the entry `level.datapack_read` hands your callback:
   - `IntProvider { min, max }` (`IntProviders.codec(min, max)`): `as_int_provider()` gives an `IntProviderValue`,
     evaluated with `value.sample(host, random)`;
   - `BlockStateProvider` (`BlockStateProvider.CODEC`): `as_block_state_provider()` gives a
@@ -1261,8 +1261,15 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
     with `value.test(host, level, pos)`;
   - `HolderSet { registry }` (`RegistryCodecs.homogeneousList`, `minecraft:block` only; any other registry is
     refused at registration): `as_holder_set()` gives a `HolderSetValue`, queried with `value.contains(host, block)`.
-  Handles carry the load's generation number: after `/reload` (or a client snapshot swap), evaluating an older
-  handle returns `Err(DatapackValueError::Stale)` instead of panicking.
+  Those four are engine objects, so they cross as small `Copy` handles that carry the load's generation number:
+  after `/reload` (or a client snapshot swap), evaluating an older handle returns `Err(DatapackValueError::Stale)`
+  instead of panicking.
+  - `TextComponent` (`ComponentSerialization.CODEC`): `as_text_component()` gives the `Text` itself, decoded
+    when the entry loaded — a display name written `{"translate": "upgrade.example.energy"}`, a plain string, or a
+    list of components, with its style, `extra` and content kinds (`text`, `translate`, `keybind`, `score`,
+    `selector`, `nbt`, `object`). It is the API's own `Text`, so nothing about it is load-bound and no client
+    re-decodes it: a snapshot carries the component, and a component the codec refuses fails the entry as
+    `DatapackDecodeError::InvalidVanillaValue` at its field's path.
 
 A dispatch over a variant registry is how a serializer another mod writes joins one. The library mod declares the
 registry and publishes the key and the type, the declaring mod names the key, and any mod registers a variant with
