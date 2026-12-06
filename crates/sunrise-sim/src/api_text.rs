@@ -119,8 +119,7 @@ fn uuid(value: &Value) -> Option<[u64; 2]> {
         let words: [u64; 4] = sunrise_game_data::uuid::uuid_from_text(s)?.map(|v| v as u32 as u64);
         return Some([words[0] << 32 | words[1], words[2] << 32 | words[3]]);
     }
-    // `UUIDUtil.CODEC` over `JsonOps`, one copy for every profile and entity
-    // UUID; this decode takes only the exact four-word stream.
+    // Shared `UUIDUtil.CODEC` over `JsonOps`, accepting only exact 4-word streams.
     let (id, true) = sunrise_world::profile_codec::uuid_codec_json(value)? else {
         return None;
     };
@@ -533,8 +532,7 @@ fn profile(
         .transpose()?;
     let id = match fields.get("id").filter(|v| !v.is_null()) {
         None => None,
-        // `UUIDUtil.CODEC` is exactly four int words; a UUID string is
-        // `UUIDUtil.STRING_CODEC`, which this field's codec is not.
+        // `UUIDUtil.CODEC` accepts only exact 4-word int arrays (not UUID strings).
         Some(value) => match sunrise_world::profile_codec::uuid_codec_json(value) {
             Some((id, true)) => Some([(id >> 64) as u64, id as u64]),
             _ if lenient => None,
@@ -544,10 +542,7 @@ fn profile(
     let properties = match fields.get("properties").filter(|v| !v.is_null()) {
         None => Vec::new(),
         Some(value) => {
-            // `ExtraCodecs.PROPERTY_MAP`: the old unsigned map or the
-            // property list, the same decoder the NBT paths use. The
-            // in-memory capture reads profiles a serialization boundary
-            // would refuse.
+            // Shared `ExtraCodecs.PROPERTY_MAP` (unbounded for in-memory capture, bounded at serialization boundaries).
             let decoded = if validate_codec {
                 sunrise_world::profile_codec::property_map_json(value)
             } else {
@@ -1873,11 +1868,7 @@ mod text_encoding_tests {
         );
     }
 
-    /// The JSON text profile decode reads `ExtraCodecs.PROPERTY_MAP` and
-    /// `UUIDUtil.CODEC` through the shared decoders, so every rule matches
-    /// the NBT paths: the 16-property limit, the 64/32767/1024 lengths, the
-    /// strict signature field, the map and list forms, an empty list, and the
-    /// four-int UUID.
+    /// Verifies JSON text profiles enforce the shared `PROPERTY_MAP` and `UUIDUtil.CODEC` rules.
     #[test]
     fn json_text_profiles_use_the_shared_property_map_and_uuid_codecs() {
         let decoded = super::decoded_profile_json;
@@ -1889,10 +1880,28 @@ mod text_encoding_tests {
         let names = |n: usize| -> serde_json::Value {
             serde_json::Value::Object((0..n).map(|i| (format!("p{i}"), json!([]))).collect())
         };
-        // Whole results decode, including both property forms and the empty
-        // list an empty typed array reads as over NBT.
+        // Whole results decode across list, map, and empty-list forms, with PropertyMap grouping and wrapping UUID words.
         assert!(
             decoded(&json!({"name": "T", "id": [1, 2, 3, 4], "properties": records(16)})).is_some()
+        );
+        let grouped = decoded(&json!({
+            "name": "T",
+            "id": [4294967296.0, 2, 3, 4],
+            "properties": [
+                {"name": "a", "value": "1"},
+                {"name": "b", "value": "2"},
+                {"name": "a", "value": "3"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(grouped["id"], json!([0, 2, 3, 4]));
+        assert_eq!(
+            grouped["properties"],
+            json!([
+                {"name": "a", "value": "1"},
+                {"name": "a", "value": "3"},
+                {"name": "b", "value": "2"}
+            ])
         );
         let mapped = decoded(&json!({"name": "T", "properties": {"textures": ["v"]}})).unwrap();
         assert_eq!(
@@ -1919,8 +1928,7 @@ mod text_encoding_tests {
                 "{key} at the limit"
             );
         }
-        // A 17th property, an over-long field, a bad signature, a malformed
-        // record and a UUID that is not four ints refuse the whole profile.
+        // Over-limit counts/lengths, bad signatures/records, and non-4-int UUIDs reject the profile.
         for invalid in [
             json!({"name": "T", "properties": records(17)}),
             json!({"name": "T", "properties": names(17)}),

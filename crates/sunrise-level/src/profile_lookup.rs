@@ -217,11 +217,7 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
     out
 }
 
-/// `ExtraCodecs.PROPERTY_MAP` and `UUIDUtil.CODEC` live in
-/// [`sunrise_world::profile_codec`] so the skull block entity, the persistent
-/// component codecs and the JSON text codec read a profile the same way.
-/// Re-exported here for this crate's and `sunrise_sim::profile_lookup`'s
-/// existing callers.
+/// Re-exports shared `ExtraCodecs.PROPERTY_MAP` and `UUIDUtil.CODEC` decoders from [`sunrise_world::profile_codec`].
 pub use sunrise_world::profile_codec::{
     MAX_PROPERTY_NAME_LENGTH, MAX_PROPERTY_SIGNATURE_LENGTH, MAX_PROPERTY_VALUE_LENGTH,
     ProfilePropertyNbt, PropertyMapNbt, property_map_nbt, uuid_codec_nbt,
@@ -476,12 +472,13 @@ pub struct ProfileInfo {
     pub dynamic: Option<NameOrId>,
 }
 
-/// A profile's `id`: `UUIDUtil.CODEC` (an int array of four) or a UUID
-/// string. The component's canonical `id` is the int array; the string is
-/// `UUIDUtil.STRING_CODEC`, which some profile payloads carry.
+/// Decodes a profile `id` from a 4-`i64` JSON array or a dashed/undashed UUID string.
 fn profile_id(v: &serde_json::Value) -> Option<u128> {
     if let Some(s) = v.as_str() {
         return parse_uuid(s);
+    }
+    if !v.as_array()?.iter().all(|x| x.as_i64().is_some()) {
+        return None;
     }
     let (id, true) = sunrise_world::profile_codec::uuid_codec_json(v)? else {
         return None;
@@ -677,6 +674,44 @@ mod tests {
         // Empty properties leave it dynamic.
         let p = parse_profile(&serde_json::json!({"name": "Notch", "properties": []}));
         assert_eq!(p.dynamic, Some(NameOrId::Name("Notch".into())));
+    }
+
+    /// Verifies skin lookup `id` rejects decimals and `> i64::MAX` numbers so dynamic name lookup still triggers.
+    #[test]
+    fn profile_lookup_id_rejects_decimals_and_over_i64_max_while_keeping_uuid_strings() {
+        use super::{NameOrId, parse_profile, partial_profile_id};
+        let notch_id = sunrise_protocol::crypto::offline_uuid("Notch");
+        let over_i64_max = (i64::MAX as u64) + 1;
+        for bad_id in [
+            serde_json::json!([1.5, 2, 3, 4]),
+            serde_json::json!([1.0, 2, 3, 4]),
+            serde_json::json!([over_i64_max, 2, 3, 4]),
+            serde_json::json!([u64::MAX, 2, 3, 4]),
+        ] {
+            let named = serde_json::json!({"name": "Notch", "id": bad_id});
+            let p = parse_profile(&named);
+            assert_eq!(p.dynamic, Some(NameOrId::Name("Notch".into())), "{named}");
+            assert_eq!(p.id, notch_id, "{named}");
+            assert_eq!(partial_profile_id(&named), notch_id, "{named}");
+            let id_only = serde_json::json!({"id": bad_id});
+            let p = parse_profile(&id_only);
+            assert_eq!(p.dynamic, None, "{id_only}");
+            assert_eq!(p.id, 0, "{id_only}");
+        }
+        // Dashed and undashed UUID strings plus valid 4-i64 arrays still decode.
+        let expected = 0x0123_4567_89ab_cdef_0123_4567_abcd_ef00_u128;
+        for text in [
+            "01234567-89ab-cdef-0123-4567abcdef00",
+            "0123456789abcdef01234567abcdef00",
+        ] {
+            let p = parse_profile(&serde_json::json!({"id": text}));
+            assert_eq!(p.dynamic, Some(NameOrId::Id(expected)), "{text}");
+            assert_eq!(p.id, expected, "{text}");
+        }
+        let wrapped = parse_profile(&serde_json::json!({"id": [4_294_967_296_i64, -1, 3, 4]}));
+        let wrapped_expected = 0x0000_0000_ffff_ffff_0000_0003_0000_0004_u128;
+        assert_eq!(wrapped.dynamic, Some(NameOrId::Id(wrapped_expected)));
+        assert_eq!(wrapped.id, wrapped_expected);
     }
 
     /// The skin URL a skull downloads: its first `textures` value, unpacked.
@@ -1148,7 +1183,6 @@ mod tests {
             Some(SkinPatch::default())
         );
     }
-
 
     /// Drawing and collecting inline heads key skins by the partial
     /// profile's id alone (`createPartialProfile`: the id, else the name's

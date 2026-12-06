@@ -1552,13 +1552,7 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         _ => return Err(format!("unknown component codec {id}")),
     })
 }
-/// `ResolvableProfile.CODEC` on a `profile` tag: a bare name is
-/// `createUnresolved`, a compound is `name` + `id` + `properties` + the
-/// `PlayerSkin.Patch` fields. `ExtraCodecs.PROPERTY_MAP` and
-/// `UUIDUtil.CODEC` come from [`crate::profile_codec`], the decoders the
-/// skull block entity and the JSON text codec read too. This path keeps only
-/// a result that decoded whole (the `complete` flag), as
-/// `TagValueInput.read` does at a serialization boundary.
+/// Decodes `ResolvableProfile.CODEC` through [`crate::profile_codec`], accepting only complete results.
 fn profile(t: &Tag) -> Result<Value> {
     if matches!(t, Tag::String(_)) {
         return Ok(Value::Map(vec![(Value::string("name"), string_value(t)?)]));
@@ -2307,20 +2301,23 @@ mod tests {
             parse(r#"{messages:["a","b","c","d"],color:"black",has_glowing_text:0b}"#)
         );
     }
-    /// `minecraft:profile` decodes through the shared `PROPERTY_MAP` and
-    /// `UUIDUtil.CODEC` decoders and keeps only a whole result, so the
-    /// component agrees with the skull and JSON text decoders.
+    /// Verifies `minecraft:profile` uses the shared `PROPERTY_MAP` and `UUIDUtil.CODEC` decoders whole.
     #[test]
     fn profile_uses_the_shared_property_map_and_uuid_codecs_whole() {
         let read = |snbt: &str| {
             from_component_tag("minecraft:profile", &parse(snbt))
                 .map(|value| value.to_component_tag("minecraft:profile").unwrap())
         };
-        // The list form, the old unsigned map form and an empty typed array.
+        // The list form, interleaved PropertyMap grouping, the old unsigned map form, and an empty typed array.
         assert_eq!(
             read(r#"{name:"T",id:[I;1,2,3,4],properties:[{name:"textures",value:"v",signature:"s"}]}"#)
                 .unwrap(),
             parse(r#"{name:"T",id:[I;1,2,3,4],properties:[{name:"textures",value:"v",signature:"s"}]}"#)
+        );
+        assert_eq!(
+            read(r#"{name:"T",properties:[{name:"a",value:"1"},{name:"b",value:"2"},{name:"a",value:"3"}]}"#)
+                .unwrap(),
+            parse(r#"{name:"T",properties:[{name:"a",value:"1"},{name:"a",value:"3"},{name:"b",value:"2"}]}"#)
         );
         assert_eq!(
             read(r#"{name:"T",properties:{textures:["v"]}}"#).unwrap(),
@@ -2347,9 +2344,7 @@ mod tests {
         ] {
             assert!(read(&properties).is_ok(), "at the limit");
         }
-        // 16 properties decode; a 17th, an over-long name or value, a bad
-        // signature and a UUID stream that is not four ints refuse the whole
-        // profile.
+        // Rejects >16 properties, over-long fields, bad signatures/records, and non-4-int UUIDs.
         let records = |n: usize| -> String {
             (0..n)
                 .map(|i| format!(r#"{{name:"p{i}",value:"x"}}"#))
