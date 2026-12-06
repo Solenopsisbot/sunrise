@@ -104,12 +104,6 @@ pub fn start(
     // OptiFine's and Polytone's pack formats (platform, docs/layers.md), before any pack loads.
     #[cfg(feature = "client")]
     sunrise_client::pack_formats::install();
-    // sunrise-extras (docs/forking.md): without the feature, no Sunrise Settings or Mods page.
-    #[cfg(feature = "client")]
-    if !cfg!(feature = "sunrise-extras") {
-        sunrise_client::options_ui::SUNRISE_EXTRAS
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-    }
     #[cfg(feature = "client")]
     sunrise_client::telemetry::mark_start();
     // Opt-in telemetry keeps each crash report (docs/telemetry.md), whatever the mode.
@@ -306,6 +300,9 @@ fn raise_open_file_limit() {
         }
     }
 }
+
+#[cfg(all(test, feature = "client"))]
+mod startup_role_tests;
 
 #[cfg(test)]
 mod installation_tests {

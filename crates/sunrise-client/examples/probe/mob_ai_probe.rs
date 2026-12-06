@@ -491,6 +491,7 @@ fn take_hurt_events(m: &mut Mob) -> Vec<MobEvent> {
 fn settle_stabs(
     mobs: &mut JoinList<Mob>,
     test_level: &mut sunrise_client::health::TestLevel,
+    variants: &sunrise_client::mobs::variants::VariantTables,
     events: &mut Vec<MobEvent>,
     from: usize,
 ) {
@@ -522,11 +523,18 @@ fn settle_stabs(
                 Some(t) => {
                     if deals_damage {
                         let attack = mob_attack(&source);
-                        t.damage(&mut test_level.level().attacked_by(&attack), amount, source);
+                        t.damage(
+                            &mut test_level
+                                .level()
+                                .with_variants(variants)
+                                .attacked_by(&attack),
+                            amount,
+                            source,
+                        );
                     }
                     for (power, pushes) in [0.4, knockback / 2.0].into_iter().zip(powers) {
                         if pushes {
-                            let level = &mut test_level.level();
+                            let level = &mut test_level.level().with_variants(variants);
                             t.knockback(level, f64::from(power), x, z, &source, amount);
                         }
                     }
@@ -1034,6 +1042,9 @@ pub fn main() -> sunrise_client::Result<()> {
     )?;
     data.populate_adjacent_flags(&facts);
     let types = MobTypes::load(root)?;
+    // The world's sound variant registries: a pig, cow, chicken, wolf or cat voices its
+    // sound variant's sounds (`getSoundSet`), as the server's mob world lends them.
+    let variants = sunrise_client::mobs::variants::VariantTables::load_prepared(root);
     // The types a bee leaving its hive is loaded with (EntityType.loadEntityRecursive).
     let arc_types: HashMap<String, Arc<MobType>> = types
         .types
@@ -1329,7 +1340,7 @@ pub fn main() -> sunrise_client::Result<()> {
             ($snapshot:expr, $grid:expr) => {
                 MobWorld {
                     side: sunrise_client::motion::dry_side(),
-                    variant_tables: None,
+                    variant_tables: Some(&variants),
                     mob_maps: sunrise_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
                     goal_host: None,
                     teams: Default::default(),
@@ -1463,7 +1474,11 @@ pub fn main() -> sunrise_client::Result<()> {
                 let at = player
                     .as_ref()
                     .map_or([0.0; 3], |p| [p.position.x, p.position.y, p.position.z]);
-                mobs[i].damage(&mut test_level.level(), 1.0, Damage::player(at));
+                mobs[i].damage(
+                    &mut test_level.level().with_variants(&variants),
+                    1.0,
+                    Damage::player(at),
+                );
                 // Creaking.hurtServer: the heart's reaction, then the sway.
                 if let Some((home, by_player)) = creaking::take_hurt(&mut mobs[i], &mut events)
                     && let Some((_, h)) = hearts.iter_mut().find(|(at, _)| *at == home)
@@ -1521,9 +1536,15 @@ pub fn main() -> sunrise_client::Result<()> {
                     continue;
                 }
                 if let Some(Some((name, volume, pitch))) =
-                    sunrise_client::mobs::ai::feed_animal(&mut mobs[i], &mut level_random, None)
+                    sunrise_client::mobs::ai::feed_animal_with_variants(
+                        &mut mobs[i],
+                        &mut level_random,
+                        None,
+                        Some(&variants),
+                    )
                 {
-                    events.push(MobEvent::Sound(name, [0.0; 3], volume, pitch));
+                    let id = sunrise_client::mobs::entity_sounds::full_id(&name).into_owned();
+                    events.push(MobEvent::SoundId(id, [0.0; 3], volume, pitch));
                 }
             }
             #[allow(unused_mut)] // filled only with the rng-trace feature
@@ -1541,11 +1562,15 @@ pub fn main() -> sunrise_client::Result<()> {
                 #[cfg(feature = "rng-trace")]
                 sunrise_core::random::trace::set(true);
                 // The stabs land inside the attacker's tick, before its `aiStep`.
-                let alive = match m.tick_until_stab(&w, &mut test_level.level(), &mut events) {
+                let alive = match m.tick_until_stab(
+                    &w,
+                    &mut test_level.level().with_variants(&variants),
+                    &mut events,
+                ) {
                     UntilStab::Complete(alive) => alive,
                     UntilStab::Stabbed { events: raised } => {
                         let stabs = events.len() - raised;
-                        settle_stabs(&mut mobs, &mut test_level, &mut events, stabs);
+                        settle_stabs(&mut mobs, &mut test_level, &variants, &mut events, stabs);
                         // The game reads every mob again after a pause.
                         for m in mobs.iter() {
                             if let Some(k) = snapshot.iter().position(|e| e.id == m.core.id) {
@@ -1555,7 +1580,11 @@ pub fn main() -> sunrise_client::Result<()> {
                             }
                         }
                         let w = mob_world!(&snapshot, Some(&grid));
-                        mobs[i].resume_after_stab(&w, &mut test_level.level(), &mut events)
+                        mobs[i].resume_after_stab(
+                            &w,
+                            &mut test_level.level().with_variants(&variants),
+                            &mut events,
+                        )
                     }
                 };
                 let w = mob_world!(&snapshot, Some(&grid));
@@ -1582,7 +1611,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 }
                 sunrise_client::mobs::apply_brain_events(
                     &mut mobs,
-                    &mut test_level.level(),
+                    &mut test_level.level().with_variants(&variants),
                     &mut events,
                     from,
                     &w.teams,
@@ -1627,7 +1656,10 @@ pub fn main() -> sunrise_client::Result<()> {
                     if let Some((target, amount, source)) = hit
                         && let Some(t) = mobs.iter_mut().find(|m| m.core.id == target)
                         && t.damage(
-                            &mut test_level.level().attacked_by(&mob_attack(&source)),
+                            &mut test_level
+                                .level()
+                                .with_variants(&variants)
+                                .attacked_by(&mob_attack(&source)),
                             amount,
                             source,
                         )

@@ -1,66 +1,94 @@
+use crate::game::native_entity_refs::tests::with_game_role_client;
+use crate::prepared_test_root::prepared_root;
+use sunrise_gameplay_common::game::execution_role::ExecutionRole;
 use sunrise_items::items::ItemStack;
+use sunrise_protocol::packets::play::{
+    self, AttributeModifier, AttributeSnapshot, Clientbound as C,
+};
 
-/// #13541: a portal's `ClientboundRespawnPacket` keeps the attribute modifiers
-/// (`KEEP_ATTRIBUTE_MODIFIERS`): `handleRespawn` gives the new `LocalPlayer`
-/// `assignAllValues` of the old one's, the worn armour's among them, and a death's packet
-/// only `assignBaseValues`. A new player without them had no armour points, toughness or
-/// custom modifier after an End or Nether portal until the armour was worn again.
+fn spawn(dimension: &str) -> play::SpawnInfo {
+    play::SpawnInfo {
+        dimension_type: 0,
+        dimension: dimension.into(),
+        seed: 1,
+        game_type: 0,
+        previous_game_type: None,
+        debug: false,
+        flat: false,
+        last_death: None,
+        portal_cooldown: 0,
+        sea_level: 63,
+    }
+}
+
+fn login() -> C {
+    C::Login(play::Login {
+        player_id: 7,
+        hardcore: false,
+        levels: vec!["minecraft:overworld".into()],
+        max_players: 20,
+        chunk_radius: 8,
+        simulation_distance: 8,
+        reduced_debug_info: false,
+        show_death_screen: true,
+        limited_crafting: false,
+        spawn: spawn("minecraft:overworld"),
+        online_mode: false,
+        enforces_secure_chat: false,
+    })
+}
+
+fn position(teleport: i32) -> C {
+    C::PlayerPosition(play::PlayerPosition {
+        teleport,
+        position: [0.5, 65.0, 0.5],
+        delta: [0.0; 3],
+        yaw: 0.0,
+        pitch: 0.0,
+        relatives: 0,
+    })
+}
+
+/// #13541: a portal's respawn keeps the modifiers (`assignAllValues`), a death's only the bases.
 #[test]
 #[ignore = "daily"]
 fn a_new_player_after_a_portal_keeps_the_old_ones_modifiers() {
-    use sunrise_protocol::packets::play::{
-        self, AttributeModifier, AttributeSnapshot, Clientbound as C,
-    };
-    crate::game::native_entity_refs::tests::with_client_game(|game| {
+    with_game_role_client(prepared_root(&[]), ExecutionRole::Client, |game| {
         let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
         game.connect_local(pipe, "Steve").unwrap();
-        let spawn = |dimension: &str| play::SpawnInfo {
-            dimension_type: 0,
-            dimension: dimension.into(),
-            seed: 1,
-            game_type: 0,
-            previous_game_type: None,
-            debug: false,
-            flat: false,
-            last_death: None,
-            portal_cooldown: 0,
-            sea_level: 63,
+        game.handle_packet(login()).unwrap();
+        game.handle_packet(position(1)).unwrap();
+        // A diamond chestplate (8 defence, 2 toughness) and a datapack modifier.
+        let armor = game.motion.attributes().id("minecraft:armor").unwrap();
+        let toughness = game
+            .motion
+            .attributes()
+            .id("minecraft:armor_toughness")
+            .unwrap();
+        let modifier = |id: &str, amount| AttributeModifier {
+            id: id.into(),
+            amount,
+            operation: 0,
         };
-        game.handle_packet(C::Login(play::Login {
-            player_id: 7,
-            hardcore: false,
-            levels: vec!["minecraft:overworld".into()],
-            max_players: 20,
-            chunk_radius: 8,
-            simulation_distance: 8,
-            reduced_debug_info: false,
-            show_death_screen: true,
-            limited_crafting: false,
-            spawn: spawn("minecraft:overworld"),
-            online_mode: false,
-            enforces_secure_chat: false,
+        game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
+            id: 7,
+            values: vec![
+                AttributeSnapshot {
+                    attribute: armor.registry_id(),
+                    base: 0.0,
+                    modifiers: vec![
+                        modifier("minecraft:armor.chestplate", 8.0),
+                        modifier("test:bonus", 3.0),
+                    ],
+                },
+                AttributeSnapshot {
+                    attribute: toughness.registry_id(),
+                    base: 0.0,
+                    modifiers: vec![modifier("minecraft:armor.chestplate", 2.0)],
+                },
+            ],
         }))
         .unwrap();
-        let position = |teleport| {
-            C::PlayerPosition(play::PlayerPosition {
-                teleport,
-                position: [0.5, 65.0, 0.5],
-                delta: [0.0; 3],
-                yaw: 0.0,
-                pitch: 0.0,
-                relatives: 0,
-            })
-        };
-        game.handle_packet(position(1)).unwrap();
-        // A diamond chestplate (ArmorMaterials.DIAMOND: 8 defence, 2 toughness) and a
-        // modifier a command or a datapack gave.
-        game.armor[1] = Some(ItemStack::new("minecraft:diamond_chestplate", 1));
-        game.apply_equipment();
-        game.player
-            .as_mut()
-            .unwrap()
-            .set_modifier("minecraft:armor", "test:bonus", 3.0, "add_value", true)
-            .unwrap();
         let read = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>, name: &str| {
             game.player.as_mut().unwrap().attribute(name).unwrap()
         };
@@ -83,17 +111,12 @@ fn a_new_player_after_a_portal_keeps_the_old_ones_modifiers() {
             keep: 3,
         }))
         .unwrap();
-        let armor = game.motion.attributes().id("minecraft:armor").unwrap();
         game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
             id: 7,
             values: vec![AttributeSnapshot {
                 attribute: armor.registry_id(),
                 base: 0.0,
-                modifiers: vec![AttributeModifier {
-                    id: "minecraft:armor.chestplate".into(),
-                    amount: 8.0,
-                    operation: 0,
-                }],
+                modifiers: vec![modifier("minecraft:armor.chestplate", 8.0)],
             }],
         }))
         .unwrap();
@@ -109,6 +132,176 @@ fn a_new_player_after_a_portal_keeps_the_old_ones_modifiers() {
         game.handle_packet(position(4)).unwrap();
         assert_eq!(read(game, "minecraft:armor"), 0.0);
         assert_eq!(read(game, "minecraft:armor_toughness"), 0.0);
+    });
+}
+
+/// A second respawn drops the modifiers the first one kept, queued updates included.
+#[test]
+#[ignore = "daily"]
+fn a_second_respawn_before_the_position_drops_the_modifiers_it_does_not_keep() {
+    with_game_role_client(prepared_root(&[]), ExecutionRole::Client, |game| {
+        let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "Steve").unwrap();
+        game.handle_packet(login()).unwrap();
+        game.handle_packet(position(1)).unwrap();
+        let armor = game.motion.attributes().id("minecraft:armor").unwrap();
+        let update = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+                      base: f64,
+                      modifiers: Vec<AttributeModifier>| {
+            game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
+                id: 7,
+                values: vec![AttributeSnapshot {
+                    attribute: armor.registry_id(),
+                    base,
+                    modifiers,
+                }],
+            }))
+            .unwrap();
+        };
+        let modifier = |id: &str, amount| AttributeModifier {
+            id: id.into(),
+            amount,
+            operation: 0,
+        };
+        let read = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>| {
+            game.player
+                .as_mut()
+                .unwrap()
+                .attribute("minecraft:armor")
+                .unwrap()
+        };
+        // A non-default base (5) and a modifier the old player wears (3).
+        update(game, 5.0, vec![modifier("test:pre", 3.0)]);
+        assert_eq!(read(game), 8.0);
+        // An update queued between the two respawns still carries the old modifier.
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn("minecraft:the_end"),
+            keep: 3,
+        }))
+        .unwrap();
+        update(game, 5.0, vec![modifier("test:pre", 3.0)]);
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn("minecraft:overworld"),
+            keep: 0,
+        }))
+        .unwrap();
+        game.handle_packet(position(2)).unwrap();
+        assert_eq!(read(game), 5.0);
+        update(game, 5.0, vec![modifier("test:post", 2.0)]);
+        assert_eq!(read(game), 7.0);
+    });
+}
+
+/// A respawn that drops the modifiers stays base-only when a later respawn keeps them.
+#[test]
+#[ignore = "daily"]
+fn a_modifier_dropped_by_a_respawn_does_not_come_back_with_a_later_keep() {
+    with_game_role_client(prepared_root(&[]), ExecutionRole::Client, |game| {
+        let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "Steve").unwrap();
+        game.handle_packet(login()).unwrap();
+        game.handle_packet(position(1)).unwrap();
+        let armor = game.motion.attributes().id("minecraft:armor").unwrap();
+        let armor_update = AttributeSnapshot {
+            attribute: armor.registry_id(),
+            base: 5.0,
+            modifiers: vec![AttributeModifier {
+                id: "test:pre".into(),
+                amount: 3.0,
+                operation: 0,
+            }],
+        };
+        game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
+            id: 7,
+            values: vec![armor_update],
+        }))
+        .unwrap();
+        let read = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>| {
+            game.player
+                .as_mut()
+                .unwrap()
+                .attribute("minecraft:armor")
+                .unwrap()
+        };
+        assert_eq!(read(game), 8.0);
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn("minecraft:overworld"),
+            keep: 0,
+        }))
+        .unwrap();
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn("minecraft:the_end"),
+            keep: 3,
+        }))
+        .unwrap();
+        game.handle_packet(position(2)).unwrap();
+        assert_eq!(read(game), 5.0);
+    });
+}
+
+/// A session replaced while a respawn waits for its position takes no attributes of that respawn.
+#[test]
+#[ignore = "daily"]
+fn a_replaced_session_does_not_take_a_pending_respawns_attributes() {
+    with_game_role_client(prepared_root(&[]), ExecutionRole::Client, |game| {
+        let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "Steve").unwrap();
+        game.handle_packet(login()).unwrap();
+        game.handle_packet(position(1)).unwrap();
+        let armor = game.motion.attributes().id("minecraft:armor").unwrap();
+        game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
+            id: 7,
+            values: vec![AttributeSnapshot {
+                attribute: armor.registry_id(),
+                base: 5.0,
+                modifiers: vec![AttributeModifier {
+                    id: "test:pre".into(),
+                    amount: 3.0,
+                    operation: 0,
+                }],
+            }],
+        }))
+        .unwrap();
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn("minecraft:the_end"),
+            keep: 3,
+        }))
+        .unwrap();
+        game.init_remote_for_replay().unwrap();
+        game.handle_packet(position(2)).unwrap();
+        let player = game.player.as_mut().unwrap();
+        assert_eq!(player.attribute("minecraft:armor").unwrap(), 0.0);
+    });
+}
+
+/// After a login, attributes sent before the position hold; a held sword leaves the sent speed.
+#[test]
+#[ignore = "daily"]
+fn attributes_sent_before_the_first_position_after_a_login_hold() {
+    with_game_role_client(prepared_root(&[]), ExecutionRole::Client, |game| {
+        let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+        game.connect_local(pipe, "Steve").unwrap();
+        game.handle_packet(login()).unwrap();
+        let attack_speed = game
+            .motion
+            .attributes()
+            .id("minecraft:attack_speed")
+            .unwrap();
+        game.handle_packet(C::UpdateAttributes(play::UpdateAttributes {
+            id: 7,
+            values: vec![AttributeSnapshot {
+                attribute: attack_speed.registry_id(),
+                base: 1024.0,
+                modifiers: Vec::new(),
+            }],
+        }))
+        .unwrap();
+        game.handle_packet(position(1)).unwrap();
+        assert_eq!(game.main_hand_attack_speed(), 1024.0);
+        let selected = game.selected;
+        game.inventory[selected] = Some(ItemStack::new("minecraft:diamond_sword", 1));
+        game.apply_equipment();
+        assert_eq!(game.main_hand_attack_speed(), 1024.0);
     });
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use sunrise_gameplay_common::game::item_abilities::{ItemAbilitiesGameExt1 as _, ability};
+use sunrise_gameplay_common::game::remote::dry_level::DryLevelGameExt1 as _;
 
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
@@ -66,13 +67,13 @@ impl crate::game::ClientGame<'_> {
     /// method requested by a canceled `BLOCK` phase's `TryWithEmptyHand`.
     /// The `useItemOn` answers a client level gives without changing a block, for either hand:
     /// - VaultBlock: something in the hand on an ACTIVE vault is SUCCESS_SERVER (no swing here);
-    /// - RedStoneOreBlock: SUCCESS, unless a block item goes in the cell beside it
-    ///   (`BlockPlaceContext.canPlace`), PASS;
+    /// - RedStoneOreBlock: PASS for a `BlockItem` whose `BlockPlaceContext.canPlace()` holds
+    ///   (`redstone_ore_passes_to_placement`, as on the server), else SUCCESS;
     /// - PumpkinBlock: shears are SUCCESS (only the server carves it);
     /// - WeatheringCopperGolemStatueBlock: an axe on an unaffected statue is SUCCESS (the server
     ///   lets the golem out).
     pub(in crate::game::client_side) fn client_block_answer(
-        &self,
+        &mut self,
         hit: &sunrise_gameplay_common::game::Hit,
         held: Option<&ItemStack>,
     ) -> Option<InteractionResult> {
@@ -82,16 +83,11 @@ impl crate::game::ClientGame<'_> {
         let name = self.block_name(hit.pos);
         match &*name {
             "minecraft:redstone_ore" | "minecraft:deepslate_redstone_ore" => {
-                let beside = [0, 1, 2].map(|i| hit.pos[i] + hit.face[i]);
-                let takes = self
-                    .common
-                    .res
-                    .facts()
-                    .get(self.common.world.block(beside[0], beside[1], beside[2]))
-                    .replaceable;
-                let places = held
-                    .is_some_and(|s| self.common.res.items().block_items.contains_key(&*s.item));
-                Some(if places && takes {
+                // A client level only spawns the particles: the ore is not lit here,
+                // so the gate reads the level as it is.
+                let passes =
+                    self.redstone_ore_passes_to_placement(hit, held, self.remote_shift_down());
+                Some(if passes {
                     InteractionResult::Pass
                 } else {
                     InteractionResult::Success
@@ -251,10 +247,10 @@ impl crate::game::ClientGame<'_> {
     }
     pub(in crate::game) fn remote_continue_attack_inner(&mut self, down: bool) {
         if !down {
-            self.common.clicks.miss_time = 0;
+            self.client.clicks.miss_time = 0;
         }
         // A piercing weapon neither breaks blocks nor swings on its own.
-        if self.common.clicks.miss_time > 0
+        if self.client.clicks.miss_time > 0
             || self.common.using.is_some()
             || self.client.client_item_use.0.is_some()
             || self
@@ -328,8 +324,8 @@ impl crate::game::ClientGame<'_> {
             sunrise_client::interaction_input::tick(&mut RemoteInputWorld(self));
         }
         self.finish_agent_attack_input(ready);
-        if ready && self.common.clicks.miss_time > 0 {
-            self.common.clicks.miss_time -= 1;
+        if ready && self.client.clicks.miss_time > 0 {
+            self.client.clicks.miss_time -= 1;
         }
     }
     /// The server's death message; chat uses the shared ChatComponent.
@@ -386,7 +382,7 @@ impl crate::game::ClientGame<'_> {
         (self.common.yaw, self.common.pitch) = look_at_rotation(from, to);
     }
     pub(in crate::game) fn remote_start_attack_inner(&mut self) -> bool {
-        if self.common.clicks.miss_time > 0 || self.hands_busy() {
+        if self.client.clicks.miss_time > 0 || self.hands_busy() {
             return false;
         }
         if self.common.spectator() {
@@ -471,7 +467,7 @@ impl crate::game::ClientGame<'_> {
                 self.native_left_click_empty();
             }
             if self.common.has_miss_time() {
-                self.common.clicks.miss_time = 10;
+                self.client.clicks.miss_time = 10;
             }
             self.reset_attack_strength();
         }

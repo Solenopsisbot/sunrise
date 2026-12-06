@@ -457,10 +457,9 @@ pub struct BrewTick {
     pub drops: Vec<ItemStack>,
 }
 impl BrewingStand {
+    /// Vanilla starts both totals at 0; 400 and 20 only come from saves omitting them.
     pub fn new() -> Self {
         Self {
-            total_brew_time: 400,
-            total_fuel: 20,
             speed: 1.0,
             ..Default::default()
         }

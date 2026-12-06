@@ -776,9 +776,6 @@ struct Plan<'a> {
     sounds: BTreeMap<String, J>,
     /// The mods' creative tabs, in mod order.
     tabs: Vec<&'a CreativeTab>,
-    /// The mods' English names of their items and blocks (`item.<ns>.<path>`,
-    /// `block.<ns>.<path>`), for the search tab.
-    names: BTreeMap<String, String>,
 }
 
 /// Component types present in the vanilla item table.

@@ -2951,6 +2951,7 @@ fn decode_components_map(
     // DataComponentPatch.CODEC visits NbtOps' compound entries in Java map
     // order; the last entry for the component type is the one it stores.
     let mut fuel = None;
+    let mut dye = None;
     for (key, v) in map {
         let key = key.to_string_lossy();
         match key.as_str() {
@@ -2960,6 +2961,14 @@ fn decode_components_map(
             }
             cooking_fuel::REMOVED | "!cooking_fuel" | "!:cooking_fuel" => {
                 fuel = Some((cooking_fuel::REMOVED, v));
+                continue;
+            }
+            "minecraft:dye" | "dye" | ":dye" => {
+                dye = Some(("minecraft:dye", v));
+                continue;
+            }
+            "!minecraft:dye" | "!dye" | "!:dye" => {
+                dye = Some(("!minecraft:dye", v));
                 continue;
             }
             _ => {}
@@ -3003,7 +3012,11 @@ fn decode_components_map(
     }
     if let Some((id, value)) = fuel {
         data.set_other(id, Some(value.clone()));
-    } else {
+    }
+    if let Some((id, value)) = dye {
+        data.set_other(id, Some(value.clone()));
+    }
+    if fuel.is_none() && dye.is_none() {
         data.other.sort_by(|a, b| a.0.cmp(&b.0));
     }
     if compact_banner {

@@ -11,6 +11,7 @@ use sunrise_core::{
     random::RandomSource,
 };
 use sunrise_game_data::who::EventSource;
+use sunrise_gameplay_common::game::remote::dry_level::DryLevelGameExt1 as _;
 use sunrise_sim::join_seq::ListStamp;
 use sunrise_world::registry::BlockStateId;
 use {
@@ -58,6 +59,33 @@ pub struct SculkLevelState {
     pub known: HashSet<(i32, i32)>,
 }
 
+type MobSculkSnapshot = (
+    u32,
+    [f64; 3],
+    bool,
+    bool,
+    Species,
+    Option<i64>,
+    Option<u32>,
+    u32,
+    bool,
+);
+
+/// Reusable scratch buffers for sculk per-tick scans.
+#[derive(Default)]
+pub(in crate::game) struct SculkScratch {
+    mob_snapshot: Vec<MobSculkSnapshot>,
+    mob_by_id: FxHashMap<u32, usize>,
+    mob_listeners: Vec<(usize, u32)>,
+    alive_ids: FxHashSet<u32>,
+    falling_present: FxHashSet<u32>,
+    item_positions: Vec<[f64; 3]>,
+    standing: Vec<(Who, [f64; 3])>,
+    ticking_chunks: FxHashMap<(i32, i32), bool>,
+    due_sculk: Vec<(u64, (i32, i32, i32), bool)>,
+    idle_sculk: Vec<(i32, i32, i32)>,
+}
+
 #[derive(Default)]
 pub struct SculkState {
     /// The player's warning level toward a warden.
@@ -69,7 +97,7 @@ pub struct SculkState {
     /// The active player's movement-emission state (mobs keep their own).
     pub(in crate::game) steps: Option<Steps>,
     /// Items that have fallen since last touching the ground or water.
-    pub(in crate::game) falling_items: HashSet<u32>,
+    pub(in crate::game) falling_items: FxHashSet<u32>,
     /// The vehicle each rider had last tick and where it stood.
     pub(in crate::game) mounts: FxHashMap<Who, (u32, [f64; 3])>,
     pub damaged: FxHashMap<u32, i64>,
@@ -84,6 +112,7 @@ pub struct SculkState {
     /// read from: see `listener_slots`.
     pub(in crate::game) listeners: Vec<u32>,
     pub(in crate::game) listeners_of: Option<ListStamp>,
+    pub(in crate::game) scratch: SculkScratch,
 }
 
 /// How far from a warden's or an allay's feet an event may be heard: their
@@ -129,7 +158,8 @@ impl SculkState {
 #[derive(Default)]
 pub struct Index {
     pub(in crate::game) order: Vec<(i32, i32, i32)>,
-    pub(in crate::game) set: HashSet<(i32, i32, i32)>,
+    /// Position -> insertion rank (`next` at insert time) for O(1) membership and ordering.
+    pub(in crate::game) set: FxHashMap<(i32, i32, i32), u64>,
     /// The positions by 32-block cell, each with its rank: ranks only grow,
     /// so sorting by them gives `order`'s order. Every mob's step posts a
     /// game event, and the listeners near it are read from at most eight
@@ -137,22 +167,94 @@ pub struct Index {
     pub(in crate::game) cells: FxHashMap<(i32, i32, i32), Vec<(u64, (i32, i32, i32))>>,
     pub(in crate::game) next: u64,
 }
+/// Checks each queued dropped-item's support block right before handling so earlier neighbor writes apply.
+fn step_dropped_item_contacts<S>(
+    state: &mut S,
+    positions: &mut Vec<[f64; 3]>,
+    mut is_redstone_ore: impl FnMut(&mut S, [i32; 3]) -> bool,
+    mut attack: impl FnMut(&mut S, [i32; 3]),
+) {
+    for at in positions.drain(..) {
+        let pos = [
+            at[0].floor() as i32,
+            (at[1] - 0.2).floor() as i32,
+            at[2].floor() as i32,
+        ];
+        if is_redstone_ore(state, pos) {
+            attack(state, pos);
+        }
+    }
+}
+
+/// Processes snapshotted standing entities against the live sculk index at each contact.
+fn step_standing_sculk_contacts<S>(
+    state: &mut S,
+    standing: &[(Who, [f64; 3])],
+    is_indexed: impl Fn(&S, &(i32, i32, i32)) -> bool,
+    mut handle: impl FnMut(&mut S, Who, [f64; 3], (i32, i32, i32)),
+) {
+    for &(who, at) in standing {
+        // getOnPosLegacy: 0.2 below the feet.
+        let key = (
+            at[0].floor() as i32,
+            (at[1] - 0.2).floor() as i32,
+            at[2].floor() as i32,
+        );
+        if !is_indexed(state, &key) {
+            continue;
+        }
+        handle(state, who, at, key);
+    }
+}
+
+/// Collects active sculk block entities due this tick, sorted by `Index` insertion rank.
+fn collect_due_sculk(
+    index: &Index,
+    entities: &sunrise_level::block_entities::BlockEntities,
+    pending: &FxHashSet<(i32, i32)>,
+    mut ticks: impl FnMut(i32, i32) -> bool,
+    due: &mut Vec<(u64, (i32, i32, i32), bool)>,
+    idle: &mut Vec<(i32, i32, i32)>,
+) {
+    due.clear();
+    idle.clear();
+    for &key in entities.active_sculk() {
+        let Some(rank) = index.rank_of(&key) else {
+            continue;
+        };
+        if matches!(entities.get(&key), Some(BlockEntity::Sculk(e)) if e.idle()) {
+            idle.push(key);
+            continue;
+        }
+        let (cx, cz) = (key.0 >> 4, key.2 >> 4);
+        // `LevelChunk.isTicking`: its own chunk's entities loaded too.
+        if !ticks(cx, cz) || pending.contains(&(cx, cz)) {
+            continue;
+        }
+        let adjacent = (-1..=1).all(|dx| (-1..=1).all(|dz| ticks(cx + dx, cz + dz)));
+        due.push((rank, key, adjacent));
+    }
+    due.sort_unstable_by_key(|&(rank, _, _)| rank);
+}
+
 pub(in crate::game::server_side) fn index_cell(key: (i32, i32, i32)) -> (i32, i32, i32) {
     (key.0 >> 5, key.1 >> 5, key.2 >> 5)
 }
 impl Index {
     pub(in crate::game::server_side) fn insert(&mut self, key: (i32, i32, i32)) {
-        if self.set.insert(key) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.set.entry(key) {
+            let rank = self.next;
+            self.next += 1;
+            slot.insert(rank);
             self.order.push(key);
             self.cells
                 .entry(index_cell(key))
                 .or_default()
-                .push((self.next, key));
-            self.next += 1;
+                .push((rank, key));
         }
     }
     pub(in crate::game::server_side) fn remove(&mut self, key: &(i32, i32, i32)) {
-        if self.set.remove(key) {
+        if self.set.remove(key).is_some() {
             self.order.retain(|k| k != key);
             let cell = index_cell(*key);
             if let Some(list) = self.cells.get_mut(&cell) {
@@ -166,6 +268,9 @@ impl Index {
     /// The positions whose `dist_sqr` to `at` is at most `radius` squared,
     /// in `order`'s order: what filtering `iter` gives.
     pub(in crate::game) fn within(&self, at: [i32; 3], radius: i32) -> Vec<(i32, i32, i32)> {
+        if self.cells.is_empty() {
+            return Vec::new();
+        }
         let limit = i64::from(radius * radius);
         let span = |v: i32| {
             let cell = |w: i64| (w >> 5).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
@@ -184,8 +289,14 @@ impl Index {
         found.sort_unstable_by_key(|(rank, _)| *rank);
         found.into_iter().map(|(_, k)| k).collect()
     }
+    pub(in crate::game::server_side) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
     pub(in crate::game::server_side) fn contains(&self, key: &(i32, i32, i32)) -> bool {
-        self.set.contains(key)
+        self.set.contains_key(key)
+    }
+    pub(in crate::game::server_side) fn rank_of(&self, key: &(i32, i32, i32)) -> Option<u64> {
+        self.set.get(key).copied()
     }
     pub(in crate::game) fn iter(&self) -> impl Iterator<Item = &(i32, i32, i32)> {
         self.order.iter()
@@ -195,7 +306,7 @@ impl Index {
         mut keep: impl FnMut(&(i32, i32, i32)) -> bool,
     ) {
         self.order.retain(|k| keep(k));
-        self.set.retain(|k| keep(k));
+        self.set.retain(|k, _| keep(k));
         self.cells.retain(|_, list| {
             list.retain(|(_, k)| keep(k));
             !list.is_empty()
@@ -502,83 +613,86 @@ impl crate::game::ServerGame<'_> {
         self.tick_player_sculk_events();
         self.tick_mob_sculk_events();
         if !self.server.sculk.falling_items.is_empty() {
-            let present: std::collections::HashSet<u32> = self
-                .common
-                .entities
-                .dropped
-                .iter()
-                .map(|item| item.core.id)
-                .collect();
+            let mut present = std::mem::take(&mut self.server.sculk.scratch.falling_present);
+            present.clear();
+            present.extend(self.common.entities.dropped.iter().map(|item| item.core.id));
             self.server
                 .sculk
                 .falling_items
                 .retain(|id| present.contains(id));
+            present.clear();
+            self.server.sculk.scratch.falling_present = present;
         }
         // Dropped items are entities too: Entity.applyEffectsFromBlocks, from
         // ItemEntity.tick, so only for the items in entity-ticking chunks.
-        let ticking = self.entity_ticking_area();
-        let items: Vec<[f64; 3]> = self
-            .common
-            .entities
-            .dropped
-            .iter()
-            .filter(|i| {
-                i.ground.on_ground
-                    && ticking(
-                        i.core.position.x.floor() as i32,
-                        i.core.position.z.floor() as i32,
-                    )
-            })
-            .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z])
-            .collect();
-        for at in items {
-            self.step_on_redstone_ore(at, false);
+        // Read each item's support block immediately before handling it so a
+        // neighbor update from an earlier ore contact is observed by later items.
+        if !self.common.entities.dropped.is_empty() {
+            self.sculk_prepare();
+            let ticking = self.entity_ticking_area();
+            let mut items = std::mem::take(&mut self.server.sculk.scratch.item_positions);
+            items.clear();
+            items.extend(
+                self.common
+                    .entities
+                    .dropped
+                    .iter()
+                    .filter(|i| {
+                        i.ground.on_ground
+                            && ticking(
+                                i.core.position.x.floor() as i32,
+                                i.core.position.z.floor() as i32,
+                            )
+                    })
+                    .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z]),
+            );
+            step_dropped_item_contacts(
+                self,
+                &mut items,
+                |game, pos| {
+                    let state = game.common.world.block(pos[0], pos[1], pos[2]);
+                    game.state_is(&game.server.sculk.tables.redstone_ore, state)
+                },
+                |game, pos| {
+                    let _ = game.attack_block(pos);
+                },
+            );
+            self.server.sculk.scratch.item_positions = items;
         }
     }
     pub fn tick_mob_sculk_events(&mut self) {
-        let snapshot: Vec<(
-            u32,
-            [f64; 3],
-            bool,
-            bool,
-            Species,
-            Option<i64>,
-            Option<u32>,
-            u32,
-            bool,
-        )> = self
-            .common
-            .entities
-            .mobs
-            .iter()
-            .filter(|m| m.alive())
-            .map(|m| {
-                (
-                    m.core.id,
-                    [m.core.position.x, m.core.position.y, m.core.position.z],
-                    m.ground.on_ground,
-                    m.fluids.in_water,
-                    m.species(),
-                    m.last_damage.map(|(_, t)| t),
-                    m.extra.mount,
-                    m.age,
-                    m.species() == Species::Bat && sunrise_sim::mobs::bat::resting(m),
-                )
-            })
-            .collect();
-        let mut by_id = FxHashMap::default();
+        let mut snapshot = std::mem::take(&mut self.server.sculk.scratch.mob_snapshot);
+        snapshot.clear();
+        snapshot.extend(
+            self.common
+                .entities
+                .mobs
+                .iter()
+                .filter(|m| m.alive())
+                .map(|m| {
+                    (
+                        m.core.id,
+                        [m.core.position.x, m.core.position.y, m.core.position.z],
+                        m.ground.on_ground,
+                        m.fluids.in_water,
+                        m.species(),
+                        m.last_damage.map(|(_, t)| t),
+                        m.extra.mount,
+                        m.age,
+                        m.species() == Species::Bat && sunrise_sim::mobs::bat::resting(m),
+                    )
+                }),
+        );
+        let mut by_id = std::mem::take(&mut self.server.sculk.scratch.mob_by_id);
+        by_id.clear();
+        let mut listeners = std::mem::take(&mut self.server.sculk.scratch.mob_listeners);
+        listeners.clear();
         for (i, m) in self.common.entities.mobs.iter().enumerate() {
             by_id.entry(m.core.id).or_insert(i);
+            if matches!(m.species(), Species::Warden | Species::Allay) {
+                listeners.push((i, m.core.id));
+            }
         }
-        let listeners = self
-            .common
-            .entities
-            .mobs
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
-            .map(|(i, m)| (i, m.core.id))
-            .collect();
         self.server.sculk.mob_slots = Some(MobSlots {
             by_id,
             listeners,
@@ -592,7 +706,7 @@ impl crate::game::ServerGame<'_> {
         // mobs tick). Damage and mounting are raised by `hurt` and
         // `startRiding`, ticking or not.
         let ticking = self.entity_ticking_area();
-        for (id, at, on_ground, in_water, species, damaged, vehicle, age, resting) in snapshot {
+        for &(id, at, on_ground, in_water, species, damaged, vehicle, age, resting) in &snapshot {
             let ticked = self.common.creatures.ticked.contains(&id)
                 || ticking(at[0].floor() as i32, at[2].floor() as i32);
             if on_ground && ticked {
@@ -651,19 +765,32 @@ impl crate::game::ServerGame<'_> {
                 self.post_entity_event("minecraft:entity_damage", Who::Mob(id));
             }
         }
-        self.server.sculk.mob_slots = None;
-        let alive: FxHashSet<u32> = self
-            .common
-            .entities
-            .mobs
-            .iter()
-            .map(|m| m.core.id)
-            .collect();
-        self.server.sculk.damaged.retain(|id, _| alive.contains(id));
-        self.server.sculk.mounts.retain(|who, _| match who {
-            Who::Player => true,
-            Who::Mob(id) => alive.contains(id),
-        });
+        snapshot.clear();
+        self.server.sculk.scratch.mob_snapshot = snapshot;
+        if let Some(mut slots) = self.server.sculk.mob_slots.take() {
+            slots.by_id.clear();
+            slots.listeners.clear();
+            self.server.sculk.scratch.mob_by_id = slots.by_id;
+            self.server.sculk.scratch.mob_listeners = slots.listeners;
+        }
+        let has_mob_mounts = self
+            .server
+            .sculk
+            .mounts
+            .keys()
+            .any(|who| matches!(who, Who::Mob(_)));
+        if !self.server.sculk.damaged.is_empty() || has_mob_mounts {
+            let mut alive = std::mem::take(&mut self.server.sculk.scratch.alive_ids);
+            alive.clear();
+            alive.extend(self.common.entities.mobs.iter().map(|m| m.core.id));
+            self.server.sculk.damaged.retain(|id, _| alive.contains(id));
+            self.server.sculk.mounts.retain(|who, _| match who {
+                Who::Player => true,
+                Who::Mob(id) => alive.contains(id),
+            });
+            alive.clear();
+            self.server.sculk.scratch.alive_ids = alive;
+        }
     }
     /// Entity.move emits on the authoritative server too, for each ServerPlayer.
     pub(in crate::game) fn tick_player_sculk_events(&mut self) {
@@ -705,48 +832,55 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn tick_sculk_blocks(&mut self) -> Result<()> {
         self.sculk_prepare();
         self.sculk_sync_index();
+        if self.common.world.block_entities.active_sculk_empty()
+            || self.server.sculk.level.index.is_empty()
+        {
+            return Ok(());
+        }
         // `ServerLevel.shouldTickBlocksAt` in a block-ticking chunk, from
         // every player's tickets (`update_chunk_tickets`), once the chunk is
         // lit: asked once per chunk, as the sensors share few chunks. Nothing
         // a sculk tick does loads, unloads or lights a chunk or moves a ticket.
-        let levels = self.server.chunk_ticking.tickets.levels();
-        let chunks = &self.common.world.chunks;
-        let pending = &self.common.world.entities_pending;
-        let mut ticking = FxHashMap::<(i32, i32), bool>::default();
-        let mut ticks = |cx: i32, cz: i32| {
-            *ticking.entry((cx, cz)).or_insert_with(|| {
-                levels.block_ticking(cx, cz) && chunks.get(&(cx, cz)).is_some_and(|c| c.lit)
-            })
-        };
-        // The ticking ones in the index's order, with whether the chunks
-        // around them tick too. Most sensors and catalysts wait for a
-        // vibration or a death: their tick would change nothing, so they
-        // are passed over here (a vibration scheduled during these ticks is
-        // chosen on the next tick at the earliest, as in vanilla).
-        let entities = &self.common.world.block_entities;
-        let due: Vec<((i32, i32, i32), bool)> = self
-            .server
-            .sculk
-            .level
-            .index
-            .iter()
-            .filter_map(|&key| {
-                let (cx, cz) = (key.0 >> 4, key.2 >> 4);
-                // `LevelChunk.isTicking`: its own chunk's entities loaded too.
-                if !ticks(cx, cz)
-                    || pending.contains(&(cx, cz))
-                    || matches!(entities.get(&key), Some(BlockEntity::Sculk(e)) if e.idle())
-                {
-                    return None;
-                }
-                let adjacent = (-1..=1).all(|dx| (-1..=1).all(|dz| ticks(cx + dx, cz + dz)));
-                Some((key, adjacent))
-            })
-            .collect();
-        for (key, adjacent) in due {
-            self.tick_sculk_block(key, adjacent)?;
+        let mut ticking = std::mem::take(&mut self.server.sculk.scratch.ticking_chunks);
+        ticking.clear();
+        let mut due = std::mem::take(&mut self.server.sculk.scratch.due_sculk);
+        due.clear();
+        let mut idle = std::mem::take(&mut self.server.sculk.scratch.idle_sculk);
+        idle.clear();
+        {
+            let levels = self.server.chunk_ticking.tickets.levels();
+            let chunks = &self.common.world.chunks;
+            let ticks = |cx: i32, cz: i32| {
+                *ticking.entry((cx, cz)).or_insert_with(|| {
+                    levels.block_ticking(cx, cz) && chunks.get(&(cx, cz)).is_some_and(|c| c.lit)
+                })
+            };
+            // Visit active sculk block entities sorted by insertion rank to match `index.iter()`.
+            collect_due_sculk(
+                &self.server.sculk.level.index,
+                &self.common.world.block_entities,
+                &self.common.world.entities_pending,
+                ticks,
+                &mut due,
+                &mut idle,
+            );
         }
-        Ok(())
+        for key in idle.drain(..) {
+            self.common.world.block_entities.refresh_sculk_active(key);
+        }
+        let mut res = Ok(());
+        for (_, key, adjacent) in due.drain(..) {
+            if let Err(err) = self.tick_sculk_block(key, adjacent) {
+                res = Err(err);
+                break;
+            }
+            self.common.world.block_entities.refresh_sculk_active(key);
+        }
+        ticking.clear();
+        self.server.sculk.scratch.ticking_chunks = ticking;
+        self.server.sculk.scratch.due_sculk = due;
+        self.server.sculk.scratch.idle_sculk = idle;
+        res
     }
     /// `SpawnUtil.trySpawnMob(WARDEN, TRIGGERED, level, pos, 20, 5, 6,
     /// ON_TOP_OF_COLLIDER, false)`: every candidate spot creates a warden
@@ -1080,6 +1214,27 @@ impl crate::game::ServerGame<'_> {
             self.server.sculk.level.known = loaded;
         }
         self.sculk_sync_writes();
+        self.sculk_sync_retired();
+    }
+
+    fn sculk_sync_retired(&mut self) {
+        if !self.common.world.block_entities.has_retired_sculk() {
+            return;
+        }
+        let retired: Vec<_> = self
+            .common
+            .world
+            .block_entities
+            .drain_retired_sculk()
+            .collect();
+        for pos in retired {
+            if !matches!(
+                self.common.world.block_entities.get(&pos),
+                Some(BlockEntity::Sculk(_))
+            ) {
+                self.server.sculk.level.index.remove(&pos);
+            }
+        }
     }
 
     /// `LevelChunk.setBlockState`: finish sculk placement before a command
@@ -1173,6 +1328,15 @@ impl crate::game::ServerGame<'_> {
                     .insert(pos, BlockEntity::Sculk(Box::new(e)));
             }
             self.server.sculk.level.index.insert(pos);
+        }
+    }
+    pub(in crate::game::server_side) fn sculk_entity_ref(
+        &self,
+        key: (i32, i32, i32),
+    ) -> Option<&SculkEntity> {
+        match self.common.world.block_entities.get(&key) {
+            Some(BlockEntity::Sculk(e)) => Some(e),
+            _ => None,
         }
     }
     pub(in crate::game::server_side) fn sculk_entity(
@@ -1423,7 +1587,7 @@ impl crate::game::ServerGame<'_> {
         pos: [f64; 3],
         ctx: &Context,
     ) {
-        let Some(entity) = self.sculk_entity(key) else {
+        let Some(entity) = self.sculk_entity_ref(key) else {
             self.server.sculk.level.index.remove(&key);
             return;
         };
@@ -1688,7 +1852,7 @@ impl crate::game::ServerGame<'_> {
         key: (i32, i32, i32),
         info: Info,
     ) -> Result<()> {
-        let Some(entity) = self.sculk_entity(key) else {
+        let Some(entity) = self.sculk_entity_ref(key) else {
             return Ok(());
         };
         let (kind, radius) = (entity.kind, entity.listener_radius());
@@ -1783,8 +1947,13 @@ impl crate::game::ServerGame<'_> {
     /// `SculkSensorBlock.stepOn` and `SculkShriekerBlock.stepOn`: standing on
     /// them is heard (or seen) every tick.
     pub(in crate::game::server_side) fn sculk_step_on(&mut self) {
+        self.sculk_sync_retired();
+        if self.server.sculk.level.index.is_empty() {
+            return;
+        }
         self.sculk_step_on_player();
-        let mut standing: Vec<(Who, [f64; 3])> = Vec::new();
+        let mut standing = std::mem::take(&mut self.server.sculk.scratch.standing);
+        standing.clear();
         for m in &self.common.entities.mobs {
             if m.alive() && m.ground.on_ground {
                 standing.push((
@@ -1793,79 +1962,83 @@ impl crate::game::ServerGame<'_> {
                 ));
             }
         }
-        self.sculk_stand_on(standing);
+        self.sculk_stand_on(&standing);
+        standing.clear();
+        self.server.sculk.scratch.standing = standing;
     }
     /// `stepOn` for the player in place: the host, or a guest swapped in
     /// (`guest_server_tick`), as a server has no player of its own.
     pub(in crate::game) fn sculk_step_on_player(&mut self) {
+        self.sculk_sync_retired();
+        if self.server.sculk.level.index.is_empty() {
+            return;
+        }
         if let Some(p) = self.common.player.as_ref()
             && p.ground.on_ground
         {
             let at = [p.position.x, p.position.y, p.position.z];
-            self.sculk_stand_on(vec![(Who::Player, at)]);
-        }
-    }
-    pub(in crate::game::server_side) fn sculk_stand_on(&mut self, standing: Vec<(Who, [f64; 3])>) {
-        for (who, at) in standing {
-            // getOnPosLegacy: 0.2 below the feet.
             let key = (
                 at[0].floor() as i32,
                 (at[1] - 0.2).floor() as i32,
                 at[2].floor() as i32,
             );
-            if !self.server.sculk.level.index.contains(&key) {
-                continue;
-            }
-            let state = self.common.world.block(key.0, key.1, key.2);
-            let is_warden = matches!(who, Who::Mob(id)
-                if self.entities.mobs.iter().any(|m| m.core.id == id && m.species() == Species::Warden));
-            match self.kind_of_state(state.0) {
-                KIND_SENSOR | KIND_CALIBRATED => {
-                    if is_warden
-                        || !self
-                            .common
-                            .res
-                            .behaviours()
-                            .sculk_sensor_can_activate(state)
-                    {
-                        continue;
-                    }
-                    let calibrated = self.kind_of_state(state.0) == KIND_CALIBRATED;
-                    if calibrated {
-                        let back = self.calibrated_signal(key);
-                        if back != 0 && back != 1 {
-                            continue;
-                        }
-                    }
-                    let dest = center(key);
-                    let d = [at[0] - dest[0], at[1] - dest[1], at[2] - dest[2]];
-                    let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32;
-                    let time = self.common.world.game_time;
-                    let source_uuid = self.vibration_uuid(Some(who));
-                    if let Some(e) = self.sculk_entity(key) {
-                        e.vibration.schedule(
-                            Info {
-                                event: "minecraft:step",
-                                distance,
-                                pos: at,
-                                source: Some(who.into()),
-                                owner: None,
-                                source_uuid,
-                                owner_uuid: None,
-                            },
-                            time,
-                        );
-                    }
-                }
-                KIND_SHRIEKER => {
-                    let by_player = who == Who::Player || self.rides_player(Some(who));
-                    if by_player {
-                        let _ = self.try_shriek(key, true);
-                    }
-                }
-                _ => {}
+            if self.server.sculk.level.index.contains(&key) {
+                self.sculk_stand_on(&[(Who::Player, at)]);
             }
         }
+    }
+    pub(in crate::game::server_side) fn sculk_stand_on(&mut self, standing: &[(Who, [f64; 3])]) {
+        step_standing_sculk_contacts(
+            self,
+            standing,
+            |g, key| g.server.sculk.level.index.contains(key),
+            |g, who, at, key| {
+                let state = g.common.world.block(key.0, key.1, key.2);
+                let is_warden = matches!(who, Who::Mob(id)
+                    if g.entities.mobs.iter().any(|m| m.core.id == id && m.species() == Species::Warden));
+                match g.kind_of_state(state.0) {
+                    KIND_SENSOR | KIND_CALIBRATED => {
+                        if is_warden || !g.common.res.behaviours().sculk_sensor_can_activate(state)
+                        {
+                            return;
+                        }
+                        let calibrated = g.kind_of_state(state.0) == KIND_CALIBRATED;
+                        if calibrated {
+                            let back = g.calibrated_signal(key);
+                            if back != 0 && back != 1 {
+                                return;
+                            }
+                        }
+                        let dest = center(key);
+                        let d = [at[0] - dest[0], at[1] - dest[1], at[2] - dest[2]];
+                        let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32;
+                        let time = g.common.world.game_time;
+                        let source_uuid = g.vibration_uuid(Some(who));
+                        if let Some(e) = g.sculk_entity(key) {
+                            e.vibration.schedule(
+                                Info {
+                                    event: "minecraft:step",
+                                    distance,
+                                    pos: at,
+                                    source: Some(who.into()),
+                                    owner: None,
+                                    source_uuid,
+                                    owner_uuid: None,
+                                },
+                                time,
+                            );
+                        }
+                    }
+                    KIND_SHRIEKER => {
+                        let by_player = who == Who::Player || g.rides_player(Some(who));
+                        if by_player {
+                            let _ = g.try_shriek(key, true);
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
     }
 
     // ---- shriekers ----
@@ -1952,7 +2125,7 @@ impl crate::game::ServerGame<'_> {
     /// A `shrieker_respond` block event.
     pub(in crate::game) fn shrieker_block_event(&mut self, pos: BlockPos, state: BlockStateId) {
         let key = (pos.x, pos.y, pos.z);
-        let warning = self.sculk_entity(key).map_or(0, |e| e.warning_level);
+        let warning = self.sculk_entity_ref(key).map_or(0, |e| e.warning_level);
         self.shrieker_respond(key, state, warning);
     }
     pub(in crate::game::server_side) fn warden_reply_sound(
@@ -2336,29 +2509,25 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `RedStoneOreBlock.useItemOn`: a right-click lights the ore whatever the
-    /// hand holds. PASS when the hand holds a block item, which goes on
-    /// to be placed; SUCCESS otherwise.
+    /// hand holds. PASS when the hand holds a `BlockItem` whose
+    /// `BlockPlaceContext.canPlace()` is true; SUCCESS otherwise. The ore is lit
+    /// first (`interact`, with neighbour updates), so the gate reads the level as
+    /// that left it.
     pub(in crate::game::server_side) fn use_redstone_ore(
         &mut self,
-        pos: [i32; 3],
+        hit: &super::Hit,
         held: Option<&sunrise_items::items::ItemStack>,
     ) -> Result<Option<mod_api::InteractionResult>> {
         use mod_api::InteractionResult as Answer;
         if !matches!(
-            &*self.block_name(pos),
+            &*self.block_name(hit.pos),
             "minecraft:redstone_ore" | "minecraft:deepslate_redstone_ore"
         ) {
             return Ok(None);
         }
-        self.attack_block(pos)?;
-        let block_item = held.is_some_and(|s| {
-            self.common
-                .res
-                .items()
-                .get(&s.item)
-                .is_some_and(|i| i.block.is_some())
-        });
-        Ok(Some(if block_item {
+        self.attack_block(hit.pos)?;
+        let passes = self.redstone_ore_passes_to_placement(hit, held, self.server_acting_sneak());
+        Ok(Some(if passes {
             Answer::Pass
         } else {
             Answer::Success
@@ -2895,6 +3064,159 @@ mod swap_level_tests {
     }
 
     #[test]
+    fn two_chunks_discovered_in_one_pass_preserve_index_tick_order() {
+        let active_catalyst = || {
+            let mut e = SculkEntity::new(SculkKind::Catalyst);
+            e.spreader.add_cursors(BlockPos::new(0, 64, 0), 5);
+            BlockEntity::Sculk(Box::new(e))
+        };
+        let idle_sensor = || BlockEntity::Sculk(Box::new(SculkEntity::new(SculkKind::Sensor)));
+
+        // Discover two chunks in the same pass under both arrival orders: the active
+        // set sorted by rank must always match `index.iter()` filtered to active entries.
+        let chunk_a = [(1, 64, 1), (3, 64, 2)];
+        let chunk_b = [(17, 64, 1), (19, 64, 2)];
+        for arrival_order in [[chunk_a, chunk_b], [chunk_b, chunk_a]] {
+            let mut entities = sunrise_level::block_entities::BlockEntities::default();
+            let mut index = Index::default();
+            // Chunks arrive in one pass with pre-loaded active catalysts and an idle sensor.
+            entities.load_chunk(vec![
+                (chunk_a[0], active_catalyst()),
+                (chunk_a[1], idle_sensor()),
+                (chunk_b[0], active_catalyst()),
+                (chunk_b[1], active_catalyst()),
+            ]);
+            for chunk_blocks in arrival_order {
+                for pos in chunk_blocks {
+                    index.insert(pos);
+                }
+            }
+            let expected: Vec<(i32, i32, i32)> = index
+                .iter()
+                .copied()
+                .filter(|k| !matches!(entities.get(k), Some(BlockEntity::Sculk(e)) if e.idle()))
+                .collect();
+            let mut due = Vec::new();
+            let mut idle = Vec::new();
+            collect_due_sculk(
+                &index,
+                &entities,
+                &FxHashSet::default(),
+                |_, _| true,
+                &mut due,
+                &mut idle,
+            );
+            let actual: Vec<(i32, i32, i32)> = due.iter().map(|&(_, k, _)| k).collect();
+            assert_eq!(actual, expected);
+            assert!(idle.is_empty());
+        }
+    }
+
+    #[test]
+    fn dropped_item_ore_contacts_read_live_support_between_items_and_reuse_buffer() {
+        use std::sync::Arc;
+        use sunrise_level::{chunk::Chunk, world::World};
+
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let ore = BlockStateId(1);
+        let stone = BlockStateId(2);
+        let redstone_ore = [false, true, false];
+        world.set(1, 64, 1, ore).unwrap();
+        world.set(2, 64, 1, ore).unwrap();
+        world.set(3, 64, 1, stone).unwrap();
+
+        let mut scratch = Vec::with_capacity(8);
+        scratch.extend([
+            [1.5, 65.0, 1.5], // rests on (1, 64, 1): ore -> triggers support changes
+            [2.5, 65.0, 1.5], // rests on (2, 64, 1): replaced with stone before its turn
+            [3.5, 65.0, 1.5], // rests on (3, 64, 1): replaced with ore before its turn
+        ]);
+        let cap_before = scratch.capacity();
+        let mut attacked = Vec::new();
+        step_dropped_item_contacts(
+            &mut world,
+            &mut scratch,
+            |w, pos| {
+                let s = w.block(pos[0], pos[1], pos[2]);
+                redstone_ore.get(s.0 as usize).copied().unwrap_or(false)
+            },
+            |w, pos| {
+                attacked.push(pos);
+                if pos == [1, 64, 1] {
+                    // Simulate neighbor updates from lighting the first ore changing
+                    // the support blocks under both subsequent items.
+                    w.set(2, 64, 1, stone).unwrap();
+                    w.set(3, 64, 1, ore).unwrap();
+                }
+            },
+        );
+        assert_eq!(attacked, vec![[1, 64, 1], [3, 64, 1]]);
+        assert!(scratch.is_empty());
+        assert_eq!(scratch.capacity(), cap_before);
+    }
+
+    #[test]
+    fn standing_sculk_contacts_read_live_index_between_mobs_and_reuse_buffer() {
+        let mut index = Index::default();
+        index.insert((1, 64, 1));
+        index.insert((2, 64, 1));
+        // (3, 64, 1) is NOT indexed when standing mobs are snapshotted.
+
+        let mut standing = Vec::with_capacity(8);
+        standing.extend([
+            (Who::Mob(10), [1.5, 65.0, 1.5]), // indexed shrieker: mutates index mid-pass
+            (Who::Mob(11), [2.5, 65.0, 1.5]), // indexed at snapshot, removed before its turn
+            (Who::Mob(12), [3.5, 65.0, 1.5]), // unindexed at snapshot, indexed before its turn
+        ]);
+        let cap_before = standing.capacity();
+        let mut handled = Vec::new();
+        step_standing_sculk_contacts(
+            &mut index,
+            &standing,
+            |idx, key| idx.contains(key),
+            |idx, who, _at, key| {
+                handled.push((who, key));
+                if who == Who::Mob(10) {
+                    // Simulate a shrieker game-event listener removing mob 11's sensor
+                    // and placing/indexing a new sensor under mob 12 in the same tick.
+                    idx.remove(&(2, 64, 1));
+                    idx.insert((3, 64, 1));
+                }
+            },
+        );
+        standing.clear();
+        assert_eq!(
+            handled,
+            vec![(Who::Mob(10), (1, 64, 1)), (Who::Mob(12), (3, 64, 1))]
+        );
+        assert_eq!(standing.capacity(), cap_before);
+    }
+
+    #[test]
+    fn index_rank_of_matches_insertion_order_across_removals_and_reinsertions() {
+        let mut index = Index::default();
+        assert!(index.is_empty());
+        assert_eq!(index.rank_of(&(1, 64, 1)), None);
+        index.insert((1, 64, 1));
+        index.insert((2, 64, 2));
+        index.insert((3, 64, 3));
+        assert!(!index.is_empty());
+        let r1 = index.rank_of(&(1, 64, 1)).unwrap();
+        let r2 = index.rank_of(&(2, 64, 2)).unwrap();
+        let r3 = index.rank_of(&(3, 64, 3)).unwrap();
+        assert!(r1 < r2 && r2 < r3);
+        index.remove(&(2, 64, 2));
+        assert_eq!(index.rank_of(&(2, 64, 2)), None);
+        index.insert((2, 64, 2));
+        let r2_new = index.rank_of(&(2, 64, 2)).unwrap();
+        assert!(r3 < r2_new);
+        let mut keys = [(2, 64, 2), (3, 64, 3), (1, 64, 1)];
+        keys.sort_unstable_by_key(|k| index.rank_of(k).unwrap());
+        assert_eq!(keys, [(1, 64, 1), (3, 64, 3), (2, 64, 2)]);
+    }
+
+    #[test]
     fn swap_level_exchanges_per_level_fields_only() {
         let stamp = sunrise_sim::join_seq::JoinList::<u32>::default().stamp();
         let mut index_a = Index::default();
@@ -2949,6 +3271,7 @@ mod swap_level_tests {
             tracker_loaded: true,
             listeners: vec![3, 5],
             listeners_of: Some(stamp),
+            scratch: SculkScratch::default(),
         };
         let mut parked = SculkLevelState {
             index: index_b,
@@ -3051,5 +3374,30 @@ mod swap_level_tests {
             vec![(-5, 70, -6), (-4, 70, -5)]
         );
         assert_eq!(sorted_coords(&parked.known), vec![(-3, -4)]);
+    }
+
+    #[test]
+    fn retired_sculk_positions_prune_missing_block_entities_from_index() {
+        use super::BlockEntity;
+        use sunrise_level::block_entities::BlockEntities;
+        use sunrise_sim::sculk::{SculkEntity, SculkKind};
+        let mut entities = BlockEntities::default();
+        let mut index = Index::default();
+        let pos = (4, 64, 4);
+        entities.insert(
+            pos,
+            BlockEntity::Sculk(Box::new(SculkEntity::new(SculkKind::Shrieker))),
+        );
+        index.insert(pos);
+        // Replacing the column with no shrieker block entity retires the position.
+        entities.unload_column((0, 0));
+        assert!(entities.has_retired_sculk());
+        let retired: Vec<_> = entities.drain_retired_sculk().collect();
+        for gone in retired {
+            if !matches!(entities.get(&gone), Some(BlockEntity::Sculk(_))) {
+                index.remove(&gone);
+            }
+        }
+        assert!(!index.contains(&pos));
     }
 }

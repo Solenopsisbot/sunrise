@@ -202,6 +202,7 @@ fn declared_waterlogged_blocks_keep_their_class_and_gain_liquid_defaults() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: false,
+            rotation: None,
         },
         item: item.into(),
         can_use_game_master_blocks: false,

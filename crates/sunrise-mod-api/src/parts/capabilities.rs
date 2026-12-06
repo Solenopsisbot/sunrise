@@ -1827,4 +1827,210 @@ pub mod tests {
             },
         );
     }
+
+    #[test]
+    fn item_capability_covers_checks_enabled_providers_and_type_only_defaults_without_calling_them()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        trait ProbeTrait {}
+        const CUSTOM_CAP: ItemCapabilityKey<dyn ProbeTrait> =
+            ItemCapabilityKey::new("test:item_probe");
+        const WRONG_ITEMS_TYPE: ItemCapabilityKey<dyn ProbeTrait> =
+            ItemCapabilityKey::new("sunrise:item_items");
+        const OTHER_ITEMS_CAP: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> =
+            ItemCapabilityKey::new("test:other_items");
+
+        const BEFORE_GAME_CAP: ItemCapabilityKey<dyn ProbeTrait> =
+            ItemCapabilityKey::new("test:item_before_game");
+        const POISON_CAP: ItemCapabilityKey<dyn ProbeTrait> =
+            ItemCapabilityKey::new("test:item_poison");
+
+        struct Keys {
+            probe_item: ItemKey,
+            before_game_item: ItemKey,
+            poison_item: ItemKey,
+            bag_item: ItemKey,
+            bundle: ItemKey,
+            shulker: ItemKey,
+            bucket: ItemKey,
+            water_bucket: ItemKey,
+            oil_bucket: ItemKey,
+            milk_bucket: ItemKey,
+            powder_snow_bucket: ItemKey,
+            stick: ItemKey,
+        }
+
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        let container_calls = Arc::new(AtomicUsize::new(0));
+        let keys_out = Arc::new(std::sync::OnceLock::<Keys>::new());
+
+        struct CapMod {
+            provider_calls: Arc<AtomicUsize>,
+            container_calls: Arc<AtomicUsize>,
+            keys_out: Arc<std::sync::OnceLock<Keys>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for CapMod {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let probe_item = r.item_key("test:probe_item");
+                let before_game_item = r.item_key("test:before_game_item");
+                let poison_item = r.item_key("test:poison_item");
+                let bag_item = r.item_key("test:dynamic_bag");
+                let bundle = r.item_key("minecraft:bundle");
+                let shulker = r.item_key("minecraft:shulker_box");
+                let bucket = r.item_key("minecraft:bucket");
+                let water_bucket = r.item_key("minecraft:water_bucket");
+                let oil_bucket = r.item_key("test:oil_bucket");
+                let milk_bucket = r.item_key("minecraft:milk_bucket");
+                let powder_snow_bucket = r.item_key("minecraft:powder_snow_bucket");
+                let stick = r.item_key("minecraft:stick");
+
+                let calls = self.provider_calls.clone();
+                r.item_capability(&CUSTOM_CAP, "test:probe_item", move |_, _| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    None
+                });
+                let calls = self.provider_calls.clone();
+                r.item_capability_before_game(
+                    &BEFORE_GAME_CAP,
+                    "test:before_game_item",
+                    move |_, _| {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        None
+                    },
+                );
+                r.item_capability(&POISON_CAP, "test:poison_item", |_, _| {
+                    panic!("poison item capability provider");
+                });
+                let c_calls = self.container_calls.clone();
+                r.item_container(&bag_item, move |_: &dyn Host| {
+                    c_calls.fetch_add(1, Ordering::Relaxed);
+                    Some(9)
+                });
+                let _ = self.keys_out.set(Keys {
+                    probe_item,
+                    before_game_item,
+                    poison_item,
+                    bag_item,
+                    bundle,
+                    shulker,
+                    bucket,
+                    water_bucket,
+                    oil_bucket,
+                    milk_bucket,
+                    powder_snow_bucket,
+                    stick,
+                });
+            }
+        }
+
+        // Capture a stale ItemKey whose slot won't exist after the next install.
+        struct StaleItems(Arc<std::sync::OnceLock<ItemKey>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for StaleItems {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                for n in 0..16 {
+                    let key = r.item_key(&format!("test:stale_item_{n}"));
+                    if n == 15 {
+                        let _ = self.0.set(key);
+                    }
+                }
+            }
+        }
+        let stale_out = Arc::new(std::sync::OnceLock::new());
+        let stale_mods = vec![ModEntry::new(
+            "stale",
+            Box::new(StaleItems(stale_out.clone())),
+        )];
+        crate::testing::with_mods(stale_mods.into(), || {
+            install_parts(crate::__private::mods(), &rule_schema(), |_| false).unwrap();
+        });
+        let unresolved = *stale_out.get().expect("stale item key");
+
+        let mods = vec![ModEntry::new(
+            "cap_mod",
+            Box::new(CapMod {
+                provider_calls: provider_calls.clone(),
+                container_calls: container_calls.clone(),
+                keys_out: keys_out.clone(),
+            }),
+        )];
+        crate::testing::with_mods(mods.into(), || {
+            install_parts(crate::__private::mods(), &rule_schema(), |_| false).unwrap();
+            let keys = keys_out.get().expect("keys registered");
+
+            let mut fake = FakeHost::new();
+            fake.registries
+                .resolve_items([
+                    Identifier::parse("test:probe_item").unwrap(),
+                    Identifier::parse("test:before_game_item").unwrap(),
+                    Identifier::parse("test:poison_item").unwrap(),
+                    Identifier::parse("test:dynamic_bag").unwrap(),
+                    Identifier::parse("minecraft:bundle").unwrap(),
+                    Identifier::parse("minecraft:shulker_box").unwrap(),
+                    Identifier::parse("minecraft:bucket").unwrap(),
+                    Identifier::parse("minecraft:water_bucket").unwrap(),
+                    Identifier::parse("test:oil_bucket").unwrap(),
+                    Identifier::parse("minecraft:milk_bucket").unwrap(),
+                    Identifier::parse("minecraft:powder_snow_bucket").unwrap(),
+                    Identifier::parse("minecraft:stick").unwrap(),
+                ])
+                .unwrap();
+            fake.registries.resolve_fluids(["test:oil"]).unwrap();
+            fake.registries.fluid_bucket("test:oil", "test:oil_bucket");
+            let host: &dyn Host = &fake;
+
+            // Registered providers qualify without being invoked, even if they would decline.
+            assert!(CUSTOM_CAP.covers(host, keys.probe_item));
+            assert!(BEFORE_GAME_CAP.covers(host, keys.before_game_item));
+            assert!(POISON_CAP.covers(host, keys.poison_item));
+            assert!(!CUSTOM_CAP.covers(host, keys.stick));
+            // Type-bound default_item_containers qualifies for ITEM_ITEMS without invoking slots().
+            assert!(ITEM_ITEMS.covers(host, keys.bag_item));
+            // Stack-dependent container/bundle defaults do not count for ITEM_ITEMS on their own.
+            assert!(!ITEM_ITEMS.covers(host, keys.bundle));
+            assert!(!ITEM_ITEMS.covers(host, keys.shulker));
+            // Mismatched handler type or distinct capability name does not match ITEM_ITEMS.
+            assert!(!WRONG_ITEMS_TYPE.covers(host, keys.bag_item));
+            assert!(!OTHER_ITEMS_CAP.covers(host, keys.bag_item));
+            // Vanilla and generated mod-fluid buckets qualify for ITEM_FLUIDS; non-fluid buckets do not.
+            assert!(ITEM_FLUIDS.covers(host, keys.bucket));
+            assert!(ITEM_FLUIDS.covers(host, keys.water_bucket));
+            assert!(ITEM_FLUIDS.covers(host, keys.oil_bucket));
+            assert!(!ITEM_FLUIDS.covers(host, keys.milk_bucket));
+            assert!(!ITEM_FLUIDS.covers(host, keys.powder_snow_bucket));
+            assert!(!ITEM_FLUIDS.covers(host, keys.stick));
+            // ITEM_ENERGY has no game default.
+            assert!(!ITEM_ENERGY.covers(host, keys.stick));
+            // Unresolvable item key returns false without panicking.
+            assert!(!CUSTOM_CAP.covers(host, unresolved));
+            assert!(!ITEM_ITEMS.covers(host, unresolved));
+            assert!(!ITEM_FLUIDS.covers(host, unresolved));
+
+            // Disabling the registering mod removes its coverage; re-enabling restores it.
+            assert!(crate::__private::set_mod_enabled("cap_mod", false));
+            assert!(!CUSTOM_CAP.covers(host, keys.probe_item));
+            assert!(!BEFORE_GAME_CAP.covers(host, keys.before_game_item));
+            assert!(!ITEM_ITEMS.covers(host, keys.bag_item));
+            assert!(ITEM_FLUIDS.covers(host, keys.bucket));
+            assert!(crate::__private::set_mod_enabled("cap_mod", true));
+            assert!(CUSTOM_CAP.covers(host, keys.probe_item));
+            assert!(BEFORE_GAME_CAP.covers(host, keys.before_game_item));
+            assert!(ITEM_ITEMS.covers(host, keys.bag_item));
+
+            // Neither provider nor dynamic container callback was ever executed.
+            assert_eq!(provider_calls.load(Ordering::Relaxed), 0);
+            assert_eq!(container_calls.load(Ordering::Relaxed), 0);
+
+            // A provider poisoned by an earlier panic is excluded from coverage.
+            fake.join(7, 41)
+                .slots
+                .insert(0, ItemStack::of(keys.poison_item));
+            let place = ItemPlace::PlayerSlot { player: 7, slot: 0 };
+            assert!(place.capability(&mut fake, &POISON_CAP).is_none());
+            assert!(!POISON_CAP.covers(&fake, keys.poison_item));
+            assert!(CUSTOM_CAP.covers(&fake, keys.probe_item));
+        });
+    }
 }

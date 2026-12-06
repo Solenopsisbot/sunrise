@@ -34,7 +34,7 @@ pub mod wandering_trader;
 
 extern crate self as sunrise_gameplay;
 pub mod game;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../../sunrise-core/src/prepared_test_root.rs"]
 pub(crate) mod prepared_test_root;
 #[cfg(any(test, feature = "parity-fixtures"))]

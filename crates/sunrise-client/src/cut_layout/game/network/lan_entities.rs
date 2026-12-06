@@ -258,9 +258,9 @@ pub(crate) mod tests {
                 ),
                 (
                     "minecraft:block_display",
-                    r#"{block_state:{Name:"minecraft:oak_stairs",Properties:{facing:"east"}}}"#,
+                    r#"{block_state:{id:"minecraft:oak_stairs",properties:{facing:"east"}}}"#,
                     (23, serializer::BLOCK_STATE, Value::Id(stairs.0 as i32)),
-                    r#"{block_state:{Name:"minecraft:glass"},brightness:{sky:15,block:3}}"#,
+                    r#"{block_state:{id:"minecraft:glass"},brightness:{sky:15,block:3}}"#,
                     (23, serializer::BLOCK_STATE, Value::Id(glass.0 as i32)),
                 ),
                 (

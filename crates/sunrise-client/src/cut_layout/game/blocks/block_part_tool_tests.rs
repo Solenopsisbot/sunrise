@@ -214,9 +214,9 @@ fn block_transform_applies_consume_on_use_for_stackable_tool_and_update_from_nei
         let state = |name: &str| registry.default_state(name).unwrap();
 
         let mut items = game.common.res.items().clone();
+        let item_map = Arc::make_mut(&mut items.items);
         for item_id in ["minecraft:stick", "minecraft:iron_axe", "minecraft:saddle"] {
-            items
-                .items
+            item_map
                 .get_mut(item_id)
                 .unwrap_or_else(|| panic!("{item_id} must exist"))
                 .block_transformer = Some("test:wand".into());

@@ -996,6 +996,118 @@ fn redstone_wire_climbs_and_descends_only_where_nothing_conductive_cuts_it() {
     }
 }
 
+/// `RedStoneWireBlock.getConnectingSide` picks `UP` over `SIDE` with the
+/// positioned `isFaceSturdy` of the block beside the wire, and a shulker box's
+/// shape is dynamic: open, it supports only through its one-pixel base plate.
+/// Facing down, that plate is its top face, so the wire on top stays, but no side
+/// is full and the wire beside it steps onto it as `SIDE`; shut, the box is a full
+/// cube and the wire climbs (`UP`). `ShulkerBoxBlockEntity.doNeighborUpdates`,
+/// when the lid starts and finishes moving, is what asks the wire again.
+#[test]
+#[ignore = "daily"]
+fn a_wire_beside_an_open_shulker_box_facing_down_connects_to_its_side() {
+    let mut w = world!();
+    let (stone, wire) = (w.id("stone", &[]), w.id("redstone_wire", &[]));
+    let box_pos = BlockPos::new(1, 1, 0);
+    let on_box = BlockPos::new(1, 2, 0);
+    let shulker = w.id("shulker_box", &[("facing", "down")]);
+    w.set(BlockPos::new(0, 0, 0), stone);
+    w.set(box_pos, shulker);
+    w.set(on_box, wire);
+    let placed = w.place(
+        "redstone",
+        BlockPos::new(0, 0, 0),
+        Direction::Up,
+        0.0,
+        0.0,
+        0.0,
+    );
+    assert!(matches!(placed, PlaceOutcome::Placed { .. }), "placed");
+    let beside = BlockPos::new(0, 1, 0);
+    assert_eq!(
+        w.prop(beside, "east"),
+        "up",
+        "a box with no lid state is shut"
+    );
+    for (closed, east) in [(false, "side"), (true, "up")] {
+        w.level.shulker_closed.insert(box_pos, closed);
+        w.b()
+            .shulker_neighbor_updates(&mut w.level, &mut w.ticks, box_pos, shulker);
+        assert_eq!(w.prop(beside, "east"), east, "closed={closed}");
+        assert!(
+            w.name(on_box).starts_with("redstone_wire"),
+            "closed={closed}: the wire on the box stands on its top face, got {}",
+            w.name(on_box)
+        );
+    }
+}
+
+/// The same read for a piston's work at progress 1, finished but not yet
+/// placed: `MovingPistonBlock` has a dynamic shape, and its support shape is the
+/// block entity's collision shape. For a moved block that is the block's own
+/// shape, back in its cell; for a retracting piston's own base it is the extended
+/// base joined with the short head now inside the cell, a full cube. A wire
+/// placed beside either in that tick climbs onto it (`UP`), where the
+/// `moving_piston` state alone has no sturdy face.
+#[test]
+#[ignore = "daily"]
+fn a_wire_climbs_onto_a_block_a_piston_has_finished_moving() {
+    // (what, the moved block and its properties, extending, the piston's own base)
+    let cases = [
+        ("a pushed stone", "stone", &[][..], true, false),
+        (
+            "a retracting piston's base",
+            "piston",
+            &[("facing", "east"), ("extended", "false")][..],
+            false,
+            true,
+        ),
+    ];
+    for (what, moved, props, extending, source) in cases {
+        let mut w = world!();
+        let (stone, wire) = (w.id("stone", &[]), w.id("redstone_wire", &[]));
+        let cell = BlockPos::new(1, 1, 0);
+        w.set(BlockPos::new(0, 0, 0), stone);
+        w.put(
+            cell,
+            w.id("moving_piston", &[("facing", "east"), ("type", "normal")]),
+        );
+        w.ticks.moving_pistons.push((
+            cell,
+            MovingPiston {
+                moved_state: w.id(moved, props),
+                direction: Direction::East,
+                extending,
+                source,
+                progress: 1.0,
+                progress_o: 0.5,
+                last_ticked: 0,
+                death_ticks: 0,
+                id: 0,
+            },
+        ));
+        w.put(BlockPos::new(1, 2, 0), wire);
+        let placed = w.place(
+            "redstone",
+            BlockPos::new(0, 0, 0),
+            Direction::Up,
+            0.0,
+            0.0,
+            0.0,
+        );
+        assert!(
+            matches!(placed, PlaceOutcome::Placed { .. }),
+            "{what}: placed"
+        );
+        assert_eq!(w.prop(BlockPos::new(0, 1, 0), "east"), "up", "{what}");
+        assert_eq!(
+            w.prop(BlockPos::new(0, 1, 0), "north"),
+            "none",
+            "{what}: a real connection, not a cross"
+        );
+    }
+}
+
 /// `DispenserBlock.neighborChanged`: `TRIGGERED` is `hasNeighborSignal(pos) ||
 /// hasNeighborSignal(pos.above())`, so power on any of its six sides, its front
 /// included (a piston skips that one), or beside the block above it, triggers it;

@@ -165,3 +165,56 @@ pub fn migrate_legacy(world: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Moves `.nbt` templates saved by older Sunrise builds from `generated/<ns>/structures/` to `structure/` without overwriting collisions.
+pub fn migrate_sunrise_generated_structures(world: &Path) -> Result<()> {
+    let generated = world.join("generated");
+    if !generated.is_dir() {
+        return Ok(());
+    }
+    let Some(root) = read_dat(&world.join("level.dat")) else {
+        return Ok(());
+    };
+    let is_sunrise = matches!(
+        root.get("Data").and_then(|data| data.get("ServerBrands")),
+        Some(Tag::List(brands)) if brands.contains(&string("sunrise"))
+    );
+    if !is_sunrise {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&generated)? {
+        let entry = entry?;
+        let ns_dir = entry.path();
+        if !ns_dir.is_dir() {
+            continue;
+        }
+        let old_root = ns_dir.join("structures");
+        if !old_root.is_dir() {
+            continue;
+        }
+        let new_root = ns_dir.join("structure");
+        move_nbt_tree(&old_root, &new_root)?;
+    }
+    Ok(())
+}
+
+fn move_nbt_tree(src_dir: &Path, dst_dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(src_dir)? {
+        let entry = entry?;
+        let src = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            move_nbt_tree(&src, &dst_dir.join(entry.file_name()))?;
+        } else if file_type.is_file() && src.extension().and_then(|e| e.to_str()) == Some("nbt") {
+            let dst = dst_dir.join(entry.file_name());
+            if dst.symlink_metadata().is_err() {
+                fs::create_dir_all(dst_dir)?;
+                fs::rename(&src, &dst)?;
+            }
+        }
+    }
+    if fs::read_dir(src_dir)?.next().is_none() {
+        let _ = fs::remove_dir(src_dir);
+    }
+    Ok(())
+}

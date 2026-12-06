@@ -1844,4 +1844,21 @@ mod upgrade_tests {
         }
         let _ = fs::remove_dir_all(&base);
     }
+
+    /// 4773 `GeneratedStructuresRenameFileFix`: old saved templates move to `structure`.
+    #[test]
+    fn an_old_worlds_saved_templates_move_to_the_structure_folder() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path();
+        let old = base.join("generated/test/structures/house.nbt");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"template").unwrap();
+
+        fix_4773(base).unwrap();
+        assert!(!old.exists());
+        assert_eq!(
+            fs::read(base.join("generated/test/structure/house.nbt")).unwrap(),
+            b"template"
+        );
+    }
 }

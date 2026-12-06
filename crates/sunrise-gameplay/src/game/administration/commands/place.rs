@@ -12,7 +12,7 @@ use {
     },
     sunrise_world::{
         compression::Compression,
-        worldgen::structure::{Mirror, Rotation, StateTransforms},
+        worldgen::structure::{Mirror, Rotation, StateTransforms, StructureTemplate},
     },
 };
 
@@ -20,25 +20,35 @@ pub(in crate::game) fn num(n: impl std::fmt::Display) -> Text {
     Text::literal(n.to_string())
 }
 
+/// Decodes a template NBT from the world's saved file first, else the selected data-pack view.
 pub fn read_template_data(
     saved: &std::path::Path,
-    prepared: &std::path::Path,
     resource: Option<sunrise_assets::resource_source::Resource>,
 ) -> Option<Tag> {
     let saved = std::iter::once_with(|| std::fs::read(saved).ok());
-    let resources = std::iter::once_with(|| match resource {
-        Some(resource) => resource.read().ok(),
-        None => std::fs::read(prepared).ok(),
-    });
+    let resources = std::iter::once_with(|| resource.and_then(|resource| resource.read().ok()));
     for bytes in saved.chain(resources).flatten() {
         let Ok(raw) = Compression::Gzip.decode(&bytes, 1 << 28) else {
             continue;
         };
-        if let Ok((named, _)) = nbt::read_named(&raw, Limits::templates()) {
+        if let Ok((mut named, _)) = nbt::read_named(&raw, Limits::templates())
+            && StructureTemplate::upgrade_nbt(&mut named.tag).is_ok()
+        {
             return Some(named.tag);
         }
     }
     None
+}
+
+/// Resolves `data/<ns>/structure/<path>.nbt` from the selected, filtered `DataPacks` view.
+pub fn template_resource(
+    data: &sunrise_level::datapack::DataPacks,
+    ns: &str,
+    path: &str,
+) -> Option<sunrise_assets::resource_source::Resource> {
+    let id = sunrise_core::identifier::Identifier::from_parts(ns, &format!("structure/{path}.nbt"))
+        .ok()?;
+    data.stack(&id).pop().map(|(_, resource)| resource)
 }
 
 impl crate::game::ServerGame<'_> {
@@ -269,3 +279,185 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::GameGameExt1 as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use sunrise_assets::resource_source::{Resource, ResourceSource};
+    use sunrise_level::{
+        datapack::{DataPack, DataPacks},
+        pack_meta::filter_of,
+    };
+
+    fn template_bytes(marker: &str) -> Vec<u8> {
+        let named = nbt::NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("marker", Tag::String(marker.into()))]),
+        };
+        Compression::Gzip
+            .encode(&nbt::write_named(&named, Limits::templates()).unwrap())
+            .unwrap()
+    }
+
+    fn pack(id: &str, files: &[(&str, &str)]) -> DataPack {
+        let files = files
+            .iter()
+            .map(|(name, marker)| ((*name).to_owned(), Resource::bytes(template_bytes(marker))))
+            .collect::<BTreeMap<_, _>>();
+        DataPack::from_source(id.to_owned(), ResourceSource::indexed(files))
+    }
+
+    /// Empty pack carrying a single `pack.mcmeta` `filter.block` rule above lower templates.
+    fn blocker(namespace: &str, path: &str) -> DataPack {
+        let meta = serde_json::json!({
+            "filter": {"block": [{"namespace": namespace, "path": path}]}
+        });
+        DataPack::from_source("file/blocker".to_owned(), ResourceSource::default())
+            .with_filter(filter_of(&meta))
+    }
+
+    fn marker(data: &DataPacks, ns: &str, path: &str) -> Option<Tag> {
+        let saved = std::path::Path::new("sunrise-template-tests/missing.nbt");
+        read_template_data(saved, template_resource(data, ns, path))?
+            .get("marker")
+            .cloned()
+    }
+
+    #[test]
+    fn a_filter_hides_a_lower_packs_template() {
+        let low = pack("file/low", &[("data/example/structure/hut.nbt", "low")]);
+        let data = DataPacks::new(&[&low, &blocker("^example$", "^structure/hut[.]nbt$")]);
+        assert_eq!(template_resource(&data, "example", "hut"), None);
+    }
+
+    #[test]
+    fn a_filter_hides_the_builtin_vanilla_template_too() {
+        let vanilla = pack(
+            "vanilla",
+            &[("data/minecraft/structure/igloo/bottom.nbt", "vanilla")],
+        );
+        let data = DataPacks::new(&[
+            &vanilla,
+            &blocker("^minecraft$", "^structure/igloo/bottom[.]nbt$"),
+        ]);
+        assert_eq!(template_resource(&data, "minecraft", "igloo/bottom"), None);
+    }
+
+    #[test]
+    fn an_unfiltered_template_resolves_from_the_selected_view() {
+        let low = pack("file/low", &[("data/example/structure/hut.nbt", "low")]);
+        let data = DataPacks::new(&[&low]);
+        assert_eq!(
+            marker(&data, "example", "hut"),
+            Some(Tag::String("low".into()))
+        );
+    }
+
+    #[test]
+    fn a_disabled_layer_provides_no_template() {
+        // A world with `vanilla` disabled selects no `minecraft` layer at all.
+        assert_eq!(
+            template_resource(&DataPacks::new(&[]), "minecraft", "igloo/bottom"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_saved_template_wins_over_the_selected_view() {
+        let low = pack("file/low", &[("data/example/structure/hut.nbt", "packed")]);
+        let data = DataPacks::new(&[&low]);
+        let root =
+            std::env::temp_dir().join(format!("sunrise-template-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let saved = root.join("generated/example/structure/hut.nbt");
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, template_bytes("saved")).unwrap();
+        let tag = read_template_data(&saved, template_resource(&data, "example", "hut")).unwrap();
+        assert_eq!(tag.get("marker"), Some(&Tag::String("saved".into())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `TemplateSource.readStructure`: a template older than the game goes through the fixers.
+    #[test]
+    fn an_older_template_is_upgraded_as_it_is_read() {
+        let block = |id: &str| {
+            let nbt = Tag::compound([("id", Tag::String(id.into()))]);
+            Tag::compound([("state", Tag::Int(0)), ("nbt", nbt)])
+        };
+        let named = nbt::NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(4884)),
+                ("blocks", Tag::List(vec![block("minecraft:bed")])),
+            ]),
+        };
+        let raw = nbt::write_named(&named, Limits::templates()).unwrap();
+        let bytes = Compression::Gzip.encode(&raw).unwrap();
+        let saved = std::path::Path::new("sunrise-template-tests/missing.nbt");
+        let tag = read_template_data(saved, Some(Resource::bytes(bytes))).unwrap();
+        // 4885 drops a bed's block entity data from the template's block.
+        let plain = Tag::compound([("state", Tag::Int(0))]);
+        assert_eq!(tag.get("blocks"), Some(&Tag::List(vec![plain])));
+    }
+
+    /// Unavailable legacy tables fail a legacy source without panicking so the next source is tried.
+    #[test]
+    #[ignore = "daily"]
+    fn missing_legacy_tables_falls_back_to_next_template_source() {
+        const CHILD: &str = "SUNRISE_TEMPLATE_PLACE_MISSING_TABLES_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "game::server_side::commands::place::tests::missing_legacy_tables_falls_back_to_next_template_source",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let report = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.status.success()
+                    && report
+                        .lines()
+                        .any(|line| line.starts_with("test result: ok. 1 passed;")),
+                "missing-tables fallback child failed:\n{report}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        sunrise_world::datafix::set_resources(dir.path());
+        let legacy = nbt::NamedTag {
+            name: "".into(),
+            tag: Tag::compound([(
+                "blocks",
+                Tag::List(vec![Tag::compound([
+                    ("state", Tag::Int(0)),
+                    ("nbt", Tag::compound([("id", Tag::String("Chest".into()))])),
+                ])]),
+            )]),
+        };
+        let legacy_raw = nbt::write_named(&legacy, Limits::templates()).unwrap();
+        let legacy_gz = Compression::Gzip.encode(&legacy_raw).unwrap();
+        let current = nbt::NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(sunrise_core::version::DATA_VERSION)),
+                ("marker", Tag::String("pack".into())),
+            ]),
+        };
+        let current_raw = nbt::write_named(&current, Limits::templates()).unwrap();
+        let current_gz = Compression::Gzip.encode(&current_raw).unwrap();
+        let saved = dir.path().join("legacy.nbt");
+        std::fs::write(&saved, &legacy_gz).unwrap();
+        let tag = read_template_data(&saved, Some(Resource::bytes(current_gz))).unwrap();
+        assert_eq!(tag.get("marker"), Some(&Tag::String("pack".into())));
+        assert_eq!(read_template_data(&saved, None), None);
+    }
+}

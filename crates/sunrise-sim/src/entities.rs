@@ -875,6 +875,8 @@ pub struct OrbLavaEffects<'a, W> {
     pub next_float: &'a mut dyn FnMut() -> f32,
     pub on_sound: &'a mut dyn FnMut([f64; 3], f32),
     pub invulnerable: &'a mut dyn FnMut(&mut W) -> bool,
+    /// `Entity.isSilent` (`Silent` in its save), asked only after a lava hurt went through: a silent orb's `lavaHurt` plays no sound and draws no pitch.
+    pub silent: &'a mut dyn FnMut() -> bool,
 }
 
 impl ExperienceOrb {
@@ -1078,8 +1080,9 @@ impl ExperienceOrb {
             context,
             side: Some(side),
         };
-        let tick =
-            self.move_before_fall(motion, player, server, next_float, border, fluids, entities);
+        let tick = self.move_before_fall(
+            motion, player, server, false, next_float, border, fluids, entities,
+        );
         self.core.velocity = self.move_restitution(motion, tick).velocity;
         motion.apply_block_speed(self.core.position, &mut self.core.velocity);
         if !tick.burnt_out {
@@ -1100,17 +1103,20 @@ impl ExperienceOrb {
                 next_float,
                 on_sound,
                 invulnerable: &mut |_| false,
+                silent: &mut || false,
             },
         );
         (stays, tick.step)
     }
 
-    /// Move and read the legacy state before the level handles the impact.
+    /// Move and read the legacy state before the level handles the impact. `refuses_burn`: `ExperienceOrb.hurtServer` refuses this tick's `onFire` damage (`isInvulnerableToBase`: an `Invulnerable` orb).
+    #[allow(clippy::too_many_arguments)]
     pub fn move_before_fall(
         &mut self,
         motion: crate::motion::BodyMotion<'_>,
         player: Option<[f64; 3]>,
         server: bool,
+        refuses_burn: bool,
         next_float: &mut dyn FnMut() -> f32,
         border: Option<&BorderGeometry>,
         fluids: &crate::motion::FluidResources,
@@ -1128,16 +1134,13 @@ impl ExperienceOrb {
         // `Entity.baseTick`'s fluid step, whose `updateFluidOnEyes` answer the
         // water branch below reads: the orb's eye, not its feet, decides.
         let (eye_in_water, in_water, in_lava) = self.update_fluids(world, fluids, context);
-        // `Entity.baseTick`'s fire step, right after the fluid step: an orb is
-        // not fire immune, so each 20th tick of a burn hurts it for 1 (out of
-        // lava; `isInLava` is false on the first tick). The client only
-        // `clearFire`s (`min(0, ticks)`). A burn that empties its health discards it.
+        // `baseTick`'s fire step: each 20th burning tick out of lava hurts it for 1 unless refused.
         let mut burnt_out = false;
         if !server {
             self.fire_ticks = self.fire_ticks.min(0);
         } else {
             if self.fire_ticks > 0 {
-                if self.fire_ticks % 20 == 0 && !(in_lava && self.ticks > 1) {
+                if self.fire_ticks % 20 == 0 && !(in_lava && self.ticks > 1) && !refuses_burn {
                     burnt_out = self.hurt(1.0);
                 }
                 self.fire_ticks -= 1;
@@ -1309,11 +1312,12 @@ impl ExperienceOrb {
             && !burnt_out
             && self.apply_lava_contact_damage_inner(
                 world,
-                fluids,
+                (collision.registry(), fluids),
                 wanted,
                 lava.next_float,
                 lava.on_sound,
                 lava.invulnerable,
+                lava.silent,
             );
         // `float friction = getAirDrag()` (0.98F), the ground's block
         // friction multiplied in as a float, widened once for the scale.
@@ -1350,15 +1354,14 @@ impl ExperienceOrb {
         self.age = self.age.wrapping_add(1);
         !discarded && !burnt_out && self.age < 6000
     }
-    /// `LavaFluid.entityInside` on the server: `Entity.lavaIgnite` (300 ticks),
-    /// then `Entity.lavaHurt`, four damage through the orb's existing hurt/discard
-    /// policy, playing the generic burn sound (`minecraft:entity.generic.burn`,
-    /// volume 0.4, pitch 2.0 + random * 0.4) on each hurt contact. This is
-    /// separate from the lava impulse at the start of the tick.
+    /// `LavaFluid.entityInside` on the server, and the same from each filled lava cauldron (`LavaCauldronBlock.entityInside`), once for each the move touches ([`lava_contacts`]): `Entity.lavaIgnite` (300 ticks), then `Entity.lavaHurt`, four damage through the orb's existing hurt/discard policy. A hurt that went through (`ExperienceOrb.hurtServer` returned true) plays the generic burn sound (`minecraft:entity.generic.burn`, volume 0.4, pitch 2.0 + random * 0.4) unless the orb is silent; a refused one plays nothing and draws no pitch. This is separate from the lava impulse at the start of the tick, which only lava fluid gives.
     pub fn apply_lava_contact_damage(
         &mut self,
         world: &World,
-        fluids: &crate::motion::FluidResources,
+        lava: (
+            &sunrise_world::registry::BlockRegistry,
+            &crate::motion::FluidResources,
+        ),
         wanted: Vec3,
         next_float: &mut dyn FnMut() -> f32,
         on_sound: &mut dyn FnMut([f64; 3], f32),
@@ -1366,29 +1369,34 @@ impl ExperienceOrb {
         let mut world = world;
         self.apply_lava_contact_damage_inner(
             &mut world,
-            fluids,
+            lava,
             wanted,
             next_float,
             on_sound,
             &mut |_| false,
+            &mut || false,
         )
     }
 
     fn apply_lava_contact_damage_inner<W: std::ops::Deref<Target = World>>(
         &mut self,
         world: &mut W,
-        fluids: &crate::motion::FluidResources,
+        (registry, fluids): (
+            &sunrise_world::registry::BlockRegistry,
+            &crate::motion::FluidResources,
+        ),
         wanted: Vec3,
         next_float: &mut dyn FnMut() -> f32,
         on_sound: &mut dyn FnMut([f64; 3], f32),
         invulnerable: &mut dyn FnMut(&mut W) -> bool,
+        silent: &mut dyn FnMut() -> bool,
     ) -> bool {
-        let contacts = fluid_contacts(
+        let contacts = lava_contacts(
             self.previous,
             self.core.position,
             Some(wanted),
             ExperienceOrb::box_at,
-            |p| fluid_height(world, fluids, p, sunrise_world::fluid::FluidKind::Lava),
+            |p| LavaCell::at(world, registry, fluids, p),
         );
         if contacts > 0 {
             // LAVA_IGNITE applies before its step's lavaHurt
@@ -1397,16 +1405,22 @@ impl ExperienceOrb {
             self.fire_ticks = self.fire_ticks.max(300);
         }
         for _ in 0..contacts {
-            let dead = !invulnerable(world) && self.hurt(4.0);
-            let pitch = 2.0 + next_float() * 0.4;
-            on_sound(
-                [
-                    self.core.position.x,
-                    self.core.position.y,
-                    self.core.position.z,
-                ],
-                pitch,
-            );
+            // `lavaHurt`: the sound only after `hurtServer` returned true.
+            if invulnerable(world) {
+                continue;
+            }
+            let dead = self.hurt(4.0);
+            if !silent() {
+                let pitch = 2.0 + next_float() * 0.4;
+                on_sound(
+                    [
+                        self.core.position.x,
+                        self.core.position.y,
+                        self.core.position.z,
+                    ],
+                    pitch,
+                );
+            }
             if dead {
                 return true;
             }
@@ -5326,15 +5340,24 @@ mod orb_lava_tests {
             &crate::assets::Assets,
         ),
     ) {
-        let Some(v) = crate::test_fixtures::vanilla() else {
-            eprintln!("orb lava fixture unavailable: prepared resources missing");
-            return;
-        };
-        let (assets, facts) = (&v.assets, &v.facts);
-        let fluids = crate::motion::FluidResources::new(assets, facts).unwrap();
-        let collision = &v.collision;
+        static FIXTURE: std::sync::OnceLock<(
+            crate::assets::Assets,
+            BlockFacts,
+            BlockCollisionRegistry<'static>,
+            crate::motion::FluidResources,
+        )> = std::sync::OnceLock::new();
+        let (assets, facts, collision, fluids) = FIXTURE.get_or_init(|| {
+            let root = crate::prepared_test_root::prepared_root(&[
+                sunrise_core::prepared_test_support::SERVER_INPUTS,
+            ]);
+            let assets = crate::assets::Assets::load(&root).unwrap();
+            let facts = BlockFacts::load(&root, assets.registry).unwrap();
+            let collision = crate::collisions::load(&root, assets.registry).unwrap();
+            let fluids = crate::motion::FluidResources::new(&assets, &facts).unwrap();
+            (assets, facts, collision, fluids)
+        });
         let mut world = World::test_scene_with_placements(assets, &[], 3).unwrap();
-        f(&mut world, facts, collision, &fluids, assets);
+        f(&mut world, facts, collision, fluids, assets);
     }
 
     fn sample_orb(at: Vec3, health: i32) -> ExperienceOrb {
@@ -5483,13 +5506,14 @@ mod orb_lava_tests {
 
     #[test]
     #[ignore = "daily"]
-    fn an_invulnerable_orb_keeps_its_health_but_still_emits_lava_sound() {
+    fn an_invulnerable_orb_keeps_its_health_and_plays_no_lava_sound() {
         with_fixture(|world, facts, collision, fluids, assets| {
             let lava = assets.registry.default_state("minecraft:lava").unwrap();
             world.set(20, 4, 20, lava).unwrap();
             let mut orb = sample_orb(Vec3::new(20.5, 4.1, 20.5), 5);
             let mut sounds = 0;
             let mut calls = 0;
+            let mut draws = 0;
             let context = crate::test_resources::server_loop_context();
             let side = crate::motion::dry_side();
             let motion = crate::motion::BodyMotion {
@@ -5500,7 +5524,8 @@ mod orb_lava_tests {
                 context,
                 side: Some(side),
             };
-            let tick = orb.move_before_fall(motion, None, true, &mut || 0.0, None, fluids, &[]);
+            let tick =
+                orb.move_before_fall(motion, None, true, false, &mut || 0.0, None, fluids, &[]);
             orb.core.velocity = orb.move_restitution(motion, tick).velocity;
             assert!(orb.finish_tick(
                 &mut &mut *world,
@@ -5509,17 +5534,23 @@ mod orb_lava_tests {
                 tick,
                 true,
                 OrbLavaEffects {
-                    next_float: &mut || 0.0,
+                    next_float: &mut || {
+                        draws += 1;
+                        0.0
+                    },
                     on_sound: &mut |_, _| sounds += 1,
                     invulnerable: &mut |_| {
                         calls += 1;
                         true
                     },
+                    silent: &mut || false,
                 },
             ));
+            // An invulnerable orb refuses `lavaHurt`: no sound or pitch, but it is lit.
             assert_eq!(orb.health, 5);
+            assert_eq!(orb.fire_ticks, 300);
             assert_eq!(calls, 1);
-            assert_eq!(sounds, 1);
+            assert_eq!((sounds, draws), (0, 0));
         });
     }
 
@@ -5798,7 +5829,7 @@ mod orb_lava_tests {
             let mut multi_sounds = Vec::new();
             let discarded = multi_orb.apply_lava_contact_damage(
                 world,
-                fluids,
+                (assets.registry, fluids),
                 wanted,
                 &mut || float_draws.remove(0),
                 &mut |pos, pitch| multi_sounds.push((pos, pitch)),
@@ -5820,7 +5851,18 @@ pub fn fluid_height(
     p: BlockPos,
     family: sunrise_world::fluid::FluidKind,
 ) -> Option<f64> {
-    let fluid = fluids.fluid(world.block(p.x, p.y, p.z));
+    fluid_height_in(world, fluids, p, world.block(p.x, p.y, p.z), family)
+}
+
+/// [`fluid_height`] for the cell at `p` whose block state the caller already read.
+fn fluid_height_in(
+    world: &World,
+    fluids: &crate::motion::FluidResources,
+    p: BlockPos,
+    state: sunrise_world::registry::BlockStateId,
+    family: sunrise_world::fluid::FluidKind,
+) -> Option<f64> {
+    let fluid = fluids.fluid(state);
     if !fluid.kind().same_family(family) {
         return None;
     }
@@ -5844,10 +5886,141 @@ pub fn fluid_contacts(
     bounds_at: impl Fn(Vec3) -> Aabb,
     mut height: impl FnMut(BlockPos) -> Option<f64>,
 ) -> usize {
-    let delta = to.subtract(from);
-    let mut visited = std::collections::HashSet::new();
+    cell_contacts(from, to, wanted, bounds_at, |p, touches| {
+        usize::from(height(p).is_some_and(|height| touches(&fluid_box(p, height))))
+    })
+}
+
+/// [`fluid_contacts`] over the moves of one `applyEffectsFromBlocks`, with one visited set ([`lava_contacts_along`]).
+pub fn fluid_contacts_along(
+    moves: &[Movement],
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    mut height: impl FnMut(BlockPos) -> Option<f64>,
+) -> usize {
+    cells_along(moves, bounds_at, |p, touches| {
+        usize::from(height(p).is_some_and(|height| touches(&fluid_box(p, height))))
+    })
+}
+
+/// The lava a cell holds for `Entity.checkInsideBlocks`: a filled lava cauldron, met through its inside shape (`LavaCauldronBlock.getEntityInsideCollisionShape`), and the height of its lava fluid, met through the fluid's box (`collidedWithFluid`; None where there is none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LavaCell {
+    pub cauldron: bool,
+    pub fluid: Option<f64>,
+}
+
+impl LavaCell {
+    /// The lava at `p` of `world`: `Entity.checkInsideBlocks`'s `level.getBlockState(pos)` and that state's `getFluidState`.
+    pub fn at(
+        world: &World,
+        registry: &sunrise_world::registry::BlockRegistry,
+        fluids: &crate::motion::FluidResources,
+        p: BlockPos,
+    ) -> Self {
+        let state = world.block(p.x, p.y, p.z);
+        if registry
+            .state(state)
+            .is_some_and(|s| s.name == "minecraft:lava_cauldron")
+        {
+            // `LavaCauldronBlock` keeps the default empty fluid state.
+            return Self {
+                cauldron: true,
+                fluid: None,
+            };
+        }
+        let lava = sunrise_world::fluid::FluidKind::Lava;
+        Self {
+            cauldron: false,
+            fluid: fluid_height_in(world, fluids, p, state, lava),
+        }
+    }
+}
+
+/// `Entity.checkInsideBlocks` meeting lava over a move, as [`fluid_contacts`] walks it: each filled lava cauldron (`LavaCauldronBlock.entityInside`) and each lava fluid (`LavaFluid.entityInside`) the entity's box touches. Both queue `LAVA_IGNITE` and a `lavaHurt`, so a cell counts once for each of the two it touches, and is visited once. A lava cauldron is no fluid: what sees only lava fluid (`isInLava`) never sees one.
+pub fn lava_contacts(
+    from: Vec3,
+    to: Vec3,
+    wanted: Option<Vec3>,
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    lava: impl FnMut(BlockPos) -> LavaCell,
+) -> usize {
+    lava_contacts_along(&[Movement { from, to, wanted }], bounds_at, lava)
+}
+
+/// One of the moves `Entity.applyEffectsFromBlocks` walks (`Entity.Movement`): `wanted` is the uncollided delta `Entity.move` was asked for (`axisDependentOriginalMovement`), whose axis order the walk takes; None for a move swept in one segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Movement {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub wanted: Option<Vec3>,
+}
+
+/// [`lava_contacts`] over the moves of one `applyEffectsFromBlocks` (`Entity.checkInsideBlocks(List<Movement>, ...)`): one visited set for all of them, so a cell two moves touch counts once.
+pub fn lava_contacts_along(
+    moves: &[Movement],
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    mut lava: impl FnMut(BlockPos) -> LavaCell,
+) -> usize {
+    cells_along(moves, bounds_at, |p, touches| lava(p).contacts(p, touches))
+}
+
+impl LavaCell {
+    /// How many of this cell's lava blocks at `p` a walk step meets: `touches` reaches the cauldron's filled shape, or the lava fluid's box (`collidedWithFluid`), one for each.
+    pub fn contacts(self, p: BlockPos, touches: &dyn Fn(&Aabb) -> bool) -> usize {
+        let offset = Vec3::from_block(p);
+        let cauldron = self.cauldron
+            && crate::block_contact::lava_cauldron_filled_shape()
+                .boxes()
+                .iter()
+                .any(|b| touches(&b.move_by(offset)));
+        usize::from(cauldron) + usize::from(touches_fluid(p, self.fluid, touches))
+    }
+}
+
+/// `Entity.collidedWithFluid` in a walk step: whether `touches` reaches the box of the fluid `height` tall at `p` (None where there is none).
+pub fn touches_fluid(p: BlockPos, height: Option<f64>, touches: &dyn Fn(&Aabb) -> bool) -> bool {
+    height.is_some_and(|height| touches(&fluid_box(p, height)))
+}
+
+/// `FluidState.getAABB`: the fluid's box in the cell at `p`, `height` tall.
+fn fluid_box(p: BlockPos, height: f64) -> Aabb {
+    let min = Vec3::from_block(p);
+    Aabb::new(min, min.add_vector(Vec3::new(1.0, height, 1.0)))
+}
+
+/// The walk [`fluid_contacts`] and [`lava_contacts`] share: `touched(p, touches)` says how many of the cell's shapes the move touches, where `touches(box)` sweeps the entity's box along the current segment against that world-space box (`collidedWithShapeMovingFrom`). A cell something touched is visited and never counted again; the others stay open to a later segment.
+fn cell_contacts(
+    from: Vec3,
+    to: Vec3,
+    wanted: Option<Vec3>,
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    touched: impl FnMut(BlockPos, &dyn Fn(&Aabb) -> bool) -> usize,
+) -> usize {
+    cells_along(&[Movement { from, to, wanted }], bounds_at, touched)
+}
+
+/// [`cell_contacts`] over several moves, in order, with one visited set (`Entity.checkInsideBlocks(List<Movement>, ...)`); each move has its own budget of 16 iterations.
+fn cells_along(
+    moves: &[Movement],
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    mut touched: impl FnMut(BlockPos, &dyn Fn(&Aabb) -> bool) -> usize,
+) -> usize {
     let mut contacts = 0;
-    let mut remaining = 16;
+    walk_inside_blocks(moves, bounds_at, |p, _, touches| {
+        let count = touched(p, touches);
+        contacts += count;
+        count > 0
+    });
+    contacts
+}
+
+/// `Entity.checkInsideBlocks(List<Movement>, ...)`: the walk [`cells_along`] counts with, handing each cell it reaches to `enter(p, step, touches)`. `step` is the walk's `iteration` for that cell, which `InsideBlockEffectApplier.StepBasedCollector.advanceStep` groups a pass's effects by. `touches(box)` sweeps the entity's box along the current segment against a world-space box (`collidedWithShapeMovingFrom`). A cell `enter` says it entered is visited and never handed over again in the walk; the others stay open to a later segment. Each move has its own budget of 16 iterations.
+pub fn walk_inside_blocks(
+    moves: &[Movement],
+    bounds_at: impl Fn(Vec3) -> Aabb,
+    mut enter: impl FnMut(BlockPos, i32, &dyn Fn(&Aabb) -> bool) -> bool,
+) {
+    let mut visited = std::collections::HashSet::new();
     let mut segment = |start: Vec3, end: Vec3, budget: i32| {
         let mut iterations = 0;
         let epsilon = f64::from(1.0e-5_f32);
@@ -5865,44 +6038,46 @@ pub fn fluid_contacts(
                 if visited.contains(&p) {
                     return true;
                 }
-                if let Some(height) = height(p) {
-                    let min = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
-                    let fluid = Aabb::new(min, min.add_vector(Vec3::new(1.0, height, 1.0)));
-                    if bounds_at(start).collided_along_vector(end.subtract(start), &[fluid]) {
-                        visited.insert(p);
-                        contacts += 1;
-                    }
+                let touches = |shape: &Aabb| {
+                    bounds_at(start)
+                        .collided_along_vector(end.subtract(start), std::slice::from_ref(shape))
+                };
+                if enter(p, step, &touches) {
+                    visited.insert(p);
                 }
                 true
             },
         );
         iterations + 1
     };
-    if let Some(wanted) = wanted.filter(|_| delta.length_squared() > 0.0) {
-        // Direction.axisStepOrder uses the original, uncollided movement.
-        let order = if wanted.x.abs() < wanted.z.abs() {
-            [1, 2, 0]
-        } else {
-            [1, 0, 2]
-        };
-        let components = delta.components();
-        let mut start = from;
-        for axis in order {
-            if components[axis] != 0.0 {
-                let mut end = start.components();
-                end[axis] += components[axis];
-                let end = Vec3::new(end[0], end[1], end[2]);
-                remaining -= segment(start, end, remaining);
-                start = end;
+    for &Movement { from, to, wanted } in moves {
+        let delta = to.subtract(from);
+        let mut remaining = 16;
+        if let Some(wanted) = wanted.filter(|_| delta.length_squared() > 0.0) {
+            // Direction.axisStepOrder uses the original, uncollided movement.
+            let order = if wanted.x.abs() < wanted.z.abs() {
+                [1, 2, 0]
+            } else {
+                [1, 0, 2]
+            };
+            let components = delta.components();
+            let mut start = from;
+            for axis in order {
+                if components[axis] != 0.0 {
+                    let mut end = start.components();
+                    end[axis] += components[axis];
+                    let end = Vec3::new(end[0], end[1], end[2]);
+                    remaining -= segment(start, end, remaining);
+                    start = end;
+                }
             }
+        } else {
+            remaining -= segment(from, to, remaining);
         }
-    } else {
-        remaining -= segment(from, to, remaining);
+        if remaining <= 0 {
+            segment(to, to, 1);
+        }
     }
-    if remaining <= 0 {
-        segment(to, to, 1);
-    }
-    contacts
 }
 
 #[cfg(test)]
@@ -5930,6 +6105,57 @@ mod orb_lava_shape_tests {
         assert_eq!(contacts(through, end), 1);
         let away = Vec3::new(-1.0, 0.1, -1.0);
         assert_eq!(contacts(away, away), 0);
+    }
+
+    /// A filled lava cauldron at the origin and, where `fluid`, lava (8/9 high) in the cell east of it; an orb moving from `from` to `to`.
+    fn lava(from: Vec3, to: Vec3, cauldron: bool, fluid: bool) -> usize {
+        lava_contacts(
+            from,
+            to,
+            Some(to.subtract(from)),
+            ExperienceOrb::box_at,
+            |p| LavaCell {
+                cauldron: cauldron && p == BlockPos::new(0, 0, 0),
+                fluid: (fluid && p == BlockPos::new(1, 0, 0)).then_some(f64::from(8.0_f32 / 9.0)),
+            },
+        )
+    }
+
+    #[test]
+    fn a_lava_cauldron_is_met_through_its_filled_shape() {
+        let still = |at: Vec3| lava(at, at, true, false);
+        // On the floor (4 pixels up), in the lava.
+        assert_eq!(still(Vec3::new(0.5, 0.25, 0.5)), 1);
+        // The same cell holding no lava cauldron.
+        let floor = Vec3::new(0.5, 0.25, 0.5);
+        assert_eq!(lava(floor, floor, false, false), 0);
+        // Above the lava (15 pixels) inside the rim: the opening is not part of the shape.
+        assert_eq!(still(Vec3::new(0.5, 0.95, 0.5)), 0);
+        // Into the outer wall, which is part of the shape.
+        assert_eq!(still(Vec3::new(-0.2, 0.5, 0.5)), 1);
+        // Flush against the outer wall: the deflated box never reaches the cell.
+        assert_eq!(still(Vec3::new(-0.25, 0.5, 0.5)), 0);
+        // Dropping through the opening into the lava.
+        assert_eq!(
+            lava(
+                Vec3::new(0.5, 1.5, 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                true,
+                false
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_lava_cauldron_and_lava_fluid_each_count_once() {
+        // Over the cauldron's east wall and into the lava beside it.
+        let between = Vec3::new(1.0, 0.25, 0.5);
+        assert_eq!(lava(between, between, true, true), 2);
+        assert_eq!(lava(between, between, false, true), 1);
+        // Every axis segment of this move is inside the cauldron: still one hurt.
+        let (from, to) = (Vec3::new(0.5, 0.5, 0.3), Vec3::new(0.6, 0.3, 0.5));
+        assert_eq!(lava(from, to, true, false), 1);
     }
 
     #[test]

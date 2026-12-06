@@ -371,6 +371,7 @@ impl crate::game::ClientGame<'_> {
             level,
             facts: self.common.res.facts(),
             biomes: self.common.res.biomes(),
+            biome_zoom: self.client.streaming.biome_zoom,
             behaviours: self.common.res.behaviours(),
             tables: sunrise_gameplay_common::game::native_block_tables::BlockTables::new(
                 &self.common.res,

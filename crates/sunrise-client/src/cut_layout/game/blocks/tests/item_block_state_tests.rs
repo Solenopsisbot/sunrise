@@ -103,4 +103,29 @@ fn a_block_state_component_does_not_update_neighbours() {
         Some("true"),
         "an ordinary placement still notifies its neighbours"
     );
+    // `minecraft:block_state` runs after the primary `setBlock`, so a structure block entity keeps initial LOAD mode.
+    game.set_allow_commands(true);
+    let top = Hit {
+        pos: LAMP,
+        face: [0, 1, 0],
+        point: [
+            f64::from(LAMP[0]) + 0.5,
+            f64::from(LAMP[1]) + 1.0,
+            f64::from(LAMP[2]) + 0.5,
+        ],
+        inside: false,
+    };
+    *game.held_mut() = Some(with_block_state(
+        "minecraft:structure_block",
+        &[("mode", "corner")],
+    ));
+    assert!(game.use_hand(Some(&top)).unwrap());
+    let sb = [LAMP[0], LAMP[1] + 1, LAMP[2]];
+    assert_eq!(property(&*game, sb, "mode").as_deref(), Some("corner"));
+    match game.world.block_entities.get(&(sb[0], sb[1], sb[2])) {
+        Some(sunrise_level::containers::BlockEntity::StructureBlock(block)) => {
+            assert_eq!(block.mode.serialized_name(), "load");
+        }
+        other => panic!("expected a structure block entity, got {other:?}"),
+    }
 }

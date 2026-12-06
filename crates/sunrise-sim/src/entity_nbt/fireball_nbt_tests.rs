@@ -717,3 +717,20 @@ fn throwable_item_codec_falls_back_on_rejected_input_and_never_lets_raw_override
         ]))
     );
 }
+
+/// #7954: `NoAI` and `PersistenceRequired` are a mob's, so a frame given them does not save them.
+#[test]
+fn a_frame_does_not_save_mob_flags() {
+    for kind in ["minecraft:item_frame", "minecraft:glow_item_frame"] {
+        let tag = Tag::compound([
+            ("id", string(kind)),
+            ("block_pos", Tag::IntArray(vec![4, 102, 6])),
+            ("NoAI", Tag::Byte(1)),
+            ("PersistenceRequired", Tag::Byte(1)),
+        ]);
+        let frame = item_frame_from_nbt(&tag, 17).unwrap();
+        let saved = item_frame_to_nbt(&frame, [1, 2, 3, 4], Some(&tag), &Default::default());
+        assert!(saved.get("NoAI").is_none(), "{kind}");
+        assert!(saved.get("PersistenceRequired").is_none(), "{kind}");
+    }
+}

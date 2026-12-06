@@ -69,12 +69,6 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         Some(entity.fields().position)
     }
 
-    /// The block entity's level.
-    fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
-        self.native_block_entity_target(entity)?;
-        Some(entity.fields().level)
-    }
-
     /// The data saved without identity or position metadata
     /// (`BlockEntity.saveWithoutMetadata`).
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {

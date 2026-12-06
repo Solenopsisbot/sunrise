@@ -173,6 +173,11 @@ impl UnspawnedMobWrite for PendingMob {
     }
 
     #[inline]
+    fn set_invulnerable(&mut self, invulnerable: bool) -> Result<(), UnspawnedMobError> {
+        native_unspawned_mob::write_mob_set_invulnerable(&mut self.mob, invulnerable)
+    }
+
+    #[inline]
     fn set_silent(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
         native_unspawned_mob::write_mob_set_silent(&mut self.mob, on)
     }

@@ -711,11 +711,12 @@ impl crate::game::ServerGame<'_> {
             // explicit random source. LootContext uses the table's sequence,
             // or the level random if the table has no sequence.
             let luck = hook.luck as f32 + owner_luck;
+            // Check against current tables because a reload may have added or removed the table.
             let table = hook
                 .medium
                 .as_ref()
-                .and_then(|m| m.loot_table.as_deref())
-                .unwrap_or(FISHING_TABLE);
+                .and_then(|m| self.medium_table(m.mod_id, m.loot_table.as_deref()?));
+            let table = table.as_deref().unwrap_or(FISHING_TABLE);
             // `LootContextParamSets.FISHING`: the hook is THIS_ENTITY, the rod
             // the TOOL, and the hook's position the ORIGIN; its owner is the
             // attacking entity.
@@ -1100,22 +1101,9 @@ impl crate::game::ServerGame<'_> {
         let surface = medium.as_ref().map(|m| m.answer.surface);
         match medium {
             Some(m) => {
-                let loot_table = match h.medium.take() {
-                    Some(kept)
-                        if kept.mod_id == m.mod_id && kept.answered == m.answer.loot_table =>
-                    {
-                        kept.loot_table
-                    }
-                    _ => m
-                        .answer
-                        .loot_table
-                        .as_deref()
-                        .and_then(|id| self.medium_table(m.mod_id, id)),
-                };
                 h.medium = Some(HookMedium {
                     mod_id: m.mod_id,
-                    answered: m.answer.loot_table,
-                    loot_table,
+                    loot_table: m.answer.loot_table,
                     lure_ticks: m.answer.lure_ticks,
                 });
             }

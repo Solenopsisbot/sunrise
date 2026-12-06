@@ -343,7 +343,6 @@ pub mod creator_mod_id;
 pub mod crop_grow;
 pub mod custom_click_action;
 pub mod custom_spawners;
-pub mod customize_boss_event_progress;
 pub mod customize_chat_overlay;
 pub mod damage_item;
 pub mod data_maps_updated;

@@ -351,6 +351,7 @@ sunrise-client cut_layout::game::server_side::core_tests_server::eager_saves_wai
 sunrise-client cut_layout::game::server_side::core_tests_server::fence_ties_without_a_lead_only_on_main_hand lib daily resources
 sunrise-client cut_layout::game::core_tests::knot_command_view_tests::commands_see_the_knot_a_restored_fence_leash_ties lib daily resources
 sunrise-client cut_layout::game::core_tests::pet_order_tests::the_collars_own_dye_leaves_a_wolf_as_it_was lib daily resources
+sunrise-client cut_layout::game::core_tests::pet_order_tests::the_collars_read_the_stacks_dye_component_through_the_tag lib daily resources
 sunrise-client cut_layout::game::server_side::core_tests_server::reload_resolves_parts_against_reloaded_tags lib daily resources
 sunrise-client cut_layout::game::server_side::core_tests_server::right_click_block_controls_cauldron_use lib daily resources
 sunrise-client cut_layout::game::core_tests::wind_charge_burst_tests::a_nether_charge_bursts_above_the_nethers_top lib daily resources
@@ -1905,6 +1906,10 @@ sunrise-client cut_layout::game::server_side::nether_portal::arrival_effects_tes
 sunrise-client cut_layout::game::server_side::nether_portal::portal_spawn_tests::a_portal_over_glowstone_or_bedrock_spawns_no_piglin lib daily resources
 sunrise-client cut_layout::game::client_side::nether_portal_client::portal_spawn_tests::a_portal_over_obsidian_spawns_a_grunting_piglin lib daily resources
 sunrise-client cut_layout::game::client_side::nether_portal_client::respawn_attributes_state::tests::a_new_player_after_a_portal_keeps_the_old_ones_modifiers lib daily resources
+sunrise-client cut_layout::game::client_side::nether_portal_client::respawn_attributes_state::tests::attributes_sent_before_the_first_position_after_a_login_hold lib daily resources
+sunrise-client cut_layout::game::client_side::nether_portal_client::respawn_attributes_state::tests::a_second_respawn_before_the_position_drops_the_modifiers_it_does_not_keep lib daily resources
+sunrise-client cut_layout::game::client_side::nether_portal_client::respawn_attributes_state::tests::a_modifier_dropped_by_a_respawn_does_not_come_back_with_a_later_keep lib daily resources
+sunrise-client cut_layout::game::client_side::nether_portal_client::respawn_attributes_state::tests::a_replaced_session_does_not_take_a_pending_respawns_attributes lib daily resources
 sunrise-client cut_layout::game::server_side::nether_portal::stand_tests::armor_stands_in_a_nether_portal_go_through_and_cool_down lib daily resources
 sunrise-client cut_layout::game::client_side::nether_portal_client::stand_tests::the_portal_effect_keeps_the_screens_that_allow_it lib daily resources
 sunrise-client cut_layout::game::server_side::nether_portal::tests::a_mod_cancels_one_items_portal_trip_and_allows_the_other lib daily resources

@@ -1815,16 +1815,16 @@ pub mod tests {
     use sunrise_sim::mobs::Mob;
 
     #[cfg(test)]
-    #[cfg(any())]
     #[test]
     #[ignore = "daily"]
     fn a_dispenser_keeps_the_egg_if_its_type_cannot_spawn_in_peaceful() {
+        use crate::game::server_side::creatures_server::peaceful_fixture;
         use {
             sunrise_gameplay_common::game::execution_role::ExecutionRole,
             sunrise_gameplay_common::game::server_side::commands::peaceful_tests,
         };
 
-        peaceful_tests::with_types(ExecutionRole::IntegratedServer, |game| {
+        peaceful_fixture::with_types(ExecutionRole::IntegratedServer, |game| {
             let egg = peaceful_tests::trader_egg();
             let dispense = |game: &mut crate::game::ServerGame<'_>| {
                 game.dispense_spawn_egg((4, 64, 4), Direction::Up, egg.clone())

@@ -34,7 +34,7 @@ impl ClientGame<'_> {
         // PlayerSkin.Patch: a `texture` override replaces the profile's skin.
         if let Some(texture) = &skin.texture
             && let Some(sprite) = skins::patch_skin(
-                texture,
+                &texture.id,
                 &mut self.client.skin_downloads.0.borrow_mut(),
                 |location| self.client.gui.atlas.sprites.contains_key(location),
             )

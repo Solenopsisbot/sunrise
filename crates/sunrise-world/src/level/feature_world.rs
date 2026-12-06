@@ -177,6 +177,9 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         Ok(self.sim.level.world_seed())
     }
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        Ok(self.sim.level.level_key())
+    }
     fn state_collision_empty(
         &mut self,
         state: BlockStateId,

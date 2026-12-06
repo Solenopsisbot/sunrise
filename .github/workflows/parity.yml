@@ -201,8 +201,12 @@ jobs:
           # beside the harnesses (signal 9: mount_control and damage_catalog on main, 2026-11-16). A package left
           # to the harness compiles inside the harness's own time limit (dragon_contacts gives cargo 240 s, and
           # its tests moved to sunrise-gameplay in 7127d19eae).
+          # And the packages a harness gives oracle_harness.lib_test_binary by name.
           packages=$({ grep -ohE "[\"']test[\"'], ([\"']--locked[\"'], )?[\"']-p[\"'], [\"'][a-z0-9_-]+[\"'], [\"']--lib[\"']" "${scripts[@]}" || true; } |
-            sed -E "s/.*[\"']-p[\"'], [\"']([a-z0-9_-]+)[\"'].*/\1/" | sort -u)
+            sed -E "s/.*[\"']-p[\"'], [\"']([a-z0-9_-]+)[\"'].*/\1/"
+            { grep -ohE "lib_test_binary\([a-z_]+, [\"'][a-z0-9_-]+[\"']" "${scripts[@]}" || true; } |
+            sed -E "s/.*, [\"']([a-z0-9_-]+)[\"']/\1/")
+          packages=$(printf '%s\n' $packages | sort -u)
           for package in $packages; do
             case $package in
               # Its default features carry the extras: the harnesses test it as vanilla.
@@ -215,9 +219,6 @@ jobs:
           if grep -q "lab.parity_fixtures()" "${scripts[@]}"; then
             cargo build --locked --profile test -p sunrise-parity-fixtures --features fixtures,client \
               --bin sunrise-parity-fixtures
-          fi
-          if grep -q "lab.parity_fixtures(client=False)" "${scripts[@]}"; then
-            cargo build --locked --profile test -p sunrise-parity-fixtures --features fixtures --bin sunrise-parity-fixtures
           fi
       # The build logs stay private, beside the prepared vanilla data. A failed build shows only what a daily test
       # build shows (tools/ci/ignored_tests.py compile_diagnostics): fixed error headings and tracked locations.

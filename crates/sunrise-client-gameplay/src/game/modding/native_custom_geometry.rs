@@ -6229,4 +6229,531 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             drop(game.client.mod_gpu.take());
         });
     }
+    struct ScreenSizeProbe {
+        target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
+        draw: std::sync::Arc<Mutex<Option<mod_api::PreparedWorldDraw>>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for ScreenSizeProbe {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            let fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
+                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
+                .build()
+                .unwrap();
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("screen_size_probe:world").unwrap(),
+                    Identifier::parse("screen_size_probe:core/world").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .vertex_binding(0, fmt.clone()),
+            );
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("screen_size_probe:offscreen").unwrap(),
+                    Identifier::parse("screen_size_probe:core/offscreen").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .depth_stencil(None)
+                .vertex_binding(0, fmt),
+            );
+        }
+
+        fn frame_graph_setup(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::FrameGraphSetupEvent<'_>,
+        ) {
+            let mut slot = self.target.lock().unwrap();
+            let target = *slot.get_or_insert_with(|| {
+                host.create_render_target(
+                    &mod_api::RenderTargetDescriptor::new([4, 4])
+                        .color_target(mod_api::RenderTargetFormat::Rgba8Unorm),
+                )
+                .unwrap()
+            });
+            let pipeline = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("screen_size_probe:offscreen").unwrap())
+                .unwrap();
+            let quad: [[f32; 3]; 4] = [
+                [-1.0, -1.0, 0.5],
+                [1.0, -1.0, 0.5],
+                [1.0, 1.0, 0.5],
+                [-1.0, 1.0, 0.5],
+            ];
+            event
+                .graph
+                .add_pass(
+                    mod_api::FramePassDescriptor::new(
+                        "screen_size_offscreen",
+                        mod_api::FrameTarget::Mod(target),
+                    )
+                    .after_stage(RenderLevelStage::AfterOpaqueBlocks)
+                    .clear_color_0([1.0, 0.0, 0.0, 1.0]),
+                    &mut |ctx| {
+                        ctx.draw_vertices(
+                            pipeline,
+                            &[bytemuck::cast_slice(&quad)],
+                            None,
+                            mod_api::MeshDraw::vertices(0..4),
+                            &mod_api::DrawBindings::default(),
+                        )
+                        .unwrap();
+                    },
+                )
+                .unwrap();
+        }
+
+        fn prepare_render_buffers(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
+        ) {
+            let pipeline = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("screen_size_probe:world").unwrap())
+                .unwrap();
+            let quad: [[f32; 3]; 4] = [
+                [-1.0, -1.0, 0.5],
+                [1.0, -1.0, 0.5],
+                [1.0, 1.0, 0.5],
+                [-1.0, 1.0, 0.5],
+            ];
+            let prepared = event
+                .context
+                .draw_vertices(
+                    RenderLevelStage::AfterOpaqueBlocks,
+                    pipeline,
+                    &[bytemuck::cast_slice(&quad)],
+                    None,
+                    mod_api::MeshDraw::vertices(0..4),
+                    &mod_api::DrawBindings::default(),
+                )
+                .unwrap();
+            *self.draw.lock().unwrap() = Some(prepared);
+        }
+
+        fn render_level_stage(
+            &self,
+            _: &dyn ClientHost,
+            event: &mut mod_api::RenderLevelStageEvent<'_>,
+        ) {
+            if event.stage != RenderLevelStage::AfterOpaqueBlocks {
+                return;
+            }
+            if let Some(draw) = self.draw.lock().unwrap().take() {
+                event.context.world_pass().unwrap().draw(draw).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn screen_size_tracks_world_target_at_scale_and_window_for_gui() {
+        use super::super::native_entity_refs::tests::{test_window, with_client_game};
+        use crate::game::loading_window::{loading_frame, loading_renderer};
+        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
+        use std::sync::Arc;
+        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
+        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
+        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
+
+        if run_fresh_cases_with_env(
+            "game::client_side::native_custom_geometry::tests::screen_size_tracks_world_target_at_scale_and_window_for_gui",
+            "SUNRISE_SCREEN_SIZE_SCALED_CHILD",
+            &["run"],
+            1,
+            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
+        ) {
+            return;
+        }
+        with_client_game(|game| {
+            let (_event_loop, window) = test_window([64, 64]);
+            let mut renderer =
+                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
+            renderer.set_section_cull(false).unwrap();
+
+            // HUD text shader reading Globals.ScreenSize during draw_overlay: yellow iff (64, 64).
+            let gui_program = sunrise_client_render::core_shader::validated(
+                naga::front::wgsl::parse_str(
+                    "@vertex fn main(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> {\n\
+                        return vec4<f32>(p.x / 32.0 - 1.0, 1.0 - p.y / 32.0, 0.0, 1.0);\n\
+                    }",
+                )
+                .unwrap(),
+                naga::front::wgsl::parse_str(
+                    "struct Globals {\n\
+                        camera_block_pos: vec3<i32>,\n\
+                        glint_alpha: f32,\n\
+                        camera_offset: vec3<f32>,\n\
+                        game_time: f32,\n\
+                        screen_size: vec2<f32>,\n\
+                        menu_blur_radius: i32,\n\
+                        use_rgss: i32,\n\
+                    }\n\
+                    @group(0) @binding(0) var<uniform> globals: Globals;\n\
+                    @fragment fn main() -> @location(0) vec4<f32> {\n\
+                        if globals.screen_size.x == 64.0 && globals.screen_size.y == 64.0 {\n\
+                            return vec4<f32>(1.0, 1.0, 0.0, 1.0);\n\
+                        }\n\
+                        return vec4<f32>(1.0, 0.0, 1.0, 1.0);\n\
+                    }",
+                )
+                .unwrap(),
+                Vec::new(),
+            );
+            renderer
+                .hud
+                .set_text_shader(&renderer.device, Some((&gui_program, &[])))
+                .unwrap();
+
+            game.set_renderer(Box::new(renderer));
+            game.client.title.0 = None;
+            game.client.screen = Screen::Playing;
+
+            let target = Arc::new(Mutex::new(None));
+            let draw_slot = Arc::new(Mutex::new(None));
+            mod_platform::__private::install(
+                vec![ModEntry::new(
+                    "screen_size_probe",
+                    Box::new(ScreenSizeProbe {
+                        target: target.clone(),
+                        draw: draw_slot.clone(),
+                    }),
+                )]
+                .into(),
+            );
+            let _ = take_hook_panics();
+            let mut pipelines = Vec::new();
+            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
+
+            let shaders = tempfile::tempdir().unwrap();
+            let includes = shaders.path().join("assets/minecraft/shaders/include");
+            std::fs::create_dir_all(&includes).unwrap();
+            std::fs::write(
+                includes.join("globals.glsl"),
+                "layout(std140) uniform Globals {\n\
+                    ivec3 CameraBlockPos;\n\
+                    float GlintAlpha;\n\
+                    vec3 CameraOffset;\n\
+                    float GameTime;\n\
+                    vec2 ScreenSize;\n\
+                    int MenuBlurRadius;\n\
+                    int UseRgss;\n\
+                };\n",
+            )
+            .unwrap();
+            let core = shaders.path().join("assets/screen_size_probe/shaders/core");
+            std::fs::create_dir_all(&core).unwrap();
+            let vsh = "#version 330\n\
+                in vec3 Pos;\n\
+                void main() { gl_Position = vec4(Pos, 1.0); }\n";
+            // World-stage probe: red for uv < 0.25, green for uv >= 0.5, blue otherwise.
+            let world_fsh = "#version 330\n\
+                #include <minecraft:globals.glsl>\n\
+                out vec4 fragColor;\n\
+                void main() {\n\
+                    vec2 uv = gl_FragCoord.xy / ScreenSize;\n\
+                    if (uv.x < 0.25 && uv.y < 0.25) {\n\
+                        fragColor = vec4(1.0, 0.0, 0.0, 1.0);\n\
+                    } else if (uv.x >= 0.5 && uv.y >= 0.5) {\n\
+                        fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n\
+                    } else {\n\
+                        fragColor = vec4(0.0, 0.0, 1.0, 1.0);\n\
+                    }\n\
+                }\n";
+            // Offscreen pass: green iff ScreenSize == (4, 4) from execute_offscreen_pass, else red.
+            let offscreen_fsh = "#version 330\n\
+                #include <minecraft:globals.glsl>\n\
+                out vec4 fragColor;\n\
+                void main() {\n\
+                    if (ScreenSize.x == 4.0 && ScreenSize.y == 4.0) {\n\
+                        fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n\
+                    } else {\n\
+                        fragColor = vec4(1.0, 0.0, 0.0, 1.0);\n\
+                    }\n\
+                }\n";
+            std::fs::write(core.join("world.vsh"), vsh).unwrap();
+            std::fs::write(core.join("world.fsh"), world_fsh).unwrap();
+            std::fs::write(core.join("offscreen.vsh"), vsh).unwrap();
+            std::fs::write(core.join("offscreen.fsh"), offscreen_fsh).unwrap();
+
+            let mut assets = RenderAssets::unpublished();
+            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                &sunrise_assets::resource_source::ResourceSource::directory(
+                    shaders.path().to_owned(),
+                ),
+                11,
+            )
+            .unwrap();
+            let mut renderer = game.client.renderer.0.take().unwrap();
+            renderer
+                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
+                .unwrap();
+            game.client.client_pack.render = Arc::new(assets);
+
+            let mut wall = SectionMesh::default();
+            for (pos, uv) in [[0., 0., 4.], [0., 16., 4.], [16., 16., 4.], [16., 0., 4.]]
+                .into_iter()
+                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
+            {
+                wall.solid
+                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
+            }
+            wall.sort_solid();
+            renderer.load_column(0, 0);
+            renderer.upload((0, 10, 0), &wall);
+
+            let render_frame = |renderer: &mut sunrise_client::gfx::Renderer,
+                                game: &mut ClientGame<'_>|
+             -> (Vec<u8>, [u8; 4]) {
+                renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
+                    path: "unused.png".into(),
+                    size: None,
+                    scaled: false,
+                    background: false,
+                });
+                let mut hud = sunrise_client::hud::HudBatch::new(
+                    [renderer.config.width, renderer.config.height],
+                    sunrise_client::hud::GuiScale {
+                        requested: 1,
+                        unicode: false,
+                    },
+                );
+                // Bottom-left 4x4 GUI text quad drawn live during `draw_overlay`.
+                let start = hud.vertices.len();
+                hud.quad(
+                    [[0.0, 60.0], [4.0, 60.0], [4.0, 64.0], [0.0, 64.0]],
+                    [[0.5, 0.5]; 4],
+                    0xFFFF_FFFF,
+                );
+                for v in &mut hud.vertices[start..] {
+                    v.text = 1;
+                }
+                let mut frame = loading_frame(&hud);
+                frame.title = false;
+                frame.distance = 64.0;
+                frame.detail_distance = 64.0;
+                frame.camera = DVec3::new(8.0, 104.0, 2.0);
+                frame.eye = frame.camera;
+                frame.pitch = 0.0;
+                frame.eye_rotation = [0.0, 0.0];
+                let camera = test_camera(
+                    frame.camera.to_array(),
+                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
+                );
+                let mut draw = WorldGeometry::default();
+                draw.reset(
+                    camera.position,
+                    Mat4::from_cols_array(&camera.view),
+                    [0.0; 2],
+                );
+                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
+                drop(hooks);
+                renderer.wait_submissions();
+                let panics = take_hook_panics();
+                assert!(panics.is_empty(), "{panics:?}");
+
+                let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
+                let rgba = pending.image_mut().rgba.clone();
+
+                let rt = target.lock().unwrap().expect("frame_graph_setup ran");
+                let (_, view, _) = renderer
+                    .mod_gpu()
+                    .resolve_mod_render_target_color(Some("screen_size_probe"), rt, 0)
+                    .unwrap();
+                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("screen_size offscreen probe readback"),
+                    size: 256,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut enc = renderer.device.create_command_encoder(&Default::default());
+                enc.copy_texture_to_buffer(
+                    view.texture().as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(256),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                renderer.queue.submit([enc.finish()]);
+                let slice = readback.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                renderer
+                    .device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                let offscreen_px =
+                    <[u8; 4]>::try_from(&slice.get_mapped_range().unwrap()[..4]).unwrap();
+                (rgba, offscreen_px)
+            };
+            let px = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+                let at = (y * 64 + x) * 4;
+                rgba[at..at + 4].try_into().unwrap()
+            };
+            let dump = |label: &str, rgba: &[u8], offscreen: [u8; 4]| {
+                format!(
+                    "{label}: offscreen={offscreen:?} (0,0)={:?} (31,31)={:?} (63,0)={:?} (63,63)={:?} (1,62)={:?}",
+                    px(rgba, 0, 0),
+                    px(rgba, 31, 31),
+                    px(rgba, 63, 0),
+                    px(rgba, 63, 63),
+                    px(rgba, 1, 62),
+                )
+            };
+
+            // 1. Plain route, scale 1.0 (world = 64x64, window = 64x64).
+            renderer.set_world_post(1.0, false, false, 1.0, 0.85);
+            let (plain_1x, offscreen_plain_1x) = render_frame(&mut renderer, game);
+            let plain_1x_info = dump("plain 1.0", &plain_1x, offscreen_plain_1x);
+            assert_eq!(
+                offscreen_plain_1x,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target; {plain_1x_info}"
+            );
+            assert_eq!(px(&plain_1x, 0, 0), [255, 0, 0, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 63, 0), [0, 0, 255, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 63, 63), [0, 255, 0, 255], "{plain_1x_info}");
+            assert_eq!(px(&plain_1x, 1, 62), [255, 255, 0, 255], "{plain_1x_info}");
+
+            // 2. Plain route, scale 0.5 (world = 32x32, window = 64x64).
+            renderer.set_world_post(0.5, false, false, 1.0, 0.85);
+            let (plain_half, offscreen_plain_half) = render_frame(&mut renderer, game);
+            let plain_half_info = dump("plain 0.5", &plain_half, offscreen_plain_half);
+            assert_eq!(
+                offscreen_plain_half,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target at scale 0.5; {plain_half_info}"
+            );
+            assert_eq!(px(&plain_half, 0, 0), [255, 0, 0, 255], "{plain_half_info}");
+            assert_eq!(
+                px(&plain_half, 63, 0),
+                [0, 0, 255, 255],
+                "{plain_half_info}"
+            );
+            assert_eq!(
+                px(&plain_half, 63, 63),
+                [0, 255, 0, 255],
+                "bottom-right at scale 0.5 must reach uv >= 0.5 (fails if ScreenSize is window 64); {plain_half_info}"
+            );
+            assert_eq!(
+                px(&plain_half, 1, 62),
+                [255, 255, 0, 255],
+                "live GUI draw on the same scaled frame must see window_size (64, 64); {plain_half_info}"
+            );
+
+            // Install minimal terrain + passthrough final shader pack.
+            let pack_dir = tempfile::tempdir().unwrap();
+            let pack_shaders = pack_dir.path().join("shaders");
+            std::fs::create_dir_all(&pack_shaders).unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.vsh"),
+                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("gbuffers_terrain.fsh"),
+                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(0.0, 0.0, 0.0, 1.0); }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.vsh"),
+                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pack_shaders.join("final.fsh"),
+                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
+            )
+            .unwrap();
+            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
+            let mut macros = sunrise_shaders::Macros::standard();
+            renderer.define_pack_macros(&mut macros);
+            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
+            let inputs = renderer.pack_inputs();
+            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
+            assert!(
+                renderer
+                    .set_shader_pack(0, Some(post), &[])
+                    .unwrap()
+                    .is_some()
+            );
+
+            // 3. Pack route, scale 0.5 (world = 32x32, window = 64x64).
+            let (pack_half, offscreen_pack_half) = render_frame(&mut renderer, game);
+            let pack_half_info = dump("pack 0.5", &pack_half, offscreen_pack_half);
+            assert_eq!(
+                offscreen_pack_half,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target on the pack route; {pack_half_info}"
+            );
+            // Pack targets are bottom-up, so check all three uv bands (green requires world size 32).
+            let has = |rgba: &[u8], color: [u8; 4]| rgba.as_chunks::<4>().0.contains(&color);
+            assert!(
+                has(&pack_half, [0, 255, 0, 255]),
+                "pack 0.5 must reach uv >= 0.5 (world size 32, not window 64); {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [255, 0, 0, 255]),
+                "pack 0.5 world quad misses uv < 0.25; {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [0, 0, 255, 255]),
+                "pack 0.5 world quad misses its middle band; {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [255, 255, 0, 255]),
+                "the live GUI draw on the scaled pack frame must see window_size (64, 64); {pack_half_info}"
+            );
+
+            // 4. Pack route, scale 1.0 (world = 64x64, window = 64x64): the same three bands.
+            renderer.set_world_post(1.0, false, false, 1.0, 0.85);
+            let (pack_1x, offscreen_pack_1x) = render_frame(&mut renderer, game);
+            let pack_1x_info = dump("pack 1.0", &pack_1x, offscreen_pack_1x);
+            assert_eq!(
+                offscreen_pack_1x,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target on the pack route; {pack_1x_info}"
+            );
+            assert!(
+                has(&pack_1x, [0, 255, 0, 255])
+                    && has(&pack_1x, [255, 0, 0, 255])
+                    && has(&pack_1x, [0, 0, 255, 255]),
+                "pack 1.0 world quad must still paint its three bands; {pack_1x_info}"
+            );
+
+            drop(game.client.mod_gpu.take());
+            drop(renderer);
+        });
+    }
 }

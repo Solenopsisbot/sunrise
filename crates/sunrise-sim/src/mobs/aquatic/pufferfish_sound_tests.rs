@@ -79,7 +79,7 @@ fn a_pufferfish_puffs_with_its_voice_pitch_or_in_silence() {
 #[test]
 #[ignore = "daily"]
 fn a_flopping_fish_plays_at_its_voice_pitch_or_in_silence() {
-    let ran = with_test_world(&[], |w, types| {
+    let ran = with_test_world(&[], |_, types| {
         for (name, event) in [
             ("minecraft:cod", "entity.cod.flop"),
             ("minecraft:salmon", "entity.salmon.flop"),
@@ -92,8 +92,7 @@ fn a_flopping_fish_plays_at_its_voice_pitch_or_in_silence() {
                 (m.ground.on_ground, m.vertical_collision_below) = (true, true);
                 let (_, hop) = pitch_then(&m.random);
                 let mut events = Vec::new();
-                let mut test_level = crate::health::TestLevel::new(0);
-                ai_step(&mut m, w, &mut test_level.level(), &mut events);
+                abstract_fish_ai_step(&mut m, &mut events);
                 assert!(
                     !m.ground.on_ground && m.core.velocity.y > 0.0,
                     "{name} hops"

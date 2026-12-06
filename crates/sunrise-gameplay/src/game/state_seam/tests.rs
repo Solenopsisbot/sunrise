@@ -885,3 +885,199 @@ fn placement_packet_restores_actor_and_source_and_corrects_prediction() {
         });
     });
 }
+
+fn contact_test_blocks(
+    game: &mut ServerGame<'_>,
+) -> (
+    sunrise_core::position::BlockPos,
+    sunrise_world::registry::BlockStateId,
+    sunrise_world::registry::BlockStateId,
+) {
+    let pos = sunrise_core::position::BlockPos::new(3, 64, 6);
+    let registry = game.pack.assets.registry;
+    let stone = registry.default_state("minecraft:stone").unwrap();
+    let gold = registry.default_state("minecraft:gold_block").unwrap();
+    prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
+    game.world.set(pos.x, pos.y, pos.z, stone).unwrap();
+    (pos, stone, gold)
+}
+
+#[test]
+#[ignore = "daily"]
+fn guest_turn_exit_packet_drains_a_contact_left_by_a_body_fault() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use sunrise_protocol::packets::Empty;
+    use sunrise_sim::block_contact;
+    use sunrise_world::level::LandingWrite;
+
+    run_with_game_stack(|| {
+        with_game_role(fixture_root(), ExecutionRole::IntegratedServer, |game| {
+            game.options.dedicated = Some(Vec::new());
+            open_fixture_hub(game);
+            let _out = add_player(game, A);
+            let (pos, stone, gold) = contact_test_blocks(game);
+            block_contact::in_level(game.tick, Some("minecraft:the_end"), || {
+                let fault = catch_unwind(AssertUnwindSafe(|| {
+                    game.as_guest(A, |_| {
+                        assert_eq!(block_contact::current_level(), Some("minecraft:overworld"));
+                        block_contact::landed(stone, pos, vec![LandingWrite::SetBlock(gold)]);
+                        panic!("contact was queued before the body fault");
+                    })
+                }))
+                .unwrap_err();
+                assert_eq!(
+                    fault.downcast_ref::<&str>(),
+                    Some(&"contact was queued before the body fault")
+                );
+                assert_eq!(game.server.lan_acting, None);
+                assert_eq!(block_contact::current_level(), Some("minecraft:the_end"));
+                assert!(block_contact::has_pending());
+                assert_eq!(game.world.block(pos.x, pos.y, pos.z), stone);
+
+                game.lan_guest_packet(A, S::Punch(Empty));
+                assert_eq!(block_contact::current_level(), Some("minecraft:the_end"));
+                assert!(!block_contact::has_pending());
+                assert_eq!(game.world.block(pos.x, pos.y, pos.z), gold);
+            });
+            assert_eq!(block_contact::current_level(), None);
+            assert_eq!(game.server.lan_acting, None);
+            assert_eq!(game.server.interrupted_turns, [A]);
+        });
+    });
+}
+
+struct ContactCommand(Arc<Mutex<Vec<Option<&'static str>>>>);
+
+#[mod_api::__subscriptions]
+impl Hooks for ContactCommand {
+    fn register_commands(
+        &self,
+        _: &mut dyn ServerHost,
+        event: &mut mod_api::RegisterCommandsEvent<'_>,
+    ) {
+        let seen = self.0.clone();
+        event.commands.push(
+            mod_api::Command::new("contactscope").executes(move |_, _, _| {
+                seen.lock()
+                    .unwrap()
+                    .push(sunrise_sim::block_contact::current_level());
+                Ok(1)
+            }),
+        );
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn guest_turn_exit_bare_command_leaves_contact_scope_and_queue_alone() {
+    use sunrise_gameplay_common::game::lan_actions::GuestCommand;
+    use sunrise_sim::block_contact::{self, Landed, Pending};
+    use sunrise_world::level::LandingWrite;
+
+    run_with_game_stack(|| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let entry = ModEntry::new("contact_scope", Box::new(ContactCommand(seen.clone())));
+        mod_platform::testing::with_mods(vec![entry].into(), || {
+            with_game_role(fixture_root(), ExecutionRole::IntegratedServer, |game| {
+                open_fixture_hub(game);
+                let _out = add_player(game, A);
+                game.register_native_commands();
+                let (pos, stone, gold) = contact_test_blocks(game);
+                block_contact::in_level(game.tick, Some("minecraft:the_end"), || {
+                    block_contact::landed(stone, pos, vec![LandingWrite::SetBlock(gold)]);
+                    assert_eq!(
+                        game.run_guest_command_told(GuestCommand {
+                            conn: A,
+                            command: "contactscope".into(),
+                            permission: 4,
+                            integrated: false,
+                            quiet: true,
+                        })
+                        .map(|(ok, _)| ok),
+                        Some(true)
+                    );
+                    assert_eq!(*seen.lock().unwrap(), [Some("minecraft:the_end")]);
+                    assert_eq!(block_contact::current_level(), Some("minecraft:the_end"));
+                    assert_eq!(
+                        block_contact::take_pending(),
+                        [Pending::Landed(Landed {
+                            state: stone,
+                            position: pos,
+                            writes: vec![LandingWrite::SetBlock(gold)],
+                        })]
+                    );
+                    assert_eq!(game.world.block(pos.x, pos.y, pos.z), stone);
+                });
+                assert_eq!(block_contact::current_level(), None);
+                assert_eq!(game.server.lan_acting, None);
+                assert!(game.server.interrupted_turns.is_empty());
+            });
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn guest_turn_exit_contact_drain_fault_drops_the_taken_tail() {
+    use crate::game::server_side::server_lifecycle::interrupted_turn_tests::ProbeScope;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use sunrise_protocol::packets::Empty;
+    use sunrise_sim::block_contact;
+    use sunrise_world::level::LandingWrite;
+
+    run_with_game_stack(|| {
+        with_game_role(fixture_root(), ExecutionRole::IntegratedServer, |game| {
+            game.options.dedicated = Some(Vec::new());
+            open_fixture_hub(game);
+            let _out = add_player(game, A);
+            let (first, stone, gold) = contact_test_blocks(game);
+            let second = sunrise_core::position::BlockPos::new(4, 64, 6);
+            let third = sunrise_core::position::BlockPos::new(5, 64, 6);
+            for pos in [second, third] {
+                game.world.set(pos.x, pos.y, pos.z, stone).unwrap();
+            }
+            let probes = ProbeScope::new();
+            let visits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = visits.clone();
+            probes.arm_landing(move |game, pos| {
+                seen.borrow_mut().push((
+                    pos,
+                    game.server.lan_acting,
+                    block_contact::current_level(),
+                    block_contact::has_pending(),
+                ));
+                if pos == second {
+                    panic!("landing write fault at (4, 64, 6)");
+                }
+            });
+            block_contact::in_level(game.tick, Some("minecraft:the_end"), || {
+                for pos in [first, second, third] {
+                    block_contact::landed(stone, pos, vec![LandingWrite::SetBlock(gold)]);
+                }
+                let fault = catch_unwind(AssertUnwindSafe(|| {
+                    game.lan_guest_packet(A, S::Punch(Empty))
+                }))
+                .unwrap_err();
+                assert_eq!(
+                    fault.downcast_ref::<&str>(),
+                    Some(&"landing write fault at (4, 64, 6)")
+                );
+                assert_eq!(block_contact::current_level(), Some("minecraft:the_end"));
+                assert!(!block_contact::has_pending());
+                assert_eq!(
+                    *visits.borrow(),
+                    [
+                        (first, Some(A), Some("minecraft:the_end"), false),
+                        (second, Some(A), Some("minecraft:the_end"), false),
+                    ]
+                );
+                assert_eq!(game.world.block(first.x, first.y, first.z), gold);
+                for pos in [second, third] {
+                    assert_eq!(game.world.block(pos.x, pos.y, pos.z), stone);
+                }
+            });
+            assert_eq!(game.server.lan_acting, None);
+            assert_eq!(game.server.interrupted_turns, [A]);
+        });
+    });
+}

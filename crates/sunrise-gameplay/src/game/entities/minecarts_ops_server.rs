@@ -189,15 +189,14 @@ impl ServerGame<'_> {
         if cancel {
             return false;
         }
-        let Some(i) = self.common.entities.carts.iter().position(|c| {
-            c.core.id == id
-                && c.core.join == join
-                && !self
-                    .common
-                    .persist
-                    .removals
-                    .contains(&crate::game::commands::Target::Cart(id))
-        }) else {
+        let live = |game: &Self| {
+            game.common.entities.carts.iter().position(|c| {
+                c.core.id == id
+                    && c.core.join == join
+                    && !game.common.persist.removals.contains(&target)
+            })
+        };
+        let Some(i) = live(self) else {
             return true;
         };
         let destroyed = self.common.entities.carts.update(i, |c| {
@@ -211,6 +210,10 @@ impl ServerGame<'_> {
         // VehicleEntity.hurtServer: `gameEvent(ENTITY_DAMAGE, source.getEntity())`.
         let hurt_at = self.common.entities.carts[i].core.position.components();
         self.entity_event_by("minecraft:entity_damage", hurt_at, hit.by);
+        // A `vanilla_game_event` hook may have removed carts: find this one again.
+        let Some(i) = live(self) else {
+            return true;
+        };
         if destroyed {
             let speed = self.common.entities.carts[i].core.velocity.x
                 * self.common.entities.carts[i].core.velocity.x

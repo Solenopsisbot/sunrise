@@ -247,9 +247,16 @@ impl crate::game::ClientGame<'_> {
                         );
                     }
                 }
-                ScreenDraw::Sprite { id, x, y, .. } => {
-                    batch.sprite(atlas, id, ox + *x as f32, oy + *y as f32)
-                }
+                ScreenDraw::Sprite { id, x, y, w, h } => sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    id,
+                    ox + *x as f32,
+                    oy + *y as f32,
+                    *w as f32,
+                    *h as f32,
+                    u32::MAX,
+                ),
                 ScreenDraw::Banner {
                     base,
                     layers,

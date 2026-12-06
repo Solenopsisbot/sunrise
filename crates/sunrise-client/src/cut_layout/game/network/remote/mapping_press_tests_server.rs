@@ -100,18 +100,18 @@ fn clicking_attack_on_nothing_punches_and_waits_out_the_miss_cooldown() {
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:punch"]);
         // 10, less the tick's own count down after `handleKeybinds`.
-        assert_eq!(game.clicks.miss_time, 9);
+        assert_eq!(game.client.clicks.miss_time, 9);
         assert_eq!(attack_mapping.click(game), Ok(()));
         game.remote_handle_input();
         assert_eq!(sent(packets), Vec::<String>::new(), "inside the cooldown");
-        assert_eq!(game.clicks.miss_time, 8);
+        assert_eq!(game.client.clicks.miss_time, 8);
 
-        game.clicks.miss_time = 0;
+        game.client.clicks.miss_time = 0;
         game.set_local_mode(sunrise_command::args::GameMode::Creative);
         assert_eq!(attack_mapping.click(game), Ok(()));
         game.remote_handle_input();
         assert_eq!(sent(packets), ["minecraft:punch"]);
-        assert_eq!(game.clicks.miss_time, 0, "no cooldown in creative");
+        assert_eq!(game.client.clicks.miss_time, 0, "no cooldown in creative");
     });
 }
 

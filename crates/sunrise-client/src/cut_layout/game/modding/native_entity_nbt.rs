@@ -337,6 +337,46 @@ fn replica_nbt_matches_synced_fields_and_keeps_client_defaults() {
         );
         assert_eq!(riders[0].get("UUID"), authoritative[6].get("UUID"));
 
+        // #6844: a vehicle that is no mob, boat or cart lists its riders too.
+        let passengers = |vehicle, passengers| {
+            C::SetPassengers(play::SetPassengers {
+                vehicle,
+                passengers,
+            })
+        };
+        client.handle_packet(passengers(105, vec![])).unwrap();
+        for vehicle in ["minecraft:armor_stand", "minecraft:text_display"] {
+            let i = fixtures
+                .iter()
+                .position(|(kind, ..)| *kind == vehicle)
+                .unwrap();
+            let id = i as i32 + 100;
+            client.handle_packet(passengers(id, vec![106])).unwrap();
+            let tag = client
+                .entity(id as u32)
+                .unwrap()
+                .client_nbt(client)
+                .map(Tag::Compound)
+                .unwrap();
+            let Some(Tag::List(riders)) = tag.get("Passengers") else {
+                panic!("{vehicle} has no riders: {tag:?}")
+            };
+            assert_eq!(riders.len(), 1, "{vehicle}");
+            assert_eq!(
+                riders[0].get("UUID"),
+                authoritative[6].get("UUID"),
+                "{vehicle}"
+            );
+            client.handle_packet(passengers(id, vec![])).unwrap();
+            let tag = client
+                .entity(id as u32)
+                .unwrap()
+                .client_nbt(client)
+                .map(Tag::Compound)
+                .unwrap();
+            assert_eq!(tag.get("Passengers"), None, "{vehicle} is empty again");
+        }
+
         client
             .handle_packet(add(120, "minecraft:ender_dragon", 120, 0))
             .unwrap();

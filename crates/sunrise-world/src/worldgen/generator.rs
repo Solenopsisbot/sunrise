@@ -1911,6 +1911,8 @@ pub(super) struct WorkerState {
     pub(super) mod_biome_keys: super::mod_features::ModBiomeKeys,
     /// The generator's published `neoforge:monster_room_mobs` override.
     pub(super) monster_room_mobs: super::cave::MonsterRoomMobs,
+    /// The level the generator generates, for mod features.
+    pub(super) level_key: Option<sunrise_core::level_key::LevelKey>,
     /// The world's surface rule compiled once for this worker's chunks: a
     /// `CompiledSurfaceRule` of the pipeline's random.
     surface_rule: Option<Box<dyn Any + Send>>,
@@ -2481,8 +2483,21 @@ pub struct OverworldGenerator {
     mod_biome_keys: super::mod_features::ModBiomeKeys,
     /// What its workers' monster rooms draw from when `neoforge:monster_room_mobs` is modified.
     monster_room_mobs: super::cave::MonsterRoomMobs,
+    /// The level it generates (`WorldGenLevel.getLevel().dimension()`), for its mod features;
+    /// `None` for an id that is not a valid level key.
+    level_key: Option<sunrise_core::level_key::LevelKey>,
 }
 impl OverworldGenerator {
+    /// The level it generates, which its workers' mod features answer `dimension` with.
+    pub fn level_key(&self) -> Option<sunrise_core::level_key::LevelKey> {
+        self.level_key
+    }
+    /// Name the level it generates, which its mod features read as their dimension (#7442):
+    /// the constructors that know it set it, and a superflat level's caller sets it.
+    pub fn with_level_key(mut self, level: &str) -> Self {
+        self.level_key = sunrise_core::level_key::LevelKey::parse(level).ok();
+        self
+    }
     /// The biome keys its workers' mod features answer with, which the game publishes for each
     /// data load of the world (a worker reads the current snapshot when it decorates).
     pub fn mod_biome_keys(&self) -> &super::mod_features::ModBiomeKeys {
@@ -2579,7 +2594,10 @@ impl OverworldGenerator {
         if stem["generator"]["type"].as_str() != Some("minecraft:noise") {
             return Err(resource(format!("{dimension} is not a noise generator")));
         }
-        Self::from_stem(data, seed, &stem, with_structures, regions, None)
+        Ok(
+            Self::from_stem(data, seed, &stem, with_structures, regions, None)?
+                .with_level_key(dimension),
+        )
     }
     /// The pipeline of level `stem` over its noise settings, with a mod's `terrain` in place of
     /// the noise when it has one.
@@ -2663,6 +2681,7 @@ impl OverworldGenerator {
             noise_clamped,
             mod_biome_keys: Default::default(),
             monster_room_mobs: Default::default(),
+            level_key: None,
         })
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
@@ -2735,6 +2754,7 @@ impl OverworldGenerator {
                 structure_mobs: None,
                 mod_biome_keys: self.mod_biome_keys.clone(),
                 monster_room_mobs: self.monster_room_mobs.clone(),
+                level_key: self.level_key,
                 heights: HashMap::new(),
                 surface_rule: None,
             },
@@ -3050,6 +3070,45 @@ mod tests {
         assert!(!tags.contains_key("p:broken"));
         assert_eq!(dropped.len(), 1, "{dropped:?}");
         assert!(dropped[0].contains("p:broken"));
+    }
+
+    #[test]
+    fn a_malformed_biome_tag_pack_layer_is_skipped() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(
+            scratch.path().join("biome_tags.json"),
+            r#"{"test:hill":"{\"values\":[\"test:a\"]}"}"#,
+        )
+        .unwrap();
+        let mut ov = WorldgenOverrides::default();
+        for (id, pack, json) in [
+            ("test:hill", "file/bad", r#"{"values":["#),
+            (
+                "test:hill",
+                "file/wrong",
+                r#"{"replace":true,"values":["test:c", 5]}"#,
+            ),
+            ("test:hill", "file/good", r#"{"values":["test:b"]}"#),
+            ("test:other", "file/good", r#"{"values":["test:c"]}"#),
+        ] {
+            ov.add_tag("biome_tags", id, pack, json.to_owned());
+        }
+        for required in [false, true] {
+            let mut warnings = Vec::new();
+            let tags =
+                data::load_biome_tags(scratch.path(), &ov, required, &mut warnings, |_| true)
+                    .expect("a malformed pack layer must not stop worldgen loading");
+            assert_eq!(tags["test:hill"], ["test:a", "test:b"]);
+            assert_eq!(tags["test:other"], ["test:c"]);
+            for pack in ["file/bad", "file/wrong"] {
+                assert!(
+                    warnings
+                        .iter()
+                        .any(|w| w.starts_with(&format!("{pack}: tag test:hill: "))),
+                    "{warnings:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3992,6 +4051,7 @@ mod tests {
             noise_clamped: None,
             mod_biome_keys: Default::default(),
             monster_room_mobs: Default::default(),
+            level_key: None,
         };
         let contents = |chunk: &ProtoChunk| {
             let (x0, z0) = (chunk.position().x * 16, chunk.position().z * 16);
@@ -4062,6 +4122,7 @@ mod tests {
             noise_clamped: None,
             mod_biome_keys: Default::default(),
             monster_room_mobs: Default::default(),
+            level_key: None,
         };
         let barrier = std::sync::Barrier::new(6);
         let pos = ChunkPos::new(11, -11); // ancient city for this seed

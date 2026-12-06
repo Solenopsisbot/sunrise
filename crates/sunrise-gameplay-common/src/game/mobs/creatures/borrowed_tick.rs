@@ -1,5 +1,6 @@
 //! Resumable borrowed mob-tick region; the caller owns final restoration.
 
+/// How a resumed mob pass refreshed its projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MobRefresh {
     Baseline,

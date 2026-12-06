@@ -57,7 +57,9 @@ pub trait EntityLifetimeBackendMut {
     /// A discarded dropped item immediately stops resolving. In an open
     /// transaction the removal is journaled; abort restores the item and
     /// commit delivers its removal notice. Non-item removal is immediate and
-    /// is not rolled back by this operation.
+    /// is not rolled back by this operation. An entity of a parked level is removed in that
+    /// level, put in place for the removal as `/execute in` does; the call is false for it
+    /// inside a Host transaction.
     fn entity_discard(&mut self, entity: EntityRef) -> bool;
     /// Side: server.
     /// Removes the entity for `reason` (`Entity.remove`): `Discarded`, as
@@ -68,7 +70,7 @@ pub trait EntityLifetimeBackendMut {
     /// entity's removal effects are already running, even if its handle still resolves.
     /// Removing a general entity dismounts its passengers without removing them.
     /// For dropped items, the same transaction rules apply as for
-    /// `entity_discard`.
+    /// `entity_discard`, and an entity of a parked level is removed as it removes one.
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool;
     /// Side: server.
     /// Kills the entity as `/kill` does (vanilla `Entity.kill(ServerLevel)` and

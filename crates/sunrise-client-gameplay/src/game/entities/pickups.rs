@@ -3,6 +3,8 @@
 //! adds one for every `ClientboundTakeItemEntityPacket`), drawn with the render
 //! state it had when it was taken (`extractEntity(from, 1.0F)`).
 use crate::game::ClientGame;
+use sunrise_assets::item_model::DisplayContext;
+use sunrise_client::item_render::ItemRenderState;
 use sunrise_sim::{
     entities::{ExperienceOrb, ItemEntity},
     projectiles::Projectile,
@@ -39,12 +41,20 @@ pub(in crate::game) enum Collector {
     Mob(u32),
 }
 
+/// Render state extracted at `handleTakeItemEntity` and reused across the pickup's life.
+pub(in crate::game::client_side) struct ItemPickupRender {
+    /// `ItemEntityRenderState.item`, resolved for `GROUND` with the entity's id as seed.
+    pub model: ItemRenderState,
+    /// The block's packed light at the extracted eye probe (`EntityRenderState.lightCoords`).
+    pub scene_light: u8,
+    /// `EntityRenderState.displayFireAnimation`: the flame overlay the particle draws.
+    pub on_fire: bool,
+}
+
 pub struct Pickup {
     pub(in crate::game) taken: Taken,
-    /// Extracted render state for `Taken::Item` (`(scene_light, on_fire)`), captured when
-    /// `ClientPacketListener.handleTakeItemEntity` calls `extractEntity(from, 1.0F)` to build the
-    /// `ItemPickupParticle`.
-    pub(in crate::game::client_side) item_render: Option<(u8, bool)>,
+    /// Extracted render state captured at `handleTakeItemEntity` for `Taken::Item`.
+    pub(in crate::game::client_side) item_render: Option<ItemPickupRender>,
     collector: Collector,
     life: u32,
     target: [f64; 3],
@@ -104,6 +114,27 @@ impl ClientGame<'_> {
             self.add_pickup_toward(taken, collector, target);
         }
     }
+    /// Extract the item model, eye light, and fire flag at `handleTakeItemEntity`.
+    fn extract_item_pickup(&self, item: &ItemEntity) -> ItemPickupRender {
+        let at = [
+            item.core.position.x,
+            item.core.position.y,
+            item.core.position.z,
+        ];
+        // The dropped entity ID seeds model resolution.
+        let mut owner = super::item_draw::owner_at(at, 0.0, "minecraft:item");
+        owner.entity_id = Some(item.core.id);
+        ItemPickupRender {
+            model: self.resolve_item(
+                &item.stack,
+                DisplayContext::Ground,
+                Some(&owner),
+                item.core.id as i32,
+            ),
+            scene_light: self.dropped_item_eye_light(at),
+            on_fire: self.dropped_item_is_on_fire(item),
+        }
+    }
     /// [`Self::add_pickup`] with the collector's first target given.
     pub(in crate::game) fn add_pickup_toward(
         &mut self,
@@ -112,15 +143,7 @@ impl ClientGame<'_> {
         target: [f64; 3],
     ) {
         let item_render = match &taken {
-            Taken::Item(item) => {
-                let scene_light = self.dropped_item_eye_light([
-                    item.core.position.x,
-                    item.core.position.y,
-                    item.core.position.z,
-                ]);
-                let on_fire = self.dropped_item_is_on_fire(item);
-                Some((scene_light, on_fire))
-            }
+            Taken::Item(item) => Some(self.extract_item_pickup(item)),
             _ => None,
         };
         let kind = match taken {

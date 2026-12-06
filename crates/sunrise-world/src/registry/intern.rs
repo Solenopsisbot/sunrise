@@ -98,6 +98,7 @@ impl BlockRegistry {
             data: self.data.clone(),
             shared_workers: self.shared_workers.clone(),
             saved_states: std::sync::RwLock::new(sunrise_core::fast_hash::FxHashMap::default()),
+            integer_properties: std::sync::OnceLock::new(),
         }))
     }
 }

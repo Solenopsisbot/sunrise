@@ -31,6 +31,79 @@ pub const BOARDING_COOLDOWN: i32 = 60;
 /// for their walks.
 const WALKS_BEFORE_GRID: u32 = 8;
 
+/// Per-vehicle mob-rider slot index, incrementally refreshed via `JoinList`'s
+/// indexed-write log when individual mobs are edited (velocity pushes, AI,
+/// mount changes) and rebuilt only on structural list writes or log overflow.
+#[derive(Default)]
+struct MobRiderCache {
+    stamp: Option<ListStamp>,
+    by_vehicle: FxHashMap<u32, Vec<usize>>,
+    slot_mount: Vec<Option<u32>>,
+}
+
+impl MobRiderCache {
+    fn sync_slot(&mut self, slot: usize, new_mount: Option<u32>) {
+        let Some(entry) = self.slot_mount.get_mut(slot) else {
+            return;
+        };
+        let old_mount = *entry;
+        if old_mount == new_mount {
+            return;
+        }
+        *entry = new_mount;
+        if let Some(old_vehicle) = old_mount
+            && let Some(slots) = self.by_vehicle.get_mut(&old_vehicle)
+        {
+            if let Ok(pos) = slots.binary_search(&slot) {
+                slots.remove(pos);
+            }
+            if slots.is_empty() {
+                self.by_vehicle.remove(&old_vehicle);
+            }
+        }
+        if let Some(new_vehicle) = new_mount {
+            let slots = self.by_vehicle.entry(new_vehicle).or_default();
+            if let Err(pos) = slots.binary_search(&slot) {
+                slots.insert(pos, slot);
+            }
+        }
+    }
+
+    fn ensure_fresh(&mut self, mobs: &JoinList<Mob>) {
+        let stamp = mobs.stamp();
+        if self.stamp == Some(stamp) {
+            return;
+        }
+        if let Some(prev) = self.stamp
+            && self.slot_mount.len() == mobs.len()
+            && mobs.visit_indexed_writes_since(prev, |slot| {
+                if let Some(mob) = mobs.get(slot) {
+                    self.sync_slot(slot, mob.extra.mount);
+                }
+            })
+        {
+            self.stamp = Some(stamp);
+            return;
+        }
+        self.by_vehicle.clear();
+        self.slot_mount.clear();
+        self.slot_mount.reserve(mobs.len());
+        for (slot, mob) in mobs.iter().enumerate() {
+            let mount = mob.extra.mount;
+            self.slot_mount.push(mount);
+            if let Some(vehicle) = mount {
+                self.by_vehicle.entry(vehicle).or_default().push(slot);
+            }
+        }
+        self.stamp = Some(stamp);
+    }
+
+    #[inline(always)]
+    fn slots(&self, vehicle: u32) -> &[usize] {
+        self.by_vehicle.get(&vehicle).map_or(&[][..], Vec::as_slice)
+    }
+}
+
 /// What a stretch of vehicle ticks knows about the mobs, so a boat or a minecart reads the
 /// mobs near it and not every mob of the level ([`Game::mobs_meeting`]).
 #[derive(Default)]
@@ -40,8 +113,10 @@ pub struct VehicleMobs {
     pub grid: RefCell<MobGrid>,
     /// The last query's candidates, kept for their allocation.
     near: Cell<Vec<u32>>,
-    /// Each ridden vehicle's mobs by slot, for the mob list as it stood ([`Game::resident_mob_riders`]).
-    riders: RefCell<Option<(ListStamp, FxHashMap<u32, Vec<usize>>)>>,
+    /// Each ridden vehicle's resident mobs by slot ([`Game::resident_mob_riders`]).
+    riders: RefCell<MobRiderCache>,
+    /// Separate rider index for a lifted mob list during `borrowed_tick_server`.
+    lent_riders: RefCell<MobRiderCache>,
 }
 #[derive(Default)]
 pub struct MobGrid {
@@ -553,6 +628,19 @@ impl crate::game::ServerGame<'_> {
         .is_some()
     }
 
+    /// Whether cart `id`'s removed row stays listed: a block hurt in its tick broke it.
+    fn keeps_broken_cart_row(&mut self, id: u32) -> bool {
+        if let Some((hurt, kept)) = &mut self.server.hurt_cart
+            && *hurt == id
+        {
+            *kept = true;
+            return true;
+        }
+        self.server
+            .broken_cart
+            .is_some_and(|b| b.id == id && b.kept)
+    }
+
     /// The physical sweep of an already logically removed boat or cart.
     pub(in crate::game::server_side) fn take_destroyed_vehicle_row(
         &mut self,
@@ -560,6 +648,16 @@ impl crate::game::ServerGame<'_> {
         id: u32,
     ) {
         use sunrise_gameplay_common::game::entity_memory::RemovedVehicle;
+        // A hurt-broken cart's removed row stays until `tick_cart` ends, through nested sweeps too.
+        if let Target::Cart(_) = target
+            && self.keeps_broken_cart_row(id)
+        {
+            if !self.common.persist.removals.contains(&target) {
+                self.common.persist.removals.push(target);
+            }
+            self.common.persist.notified_vehicle_removals.insert(id);
+            return;
+        }
         let vehicle = match target {
             Target::Boat(_) => self
                 .common
@@ -706,23 +804,40 @@ impl crate::game::ServerGame<'_> {
 
 impl crate::game::ServerGame<'_> {
     /// Resident mob riders in slot order, including those whose removal is pending.
-    /// During an indexed vehicle pass, all lookups share the same slots until
-    /// the mob list is next written.
+    /// Served from the per-vehicle rider index kept in step with `mobs`.
     pub(in crate::game) fn resident_mob_riders(
         &self,
         id: u32,
     ) -> impl Iterator<Item = (usize, &Mob)> {
-        let slots = <crate::game::server_side::ServerState as sunrise_gameplay_common::game::side_ops::mobs_rest::SideOps>::side_indexed_mob_rider_slots(&self.server, &self.common.entities.mobs, id);
+        let slots = (!self.common.entities.mobs.is_empty()).then(|| {
+            self.server
+                .vehicle_mobs
+                .rider_slots(&self.common.entities.mobs, id)
+        });
         let mut at = 0;
-        let mut scan = self.common.entities.mobs.iter().enumerate();
         std::iter::from_fn(move || {
-            if let Some(slots) = &slots {
-                let &slot = slots.get(at)?;
-                at += 1;
-                Some((slot, &self.common.entities.mobs[slot]))
-            } else {
-                scan.find(|(_, mob)| mob.extra.mount == Some(id))
-            }
+            let slots = slots.as_ref()?;
+            let &slot = slots.get(at)?;
+            at += 1;
+            Some((slot, &self.common.entities.mobs[slot]))
+        })
+    }
+
+    /// Mob riders inside a lifted mob list, served from `VehicleMobs::lent_riders`.
+    pub(in crate::game) fn lent_mob_riders<'a>(
+        &'a self,
+        lent_mobs: Option<&'a JoinList<Mob>>,
+        id: u32,
+    ) -> impl Iterator<Item = &'a Mob> {
+        let lent = lent_mobs.filter(|mobs| !mobs.is_empty());
+        let slots = lent.map(|mobs| self.server.vehicle_mobs.lent_rider_slots(mobs, id));
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let mobs = lent?;
+            let slots = slots.as_ref()?;
+            let &slot = slots.get(at)?;
+            at += 1;
+            Some(&mobs[slot])
         })
     }
 }
@@ -737,7 +852,34 @@ impl VehicleMobs {
 
     #[cfg(test)]
     pub(in crate::game) fn riders_cache_stamp(&self) -> Option<ListStamp> {
-        self.riders.borrow().as_ref().map(|(stamp, _)| *stamp)
+        self.riders.borrow().stamp
+    }
+
+    fn slots_from<'a>(
+        cache: &'a RefCell<MobRiderCache>,
+        mobs: &JoinList<Mob>,
+        id: u32,
+    ) -> Ref<'a, [usize]> {
+        if cache.borrow().stamp != Some(mobs.stamp()) {
+            cache.borrow_mut().ensure_fresh(mobs);
+        }
+        Ref::map(cache.borrow(), |index| index.slots(id))
+    }
+
+    pub(in crate::game) fn rider_slots<'a>(
+        &'a self,
+        mobs: &JoinList<Mob>,
+        id: u32,
+    ) -> Ref<'a, [usize]> {
+        Self::slots_from(&self.riders, mobs, id)
+    }
+
+    pub(in crate::game) fn lent_rider_slots<'a>(
+        &'a self,
+        mobs: &JoinList<Mob>,
+        id: u32,
+    ) -> Ref<'a, [usize]> {
+        Self::slots_from(&self.lent_riders, mobs, id)
     }
 
     pub(in crate::game) fn indexed_mob_rider_slots<'a>(
@@ -745,26 +887,10 @@ impl VehicleMobs {
         mobs: &JoinList<Mob>,
         id: u32,
     ) -> Option<Ref<'a, [usize]>> {
-        if !self.vehicle_mobs_indexed() {
-            return None;
+        if mobs.is_empty() {
+            return Some(Ref::map(self.riders.borrow(), |_| &[][..]));
         }
-        let stamp = mobs.stamp();
-        let cache = &self.riders;
-        if cache.borrow().as_ref().is_none_or(|(s, _)| *s != stamp) {
-            let mut by_vehicle = FxHashMap::<u32, Vec<usize>>::default();
-            for (slot, mob) in mobs.iter().enumerate() {
-                if let Some(vehicle) = mob.extra.mount {
-                    by_vehicle.entry(vehicle).or_default().push(slot);
-                }
-            }
-            cache.replace(Some((stamp, by_vehicle)));
-        }
-        Some(Ref::map(cache.borrow(), |index| {
-            index
-                .as_ref()
-                .and_then(|(_, by_vehicle)| by_vehicle.get(&id))
-                .map_or(&[][..], Vec::as_slice)
-        }))
+        Some(self.rider_slots(mobs, id))
     }
 }
 
@@ -846,5 +972,58 @@ mod tests {
         assert!(!boat_pushes(boat, at(64.1), false));
         assert!(boat_pushes(boat, at(64.5), true));
         assert!(!boat_pushes(boat, at(64.5625), true));
+    }
+
+    #[test]
+    fn rider_index_tracks_slot_edits_and_structural_changes_without_tick_window() {
+        let make = |id, mount| {
+            let mut mob = Mob::new(
+                id,
+                sunrise_sim::mobs::sensor_scan_tests::kind(),
+                Vec3::new(0.0, 64.0, 0.0),
+                0.0,
+            );
+            mob.extra.mount = mount;
+            mob
+        };
+        let cache = VehicleMobs::default();
+        assert!(!cache.vehicle_mobs_indexed());
+
+        let mut mobs: JoinList<Mob> = JoinList::default();
+        mobs.push(make(1, Some(10)));
+        mobs.push(make(2, None));
+        mobs.push(make(3, Some(10)));
+
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[0, 2]);
+        assert!(cache.rider_slots(&mobs, 99).is_empty());
+
+        // Non-mount single-slot edits keep the index synced via the slot write log.
+        mobs[0].core.velocity.x = 0.25;
+        mobs.get_mut(1).unwrap().core.velocity.z = -0.5;
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[0, 2]);
+        assert_eq!(cache.riders_cache_stamp(), Some(mobs.stamp()));
+
+        // Incremental mount, re-mount and dismount edits keep vehicle buckets sorted.
+        mobs[1].extra.mount = Some(10);
+        mobs[0].extra.mount = Some(20);
+        mobs[2].extra.mount = None;
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[1]);
+        assert_eq!(&*cache.rider_slots(&mobs, 20), &[0]);
+
+        // Structural push and remove rebuild the slot map cleanly.
+        mobs.push(make(4, Some(10)));
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[1, 3]);
+        mobs.remove(0);
+        assert!(cache.rider_slots(&mobs, 20).is_empty());
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[0, 2]);
+
+        // Separate lent-list cache tracks a lifted list without clobbering resident riders.
+        let mut lent = mobs.lift();
+        assert!(cache.rider_slots(&mobs, 10).is_empty());
+        assert_eq!(&*cache.lent_rider_slots(&lent, 10), &[0, 2]);
+        lent[0].extra.mount = None;
+        assert_eq!(&*cache.lent_rider_slots(&lent, 10), &[2]);
+        mobs.restore(lent, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        assert_eq!(&*cache.rider_slots(&mobs, 10), &[2]);
     }
 }

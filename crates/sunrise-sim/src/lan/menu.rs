@@ -4000,7 +4000,7 @@ pub(crate) mod tests {
         pouch.bundle = true;
         pouch.template = None;
         assert!(!pouch.is_bundle_item());
-        rules.0.items.insert("test:pouch".into(), pouch);
+        std::sync::Arc::make_mut(&mut rules.0.items).insert("test:pouch".into(), pouch);
 
         let context = crate::test_resources::loop_context(
             sunrise_world::native_load_context::LoopSide::Server,

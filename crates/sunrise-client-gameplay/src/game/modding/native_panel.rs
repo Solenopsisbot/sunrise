@@ -819,7 +819,16 @@ impl crate::game::ClientGame<'_> {
             } else if on {
                 let name = ["page_backward", "page_forward"][i];
                 let suffix = if hovered { "_highlighted" } else { "" };
-                batch.sprite(atlas, &format!("recipe_book/{name}{suffix}"), x, y);
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    &format!("recipe_book/{name}{suffix}"),
+                    x,
+                    y,
+                    12.0,
+                    17.0,
+                    u32::MAX,
+                );
             } else {
                 continue;
             }

@@ -361,12 +361,13 @@ impl crate::game::ClientGame<'_> {
         });
         self.render_transparent_background("beacon", batch);
         let atlas = &self.client.gui.atlas;
-        if let Some(mut r) = atlas.sprites.get("gui/container/beacon").copied() {
-            let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-            r.u1 = r.u0 + 230.0 * du;
-            r.v1 = r.v0 + HEIGHT * dv;
-            batch.rect_uv(bx, by, 230.0, HEIGHT, r, u32::MAX);
-        }
+        batch.sprite_region(
+            atlas,
+            "gui/container/beacon",
+            [bx, by, 230.0, HEIGHT],
+            256.0,
+            256.0,
+        );
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
         let label = 0xFFE0_E0E0;
         for (key, fallback, cx) in [
@@ -427,7 +428,7 @@ impl crate::game::ClientGame<'_> {
                       label: Option<&Text>| {
             let hover = inside(local, x, y, 22.0, 22.0);
             let rect = [bx + x, by + y, 22.0, 22.0];
-            match sunrise_client::widgets::resolve_engine_widget(
+            let resolved = match sunrise_client::widgets::resolve_engine_widget(
                 sunrise_client::widgets::EngineWidgetInput {
                     bucket: sunrise_client::widgets::WidgetBucket::Button,
                     rect,
@@ -439,61 +440,52 @@ impl crate::game::ClientGame<'_> {
                     tab_order_group: 0,
                 },
             ) {
-                sunrise_client::widgets::ResolvedEngineWidget::Skip => {}
+                sunrise_client::widgets::ResolvedEngineWidget::Skip => None,
                 sunrise_client::widgets::ResolvedEngineWidget::Unchanged => {
-                    let sprite = if !active {
-                        "button_disabled"
-                    } else if selected {
-                        "button_selected"
-                    } else if hover {
-                        "button_highlighted"
-                    } else {
-                        "button"
-                    };
-                    batch.sprite(atlas, &format!("container/beacon/{sprite}"), bx + x, by + y);
-                    batch.sprite_scaled(
-                        atlas,
-                        icon,
-                        bx + x + 2.0,
-                        by + y + 2.0,
-                        18.0,
-                        18.0,
-                        u32::MAX,
-                    );
+                    Some((active, hover, rect, u32::MAX))
                 }
                 sunrise_client::widgets::ResolvedEngineWidget::Draw(props) => {
                     let lit = props
                         .override_render_highlighted_sprite
                         .unwrap_or(props.hovered);
-                    let sprite = if !props.active {
-                        "button_disabled"
-                    } else if selected {
-                        "button_selected"
-                    } else if lit {
-                        "button_highlighted"
-                    } else {
-                        "button"
-                    };
-                    let tint = sunrise_client::widgets::white_abgr_alpha(props.alpha);
-                    batch.sprite_scaled(
-                        atlas,
-                        &format!("container/beacon/{sprite}"),
-                        props.rect[0],
-                        props.rect[1],
-                        props.rect[2],
-                        props.rect[3],
-                        tint,
-                    );
-                    batch.sprite_scaled(
-                        atlas,
-                        icon,
-                        props.rect[0] + 2.0,
-                        props.rect[1] + 2.0,
-                        18.0,
-                        18.0,
-                        tint,
-                    );
+                    Some((
+                        props.active,
+                        lit,
+                        props.rect,
+                        sunrise_client::widgets::white_abgr_alpha(props.alpha),
+                    ))
                 }
+            };
+            if let Some((active, lit, r, tint)) = resolved {
+                let sprite = if !active {
+                    "button_disabled"
+                } else if selected {
+                    "button_selected"
+                } else if lit {
+                    "button_highlighted"
+                } else {
+                    "button"
+                };
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    &format!("container/beacon/{sprite}"),
+                    r[0],
+                    r[1],
+                    r[2],
+                    r[3],
+                    tint,
+                );
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    icon,
+                    r[0] + 2.0,
+                    r[1] + 2.0,
+                    18.0,
+                    18.0,
+                    tint,
+                );
             }
         };
         use crate::game::client_side::screen_widgets::{BeaconAction, InventoryNativeAction};

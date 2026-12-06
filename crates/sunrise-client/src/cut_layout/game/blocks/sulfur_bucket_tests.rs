@@ -47,6 +47,9 @@ fn game(
         crate::game::profile_resolver,
     )
     .unwrap();
+    // What a world open publishes of its data-driven registries (the sulfur cube archetypes
+    // among them), through the same step: this game opens no world.
+    game.install_root_registry_snapshots();
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));

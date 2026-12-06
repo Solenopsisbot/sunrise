@@ -58,16 +58,13 @@ impl TraderLevel for ServerGame<'_> {
     fn chunk_biome_has(&self, tag: &str, pos: [i32; 3]) -> bool {
         self.common
             .world
-            .chunks
-            .get(&(pos[0] >> 4, pos[2] >> 4))
-            .map(|c| {
-                self.common
-                    .res
-                    .biomes()
-                    .get(c.biome(pos[0], pos[1], pos[2]))
-                    .name
-                    .clone()
-            })
-            .is_some_and(|b| self.common.res.mob_data().biome_has(tag, &b))
+            .biome_name_at(
+                self.server.streaming.biome_zoom,
+                self.common.res.biomes(),
+                pos[0],
+                pos[1],
+                pos[2],
+            )
+            .is_some_and(|name| self.common.res.mob_data().biome_has(tag, name))
     }
 }

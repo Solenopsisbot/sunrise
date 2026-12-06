@@ -411,7 +411,11 @@ impl Decoration {
         }
         let terrain = TerrainRegion::new(chunks, generation)
             .and_then(|region| region.with_block_bindings(&self.bindings))
-            .map(|region| region.with_world_seed(seed));
+            .map(|region| {
+                region
+                    .with_world_seed(seed)
+                    .with_level_key(worker.level_key)
+            });
         let terrain = match terrain {
             Ok(terrain) => terrain,
             Err(e) => return Err(resource(e.to_string())),
@@ -1470,6 +1474,10 @@ impl PlacementContext for World<'_> {
     #[inline]
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()
+    }
+    #[inline]
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        self.region.level_key()
     }
     #[inline]
     fn update_shape_at_face(

@@ -164,6 +164,14 @@ impl crate::Tags for FakeRegistries {
             .id(block.0)?;
         Some(false)
     }
+    fn block_tags(&self, block: crate::BlockKey) -> Option<Vec<crate::Identifier>> {
+        crate::parts::installed()?
+            .resolved_blocks
+            .get()?
+            .names
+            .id(block.0)?;
+        Some(Vec::new())
+    }
     fn fluid_in_tag(
         &self,
         fluid: crate::FluidKey,
@@ -171,6 +179,10 @@ impl crate::Tags for FakeRegistries {
     ) -> Option<bool> {
         crate::parts::resolved_fluids().get()?.id(fluid.0)?;
         Some(false)
+    }
+    fn fluid_tags(&self, fluid: crate::FluidKey) -> Option<Vec<crate::Identifier>> {
+        crate::parts::resolved_fluids().get()?.id(fluid.0)?;
+        Some(Vec::new())
     }
     fn items(&self, _: crate::TagKey<crate::ItemKey>) -> crate::TagMembers<crate::ItemKey> {
         if crate::parts::installed()

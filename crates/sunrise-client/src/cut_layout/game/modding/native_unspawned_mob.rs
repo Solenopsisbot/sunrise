@@ -113,8 +113,7 @@ pub(crate) mod tests {
             },
         );
     }
-    /// NoAI, silent, baby, health and fire set through the editor (#6043) are on the pig that
-    /// joins: a pack's first pig rolls no baby state of its own, so the listener's stays.
+    /// Editor flag and value writes (#6043) persist on the pig that joins.
     #[test]
     #[ignore = "daily"]
     fn flags_and_values_set_through_the_editor_are_on_the_mob_that_joins() {
@@ -122,6 +121,7 @@ pub(crate) mod tests {
             |_, event| {
                 let mob = &mut event.mob;
                 mob.set_no_ai(true).unwrap();
+                mob.set_invulnerable(true).unwrap();
                 mob.set_silent(true).unwrap();
                 mob.set_baby(true).unwrap();
                 mob.set_health(4.0).unwrap();
@@ -139,6 +139,7 @@ pub(crate) mod tests {
                         .find(|m| m.core.id == spawned)
                         .unwrap();
                     assert!(m.no_ai, "NoAI");
+                    assert!(m.invulnerable_flag, "Invulnerable");
                     assert!(m.silent, "Silent");
                     assert!(m.is_baby(), "a baby");
                     assert_eq!(m.health, 4.0);
@@ -150,6 +151,24 @@ pub(crate) mod tests {
                 });
             },
         );
+    }
+    /// Metadata-only loans refuse flag writes with `Unsupported` while still serving reads.
+    #[test]
+    #[ignore = "daily"]
+    fn a_metadata_only_loan_refuses_set_invulnerable_like_the_other_flag_writes() {
+        with_game(|game| {
+            let mut borrowed = game.borrowed_unspawned_mob_mut("minecraft:ender_dragon", AT, None);
+            let mut editor = mod_api::UnspawnedMobEditor::new(&mut borrowed);
+            assert_eq!(editor.kind(), Ok(id("minecraft:ender_dragon")));
+            assert_eq!(editor.position(), Ok(AT));
+            for refused in [
+                editor.set_no_ai(true),
+                editor.set_invulnerable(true),
+                editor.set_silent(true),
+            ] {
+                assert_eq!(refused, Err(UnspawnedMobError::Unsupported));
+            }
+        });
     }
     /// A mod's base written through the editor stays in the attribute's range, as documented.
     #[test]

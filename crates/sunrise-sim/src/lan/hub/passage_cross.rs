@@ -242,6 +242,7 @@ impl Hub {
                 keep: i8::from(keep_attributes),
             }));
             g.sent_score = 0; // The replacement LocalPlayer starts with default entity data.
+            g.sent_model_customisation = 0;
             // The client's new body needs the full replacement effect state.
             g.sent_effects.clear();
             g.center = None;

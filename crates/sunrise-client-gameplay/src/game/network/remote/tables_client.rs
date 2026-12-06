@@ -22,12 +22,13 @@ impl ClientGame<'_> {
                 });
             Some(tags.collect())
         };
-        let (blocks, items) = (names("minecraft:block"), names("minecraft:item"));
+        let (blocks, items, fluids) = (
+            names("minecraft:block"),
+            names("minecraft:item"),
+            names("minecraft:fluid"),
+        );
         let base = self.common.res.items();
-        let mut items = base.with_tags(blocks, items);
-        if let Some(fluids) = names("minecraft:fluid") {
-            items.set_tags(sunrise_items::items::TagRegistry::Fluid, fluids);
-        }
+        let mut items = base.with_synced_tags(blocks, items, fluids);
         sunrise_gameplay_common::game::class_tags::install(&mut items, self.common.res.facts());
         let tags = EntityTypeTags::from_ordered(
             names(EntityTypeTags::REGISTRY).unwrap_or_default(),
@@ -39,8 +40,9 @@ impl ClientGame<'_> {
             .remote
             .as_mut()
             .and_then(|r| r.enchantments.as_mut())
+            && *enchantments.entity_tags != **items.entity_type_tags.members()
         {
-            Arc::make_mut(enchantments).entity_tags = items.entity_type_tags.members().clone();
+            Arc::make_mut(enchantments).entity_tags = Arc::clone(items.entity_type_tags.members());
         }
         self.common.server_items = Some(Arc::new(items));
         // A loaded shader pack's `%tag` ids follow these tags at once, not at the next frame.

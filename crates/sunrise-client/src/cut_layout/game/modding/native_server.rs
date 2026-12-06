@@ -1436,6 +1436,57 @@ pub(crate) mod player_rule_tests {
         });
     }
 
+    /// The client's language, as its `ClientInformation` said, with `en_us` for a connectionless
+    /// acting player and `None` for a stale or unavailable player.
+    #[test]
+    #[ignore = "daily"]
+    fn language_is_what_the_clients_information_said() {
+        with_guests(|game| {
+            let (a, b) = (game.player(12).unwrap(), game.player(13).unwrap());
+            // Default `ClientInformation` language before any custom update.
+            assert_eq!(a.language(&*game), Some("en_us"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "ja_jp".into();
+            });
+            assert_eq!(a.language(&*game), Some("ja_jp"));
+            assert_eq!(b.language(&*game), Some("en_us"));
+
+            // A later `ClientInformation` replaces it.
+            game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.info.language = "de_de".into();
+            });
+            assert_eq!(a.language(&*game), Some("de_de"));
+
+            // A stale handle (wrong epoch or unknown identity) returns `None`.
+            let stale_epoch = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(
+                    mod_api::WorldEpoch::new(a.entity().epoch().get().wrapping_add(1)),
+                    a.entity().id(),
+                ),
+                a.uuid(),
+            );
+            let unknown_id = mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(a.entity().epoch(), u32::MAX),
+                999,
+            );
+            assert_eq!(stale_epoch.language(&*game), None);
+            assert_eq!(unknown_id.language(&*game), None);
+
+            // An acting player with no connection falls back to `ClientInformation`'s default `en_us`,
+            // while a disconnected guest returns `None`.
+            game.server.lan = None;
+            assert_eq!(a.language(&*game), None);
+            game.server.lan_acting_uuid = Some(99);
+            game.server.lan_acting_entity = Some(20);
+            game.server.lan_acting_name = Some("Acting".into());
+            game.server.lan_acting_permission = Some(0);
+            let acting = game.native_acting_player().unwrap();
+            assert_eq!(acting.language(&*game), Some("en_us"));
+        });
+    }
+
     /// The sleep reads and the counter write, with the night skip's own counts as the oracle.
     #[test]
     #[ignore = "daily"]

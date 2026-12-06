@@ -186,7 +186,7 @@ mod tests {
     }
 
     fn named(name: &str) -> Tag {
-        Tag::compound([("Name", Tag::String(name.into()))])
+        Tag::compound([("id", Tag::String(name.into()))])
     }
 
     fn block(pos: [i32; 3], state: i32, nbt: Option<Compound>) -> Tag {

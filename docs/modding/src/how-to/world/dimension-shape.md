@@ -10,6 +10,11 @@ without a backend or for an unissued slot. Copy the name only if you need to ret
 beyond the host borrow. On a client, `host.level(name)` gives the level it shows under
 the name the server calls it, whether or not that is a vanilla dimension.
 
+A hook that gives you a level host but no `LevelRef` (for example `pre_remove_side_effects`,
+whose event carries no dimension) answers the same key through `level.dimension()` for the
+level the view belongs to. It is `None` for a view with no dimension, such as the friction
+and hit hooks.
+
 ## Dimension shape
 
 `LevelRef::dimension_shape` reads the loaded server level's build range, logical height,
@@ -417,6 +422,42 @@ fn entity_identity(host: &mut dyn ServerHost, entity: EntityRef) -> Option<Entit
 
 `EntityRef::uuid` returns the raw `u128`. Use `EntityUuid(raw_uuid)` to pass
 that value back into the lookup.
+
+## Moving a parked level's entities
+
+`LevelRef::visit_entities_in` answers only for the level in place. To find the entities in a
+box of a parked level, as Applied Energistics 2's spatial storage does when it swaps a region
+with a plot of its own level, a server hook calls `LevelRef::visit_entities_in_parked`, which
+gives each entity with its position. It takes the `ServerHost` mutably, so the visitor only
+collects; `EntityRef::teleport_to_level` and `EntityRef::discard` then move or remove each entity
+from its own level, in the same tick as the hook's block writes there. Both refuse a parked
+level's entity inside a Host transaction.
+
+```rust,ignore
+use core::ops::ControlFlow;
+use mod_api::{EntityRef, LevelRef, ServerHost};
+
+/// Attempts to move every entity in `min..max` of `from` to the same offset from `to_min` in `to`, ignoring refusals.
+fn move_entities(
+    host: &mut dyn ServerHost,
+    from: LevelRef,
+    [min, max]: [[f64; 3]; 2],
+    to: &str,
+    to_min: [f64; 3],
+) {
+    let mut found: Vec<(EntityRef, [f64; 3])> = Vec::new();
+    let _ = from.visit_entities_in_parked(host, min, max, &mut |entity, at| {
+        found.push((entity, at));
+        ControlFlow::Continue(())
+    });
+    for (entity, at) in found {
+        let pos = [0, 1, 2].map(|i| at[i] - min[i] + to_min[i]);
+        entity.teleport_to_level(host, to, pos, None);
+    }
+}
+```
+
+An entity moved into another level keeps its data and UUID, and recreated families such as dropped items receive a new handle (general-entity trees retain their ID), as `EntityRef::teleport_to_level` says.
 
 ## Chunk generators
 

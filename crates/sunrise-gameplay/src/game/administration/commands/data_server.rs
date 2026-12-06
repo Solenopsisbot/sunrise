@@ -394,7 +394,10 @@ impl crate::game::ServerGame<'_> {
                 // instance: loading/spawning would allocate a new id and join.
                 let (state, position, velocity, age, fall_distance) =
                     entity_nbt::falling_block_from_nbt(&tag).ok_or_else(stale)?;
-                let state = self.state_from_nbt(&state).ok_or_else(stale)?;
+                let registry = self.common.pack.assets.registry;
+                // `FallingBlockEntity.readAdditionalSaveData`: a state it cannot read is sand.
+                let state =
+                    entity_nbt::falling_state_from_nbt(registry, &state).ok_or_else(stale)?;
                 let (no_gravity, drop_item) = entity_nbt::falling_block_flags(&tag);
                 let damage = sunrise_sim::falling_block::Damage::from_nbt(
                     &tag,

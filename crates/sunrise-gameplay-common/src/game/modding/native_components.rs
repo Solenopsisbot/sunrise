@@ -116,6 +116,11 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &material,
         )
     }
+    /// `JukeboxSong.fromStack`: resolves `stack`'s effective `minecraft:jukebox_playable` component against the current side's `minecraft:jukebox_song` registry.
+    fn jukebox_song(&self, stack: &ItemStack) -> Option<mod_api::JukeboxSongInfo> {
+        let remote = self.side_remote_registry_names().map(|names| names.dynamic);
+        resolve_jukebox_song(stack, self.items(), remote)
+    }
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API
     /// @API:item_components@.
@@ -343,3 +348,257 @@ use crate::game::commands_common::CommandsCommonGameExt2 as _;
 use crate::game::held_items::HeldItemsGameExt1 as _;
 
 use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+/// Resolve `stack`'s effective `minecraft:jukebox_playable` song against `items` or a remote client's synced registry.
+pub(crate) fn resolve_jukebox_song(
+    stack: &ItemStack,
+    items: &sunrise_items::items::Items,
+    remote: Option<&sunrise_protocol::registry::Dynamic>,
+) -> Option<mod_api::JukeboxSongInfo> {
+    let raw_id = crate::game::jukebox_common::song_of_record(stack, items)?;
+    let id = mod_api::Identifier::parse(&raw_id).ok()?;
+    if let Some(dynamic) = remote {
+        let entries = dynamic.registries.get("minecraft:jukebox_song")?;
+        let (_, tag) = entries.iter().find(|(name, _)| name == id.as_str())?;
+        return match tag {
+            Some(tag) => {
+                let song = sunrise_items::items::Song::decode(
+                    &sunrise_game_data::scoreboard::tag_to_json(tag),
+                )
+                .ok()?;
+                jukebox_song_info(id, &song)
+            }
+            None => {
+                let song = items.songs.get(id.as_str())?;
+                jukebox_song_info(id, song)
+            }
+        };
+    }
+    let song = items.songs.get(id.as_str())?;
+    jukebox_song_info(id, song)
+}
+
+fn jukebox_song_info(
+    id: mod_api::Identifier,
+    song: &sunrise_items::items::Song,
+) -> Option<mod_api::JukeboxSongInfo> {
+    let sound_event = mod_api::Identifier::parse(&song.sound).ok()?;
+    let length_ticks = u32::try_from(song.length_ticks).ok()?;
+    let comparator_output = u8::try_from(song.comparator).ok()?;
+    let description = sunrise_sim::api_text::captured_text(&song.description).ok()?;
+    Some(mod_api::JukeboxSongInfo::new(
+        id,
+        sound_event,
+        length_ticks,
+        comparator_output,
+        description,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::prelude::ItemsHost as _;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use sunrise_core::nbt::Tag;
+    use sunrise_items::items::{Items, Song};
+
+    #[test]
+    fn resolve_jukebox_song_reads_default_override_removal_and_remote_synced_songs() {
+        let cat_song = Song::decode(&serde_json::json!({
+            "sound_event": "minecraft:music_disc.cat",
+            "description": {"translate": "jukebox_song.minecraft.cat", "color": "gold", "bold": true},
+            "length_in_seconds": 185.0,
+            "comparator_output": 2
+        }))
+        .unwrap();
+        let pack_song = Song::decode(&serde_json::json!({
+            "sound_event": {"sound_id": "example:music_disc.anthem", "range": 32.0},
+            "description": {"selector": "@s", "separator": {"text": ", "}},
+            "length_in_seconds": 1.01,
+            "comparator_output": 14
+        }))
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("items.json"),
+            r#"{"minecraft:music_disc_cat":{"minecraft:jukebox_playable":"minecraft:cat"},"minecraft:stick":{}}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(dir.path()).unwrap();
+        let mut items = Items::catalog(
+            dir.path(),
+            &sunrise_world::loot::PackOverlay::NONE,
+            &defaults,
+        )
+        .unwrap();
+        items.songs = Arc::new(HashMap::from([
+            ("minecraft:cat".to_owned(), cat_song),
+            ("example:anthem".to_owned(), pack_song),
+        ]));
+
+        let disc = ItemStack::new("minecraft:music_disc_cat", 1);
+        let info = resolve_jukebox_song(&disc, &items, None).expect("default disc song");
+        assert_eq!(info.id.as_str(), "minecraft:cat");
+        assert_eq!(info.sound_event.as_str(), "minecraft:music_disc.cat");
+        assert_eq!(info.length_ticks, 3700);
+        assert_eq!(info.comparator_output, 2);
+        assert_eq!(
+            info.description.content,
+            mod_api::text::TextContent::Translatable {
+                key: "jukebox_song.minecraft.cat".to_owned(),
+                fallback: None,
+                arguments: Vec::new(),
+            }
+        );
+        assert_eq!(info.description.style.bold, Some(true));
+        assert!(info.description.style.color.is_some());
+
+        // Per-stack override displaces the prototype song on a vanilla disc and preserves inline sound, ceil ticks, and selector description.
+        let mut overridden_disc = ItemStack::new("minecraft:music_disc_cat", 1);
+        overridden_disc.data_mut().set_other(
+            "minecraft:jukebox_playable",
+            Some(Tag::String("example:anthem".into())),
+        );
+        let custom =
+            resolve_jukebox_song(&overridden_disc, &items, None).expect("data-pack override");
+        assert_eq!(custom.id.as_str(), "example:anthem");
+        assert_eq!(custom.sound_event.as_str(), "example:music_disc.anthem");
+        assert_eq!(custom.length_ticks, 21);
+        assert_eq!(custom.comparator_output, 14);
+        assert_eq!(
+            custom.description.content,
+            mod_api::text::TextContent::Selector {
+                pattern: "@s".to_owned(),
+                separator: Some(Box::new(mod_api::Text::literal(", "))),
+            }
+        );
+
+        let mut unqualified = ItemStack::new("minecraft:stick", 1);
+        unqualified.data_mut().set_other(
+            "minecraft:jukebox_playable",
+            Some(Tag::String("cat".into())),
+        );
+        assert_eq!(
+            resolve_jukebox_song(&unqualified, &items, None)
+                .unwrap()
+                .id
+                .as_str(),
+            "minecraft:cat"
+        );
+
+        let mut removed = ItemStack::new("minecraft:music_disc_cat", 1);
+        removed.data_mut().set_other(
+            "!minecraft:jukebox_playable",
+            Some(Tag::Compound(Default::default())),
+        );
+        assert_eq!(resolve_jukebox_song(&removed, &items, None), None);
+        assert_eq!(
+            resolve_jukebox_song(&ItemStack::new("minecraft:stick", 1), &items, None),
+            None
+        );
+        let mut unknown = ItemStack::new("minecraft:stick", 1);
+        unknown.data_mut().set_other(
+            "minecraft:jukebox_playable",
+            Some(Tag::String("example:missing".into())),
+        );
+        assert_eq!(resolve_jukebox_song(&unknown, &items, None), None);
+        let mut non_string = ItemStack::new("minecraft:stick", 1);
+        non_string.data_mut().set_other(
+            "minecraft:jukebox_playable",
+            Some(Tag::Compound(Default::default())),
+        );
+        assert_eq!(resolve_jukebox_song(&non_string, &items, None), None);
+
+        // Remote client reads synced custom songs, prefers a same-key remote payload over local, falls back for known-pack `None`, and rejects unsynced local entries.
+        let synced_tag = sunrise_game_data::scoreboard::json_to_tag(&serde_json::json!({
+            "sound_event": "remote:music.orbit",
+            "description": {"selector": "@p", "separator": {"text": " / "}},
+            "length_in_seconds": 10.0,
+            "comparator_output": 7
+        }));
+        let synced_cat_override = sunrise_game_data::scoreboard::json_to_tag(&serde_json::json!({
+            "sound_event": {"sound_id": "remote:music.cat_remix"},
+            "description": {"translate": "jukebox_song.remote.cat", "italic": true},
+            "length_in_seconds": 5.01,
+            "comparator_output": 9
+        }));
+        let mut dynamic = sunrise_protocol::registry::Dynamic::default();
+        dynamic.registries.insert(
+            "minecraft:jukebox_song".to_owned(),
+            vec![
+                ("minecraft:cat".to_owned(), None),
+                ("remote:orbit".to_owned(), Some(synced_tag.clone())),
+            ],
+        );
+        assert_eq!(
+            resolve_jukebox_song(&disc, &items, Some(&dynamic))
+                .unwrap()
+                .sound_event
+                .as_str(),
+            "minecraft:music_disc.cat"
+        );
+        let mut remote_disc = ItemStack::new("minecraft:stick", 1);
+        remote_disc.data_mut().set_other(
+            "minecraft:jukebox_playable",
+            Some(Tag::String("remote:orbit".into())),
+        );
+        let remote_info =
+            resolve_jukebox_song(&remote_disc, &items, Some(&dynamic)).expect("remote song");
+        assert_eq!(remote_info.id.as_str(), "remote:orbit");
+        assert_eq!(remote_info.sound_event.as_str(), "remote:music.orbit");
+        assert_eq!(remote_info.length_ticks, 200);
+        assert_eq!(remote_info.comparator_output, 7);
+        assert_eq!(
+            remote_info.description.content,
+            mod_api::text::TextContent::Selector {
+                pattern: "@p".to_owned(),
+                separator: Some(Box::new(mod_api::Text::literal(" / "))),
+            }
+        );
+        assert_eq!(
+            resolve_jukebox_song(&overridden_disc, &items, Some(&dynamic)),
+            None
+        );
+
+        dynamic.registries.insert(
+            "minecraft:jukebox_song".to_owned(),
+            vec![
+                ("minecraft:cat".to_owned(), Some(synced_cat_override)),
+                ("remote:orbit".to_owned(), Some(synced_tag)),
+            ],
+        );
+        let replaced =
+            resolve_jukebox_song(&disc, &items, Some(&dynamic)).expect("same-key remote override");
+        assert_eq!(replaced.sound_event.as_str(), "remote:music.cat_remix");
+        assert_eq!(replaced.length_ticks, 101);
+        assert_eq!(replaced.comparator_output, 9);
+        assert_eq!(replaced.description.style.italic, Some(true));
+    }
+
+    #[test]
+    fn partial_and_fake_hosts_decline_jukebox_song_without_panicking() {
+        struct BareHost;
+        impl mod_api::Host for BareHost {}
+        mod_api::impl_host_areas!(BareHost);
+        struct BareServerHost;
+        impl mod_api::Host for BareServerHost {}
+        mod_api::impl_host_areas!(BareServerHost);
+        impl mod_api::ServerHost for BareServerHost {}
+        mod_api::impl_server_host_areas!(BareServerHost);
+
+        let mut fake = mod_api::testing::FakeHost::new();
+        let stick_id = mod_api::Identifier::parse("minecraft:stick").unwrap();
+        fake.registries.resolve_items([stick_id.clone()]).unwrap();
+        let stick = fake.item_key(&stick_id).expect("stick key");
+        let stack = mod_api::ItemStack::new(stick, 1).unwrap();
+        assert_eq!(fake.jukebox_song(&stack), None);
+        let bare: &dyn mod_api::Host = &BareHost;
+        assert_eq!(bare.jukebox_song(&stack), None);
+        let bare_mut = BareServerHost;
+        let as_read: &dyn mod_api::Host = &bare_mut;
+        assert_eq!(as_read.jukebox_song(&stack), None);
+    }
+}

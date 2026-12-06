@@ -441,3 +441,142 @@ fn a_loot_function_lists_the_loot_datas_item_tags() {
         "a file name that is not an identifier is skipped: {names:?}"
     );
 }
+
+#[derive(Default)]
+struct BlockFluidTagReads {
+    tagged_block: Option<Vec<mod_api::Identifier>>,
+    untagged_block: Option<Vec<mod_api::Identifier>>,
+    class_member: Option<bool>,
+    tagged_fluid: Option<Vec<mod_api::Identifier>>,
+    untagged_fluid: Option<Vec<mod_api::Identifier>>,
+}
+
+struct BlockFluidTagReader(std::sync::Arc<std::sync::Mutex<Vec<BlockFluidTagReads>>>);
+#[mod_api::__subscriptions]
+impl Hooks for BlockFluidTagReader {
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        r.register_loot_function_type(
+            &mod_api::Identifier::parse("block_fluid_tag_reader:probe").unwrap(),
+            BlockFluidTagReader(self.0.clone()),
+        );
+    }
+}
+
+impl mod_api::ModLootFunctionCodec for BlockFluidTagReader {
+    fn decode(&self, _: &serde_json::Value) -> Result<std::sync::Arc<dyn ModLootFunction>, String> {
+        Ok(std::sync::Arc::new(BlockFluidTagReader(self.0.clone())))
+    }
+}
+
+impl ModLootFunction for BlockFluidTagReader {
+    fn apply(
+        &self,
+        _: &mut mod_api::LootStackEditor<'_>,
+        context: &mut dyn LootTypeContext,
+    ) -> Result<(), String> {
+        let tags = context.tags();
+        let tagged_block = mod_api::__private::block_key("test:custom_fence").unwrap();
+        let untagged_block = mod_api::__private::block_key("test:plain_block").unwrap();
+        let tagged_fluid = mod_api::__private::fluid_key("test:custom_water").unwrap();
+        let untagged_fluid = mod_api::__private::fluid_key("test:plain_fluid").unwrap();
+        let class_fence = tags
+            .key(&mod_api::Identifier::parse("sunrise:class/fence").unwrap())
+            .unwrap()
+            .typed();
+        self.0.lock().unwrap().push(BlockFluidTagReads {
+            tagged_block: tags.block_tags(tagged_block),
+            untagged_block: tags.block_tags(untagged_block),
+            class_member: tags.block_in_tag(tagged_block, class_fence),
+            tagged_fluid: tags.fluid_tags(tagged_fluid),
+            untagged_fluid: tags.fluid_tags(untagged_fluid),
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn loot_function_lists_block_and_fluid_tags_excluding_generated_class_tags() {
+    use sunrise_core::random::LegacyRandom;
+    use sunrise_world::loot::{LootData, PackOverlay};
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("items.json"), r#"{"minecraft:stick":{}}"#).unwrap();
+    std::fs::write(
+        root.path().join("registries.json"),
+        r#"{"minecraft:block":{"entries":{"test:custom_fence":{},"test:plain_block":{}}},"minecraft:fluid":{"entries":{"test:custom_water":{},"test:plain_fluid":{}}}}"#,
+    )
+    .unwrap();
+    let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+    let table = serde_json::json!({
+        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:stick"}]}],
+        "modifier": {"type": "block_fluid_tag_reader:probe"}
+    });
+    let files = vec![
+        (
+            "tags/test:block/fences".to_owned(),
+            vec![br#"{"values":["test:custom_fence"]}"#.to_vec()],
+        ),
+        (
+            "tags/sunrise:block/class/fence".to_owned(),
+            vec![br#"{"values":["test:custom_fence"]}"#.to_vec()],
+        ),
+        (
+            "tags/test:fluid/waters".to_owned(),
+            vec![br#"{"values":["test:custom_water"]}"#.to_vec()],
+        ),
+        (
+            "loot_table/test:block_fluid_probe".to_owned(),
+            vec![serde_json::to_vec(&table).unwrap()],
+        ),
+    ];
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    with_mods(
+        vec![ModEntry::new(
+            "block_fluid_tag_reader",
+            Box::new(BlockFluidTagReader(seen.clone())),
+        )]
+        .into(),
+        || {
+            mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+                .unwrap();
+            mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
+            mod_api::__private::resolve_block_keys(
+                ["test:custom_fence", "test:plain_block"],
+                |_| {
+                    let properties = std::collections::BTreeMap::new();
+                    sunrise_mod_runtime::block_definitions::BlockDefinition::new(&[&properties], 0)
+                        .map_err(|error| format!("{error:?}"))
+                },
+            )
+            .unwrap();
+            mod_api::__private::resolve_fluids(
+                &["test:custom_water", "test:plain_fluid"],
+                &sunrise_world::fluid::FluidKind::ALL.map(|kind| kind.name()),
+            )
+            .unwrap();
+            let loot = LootData::load_with_types(
+                root.path(),
+                &PackOverlay::new(&files),
+                &defaults,
+                crate::game::loot_types::capture(),
+            )
+            .unwrap();
+            let drops = loot.roll(
+                "test:block_fluid_probe",
+                &mut LegacyRandom::new(0),
+                0.0,
+                None,
+                None,
+            );
+            assert_eq!(drops.len(), 1, "the function ran and kept the stick");
+        },
+    );
+    let id = |text: &str| mod_api::Identifier::parse(text).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the function ran once");
+    assert_eq!(seen[0].tagged_block, Some(vec![id("test:fences")]));
+    assert_eq!(seen[0].untagged_block, Some(Vec::new()));
+    assert_eq!(seen[0].class_member, Some(true));
+    assert_eq!(seen[0].tagged_fluid, Some(vec![id("test:waters")]));
+    assert_eq!(seen[0].untagged_fluid, Some(Vec::new()));
+}

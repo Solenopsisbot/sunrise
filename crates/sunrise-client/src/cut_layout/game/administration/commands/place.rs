@@ -252,10 +252,8 @@ pub(crate) mod source_tests {
                 .encode(&nbt::write_named(&named, Limits::templates()).unwrap())
                 .unwrap()
         };
-        let prepared = scratch.0.join("prepared.nbt");
         let saved = scratch.0.join("saved/probe.nbt");
         let jar = scratch.0.join("templates.jar");
-        std::fs::write(&prepared, bytes("base")).unwrap();
         {
             let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
             archive
@@ -270,7 +268,7 @@ pub(crate) mod source_tests {
         let source = ResourceSource::archive(&jar).unwrap();
         let resource = Resource::file(source, "data/example/structure/probe.nbt".into());
         let marker = |resource| {
-            read_template_data(&saved, &prepared, resource)
+            read_template_data(&saved, resource)
                 .unwrap()
                 .get("marker")
                 .cloned()
@@ -290,14 +288,8 @@ pub(crate) mod source_tests {
         );
         std::fs::remove_file(&saved).unwrap();
         assert!(
-            read_template_data(
-                &saved,
-                &prepared,
-                Some(Resource::bytes(b"invalid gzip".to_vec()))
-            )
-            .is_none()
+            read_template_data(&saved, Some(Resource::bytes(b"invalid gzip".to_vec()))).is_none()
         );
-        assert_eq!(marker(None), Tag::String("base".into()));
         std::fs::remove_file(&jar).unwrap();
         assert_eq!(marker(Some(resource)), Tag::String("archive".into()));
         assert!(!scratch.0.join("data").exists());

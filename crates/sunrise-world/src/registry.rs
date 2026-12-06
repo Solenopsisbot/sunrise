@@ -44,6 +44,8 @@ pub struct BlockRegistry {
     /// A saved area repeats the same dozen states in every section of every
     /// column; this outlives one column, unlike the cache it replaces.
     saved_states: RwLock<FxHashMap<Tag, Option<BlockStateId>>>,
+    /// Integer-valued block properties by block id, computed lazily on non-canonical fallback.
+    integer_properties: std::sync::OnceLock<BTreeMap<String, BTreeSet<String>>>,
 }
 // Bound retained cache entries across all registries, even registries leaked by
 // asset loading. Slots are not reclaimed when a registry is dropped.
@@ -216,6 +218,7 @@ impl BlockRegistry {
             mod_worker_resource: std::sync::OnceLock::new(),
             structure_block_entity_transform: std::sync::OnceLock::new(),
             saved_states: RwLock::new(FxHashMap::default()),
+            integer_properties: std::sync::OnceLock::new(),
         })
     }
     pub fn len(&self) -> usize {
@@ -313,6 +316,65 @@ impl BlockRegistry {
         }
         self.id(&state)
             .ok_or_else(|| invalid("invalid block property value"))
+    }
+
+    /// `BlockState.CODEC`: a block name, or `id` with its `properties` (see [`Self::state_with`]).
+    pub fn codec_state(&self, tag: &Tag) -> Option<BlockStateId> {
+        match tag {
+            Tag::String(name) => self.state_with(&name.to_string_lossy(), None),
+            Tag::Compound(_) => match tag.get("id") {
+                Some(Tag::String(name)) => {
+                    self.state_with(&name.to_string_lossy(), tag.get("properties"))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `StateDefinition.appendPropertyCodec`: each property alone; a bad or unknown one is skipped.
+    pub fn state_with(&self, name: &str, properties: Option<&Tag>) -> Option<BlockStateId> {
+        let name = sunrise_core::identifier::Identifier::parse(name).ok()?;
+        let default = self.default_state(name.as_str())?;
+        let Some(Tag::Compound(properties)) = properties else {
+            return Some(default);
+        };
+        let mut state = self.state(default)?.clone();
+        for (key, value) in properties {
+            let (Tag::String(value), key) = (value, key.to_string_lossy()) else {
+                continue;
+            };
+            let Some(slot) = state.properties.get_mut(&key) else {
+                continue;
+            };
+            let raw = value.to_string_lossy();
+            let previous = std::mem::replace(slot, raw.clone());
+            if self.id(&state).is_none() {
+                if self.is_integer_property(name.as_str(), &key)
+                    && let Some(parsed) = java_integer(&raw)
+                {
+                    *state.properties.get_mut(&key).unwrap() = parsed.to_string();
+                    if self.id(&state).is_some() {
+                        continue;
+                    }
+                }
+                *state.properties.get_mut(&key).unwrap() = previous;
+            }
+        }
+        self.id(&state).or(Some(default))
+    }
+
+    fn is_integer_property(&self, block: &str, property: &str) -> bool {
+        self.integer_properties
+            .get_or_init(|| {
+                let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                for (name, key) in crate::worldgen::block_feature::integer_properties(self) {
+                    map.entry(name).or_default().insert(key);
+                }
+                map
+            })
+            .get(block)
+            .is_some_and(|props| props.contains(property))
     }
 }
 
@@ -614,6 +676,48 @@ mod tests {
         .unwrap();
         assert_eq!(
             other.saved_state_id(&state("test:log", &[])),
+            Some(BlockStateId(0))
+        );
+    }
+    #[test]
+    fn codec_state_parses_java_integer_property_strings() {
+        let anchor = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            (
+                "states",
+                Tag::List(
+                    (0..=4)
+                        .map(|c| state("minecraft:respawn_anchor", &[("charges", &c.to_string())]))
+                        .collect(),
+                ),
+            ),
+            (
+                "defaults",
+                Tag::compound([("minecraft:respawn_anchor", Tag::Int(0))]),
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(
+            anchor.codec_state(&state("minecraft:respawn_anchor", &[("charges", "3")])),
+            Some(BlockStateId(3))
+        );
+        assert_eq!(
+            anchor.codec_state(&state("minecraft:respawn_anchor", &[("charges", "03")])),
+            Some(BlockStateId(3))
+        );
+        assert_eq!(
+            anchor.codec_state(&state("minecraft:respawn_anchor", &[("charges", "+2")])),
+            Some(BlockStateId(2))
+        );
+        assert_eq!(
+            anchor.codec_state(&state("minecraft:respawn_anchor", &[("charges", "05")])),
+            Some(BlockStateId(0))
+        );
+        assert_eq!(
+            anchor.codec_state(&materialized(
+                "minecraft:respawn_anchor",
+                &[("charges", Tag::Int(3))]
+            )),
             Some(BlockStateId(0))
         );
     }

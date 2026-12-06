@@ -183,8 +183,9 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
 }
 mod session;
 pub use session::{
-    SessionLock, downgraded_from, incompatible_version, migrate_legacy, needs_file_fixes,
-    upgrade_older_world, upgrade_older_world_with,
+    SessionLock, downgraded_from, incompatible_version, migrate_legacy,
+    migrate_sunrise_generated_structures, needs_file_fixes, upgrade_older_world,
+    upgrade_older_world_with,
 };
 
 /// `LevelStorageAccess.checkForLowDiskSpace`: under 64 MiB usable.
@@ -619,6 +620,24 @@ use saved_data::{read_saved_data, saved_data_path, write_saved_data};
 include!("save/preset_saved.rs");
 pub use sunrise_core::uuid::uuid_text;
 pub use sunrise_game_data::uuid::uuid_from_text;
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_UUID_COUNTER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_test_uuid_counter<T>(seed: u64, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_UUID_COUNTER.set(self.0);
+        }
+    }
+
+    let _restore = Restore(TEST_UUID_COUNTER.replace(Some(seed)));
+    run()
+}
+
 /// A random (version 4) UUID as vanilla's four-int form.
 ///
 /// Every call gets its own: the generator is seeded once from the clock and
@@ -631,6 +650,16 @@ pub fn random_uuid() -> [i32; 4] {
         OnceLock,
         atomic::{AtomicU64, Ordering},
     };
+    const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(mut counter) = TEST_UUID_COUNTER.get() {
+        return uuid_from_counter(|| {
+            counter = counter.wrapping_add(STEP);
+            TEST_UUID_COUNTER.set(Some(counter));
+            counter
+        });
+    }
+
     static NEXT: OnceLock<AtomicU64> = OnceLock::new();
     let next = NEXT.get_or_init(|| {
         // Under the harness switch the UUIDs repeat run to run, like the unseeded randoms.
@@ -642,16 +671,16 @@ pub fn random_uuid() -> [i32; 4] {
             .map_or(0, |d| d.as_nanos() as u64);
         AtomicU64::new(t ^ (std::process::id() as u64).rotate_left(32))
     });
-    // SplitMix64: distinct steps give distinct outputs.
-    let split = || {
-        let mut z = next
-            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
-            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    uuid_from_counter(|| next.fetch_add(STEP, Ordering::Relaxed).wrapping_add(STEP))
+}
+
+fn uuid_from_counter(mut advance: impl FnMut() -> u64) -> [i32; 4] {
+    let split = |mut z: u64| {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    let (a, b) = (split(), split());
+    let (a, b) = (split(advance()), split(advance()));
     let a = (a & !0xF000) | 0x4000;
     let b = (b & !(0xC000_0000_0000_0000)) | 0x8000_0000_0000_0000;
     [(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32]

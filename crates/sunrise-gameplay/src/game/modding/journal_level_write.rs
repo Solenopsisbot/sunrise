@@ -216,6 +216,10 @@ impl LevelHost for JournalLevelWrite<'_, '_> {
     fn attachment_read_scope(&self) -> mod_api::AttachmentReadScope<'_> {
         self.game.attachment_frame_borrow()
     }
+    #[inline]
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        Some(self.level.dimension())
+    }
     read_level! {
         fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef>;
         fn has_item_capability(&self, pos: [i32; 3], side: Option<Direction>) -> Option<bool>;
@@ -237,6 +241,7 @@ impl LevelHost for JournalLevelWrite<'_, '_> {
         fn is_raining_at(&self, pos: [i32; 3]) -> bool;
         fn is_raining(&self) -> Option<bool>;
         fn sky_darken(&self) -> Option<i32>;
+        fn game_time(&self) -> Option<i64>;
         fn enabled_features(&self) -> FeatureFlags;
     }
     #[inline]

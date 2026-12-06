@@ -199,8 +199,9 @@ impl ServerGame<'_> {
                     .carts
                     .iter()
                     .find(|c| c.core.id == id)?;
+                base.fire_ticks = c.fire_ticks;
                 base.no_gravity = c.no_gravity;
-                (NO_GRAVITY, false)
+                (FIRE | NO_GRAVITY, false)
             }
             Target::Projectile(id) => {
                 let p = self
@@ -415,10 +416,10 @@ impl ServerGame<'_> {
                 else {
                     return false;
                 };
-                self.common
-                    .entities
-                    .carts
-                    .update(i, |c| c.no_gravity = new.no_gravity);
+                self.common.entities.carts.update(i, |c| {
+                    c.fire_ticks = new.fire_ticks;
+                    c.no_gravity = new.no_gravity;
+                });
             }
             Target::Projectile(id) => {
                 let Some(i) = self

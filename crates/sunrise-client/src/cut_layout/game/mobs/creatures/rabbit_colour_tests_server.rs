@@ -20,7 +20,7 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
         .expect("a rabbit")
         .clone();
     // What a fresh variant can be here comes from the biome's tags.
-    let facts = game.biome_facts(8, 64, 8);
+    let facts = game.biome_facts(game.server.streaming.biome_zoom, 8, 64, 8);
     let fresh = |roll: i32| {
         if facts.white_rabbit {
             if roll < 80 { 1 } else { 3 }

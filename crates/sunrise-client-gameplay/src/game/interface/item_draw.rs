@@ -38,9 +38,8 @@ struct ItemEntityDraw<'a> {
     item: &'a sunrise_sim::entities::ItemEntity,
     at: [f64; 3],
     partial: f32,
-    /// `None` for a live dropped item entity; `Some((scene_light, on_fire))` for a pickup particle
-    /// whose render state was extracted at pickup time (`ItemPickupParticle`).
-    pickup: Option<(u8, bool)>,
+    /// Captured pickup render state for the current resource generation, or `None` for live drops.
+    pickup: Option<&'a super::pickups::ItemPickupRender>,
 }
 
 /// The game's answers to what the resolver cannot read from the stack.
@@ -1257,23 +1256,17 @@ impl crate::game::ClientGame<'_> {
         out: &mut Vec<Vertex>,
     ) {
         // ItemPickupParticle: the render state extracted at partial tick 1.
-        let taken =
-            self.client
-                .pickups
-                .0
-                .live
-                .iter()
-                .filter_map(|p| match (&p.taken, p.item_render) {
-                    (super::pickups::Taken::Item(item), Some((scene_light, on_fire))) => {
-                        Some(ItemEntityDraw {
-                            item,
-                            at: super::pickups::position(p, alpha),
-                            partial: 1.0,
-                            pickup: Some((scene_light, on_fire)),
-                        })
-                    }
-                    _ => None,
-                });
+        let taken = self.client.pickups.0.live.iter().filter_map(|p| {
+            let super::pickups::Taken::Item(item) = &p.taken else {
+                return None;
+            };
+            Some(ItemEntityDraw {
+                item,
+                at: super::pickups::position(p, alpha),
+                partial: 1.0,
+                pickup: Some(p.item_render.as_ref()?),
+            })
+        });
         self.item_entity_geometry(camera, None, taken, out);
     }
 
@@ -1319,15 +1312,24 @@ impl crate::game::ClientGame<'_> {
                     )
                 });
             }
-            // `extractItemGroupRenderState`: GROUND, seeded by the entity id.
-            let mut owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
-            owner.entity_id = Some(item.core.id);
-            let state = self.resolve_item(
-                &item.stack,
-                DisplayContext::Ground,
-                Some(&owner),
-                item.core.id as i32,
-            );
+            // Pickups replay their captured model for the current resource generation; live drops resolve each frame.
+            let live_state = match pickup {
+                Some(_) => None,
+                None => {
+                    let mut owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
+                    owner.entity_id = Some(item.core.id);
+                    Some(self.resolve_item(
+                        &item.stack,
+                        DisplayContext::Ground,
+                        Some(&owner),
+                        item.core.id as i32,
+                    ))
+                }
+            };
+            let state = match pickup {
+                Some(captured) => &captured.model,
+                None => live_state.as_ref().expect("a live item resolved its model"),
+            };
             if !state.is_empty() {
                 let age = item.age as f32 + partial;
                 let (lo, hi) = state.bounding_box();
@@ -1343,9 +1345,10 @@ impl crate::game::ClientGame<'_> {
                 // light while it burns. A pickup particle keeps the light extracted
                 // when it was taken (`ItemPickupParticle`).
                 let packed = match pickup {
-                    Some((scene_light, on_fire)) => {
-                        sunrise_sim::entities::ItemEntity::render_light(scene_light, on_fire)
-                    }
+                    Some(captured) => sunrise_sim::entities::ItemEntity::render_light(
+                        captured.scene_light,
+                        captured.on_fire,
+                    ),
                     None => sunrise_sim::entities::ItemEntity::render_light(
                         self.dropped_item_eye_light(at),
                         self.dropped_item_is_on_fire(item),
@@ -1399,11 +1402,11 @@ impl crate::game::ClientGame<'_> {
                     .flatten();
                 // Posed on the GPU when every layer can be, its silhouette too when it glows.
                 let skinned = skinning
-                    .then(|| self.submit_item_skinned(&state, &copies, packed, lights))
+                    .then(|| self.submit_item_skinned(state, &copies, packed, lights))
                     .flatten();
                 if skinned.is_none() {
                     for &copy in &copies {
-                        self.submit_item_world(&state, copy, packed, out);
+                        self.submit_item_world(state, copy, packed, out);
                     }
                 }
                 if let Some(rgb) = outline {
@@ -1433,7 +1436,9 @@ impl crate::game::ClientGame<'_> {
             // Emit captured pickup flames in the same particle pass and rollback boundary as
             // the pickup model (`EntityRenderDispatcher.submit` draws fire even when
             // `ItemEntityRenderer.submit` returns early for an empty model).
-            if let Some((scene_light, true)) = pickup {
+            if let Some(captured) = pickup
+                && captured.on_fire
+            {
                 let fire_yaw = self
                     .client
                     .posed_rotation
@@ -1446,7 +1451,7 @@ impl crate::game::ClientGame<'_> {
                     camera,
                     fire_yaw,
                     &self.client.gui.atlas.sprites,
-                    scene_light,
+                    captured.scene_light,
                     out,
                 );
                 self.mark_entity(out.len(), "minecraft:item");
@@ -3002,6 +3007,151 @@ pub(in crate::game) mod tests {
                 );
                 assert!(!game.dropped_item_is_on_fire(&game.common.entities.dropped[0]));
                 assert_eq!(game.entity_is_on_fire(entity_ref), Some(false));
+            },
+        );
+    }
+
+    /// #7227: pickups replay their captured model within a resource generation and clear on pack reload.
+    #[test]
+    #[ignore = "daily"]
+    fn pickup_particle_keeps_the_item_model_resolved_when_it_was_taken() {
+        use crate::game::ClientGame;
+        use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+        use sunrise_items::items::ItemStack;
+        use sunrise_protocol::packets::play::{self, Clientbound as C};
+        use sunrise_sim::entities::ItemEntity;
+
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::STREAMING_INPUTS,
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+            &["entity-models.json", "gameplay-facts.json"],
+        ]);
+        crate::game::native_entity_refs::tests::with_game_role_client(
+            root,
+            ExecutionRole::Client,
+            |game| {
+                let _server =
+                    crate::game::client_side::native_client_session::tests::logged_client(game);
+                game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                    game.common.motion,
+                    Vec3::new(4.5, 64.0, 4.5),
+                ));
+                let local_player = game.client.remote.as_ref().unwrap().entity_id;
+                let at = Vec3::new(4.5, 63.9, 4.5);
+                let camera = glam::DVec3::new(4.5, 65.0, 7.5);
+
+                let install_stick_model = |game: &mut ClientGame<'_>, json: &str| {
+                    let renderer =
+                        std::sync::Arc::get_mut(&mut game.client.client_pack.item_renderer)
+                            .unwrap();
+                    std::sync::Arc::make_mut(&mut renderer.models)
+                        .definitions
+                        .insert(
+                            "minecraft:stick".into(),
+                            sunrise_assets::item_model::ClientItem::from_json(json).unwrap(),
+                        );
+                    game.common.pack.item_models = std::sync::Arc::clone(&renderer.models);
+                };
+
+                install_stick_model(
+                    game,
+                    r#"{"model":{"type":"minecraft:model","model":"minecraft:item/stick"}}"#,
+                );
+                game.common.entities.dropped.push(ItemEntity::new(
+                    620,
+                    ItemStack::new("minecraft:stick", 1),
+                    at,
+                    Vec3::ZERO,
+                    0.0,
+                ));
+                let mut captured = Vec::new();
+                game.dropped_item_geometry(camera, 0.0, &mut captured, 0..1);
+                assert!(!captured.is_empty(), "the stick model must draw");
+
+                // `handleTakeItemEntity` extracts the render state here, before the stack shrinks.
+                game.handle_packet(C::TakeItemEntity(play::TakeItemEntity {
+                    item: 620,
+                    player: local_player,
+                    amount: 1,
+                }))
+                .unwrap();
+                game.tick_pickups();
+                game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![620] }))
+                    .unwrap();
+
+                // The same stack now resolves the empty model: a live item proves the pack changed.
+                install_stick_model(game, r#"{"model":{"type":"minecraft:empty"}}"#);
+                game.common.entities.dropped.push(ItemEntity::new(
+                    621,
+                    ItemStack::new("minecraft:stick", 1),
+                    at,
+                    Vec3::ZERO,
+                    0.0,
+                ));
+                let mut live_later = Vec::new();
+                game.dropped_item_geometry(camera, 0.0, &mut live_later, 0..1);
+                assert!(
+                    live_later.is_empty(),
+                    "a live item must resolve the pack's current model"
+                );
+
+                let mut pickup = Vec::new();
+                game.pickup_item_geometry(camera, 0.0, &mut pickup);
+                assert_eq!(
+                    pickup.len(),
+                    captured.len(),
+                    "the pickup submits the model captured at TakeItemEntity"
+                );
+                assert!(!pickup.is_empty());
+
+                // Queue a second pending pickup alongside the live one, then reload packs.
+                game.common.entities.dropped.push(ItemEntity::new(
+                    622,
+                    ItemStack::new("minecraft:stick", 1),
+                    at,
+                    Vec3::ZERO,
+                    0.0,
+                ));
+                game.handle_packet(C::TakeItemEntity(play::TakeItemEntity {
+                    item: 622,
+                    player: local_player,
+                    amount: 1,
+                }))
+                .unwrap();
+                let listeners = game.register_client_reload_listeners(
+                    &game
+                        .capture_candidate_settings(&game.options.resources)
+                        .unwrap(),
+                );
+                let staged = crate::game::client_side::packs::stage_pack(
+                    &game.options.resources,
+                    &[],
+                    &[],
+                    &game.mods,
+                    listeners,
+                    &[],
+                    &game.pack.assets,
+                    &game.res,
+                    game.client_res(),
+                    &game.client.client_pack.context,
+                    false,
+                    false,
+                    &sunrise_gameplay_common::game::Progress::new(),
+                )
+                .unwrap();
+                game.apply_staged_pack(staged).unwrap();
+                let mut after_reload = Vec::new();
+                game.pickup_item_geometry(camera, 0.0, &mut after_reload);
+                assert!(
+                    after_reload.is_empty(),
+                    "active pickup clears on pack reload"
+                );
+                game.tick_pickups();
+                game.pickup_item_geometry(camera, 0.0, &mut after_reload);
+                assert!(
+                    after_reload.is_empty(),
+                    "pending pickup clears on pack reload"
+                );
             },
         );
     }

@@ -257,6 +257,12 @@ fn worldgen_entry(file: &str) -> Option<(&'static str, String)> {
     Some((bundle, format!("{ns}:{}", path.strip_suffix(".json")?)))
 }
 
+/// Namespace and relative path of `data/<ns>/tags/<path>.json`.
+fn tag_file(file: &str) -> Option<(&str, &str)> {
+    let (ns, rest) = file.strip_prefix("data/")?.split_once('/')?;
+    Some((ns, rest.strip_prefix("tags/")?.strip_suffix(".json")?))
+}
+
 /// The key of a mod's structure set, template pool or processor list file
 /// that adds its entries to other sets, pools or lists (vanilla's, another
 /// mod's) instead of being one of its own. Vanilla data never has it.
@@ -469,12 +475,10 @@ fn modifier_tags(
             );
         }
     }
-    let prefix = format!("/tags/{registry}/");
+    let prefix = format!("{registry}/");
     for file in tags.keys() {
-        if let Some((ns, path)) = file
-            .strip_prefix("data/")
-            .and_then(|s| s.split_once(&prefix))
-            .and_then(|(ns, p)| Some((ns, p.strip_suffix(".json")?)))
+        if let Some((ns, path)) =
+            tag_file(file).and_then(|(ns, rel)| Some((ns, rel.strip_prefix(&prefix)?)))
         {
             result.insert(
                 format!("{ns}:{path}"),
@@ -905,17 +909,14 @@ impl Known {
             },
             _ => return true,
         };
-        let Some((ns, rest)) = file
-            .strip_prefix("data/")
-            .and_then(|r| r.split_once("/tags/"))
-        else {
+        let Some((ns, rel)) = tag_file(file) else {
             return true;
         };
-        let Some((kind, tag_path)) = rest.strip_suffix(".json").and_then(|rest| {
-            rest.strip_prefix("worldgen/biome/")
-                .map(|path| ("worldgen/biome", path))
-                .or_else(|| rest.split_once('/'))
-        }) else {
+        let Some((kind, tag_path)) = rel
+            .strip_prefix("worldgen/biome/")
+            .map(|path| ("worldgen/biome", path))
+            .or_else(|| rel.split_once('/'))
+        else {
             return true;
         };
         let ids = match kind {
@@ -1358,11 +1359,13 @@ pub fn live_switch(content: &Content) -> std::result::Result<(), &'static str> {
         return Err("sunrise.mods.switch.registries");
     }
     let worldgen = |file: &&String| {
+        if tag_file(file).is_some_and(|(_, path)| path.starts_with("worldgen/")) {
+            return true;
+        }
         let mut parts = file.split('/');
         parts.next() == Some("data")
             && parts.nth(1).is_some_and(|folder| {
                 matches!(folder, "worldgen" | "dimension" | "dimension_type")
-                    || folder == "tags" && file.contains("/tags/worldgen/")
                     || matches!(folder, "neoforge" | "forge")
                         && (file.contains("/biome_modifier/")
                             || file.contains("/structure_modifier/"))

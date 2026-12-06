@@ -365,10 +365,17 @@ impl crate::game::CommonGame<'_> {
         }
     }
     /// Biome facts at a position for finalizeSpawn and variant rules.
-    pub fn biome_facts(&self, x: i32, y: i32, z: i32) -> BiomeFacts {
+    pub fn biome_facts(
+        &self,
+        biome_zoom: sunrise_core::biome::BiomeZoom,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> BiomeFacts {
         biome_facts::biome_facts_in(
             &self.world,
             world_biomes!(self),
+            biome_zoom,
             self.res.mob_data(),
             x,
             y,
@@ -867,36 +874,10 @@ pub fn dye_mix(
     a: u8,
     b: u8,
 ) -> u8 {
-    if let Some(mixed) = dye_color_mix_in_recipes(context, recipes, a, b) {
+    if let Some(mixed) = recipes.dye_color_mix(context, a, b) {
         return mixed;
     }
     if random.next_boolean() { a } else { b }
-}
-
-/// `DyeColor.findColorMixInRecipes`: the dye colour a two-dye crafting recipe
-/// makes, when its result is a dye. The two dyes are the grid's first row
-/// (`CraftingInput.of(2, 1, ...)`) and the recipe manager answers for it; the
-/// result's `_dye` item names the colour.
-pub fn dye_color_mix_in_recipes(
-    context: &sunrise_world::native_load_context::LoopContext,
-    recipes: &Recipes,
-    a: u8,
-    b: u8,
-) -> Option<u8> {
-    let dye = |c: u8| {
-        let name = sunrise_level::dyes::DYE_NAMES[usize::from(c) & 15];
-        Some(ItemStack::new(&format!("minecraft:{name}_dye"), 1))
-    };
-    let grid = [dye(a), dye(b), None, None];
-    let (_, result) = recipes.find(context, &grid, 2)?;
-    let name = result
-        .item
-        .strip_prefix("minecraft:")?
-        .strip_suffix("_dye")?;
-    let index = sunrise_level::dyes::DYE_NAMES
-        .iter()
-        .position(|n| *n == name)?;
-    u8::try_from(index).ok()
 }
 
 pub fn breeding_credit(

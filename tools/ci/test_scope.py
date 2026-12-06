@@ -130,7 +130,10 @@ READERS = {
         "crates/sunrise-gameplay-common/src/game/runtime/launch_api.rs", "mods/sunrise/src/test/java", "research-lock.json",
     ],
     # The RSA key tests verify the client's signed-textures fixture.
-    "sunrise-protocol": ["crates/sunrise-client/src/cut_layout/game/network/remote/fixtures/signed_textures.json"],
+    "sunrise-protocol": [
+        "crates/sunrise-client/src/cut_layout/game/network/remote/fixtures/signed_textures.json",
+        "crates/sunrise-core/src/prepared_test_root.rs",
+    ],
     "sunrise-release-sign": [
         "tests/install_ps1_signature.ps1", "tools/ci/sign_native_build.sh", "tools/ci/sign_release.sh",
     ],

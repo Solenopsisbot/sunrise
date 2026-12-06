@@ -108,6 +108,7 @@ public final class VanillaCommandExecOracle {
         final Path script;
         final Path output;
         final LocalSampleLogger sampleLogger = new LocalSampleLogger(4);
+        final boolean tickEmbeddedPlayer = System.getProperty("sunrise.stateTranscript") != null;
         boolean ran;
         StateTranscript transcript;
 
@@ -887,7 +888,7 @@ public final class VanillaCommandExecOracle {
                         messages.clear();
                         for (int i = 0; i < n; i++) {
                             tick();
-                            if (!transcriptEnabled()) player.connection.tick();
+                            if (!tickEmbeddedPlayer) player.connection.tick();
                         }
                         int delta=player.getStats().getValue(net.minecraft.stats.Stats.CUSTOM.get(net.minecraft.stats.Stats.PLAY_TIME))-before;
                         if (delta!=n) throw new IllegalStateException("player loop did not advance play_time: "+delta+"/"+n);
@@ -1405,13 +1406,9 @@ public final class VanillaCommandExecOracle {
             tick(false);
         }
 
-        private boolean transcriptEnabled() {
-            return transcript != null && transcript.enabled;
-        }
-
         @Override protected void tickConnection() {
             super.tickConnection();
-            if (transcriptEnabled() && player != null) player.connection.tick();
+            if (tickEmbeddedPlayer && player != null) player.connection.tick();
         }
 
         void tick(boolean allowChunkIo) {
@@ -1432,7 +1429,7 @@ public final class VanillaCommandExecOracle {
             }
             drain();
             super.tickServer(() -> allowChunkIo);
-            if (player != null && !transcriptEnabled()) {
+            if (player != null && !tickEmbeddedPlayer) {
                 // The embedded player has no registered listener, so the legacy fixture refreshes only attributes.
                 try {
                     var refresh = net.minecraft.world.entity.LivingEntity.class.getDeclaredMethod("refreshDirtyAttributes");

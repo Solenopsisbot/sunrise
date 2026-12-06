@@ -193,6 +193,7 @@ impl crate::game::ClientGame<'_> {
                 Some(b) => b,
                 None => self.common.res.biomes(),
             },
+            biome_zoom: self.client.streaming.biome_zoom,
             behaviours: self.common.res.behaviours(),
             features: match &self.client.remote {
                 Some(remote) => &remote.features,

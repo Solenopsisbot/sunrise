@@ -282,7 +282,7 @@ fn expand(mut implementation: ItemImpl, export: bool) -> TokenStream {
 }
 
 /// Generate the defaults of a host area trait. Methods marked `#[decline_unavailable]`
-/// do nothing, return `false`, or return `Err(NoBackend::no_backend())`, according to their
+/// do nothing, return `false`, `None`, or `Err(NoBackend::no_backend())`, according to their
 /// return type. Others panic if unimplemented.
 /// The same declarations drive game forwarders in the build-time API generator.
 /// A backend trait may carry `#[table_backend("path")]`: the game answers its reads from the
@@ -380,6 +380,20 @@ pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
                                     .path
                                     .segments
                                     .last()
+                                    .is_some_and(|seg| seg.ident == "Option")
+                    ) =>
+                {
+                    syn::parse_quote!({ None })
+                }
+                syn::ReturnType::Type(_, ty)
+                    if matches!(
+                        ty.as_ref(),
+                        syn::Type::Path(path)
+                            if path.qself.is_none()
+                                && path
+                                    .path
+                                    .segments
+                                    .last()
                                     .is_some_and(|seg| seg.ident == "Result")
                     ) =>
                 {
@@ -390,7 +404,7 @@ pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
                 output => {
                     return syn::Error::new_spanned(
                         output,
-                        "#[decline_unavailable] requires no return value, bool, or Result",
+                        "#[decline_unavailable] requires (), bool, Option, or Result return type",
                     )
                     .to_compile_error()
                     .into();

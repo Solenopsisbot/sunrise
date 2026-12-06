@@ -22,12 +22,14 @@ use sunrise_core::{
 pub enum PlacementSource {
     /// A player's use-item-on-block placement (`BlockPlaceContext` with a non-null player).
     Player {
-        /// Player view yaw in degrees (`getYRot` / `getRotation`).
+        /// Player view yaw in degrees (`getYRot`).
         yaw: f32,
         /// Player view pitch in degrees (`getXRot`).
         pitch: f32,
         /// `isSecondaryUseActive` (sneaking).
         sneaking: bool,
+        /// Optional `getRotation` in degrees, defaulting to `yaw`; horizontal and nearest-looking directions still use `yaw` and `pitch`.
+        rotation: Option<f32>,
     },
     /// `DirectionalPlaceContext` (`getPlayer() == null`): a non-player placement
     /// acting along `direction` (e.g. a dispenser placing a shulker box or a
@@ -89,6 +91,7 @@ pub enum PlaceOutcome {
 #[derive(Debug)]
 pub struct AppliedPlacement {
     pub context: PlacementContext,
+    pub initial_state: BlockStateId,
     pub state: BlockStateId,
     /// Whether the block after the write belongs to the selected placement state.
     pub matches_candidate: bool,
@@ -235,7 +238,7 @@ impl PlacementContext {
     /// `UseOnContext.getRotation` / `DirectionalPlaceContext.getRotation`.
     fn rotation(&self) -> f32 {
         match self.source {
-            PlacementSource::Player { yaw, .. } => yaw,
+            PlacementSource::Player { yaw, rotation, .. } => rotation.unwrap_or(yaw),
             PlacementSource::Directional { direction } => {
                 (super::query::data_2d(direction) * 90) as f32
             }
@@ -1850,6 +1853,19 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         Ok(ctx)
     }
 
+    /// `BlockPlaceContext.canPlace()` / `DirectionalPlaceContext.canPlace()` of a context
+    /// `resolve_context` made. A player's: `replaceClicked`, or the block at
+    /// `getClickedPos()` (the one beside the face) can be replaced. A directional one's is its
+    /// `replacingClickedOnBlock()`, which `resolve_context` settled from the level.
+    fn can_place_context(&self, ctx: &PlacementContext) -> bool {
+        match ctx.source {
+            PlacementSource::Directional { .. } => ctx.replace_clicked,
+            PlacementSource::Player { .. } => {
+                ctx.replace_clicked || self.can_be_replaced(self.state(ctx.pos), ctx)
+            }
+        }
+    }
+
     /// The item's `getPlacementState`: its block's `getStateForPlacement`, or for a
     /// `StandingAndWallBlockItem` the first of the wall and standing candidates, in
     /// `getNearestLookingDirections` order, that survives. `Err` when a candidate's rule
@@ -1919,13 +1935,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             None => {
                 // The default keeps BlockPlaceContext.canPlace / DirectionalPlaceContext.canPlace
                 // before the item's rewrite.
-                let can_place = match ctx.source {
-                    PlacementSource::Directional { .. } => ctx.replace_clicked,
-                    PlacementSource::Player { .. } => {
-                        ctx.replace_clicked || self.can_be_replaced(self.state(ctx.pos), &ctx)
-                    }
-                };
-                if !can_place {
+                if !self.can_place_context(&ctx) {
                     return None;
                 }
                 if binding.kind == ItemKind::Scaffolding {
@@ -2023,7 +2033,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if !self.set_block(pos, primary, 11) {
             return None;
         }
-        let mut state = self.state(pos);
+        let initial_state = self.state(pos);
+        let mut state = initial_state;
         let matches_candidate = self.b.block(state) == self.b.block(primary);
         if matches_candidate {
             let adjusted = if state == primary {
@@ -2038,6 +2049,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         Some(AppliedPlacement {
             context,
+            initial_state,
             state,
             matches_candidate,
         })
@@ -2280,6 +2292,25 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).report_placement(placed, placer);
     }
+    /// `new BlockPlaceContext(...).canPlace()` for `input`, as `RedStoneOreBlock.useItemOn`
+    /// asks it before letting a `BlockItem` through: the context resolves as `BlockItem.place`
+    /// resolves it (the clicked block if it can be replaced, else the one beside the face),
+    /// with no `updatePlacementContext` rewrite. Reads the level only: `signal_reads` are the
+    /// live ticks, read and never scheduled into (as `state_for_resolved_placement` reads them),
+    /// so a placement preview level can answer it. A directional `input` answers
+    /// `DirectionalPlaceContext.canPlace()`; `Err` where vanilla throws for one.
+    pub fn can_place<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        signal_reads: &Ticks,
+        input: &PlaceContext,
+    ) -> Result<bool, DirectionalRefusal> {
+        let mut ticks = Ticks::default();
+        let mut sim = self.sim(level, &mut ticks);
+        sim.signal_reads = Some(signal_reads);
+        let ctx = sim.resolve_context(input)?;
+        Ok(sim.can_place_context(&ctx))
+    }
     /// `DirectionalPlaceContext.canPlace`: whether the block at the clicked
     /// position can be replaced by the item (a dispenser places only there).
     /// `Err(ReplacingClickedCycle)` where vanilla never returns: the clicked
@@ -2322,6 +2353,138 @@ impl Behaviours {
 }
 
 #[cfg(test)]
+mod can_place_tests {
+    use super::*;
+    use crate::{
+        chunk::BlockState,
+        level::{data, tests::TestLevel},
+    };
+
+    fn place_ctx(
+        clicked_pos: BlockPos,
+        face: Direction,
+        item: &str,
+        sneaking: bool,
+    ) -> PlaceContext {
+        PlaceContext {
+            clicked_pos,
+            face,
+            hit: Vec3::new(
+                f64::from(clicked_pos.x) + 0.5,
+                f64::from(clicked_pos.y) + 1.0,
+                f64::from(clicked_pos.z) + 0.5,
+            ),
+            inside: false,
+            source: PlacementSource::Player {
+                yaw: 0.0,
+                pitch: 0.0,
+                sneaking,
+                rotation: None,
+            },
+            item: item.to_owned(),
+            can_use_game_master_blocks: false,
+        }
+    }
+
+    #[test]
+    fn block_place_context_can_place_follows_vanilla_replaceability() {
+        let (registry, b) = data::can_place_fixture();
+        let default = |name: &str| registry.default_state(name).unwrap();
+        let with_prop = |name: &str, key: &str, value: &str| {
+            registry
+                .resolve(&BlockState {
+                    name: name.into(),
+                    properties: [(key.into(), value.into())].into_iter().collect(),
+                })
+                .unwrap()
+        };
+
+        let ore = default("minecraft:redstone_ore");
+        let stone = default("minecraft:stone");
+        let grass = default("minecraft:short_grass");
+        let bottom_slab = with_prop("minecraft:oak_slab", "type", "bottom");
+        let double_slab = with_prop("minecraft:oak_slab", "type", "double");
+        let one_candle = with_prop("minecraft:white_candle", "candles", "1");
+        let four_candles = with_prop("minecraft:white_candle", "candles", "4");
+
+        let mut level = TestLevel::new(&b);
+        let ticks = Ticks::new(0);
+        let can_place = |level: &mut TestLevel, ctx: &PlaceContext| {
+            b.can_place(level, &ticks, ctx)
+                .expect("a player's BlockPlaceContext always resolves")
+        };
+        let clicked = BlockPos::new(4, 64, 4);
+        let above_clicked = clicked.offset(0, 1, 0);
+        level.set_raw(clicked, ore);
+
+        // Air beside a non-replaceable block: canPlace is true.
+        assert!(can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:stone", false)
+        ));
+
+        // Solid non-replaceable block beside the clicked face: canPlace is false.
+        level.set_raw(above_clicked, stone);
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:stone", false)
+        ));
+
+        // Replaceable neighbour (short grass): another item can replace it, the same item cannot.
+        level.set_raw(above_clicked, grass);
+        assert!(can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:stone", false)
+        ));
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:short_grass", false)
+        ));
+
+        // Non-replaceable half-slab beside the clicked face: merging the same slab succeeds
+        // (!replacingClickedOnBlock), while another item or a double slab fails.
+        level.set_raw(above_clicked, bottom_slab);
+        assert!(can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:oak_slab", false)
+        ));
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:stone", false)
+        ));
+        level.set_raw(above_clicked, double_slab);
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:oak_slab", false)
+        ));
+
+        // Candle beside the clicked face: same item adds a candle only when not sneaking and < 4.
+        level.set_raw(above_clicked, one_candle);
+        assert!(can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:white_candle", false)
+        ));
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:white_candle", true)
+        ));
+        level.set_raw(above_clicked, four_candles);
+        assert!(!can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:white_candle", false)
+        ));
+
+        // Replaceable clicked block itself: replaceClicked is true even when the neighbour is solid.
+        level.set_raw(clicked, grass);
+        level.set_raw(above_clicked, stone);
+        assert!(can_place(
+            &mut level,
+            &place_ctx(clicked, Direction::Up, "minecraft:stone", false)
+        ));
+    }
+}
+
+#[cfg(test)]
 mod placement_sound_tests {
     use super::*;
     use crate::level::{GameplayStateSource, LevelSoundSource, data, tests::TestLevel};
@@ -2359,10 +2522,12 @@ mod placement_sound_tests {
                         yaw: 0.0,
                         pitch: 0.0,
                         sneaking: false,
+                        rotation: None,
                     },
                     item: "test:block_item".into(),
                     replace_clicked: true,
                 },
+                initial_state: state,
                 state,
                 matches_candidate: true,
             },
@@ -2401,6 +2566,7 @@ mod placed_against_tests {
                         yaw: 0.0,
                         pitch: 0.0,
                         sneaking: false,
+                        rotation: None,
                     },
                     item: String::new(),
                     replace_clicked: false,
@@ -2440,6 +2606,7 @@ mod placed_against_tests {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: true,
+            rotation: None,
         });
         assert!(player_south.is_sneaking());
         assert_eq!(player_south.horizontal_direction(), Direction::South);
@@ -2454,6 +2621,7 @@ mod placed_against_tests {
             yaw: 0.0,
             pitch: -10.0,
             sneaking: false,
+            rotation: None,
         });
         assert_eq!(player_up.nearest_looking_vertical(), Some(Direction::Up));
 
@@ -2552,6 +2720,45 @@ mod placed_against_tests {
             // Not overridden: `getFacingAxis(null, Y)` throws, so there is no answer.
             assert_eq!(ctx.nearest_looking_vertical(), None, "{direction:?}");
         }
+    }
+
+    #[test]
+    fn player_rotation_override_changes_only_get_rotation() {
+        let pos = BlockPos::new(2, 64, 6);
+        let make = |rotation: Option<f32>| {
+            let ctx = PlacementContext {
+                pos,
+                hit_pos: pos,
+                face: Direction::Up,
+                hit: Vec3::new(2.5, 64.0, 6.5),
+                inside: false,
+                source: PlacementSource::Player {
+                    yaw: 180.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                    rotation,
+                },
+                item: String::new(),
+                replace_clicked: true,
+            };
+            (
+                ctx.rotation(),
+                ctx.horizontal_direction(),
+                ctx.nearest_looking_direction(),
+                ctx.nearest_looking_directions(),
+            )
+        };
+        let (rotation, horizontal, nearest, ordered) = make(Some(-90.0));
+        assert_eq!(rotation, -90.0);
+        assert_eq!(horizontal, Direction::North);
+        assert_eq!(nearest, Direction::North);
+        assert_eq!(ordered, ordered_by_nearest(180.0, 0.0));
+        // No override reads the yaw, as every real player's context does.
+        let (rotation, horizontal, nearest, ordered) = make(None);
+        assert_eq!(rotation, 180.0);
+        assert_eq!(horizontal, Direction::North);
+        assert_eq!(nearest, Direction::North);
+        assert_eq!(ordered, ordered_by_nearest(180.0, 0.0));
     }
 
     #[test]

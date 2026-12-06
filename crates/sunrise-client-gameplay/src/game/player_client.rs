@@ -92,6 +92,10 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub(in crate::game) fn client_apply_equipment(&mut self) {
+        // A connected client's attributes come from UpdateAttributes, never from its items.
+        if self.client.remote.is_some() {
+            return;
+        }
         let mut applied = std::mem::take(&mut self.client.predicted_equipment_modifiers);
         let ran = self.apply_equipment_modifiers_with(&mut applied);
         self.client.predicted_equipment_modifiers = applied;

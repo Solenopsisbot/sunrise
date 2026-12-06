@@ -41,6 +41,7 @@ pub struct ListStamp {
 }
 
 impl ListStamp {
+    /// Count intervening writes when both stamps refer to the same list and are in order.
     pub fn writes_since(self, earlier: Self) -> Option<u64> {
         if self.list != earlier.list {
             return None;
@@ -56,6 +57,7 @@ impl ListStamp {
     }
 }
 
+/// A write grant or retain operation recorded for a join list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListWrite<'a> {
     Indexed(&'a [usize]),
@@ -230,6 +232,46 @@ macro_rules! impl_joined_core {
 /// Whole-value replacement silently changes membership without journal events.
 /// Bound owners must prohibit replacement or explicitly retire/install identities;
 /// Game bindings must audit and test every such call site before enabling emission.
+const SLOT_WRITE_LOG_LEN: usize = 32;
+const SLOT_WRITE_LOG_MASK: usize = SLOT_WRITE_LOG_LEN - 1;
+
+/// Fixed-size inline ring recording the most recent single-slot indexed writes
+/// to a [`JoinList`], so per-slot caches can refresh in O(delta) instead of
+/// rescanning the entire list after ordinary element edits.
+#[derive(Clone, Copy, Debug)]
+struct SlotWriteLog {
+    writes: [u64; SLOT_WRITE_LOG_LEN],
+    slots: [u32; SLOT_WRITE_LOG_LEN],
+}
+
+impl Default for SlotWriteLog {
+    fn default() -> Self {
+        Self {
+            writes: [0; SLOT_WRITE_LOG_LEN],
+            slots: [u32::MAX; SLOT_WRITE_LOG_LEN],
+        }
+    }
+}
+
+impl SlotWriteLog {
+    #[inline(always)]
+    fn record_slot(&mut self, write: u64, slot: usize) {
+        let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+        self.writes[i] = write;
+        self.slots[i] = u32::try_from(slot)
+            .ok()
+            .filter(|&s| s != u32::MAX)
+            .unwrap_or(u32::MAX);
+    }
+
+    #[inline(always)]
+    fn record_unclassified(&mut self, write: u64) {
+        let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+        self.writes[i] = write;
+        self.slots[i] = u32::MAX;
+    }
+}
+
 #[derive(Debug)]
 pub struct JoinList<T, const DIRECT: bool = true>(
     Vec<T>,
@@ -238,6 +280,7 @@ pub struct JoinList<T, const DIRECT: bool = true>(
     Option<visibility::Binding>,
     Option<visibility::PassLease>,
     Vec<(u32, JoinSeq)>,
+    SlotWriteLog,
 );
 impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
     fn clone(&self) -> Self {
@@ -248,6 +291,7 @@ impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
             None,
             None,
             self.5.clone(),
+            SlotWriteLog::default(),
         )
     }
 }
@@ -579,7 +623,15 @@ impl<'a, T> IntoIterator for &'a ResidentList<T> {
 
 impl<T, const DIRECT: bool> Default for JoinList<T, DIRECT> {
     fn default() -> Self {
-        Self(Vec::new(), None, ListStamp::new(), None, None, Vec::new())
+        Self(
+            Vec::new(),
+            None,
+            ListStamp::new(),
+            None,
+            None,
+            Vec::new(),
+            SlotWriteLog::default(),
+        )
     }
 }
 
@@ -611,6 +663,39 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     pub fn stamp(&self) -> ListStamp {
         self.2
     }
+    /// If every write since `earlier` was a single-slot indexed write still
+    /// within the inline write log, visits each written slot in chronological
+    /// order and returns `true`. Returns `false` after any structural,
+    /// unclassified or multi-slot write, or if more writes occurred than the log
+    /// retains.
+    pub fn visit_indexed_writes_since(
+        &self,
+        earlier: ListStamp,
+        mut visit: impl FnMut(usize),
+    ) -> bool {
+        let Some(delta) = self.2.writes_since(earlier) else {
+            return false;
+        };
+        if delta == 0 {
+            return true;
+        }
+        if delta > SLOT_WRITE_LOG_LEN as u64 {
+            return false;
+        }
+        for step in 1..=delta {
+            let write = earlier.writes + step;
+            let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+            if self.6.writes[i] != write || self.6.slots[i] == u32::MAX {
+                return false;
+            }
+        }
+        for step in 1..=delta {
+            let write = earlier.writes + step;
+            let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+            visit(self.6.slots[i] as usize);
+        }
+        true
+    }
     #[inline(always)]
     fn written(&mut self) {
         self.record_write(ListWrite::Unclassified);
@@ -618,14 +703,23 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     #[inline(always)]
     fn record_write(&mut self, write: ListWrite<'_>) {
         self.2.writes += 1;
-        if matches!(write, ListWrite::AllKeptRetain) {
-            self.2.writes += 1;
+        match write {
+            ListWrite::Indexed(&[index]) => self.6.record_slot(self.2.writes, index),
+            ListWrite::AllKeptRetain => {
+                self.6.record_unclassified(self.2.writes);
+                self.2.writes += 1;
+                self.6.record_unclassified(self.2.writes);
+            }
+            ListWrite::Indexed(_) | ListWrite::Unclassified => {
+                self.6.record_unclassified(self.2.writes);
+            }
         }
         write_observer::record(self.2, write);
     }
     #[inline(always)]
     fn written_at(&mut self, index: usize) {
         self.2.writes += 1;
+        self.6.record_slot(self.2.writes, index);
         if write_observer::is_watched(self.2) {
             let write = if index < self.0.len() {
                 ListWrite::Indexed(std::slice::from_ref(&index))
@@ -635,6 +729,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             write_observer::record_slow(self.2, write);
         }
     }
+    /// Record the writes of a retain that keeps every row without visiting the rows.
     pub fn retain_all(&mut self) {
         self.record_write(ListWrite::AllKeptRetain);
     }
@@ -765,6 +860,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             None,
             None,
             Vec::new(),
+            SlotWriteLog::default(),
         )
     }
     /// Whether any inserted entity carried staged mod part registrations not yet drained.
@@ -980,6 +1076,11 @@ impl<T> JoinList<T> {
         indices: [usize; N],
     ) -> Result<[&mut T; N], std::slice::GetDisjointMutError> {
         self.2.writes += 1;
+        if N == 1 {
+            self.6.record_slot(self.2.writes, indices[0]);
+        } else {
+            self.6.record_unclassified(self.2.writes);
+        }
         if write_observer::is_watched(self.2) {
             let write =
                 if indices.iter().enumerate().all(|(offset, index)| {
@@ -3622,5 +3723,37 @@ mod resident_tests {
         list.push(Owner(dropped.clone(), JoinSeq::UNJOINED));
         drop(list);
         assert_eq!(dropped.get(), 5);
+    }
+
+    #[test]
+    fn indexed_write_log_tracks_slot_edits_and_rejects_structural_or_overflow() {
+        let mut list: super::JoinList<Numbered> =
+            [10, 20, 30].into_iter().map(Numbered::new).collect();
+        let s0 = list.stamp();
+        let mut seen = Vec::new();
+        assert!(list.visit_indexed_writes_since(s0, |i| seen.push(i)));
+        assert!(seen.is_empty());
+
+        list[1].value = 21;
+        list.get_mut(2).unwrap().value = 31;
+        list.update(0, |e| e.value = 11);
+        assert!(list.visit_indexed_writes_since(s0, |i| seen.push(i)));
+        assert_eq!(seen, vec![1, 2, 0]);
+
+        // Structural push invalidates indexed delta from s0.
+        let s1 = list.stamp();
+        list.push(Numbered::new(40));
+        seen.clear();
+        assert!(!list.visit_indexed_writes_since(s1, |i| seen.push(i)));
+        assert!(seen.is_empty());
+
+        // More than SLOT_WRITE_LOG_LEN indexed writes fall back cleanly.
+        let s2 = list.stamp();
+        let len = list.len();
+        for i in 0..=super::SLOT_WRITE_LOG_LEN {
+            list[i % len].value += 1;
+        }
+        assert!(!list.visit_indexed_writes_since(s2, |i| seen.push(i)));
+        assert!(seen.is_empty());
     }
 }

@@ -1,4 +1,4 @@
-use crate::game::core_tests::pet_order_tests::WOLF;
+use crate::game::core_tests::pet_order_tests::{CAT, WOLF};
 use crate::game::load_resources;
 use crate::settings::Settings;
 use std::sync::Arc;
@@ -13,10 +13,7 @@ use sunrise_sim::motion::PlayerMotion;
 pub(crate) fn game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
 ) -> sunrise_gameplay::game::ServerGame<'a> {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-    );
+    let root = crate::prepared_test_root::prepared_root(&[]);
     let settings = Settings::default();
     let loaded = load_resources(
         sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
@@ -63,6 +60,12 @@ pub(crate) fn game<'a>(
     wolf.extra.owner = Some(game.acting_player_uuid());
     wolf.ground.on_ground = true;
     game.entities.mobs.push(wolf);
+    let kind = game.res.mob_types().get("minecraft:cat").unwrap().clone();
+    let mut cat = Mob::new(CAT, kind, Vec3::new(2.0, 64.0, 2.0), 0.0);
+    sunrise_sim::mobs::tame::set_tame(&mut cat, true);
+    cat.extra.owner = Some(game.acting_player_uuid());
+    cat.ground.on_ground = true;
+    game.entities.mobs.push(cat);
     game
 }
 

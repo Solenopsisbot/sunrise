@@ -1879,7 +1879,7 @@ pub mod tests {
     use sunrise_gameplay_common::game::{
         Options, Resources,
         execution_role::ExecutionRole,
-        test_fixtures::{fixture_root, offline_profiles},
+        test_fixtures::{fixture_root, offline_profiles, resolve_fixture_key_tables},
     };
     use sunrise_level::sim_settings::SimSettings;
 
@@ -1914,8 +1914,11 @@ pub mod tests {
         let mut game =
             crate::game::ServerGame::new(res, pack, options, settings, None, offline_profiles)
                 .unwrap();
+        // A fixture stops before content loading, so its Parts' item and declared block-entity
+        // type keys are resolved here rather than by the open path `with_game` takes.
+        resolve_fixture_key_tables(&game).unwrap();
         game.reset_entity_residency();
-        game.install_root_block_transformers();
+        game.install_root_registry_snapshots();
         game.native_lifecycle
             .begin_open(Some(mod_api::Authority::IntegratedServer));
         game.world

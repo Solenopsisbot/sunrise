@@ -1738,7 +1738,11 @@ fn login_and_configure(
             packs: vec![core.clone()],
         }),
     )?;
-    let mut info = ClientInformation::new(10);
+    // Vanilla `CommonListenerCookie` seeds `ClientInformation.createDefault()`, whose skin mask is 0.
+    let mut info = ClientInformation {
+        model_customisation: 0,
+        ..ClientInformation::new(10)
+    };
     let mut brand = String::from("vanilla");
     let known_pack = loop {
         let (id, payload) = c.recv().map_err(e)?;
@@ -1840,18 +1844,17 @@ fn login_and_configure(
                 data: Vec::new(),
             }),
         )?;
+        // Advertise private custom-book sync to Sunrise clients only.
+        send(
+            c,
+            cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: sunrise_protocol::custom_book::CHANNEL.into(),
+                data: sunrise_protocol::custom_book::CAPABILITY.to_vec(),
+            }),
+        )?;
         c.ask_viewed_levels().map_err(e)?;
         c.ask_menu_extra_rev().map_err(e)?;
     }
-    // Any brand can use the book channel. Clients that don't understand this advertisement
-    // ignore it; the server sends no settings or placement data before the play exchange.
-    send(
-        c,
-        cfg::Clientbound::CustomPayload(cfg::CustomPayload {
-            channel: sunrise_protocol::custom_book::CHANNEL.into(),
-            data: sunrise_protocol::custom_book::CAPABILITY.to_vec(),
-        }),
-    )?;
     let difference = sunrise_protocol::mod_list::compare(&server_mods, &client_mods);
     if !difference.is_empty() {
         let text = mod_mismatch(&difference);
@@ -3193,7 +3196,11 @@ mod tests {
         let mut negotiation = sunrise_protocol::payload_negotiation::Negotiation::new(
             transport.local.manifest.clone(),
         );
-        let mut info = ClientInformation::new(10);
+        // Vanilla `CommonListenerCookie` seeds `ClientInformation.createDefault()`, whose skin mask is 0.
+        let mut info = ClientInformation {
+            model_customisation: 0,
+            ..ClientInformation::new(10)
+        };
         accept_code_of_conduct(&mut io, "Be kind.", &mut info, &transport, &mut negotiation)
             .unwrap();
         let announced = io.channels.announced.as_ref().map(|list| list.list());
@@ -3660,14 +3667,10 @@ mod tests {
     }
 
     #[test]
-    fn book_offer_crosses_configuration_for_either_brand_without_disclosing_mods() {
-        use crate::recipe_book::{
-            CustomBooks, settings_codec, settings_connection, settings_sync::Message,
-        };
-        use sunrise_protocol::custom_book::{CAPABILITY, CHANNEL};
-        use sunrise_protocol::packets::play::Serverbound as S;
+    fn no_book_offer_crosses_configuration_for_a_brand_that_is_not_sunrise() {
+        use sunrise_protocol::custom_book::CHANNEL;
 
-        for (brand, supports_books) in [("vanilla", false), ("other-client", true)] {
+        for brand in ["vanilla", "other-client"] {
             let config = crate::lan::NetConfig {
                 announce: false,
                 listen: false,
@@ -3692,17 +3695,14 @@ mod tests {
                 .encode(),
             )
             .unwrap();
-            // The book announcement is not a mod list or a mandatory protocol query.
-            let mut announced = false;
+            // Neither brand is sent the book channel, a mod list or a protocol query.
             loop {
                 let (id, payload) = c.recv().unwrap();
                 match cfg::Clientbound::decode(id, &payload).unwrap() {
-                    cfg::Clientbound::CustomPayload(p) if p.channel == CHANNEL => {
-                        assert!(!announced);
-                        assert_eq!(p.data.as_slice(), CAPABILITY);
-                        announced = true;
+                    cfg::Clientbound::CustomPayload(p) => {
+                        assert_ne!(p.channel, CHANNEL, "{brand} was sent the book channel");
+                        assert_eq!(p.channel, "minecraft:brand");
                     }
-                    cfg::Clientbound::CustomPayload(p) => assert_eq!(p.channel, "minecraft:brand"),
                     cfg::Clientbound::Ping(_) => {
                         panic!("unexpected configuration ping for {brand}")
                     }
@@ -3724,55 +3724,87 @@ mod tests {
                     _ => {}
                 }
             }
-            assert!(announced);
             let (event, _credit) = lan.events.recv_timeout_owned(timeout).unwrap().into_parts();
             let NetEvent::Joined(joined, _) = event else {
                 panic!("expected a play connection");
             };
             assert_eq!(joined.brand, brand);
+        }
+    }
 
-            let mut book_connection = settings_connection::Connection::default();
-            let mut books = CustomBooks::default();
-            let mut turn = |packet: S| {
-                c.send(&packet.encode()).unwrap();
-                let (event, _credit) = lan.events.recv_timeout_owned(timeout).unwrap().into_parts();
-                let NetEvent::Packet(conn, packet, _) = event else {
-                    panic!("expected a play packet");
-                };
-                assert_eq!(conn, joined.conn);
-                if let S::CustomPayload(payload) = *packet {
-                    assert_eq!(payload.channel, CHANNEL);
-                    book_connection
-                        .receive(&payload.data, &mut books, Default::default, || 1)
-                        .map(|reply| reply.message)
-                } else {
-                    assert!(matches!(*packet, S::ClientInformation(_)));
-                    None
+    #[test]
+    fn sunrise_brand_receives_book_offer_once_before_finish_configuration() {
+        use sunrise_protocol::custom_book::{CAPABILITY, CHANNEL};
+
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::lan(0, "Owner - World".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        let timeout = Duration::from_secs(10);
+        c.reader.set_read_timeout(Some(timeout)).unwrap();
+        login_profile(&mut c, "Owner");
+        c.send(&login::Serverbound::LoginAcknowledged(sunrise_protocol::packets::Empty).encode())
+            .unwrap();
+        let mut data = ::sunrise_core::vanilla_bytes::Writer::new();
+        data.string("sunrise");
+        c.send(
+            &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                channel: "minecraft:brand".into(),
+                data: data.data,
+            })
+            .encode(),
+        )
+        .unwrap();
+        let mut book_offers = Vec::new();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::CustomPayload(p) if p.channel == CHANNEL => {
+                    book_offers.push(p.data);
                 }
-            };
-            if supports_books {
-                let mut send_book = |message| {
-                    turn(S::CustomPayload(cfg::CustomPayload {
-                        channel: CHANNEL.to_owned(),
-                        data: settings_codec::encode(&message).unwrap(),
-                    }))
-                };
-                assert_eq!(send_book(Message::Hello), Some(Message::Ready));
-                assert_eq!(
-                    send_book(Message::Offer(vec![])),
-                    Some(Message::Snapshot {
-                        epoch: 1,
-                        revision: 0,
-                        entries: vec![]
-                    })
-                );
-                assert!(book_connection.authority.is_some());
-            } else {
-                // An unsupported client ignores the announcement and enters ordinary play.
-                assert_eq!(turn(S::ClientInformation(ClientInformation::new(10))), None);
-                assert!(book_connection.authority.is_none());
+                cfg::Clientbound::CustomPayload(p)
+                    if p.channel == sunrise_protocol::payload_negotiation::CHANNEL =>
+                {
+                    use sunrise_protocol::payload_negotiation::{CHANNEL, Control, Manifest};
+                    if Control::decode(&p.data).unwrap() == Control::Query {
+                        c.send(
+                            &cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                                channel: CHANNEL.into(),
+                                data: Control::Offer(Manifest::default()).encode().unwrap(),
+                            })
+                            .encode(),
+                        )
+                        .unwrap();
+                    }
+                }
+                cfg::Clientbound::Ping(p) => {
+                    c.send(&cfg::Serverbound::Pong(p).encode()).unwrap();
+                }
+                cfg::Clientbound::SelectKnownPacks(p) => {
+                    c.send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap();
+                }
+                cfg::Clientbound::Disconnect(d) => panic!("unexpected refusal: {:?}", d.reason),
+                cfg::Clientbound::FinishConfiguration(_) => {
+                    c.send(
+                        &cfg::Serverbound::FinishConfiguration(sunrise_protocol::packets::Empty)
+                            .encode(),
+                    )
+                    .unwrap();
+                    break;
+                }
+                _ => {}
             }
         }
+        assert_eq!(book_offers, vec![CAPABILITY.to_vec()]);
+        let (event, _credit) = lan.events.recv_timeout_owned(timeout).unwrap().into_parts();
+        let NetEvent::Joined(joined, _) = event else {
+            panic!("expected a play connection");
+        };
+        assert_eq!(joined.brand, "sunrise");
     }
 
     #[test]

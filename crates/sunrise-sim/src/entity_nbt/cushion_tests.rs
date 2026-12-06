@@ -1,4 +1,5 @@
 use super::*;
+use crate::entities::Cushion;
 
 #[test]
 fn flags_take_any_number_and_fall_back_when_absent() {

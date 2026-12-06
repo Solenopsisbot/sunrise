@@ -2040,6 +2040,7 @@ impl World<'_> {
                 yaw,
                 pitch,
                 sneaking: false,
+                rotation: None,
             },
             item: format!("minecraft:{item}"),
             can_use_game_master_blocks: false,
@@ -4380,6 +4381,7 @@ fn a_directional_placement_reads_the_clicked_block_and_refuses_what_vanilla_thro
                 yaw: 0.0,
                 pitch,
                 sneaking: false,
+                rotation: None,
             },
             ..directional(
                 Direction::Down,
@@ -4579,6 +4581,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: false,
+            rotation: None,
         },
         item: "minecraft:furnace".into(),
         can_use_game_master_blocks: false,
@@ -4604,6 +4607,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: false,
+            rotation: None,
         }
     );
     assert_eq!(fluid, FluidState::EMPTY);
@@ -4618,6 +4622,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
         yaw: 0.0,
         pitch: 0.0,
         sneaking: true,
+        rotation: None,
     };
     assert_eq!(
         b.state_for_placement(&mut level, &mut ticks, furnace_block, &ctx),
@@ -4632,6 +4637,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: true,
+            rotation: None,
         }
     );
     assert_eq!(fluid.kind(), FluidKind::Water);
@@ -4967,6 +4973,7 @@ fn survive_hooks_answer_for_the_block() {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             },
             item: item.into(),
             can_use_game_master_blocks: false,
@@ -5039,6 +5046,7 @@ fn a_level_can_answer_what_makes_a_campfire_signal() {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             },
             item: "minecraft:campfire".into(),
             can_use_game_master_blocks: false,

@@ -463,6 +463,23 @@ pub(in crate::game) mod tests {
             game.new_block_entity("minecraft:white_banner"),
             Some(sunrise_level::containers::BlockEntity::Banner(_))
         ));
+        // `StructureBlockEntity` takes its mode from the block state (default LOAD).
+        let registry = game.pack.assets.registry;
+        let default = registry.default_state("minecraft:structure_block").unwrap();
+        for mode in ["load", "save", "corner", "data"] {
+            let mut state = registry.state(default).unwrap().clone();
+            if mode == "load" {
+                assert_eq!(state.properties["mode"], "load");
+            }
+            state.properties.insert("mode".into(), mode.to_owned());
+            let state = registry.resolve(&state).unwrap();
+            match game.new_block_entity_for_state(state) {
+                Some(sunrise_level::containers::BlockEntity::StructureBlock(block)) => {
+                    assert_eq!(block.mode.serialized_name(), mode);
+                }
+                entity => panic!("{mode}: expected a structure block, got {entity:?}"),
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

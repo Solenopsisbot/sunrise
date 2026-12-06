@@ -387,7 +387,8 @@ impl VanillaTerrain {
             flat,
             structures,
             shape.map(|s| (s.min_y, s.height)),
-        )?;
+        )?
+        .with_level_key(dimension);
         let mut terrain = Self::assemble(resources, generator, dimension)?;
         terrain.flat = true;
         Ok(terrain)

@@ -109,7 +109,7 @@ fn out_of_range_entity_click_still_swings_without_attacking_or_resetting() {
                 assert!(!packets.iter().any(|p| matches!(p, S::Attack(_))));
                 assert_eq!(game.swings_started, swings + 1);
                 assert_eq!(game.client.hand_strength.ticker, 100);
-                assert_eq!(game.clicks.miss_time, 0);
+                assert_eq!(game.client.clicks.miss_time, 0);
                 assert_eq!(game.client.remote.as_ref().unwrap().destroy_delay, 0);
 
                 // The stored hit point has not moved, but the player is now far enough away.

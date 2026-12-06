@@ -112,18 +112,26 @@ impl crate::game::ClientGame<'_> {
         }
         for (index, mode) in MODES.into_iter().enumerate() {
             let (x, y) = slot_origin(w, h, index);
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 &self.client.gui.atlas,
                 "gamemode_switcher/slot",
                 x as f32,
                 y as f32,
+                26.0,
+                26.0,
+                u32::MAX,
             );
             if mode == selected {
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     &self.client.gui.atlas,
                     "gamemode_switcher/selection",
                     x as f32,
                     y as f32,
+                    26.0,
+                    26.0,
+                    u32::MAX,
                 );
             }
             self.draw_item_model(

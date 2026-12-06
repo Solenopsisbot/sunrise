@@ -510,11 +510,16 @@ impl crate::game::ServerGame<'_> {
 
     /// A new epoch invalidates every old producer before rebinding retained levels.
     pub fn reset_entity_residency(&mut self) {
-        self.reset_entity_residency_with_membership(cfg!(any(test, feature = "state-digest")));
+        self.reset_entity_residency_epoch(cfg!(any(test, feature = "state-digest")));
+    }
+
+    #[cfg(test)]
+    pub(in crate::game) fn reset_entity_residency_with_membership(&mut self, enabled: bool) {
+        self.reset_entity_residency_epoch(enabled);
     }
 
     #[inline(always)]
-    pub(in crate::game) fn reset_entity_residency_with_membership(&mut self, enabled: bool) {
+    fn reset_entity_residency_epoch(&mut self, enabled: bool) {
         let table = self.common.resident_entities.table.get_mut();
         table.reset_with_membership(enabled);
         let journal = table.producer();

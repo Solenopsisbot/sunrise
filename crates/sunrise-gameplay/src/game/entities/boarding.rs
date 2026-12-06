@@ -4,10 +4,11 @@
 //! vehicle's interaction checks. Mobs keep theirs in `extra.boarding_cooldown`
 //! (`boat_passengers::BOARDING_COOLDOWN`).
 use crate::game::ServerGame;
+use std::ops::ControlFlow;
 use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_gameplay_common::game::entity_memory::OffLevel;
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt2 as _;
-use sunrise_sim::{lan::guest::Guest, mobs::Mob};
+use sunrise_sim::{join_seq::JoinList, lan::guest::Guest, mobs::Mob};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) struct SeatedPassenger {
@@ -180,7 +181,7 @@ fn displaced_player_seats<'a>(
 fn visit_game_passenger_seats(
     game: &ServerGame<'_>,
     vehicle: u32,
-    lent_mobs: &[Mob],
+    lent_mobs: Option<&JoinList<Mob>>,
     matches: impl FnMut(SeatedPassenger) -> bool,
 ) -> bool {
     visit_seat_sources_lazy(
@@ -195,8 +196,12 @@ fn visit_game_passenger_seats(
             placed_guests: || game.placed_seat_guests(),
             displaced_player_seats: || displaced_player_seats(game, vehicle),
             riding_player: || game.riding_player(),
-            resident_mobs: || game.resident_mob_riders(vehicle).map(|(_, m)| m),
-            lent_mobs,
+            resident_mobs: || {
+                game.resident_mob_riders(vehicle)
+                    .map(|(_, m)| m)
+                    .chain(game.lent_mob_riders(lent_mobs, vehicle))
+            },
+            lent_mobs: &[],
             off_level_mobs: || {
                 game.common
                     .persist
@@ -228,7 +233,7 @@ pub(in crate::game) fn ordered_passengers(
     vehicle: u32,
 ) -> Vec<SeatedPassenger> {
     collect_ordered_seats(|visit| {
-        visit_game_passenger_seats(game, vehicle, &[], visit);
+        visit_game_passenger_seats(game, vehicle, None, visit);
     })
 }
 
@@ -303,24 +308,66 @@ impl ServerGame<'_> {
 
     /// `Entity.isVehicle`: any kind of rider makes this a vehicle.
     pub fn has_seated_passengers(&self, vehicle: u32) -> bool {
-        self.has_seated_passengers_with_lent_mobs(vehicle, &[])
+        self.any_passenger_seat(vehicle, None, |_| true)
+    }
+
+    /// Visit direct passengers of `vehicle` in boarding order without heap
+    /// allocation for the common `<= 8` passenger case.
+    pub(in crate::game) fn visit_ordered_passengers(
+        &self,
+        vehicle: u32,
+        mut visit: impl FnMut(SeatedPassenger) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        const INLINE_CAP: usize = 8;
+        let mut inline = [SeatedPassenger {
+            order: 0,
+            id: 0,
+            player: false,
+        }; INLINE_CAP];
+        let mut len = 0usize;
+        let mut overflow = false;
+        visit_game_passenger_seats(self, vehicle, None, |seat| {
+            if len < INLINE_CAP {
+                inline[len] = seat;
+                len += 1;
+                false
+            } else {
+                overflow = true;
+                true
+            }
+        });
+        if !overflow {
+            inline[..len].sort_by_key(|seat| seat.order);
+            for &seat in &inline[..len] {
+                if visit(seat).is_break() {
+                    return ControlFlow::Break(());
+                }
+            }
+            return ControlFlow::Continue(());
+        }
+        for seat in ordered_passengers(self, vehicle) {
+            if visit(seat).is_break() {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
     }
 
     /// The same check while the mob tick holds the resident list out of `Game`.
     pub(in crate::game) fn has_seated_passengers_with_lent_mobs(
         &self,
         vehicle: u32,
-        lent_mobs: &[Mob],
+        lent_mobs: &JoinList<Mob>,
     ) -> bool {
-        self.any_passenger_seat(vehicle, lent_mobs, |_| true)
+        self.any_passenger_seat(vehicle, Some(lent_mobs), |_| true)
     }
 
     /// Shared seat enumeration; visit only until `matches` returns true. The
     /// enumeration order breaks ties for passengers with the same seat order.
-    fn any_passenger_seat(
+    pub(in crate::game) fn any_passenger_seat(
         &self,
         vehicle: u32,
-        lent_mobs: &[Mob],
+        lent_mobs: Option<&JoinList<Mob>>,
         mut matches: impl FnMut((i64, u32, bool)) -> bool,
     ) -> bool {
         visit_game_passenger_seats(self, vehicle, lent_mobs, |seat| {
@@ -380,7 +427,7 @@ impl ServerGame<'_> {
     /// The first actual rider, or the rider directly after `after`, even off-level.
     pub(super) fn next_passenger_seat(&self, vehicle: u32, after: Option<u32>) -> Option<u32> {
         next_boarded_rider(after, |visit| {
-            self.any_passenger_seat(vehicle, &[], |(place, id, _)| visit(place, id));
+            self.any_passenger_seat(vehicle, None, |(place, id, _)| visit(place, id));
         })
     }
 
@@ -486,7 +533,7 @@ impl ServerGame<'_> {
         vehicle: u32,
     ) -> Option<(i64, u32, bool)> {
         let mut first: Option<(i64, u32, bool)> = None;
-        self.any_passenger_seat(vehicle, &[], |seat| {
+        self.any_passenger_seat(vehicle, None, |seat| {
             if first.is_none_or(|old| seat.0 < old.0) {
                 first = Some(seat);
             }
@@ -498,7 +545,7 @@ impl ServerGame<'_> {
     /// `getPassengers().size()` without allocating or sorting the seats.
     pub fn seated_passenger_count(&self, vehicle: u32) -> usize {
         let mut count = 0;
-        self.any_passenger_seat(vehicle, &[], |_| {
+        self.any_passenger_seat(vehicle, None, |_| {
             count += 1;
             false
         });
@@ -508,11 +555,22 @@ impl ServerGame<'_> {
     /// `Entity.addPassenger`: the place of `rider` getting on `vehicle`. On a server a player
     /// goes ahead of a first passenger that is no player; everything else goes last.
     pub fn boarding_order(&self, vehicle: u32, rider: u32, player: bool) -> i64 {
-        let mut aboard = self.seated_passengers(vehicle);
-        aboard.retain(|&(_, id, _)| id != rider);
-        match (aboard.first(), aboard.last()) {
-            (Some(&(first, _, false)), _) if player => first - 1,
-            (_, Some(&(last, ..))) => last + 1,
+        let mut first: Option<(i64, bool)> = None;
+        let mut last: Option<i64> = None;
+        self.any_passenger_seat(vehicle, None, |(order, id, is_player)| {
+            if id != rider {
+                if first.is_none_or(|(min_order, _)| order < min_order) {
+                    first = Some((order, is_player));
+                }
+                if last.is_none_or(|max_order| order > max_order) {
+                    last = Some(order);
+                }
+            }
+            false
+        });
+        match (first, last) {
+            (Some((first, false)), _) if player => first - 1,
+            (_, Some(last)) => last + 1,
             _ => 0,
         }
     }

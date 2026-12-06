@@ -56,6 +56,17 @@ impl AsRef<[BlockState]> for Index {
         &self.forward
     }
 }
+impl Index {
+    /// Resolve `block` to its canonical id against `registry` without thread-local state.
+    pub(crate) fn block_name<'a>(
+        &self,
+        registry: &'a BlockRegistry,
+        block: mod_api::BlockKey,
+    ) -> Option<&'a str> {
+        let state = self.reverse.get(&block)?.iter().flatten().copied().next()?;
+        Some(registry.state(state)?.name.as_str())
+    }
+}
 pub fn snapshot() -> Result<Box<[BlockState]>, BlockStateError> {
     Ok(current()?.forward.clone().into_boxed_slice())
 }

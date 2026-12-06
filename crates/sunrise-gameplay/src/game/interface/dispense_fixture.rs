@@ -15,6 +15,7 @@ use sunrise_items::{
 };
 use sunrise_level::{chunk::Chunk, containers::BlockEntity};
 use sunrise_sim::{
+    blocks::BlockFacts,
     mobs::{
         Mob, Species,
         spawner::{SpawnDataExt, SpawnerExt},
@@ -57,16 +58,43 @@ pub(in crate::game::server_side) fn record_events(events: &[sunrise_world::level
 }
 
 /// The `S` line for a level event whose sound `LevelEventHandler` plays on the
-/// client (`playLocalSound`), so Sunrise plays it unshared and never captures
-/// it: the lava fizz (1501, #7652) and `ComposterBlock.handleFill` (1500,
-/// `data > 0` = success, #9069).
-pub(in crate::game::server_side) fn event_sound(line: &str) -> Option<String> {
+/// client: the server sends only the event, and the client plays the sound
+/// (`game_client.rs`), so the server never captures it. These are the events a
+/// dispenser, dropper or crafter can cause: the dispenser's dispense, fail and
+/// launch sounds (1000-1002), a firework (1004), a fire charge (1018), the
+/// crafter (1049, 1050), a wind charge (1051), bone meal (1505), the lava fizz
+/// (1501), `ComposterBlock.handleFill` (1500, `data > 0` = success), a fire put
+/// out (1009) and a block broken (2001, its sound type's break sound).
+pub(in crate::game::server_side) fn event_sound(line: &str, facts: &BlockFacts) -> Option<String> {
     let mut parts = line.strip_prefix("L ")?.split(' ');
     let (id, pos, data) = (parts.next()?, parts.next()?, parts.next()?);
+    let data = data.parse::<i32>().ok()?;
     let sound = match id {
+        "1000" => "minecraft:block.dispenser.dispense",
+        "1001" => "minecraft:block.dispenser.fail",
+        "1002" => "minecraft:block.dispenser.launch",
+        "1004" => "minecraft:entity.firework_rocket.shoot",
+        "1018" => "minecraft:entity.blaze.shoot",
+        "1049" => "minecraft:block.crafter.craft",
+        "1050" => "minecraft:block.crafter.fail",
+        "1051" => "minecraft:entity.wind_charge.throw",
+        "1505" => "minecraft:item.bone_meal.use",
         "1501" => "minecraft:block.lava.extinguish",
-        "1500" if data.parse::<i32>().ok()? > 0 => "minecraft:block.composter.fill_success",
+        "1500" if data > 0 => "minecraft:block.composter.fill_success",
         "1500" => "minecraft:block.composter.fill",
+        "1009" if data == 0 => "minecraft:block.fire.extinguish",
+        "1009" if data == 1 => "minecraft:block.generic.extinguish_fire",
+        "2001" => {
+            let state = BlockStateId(u32::try_from(data).ok()?);
+            if facts.is_air(state) {
+                return None;
+            }
+            let sound = facts.get(state).sounds.break_sound.as_str();
+            return Some(format!(
+                "S {pos} {}",
+                sunrise_sim::mobs::entity_sounds::full_id(sound)
+            ));
+        }
         _ => return None,
     };
     Some(format!("S {pos} {sound}"))
@@ -579,7 +607,7 @@ impl crate::game::ServerGame<'_> {
         }
         // Each level event's sound right after the event, as the oracle frames its log.
         for line in LOG.with(|log| log.borrow_mut().take()).unwrap_or_default() {
-            let sound = event_sound(&line);
+            let sound = event_sound(&line, self.common.res.facts());
             out.push(line);
             out.extend(sound);
         }
@@ -808,6 +836,7 @@ impl crate::game::ServerGame<'_> {
             inside: false,
         });
         self.server.chat_capture = Some(Vec::new());
+        self.server.use_failed = false;
         // A case's `game_master`: the oracle's player is an operator at game master level, or none.
         let permission = self.common.ui.registries.permission;
         if let Some(game_master) = op["game_master"].as_bool() {
@@ -817,9 +846,30 @@ impl crate::game::ServerGame<'_> {
         self.common.ui.registries.permission = permission;
         self.server.forced_hit = None;
         let messages = self.server.chat_capture.take().unwrap_or_default();
-        used?;
+        // The hand whose click ended `startUseItem` and whether it failed, which the
+        // oracle prints when the case asks (`result`): the only trace of a block's
+        // SUCCESS against its PASS to an item whose `useOn` then fails.
+        let ended = match used? {
+            Some(hand) => format!(
+                "ended {} {}",
+                if matches!(hand, sunrise_sim::first_person_sim::Hand::Main) {
+                    "main"
+                } else {
+                    "off"
+                },
+                if self.server.use_failed {
+                    "fail"
+                } else {
+                    "success"
+                }
+            ),
+            None => "ended -".to_owned(),
+        };
         self.server_process_level_events()?;
         let mut out = Vec::new();
+        if op["result"].as_bool().unwrap_or(false) {
+            out.push(ended);
+        }
         for m in messages {
             let key = m.component()["translate"]
                 .as_str()

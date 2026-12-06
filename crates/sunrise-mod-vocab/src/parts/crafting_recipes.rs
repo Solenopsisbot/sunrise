@@ -79,6 +79,9 @@ pub trait CraftingRecipeKind: Send + Sync + 'static {
     ) -> bool;
     /// Assemble the result after a successful match. Counts must be 1 through 99;
     /// unknown item keys and larger counts refuse the result.
+    /// `context` is an [`ItemIdLookup`](crate::ItemIdLookup), so the result can carry item
+    /// NBT through [`ItemStack::to_nbt`](crate::ItemStack::to_nbt) and
+    /// [`ItemStack::from_nbt`](crate::ItemStack::from_nbt) without a game host.
     fn assemble(
         &self,
         context: &dyn crate::LoopContext,

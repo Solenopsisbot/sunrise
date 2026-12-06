@@ -11,6 +11,10 @@ use crate::game::commands::texts;
 use crate::game::commands::without_knots;
 use crate::game::commands::wrap_degrees;
 use crate::game::server_side::lan_entities::{advance_entity_id_counter, commit_next_entity_id};
+#[cfg(test)]
+use crate::game::server_side::server_lifecycle::interrupted_turn_tests::{
+    Cut as TurnCut, probe as turn_probe,
+};
 use mod_api::CommandFeedback;
 use sunrise_command::{
     Arg, CommandError, Context,
@@ -936,9 +940,8 @@ impl crate::game::ServerGame<'_> {
                         cart.spawner = Some(Box::new(Spawner::load(&empty)));
                     }
                     let id = cart.core.id;
-                    let uuid = sunrise_sim::save::insecure_uuid(
-                        &mut sunrise_level::random_source::entity(),
-                    );
+                    // `Entity.<init>` draws the UUID from the cart's own random.
+                    let uuid = sunrise_sim::save::insecure_uuid(&mut cart.random);
                     self.common.persist.uuids.insert(id, uuid);
                     self.common.entities.carts.push(cart);
                     if !self.native_joins_flush(false, id) {
@@ -1861,6 +1864,8 @@ impl crate::game::ServerGame<'_> {
     /// Commands.performCommand for a line without its slash. A client mod's
     /// `command` hook is the caller's: this also runs on a server.
     pub fn run_command(&mut self, command: &str) -> bool {
+        #[cfg(test)]
+        turn_probe(self, TurnCut::Command);
         let d = self.common.ui.dispatcher.0.clone();
         let parse = d.parse(command, &self.common.ui.registries);
         let result = match parse.executable() {
@@ -2298,6 +2303,14 @@ mod persistent_component_tests {
     #[test]
     #[ignore = "daily"]
     fn native_persistent_components_are_available_to_give() {
+        // Keep the process-wide component registry out of the rest of the shard (#7456).
+        sunrise_gameplay_common::game::in_own_process(
+            "game::server_side::commands_server::persistent_component_tests::native_persistent_components_are_available_to_give",
+            native_persistent_components_are_available_to_give_case,
+        );
+    }
+
+    fn native_persistent_components_are_available_to_give_case() {
         sunrise_protocol::item::custom::install(1000, vec!["example:marker".into()]).unwrap();
         crate::game::native_entity_refs::tests::with_game(|game| {
             game.player = Some(sunrise_sim::motion::PlayerMotion::new(

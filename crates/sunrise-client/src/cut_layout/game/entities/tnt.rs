@@ -74,6 +74,9 @@ pub(crate) mod tests {
             .unwrap(),
         );
         game.options.dedicated = Some(Vec::new());
+        // What a world open publishes of its data-driven registries (the sulfur cube archetypes
+        // among them), through the same step: this game opens no world.
+        game.install_root_registry_snapshots();
         // Entity ticking waits for every chunk within 2 columns
         // (`ChunkMap.prepareEntityTickingChunk`).
         for z in -2..=2 {

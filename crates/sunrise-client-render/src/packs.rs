@@ -778,19 +778,8 @@ fn unpack_budget(packs: &[Pack]) -> u64 {
 fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
     use serde_json::{Map, Value};
     if kind == Merge::Lang {
-        // The client reads each original file in its own order. A non-primitive
-        // ends that file, not the rest of the stack; merging JSON objects first
-        // can both lose and admit the wrong entries.
-        let mut strings = std::collections::HashMap::new();
-        for layer in layers {
-            sunrise_game_data::lang::read_lang_file(layer, &mut strings);
-        }
-        return serde_json::to_vec(&Map::from_iter(
-            strings
-                .into_iter()
-                .map(|(key, value)| (key, Value::String(value))),
-        ))
-        .ok();
+        // Delegate lang files to the lenient layer reader so a non-primitive ends only its layer.
+        return sunrise_game_data::lang::merge_lang_file(layers);
     }
     let mut parsed: Vec<Map<String, Value>> = layers
         .iter()
@@ -1627,6 +1616,26 @@ mod tests {
         assert_eq!(language.get("z"), Some("1.50"));
         assert_eq!(language.get("h"), Some("higher pack still loads"));
         assert_eq!(language.get("b"), None);
+    }
+
+    #[test]
+    fn a_pack_over_a_mods_english_wins_in_the_merged_language_file() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let name = "assets/ruby/lang/en_us.json";
+        let merged = merge(
+            Merge::Lang,
+            &[
+                br#"{"item.ruby.gem":"Ruby Gem","item.ruby.count":1.5}"#.to_vec(),
+                br#"{"item.ruby.gem":"Pack Gem"}"#.to_vec(),
+            ],
+        )
+        .unwrap();
+        let layer =
+            ResourceSource::indexed(BTreeMap::from([(name.to_owned(), Resource::bytes(merged))]));
+        let language = sunrise_game_data::lang::Language::load(&[&layer], "en_us");
+        assert_eq!(language.get("item.ruby.gem"), Some("Pack Gem"));
+        assert_eq!(language.get("item.ruby.count"), Some("1.5"));
     }
 
     #[test]

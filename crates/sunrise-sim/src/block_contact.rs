@@ -988,6 +988,7 @@ pub fn minecart_pass(entity: i32, state: BlockStateId, position: BlockPos) {
     }
 }
 
+/// Whether the current thread has block-contact work to deliver.
 pub fn has_pending() -> bool {
     PENDING.with_borrow(|pending| !pending.is_empty())
 }

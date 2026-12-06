@@ -699,6 +699,7 @@ pub(crate) mod tests {
         use ModifierLifetime::*;
         use sunrise_sim::motion::PlayerMotion;
         with_game(|game| {
+            fixture_resident_column(&mut game.world, (0, 0));
             spawn(game);
             let health = "minecraft:max_health";
             let stand = living(game, 13);

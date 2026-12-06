@@ -346,7 +346,14 @@ impl crate::game::ServerGame<'_> {
         let mut recorded = std::mem::take(&mut host.play.entry(conn).or_default().score_recorded);
         let _ = self.as_guest_at(gi, conn, |g| {
             // Exercise a panic in a normal borrowed tick, not in player placement.
-            crate::game::dedicated::crash_fixture("guest", || true);
+            crate::game::dedicated::crash_fixture("guest", || {
+                let only = std::env::var("SUNRISE_CRASH_FIXTURE_GUEST").ok();
+                g.server.lan.as_ref().is_some_and(|host| {
+                    host.hub.guest(conn).is_some_and(|guest| {
+                        guest.placed && only.as_deref().is_none_or(|name| guest.name == name)
+                    })
+                })
+            });
             g.tick_fishing();
             // Player.aiStep's Inventory.tick and doTick's statistics are the body's.
             if body {

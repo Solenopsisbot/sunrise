@@ -58,13 +58,12 @@ impl crate::game::ClientGame<'_> {
             let (fuel, total_fuel, brew, total_brew) =
                 (b.fuel, b.total_fuel, b.brew_time, b.total_brew_time);
             let atlas = &self.client.gui.atlas;
-            Self::part(
-                batch,
+            batch.sprite_region(
                 atlas,
                 "gui/container/brewing_stand",
-                (0.0, 0.0),
-                (176.0, 166.0),
-                (ox, oy),
+                [ox, oy, 176.0, 166.0],
+                256.0,
+                256.0,
             );
             self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
             let fuel_len = if total_fuel > 0 {
@@ -73,36 +72,33 @@ impl crate::game::ClientGame<'_> {
                 0
             };
             if fuel_len > 0 {
-                Self::part(
-                    batch,
+                batch.sprite_sub(
                     atlas,
                     "container/brewing_stand/fuel_length",
-                    (0.0, 0.0),
-                    (fuel_len as f32, 4.0),
-                    (ox + 60.0, oy + 44.0),
+                    [18.0, 4.0],
+                    [0.0, 0.0, fuel_len as f32, 4.0],
+                    [ox + 60.0, oy + 44.0],
                 );
             }
             if brew > 0 && total_brew > 0 {
                 let len = (28.0 * (1.0 - brew as f32 / total_brew as f32)) as i32;
                 if len > 0 {
-                    Self::part(
-                        batch,
+                    batch.sprite_sub(
                         atlas,
                         "container/brewing_stand/brew_progress",
-                        (0.0, 0.0),
-                        (9.0, len as f32),
-                        (ox + 97.0, oy + 16.0),
+                        [9.0, 28.0],
+                        [0.0, 0.0, 9.0, len as f32],
+                        [ox + 97.0, oy + 16.0],
                     );
                 }
                 let bubble = [29, 24, 20, 16, 11, 6, 0][(brew / 2 % 7) as usize] as f32;
                 if bubble > 0.0 {
-                    Self::part(
-                        batch,
+                    batch.sprite_sub(
                         atlas,
                         "container/brewing_stand/bubbles",
-                        (0.0, 29.0 - bubble),
-                        (12.0, bubble),
-                        (ox + 63.0, oy + 14.0 + 29.0 - bubble),
+                        [12.0, 29.0],
+                        [0.0, 29.0 - bubble, 12.0, bubble],
+                        [ox + 63.0, oy + 14.0 + 29.0 - bubble],
                     );
                 }
             }
@@ -135,11 +131,15 @@ impl crate::game::ClientGame<'_> {
             ] {
                 if self.slot_mut(i).is_none() {
                     let (sx, sy) = self.station_slot_position(i).unwrap_or_default();
-                    batch.sprite(
+                    sunrise_client::ui::nine_slice(
+                        batch,
                         &self.client.gui.atlas,
                         &format!("container/slot/{icon}"),
                         ox + sx,
                         oy + sy,
+                        16.0,
+                        16.0,
+                        u32::MAX,
                     );
                 }
             }
@@ -151,14 +151,7 @@ impl crate::game::ClientGame<'_> {
             crate::game::screen_info::name_container(|| title.plain());
             {
                 let atlas = &self.client.gui.atlas;
-                Self::part(
-                    batch,
-                    atlas,
-                    kind.texture(),
-                    (0.0, 0.0),
-                    (176.0, 166.0),
-                    (ox, oy),
-                );
+                batch.sprite_region(atlas, kind.texture(), [ox, oy, 176.0, 166.0], 256.0, 256.0);
                 self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
                 let (tx, ty) = kind.title_pos();
                 batch.text_styled(atlas, &title, ox + tx, oy + ty, GREY, false);
@@ -192,7 +185,16 @@ impl crate::game::ClientGame<'_> {
                         flip,
                     );
                     if s.inputs[1].is_none() {
-                        batch.sprite(atlas, "container/slot/lapis_lazuli", ox + 35.0, oy + 47.0);
+                        sunrise_client::ui::nine_slice(
+                            batch,
+                            atlas,
+                            "container/slot/lapis_lazuli",
+                            ox + 35.0,
+                            oy + 47.0,
+                            16.0,
+                            16.0,
+                            u32::MAX,
+                        );
                     }
                     let mut names = LegacyRandom::new(i64::from(self.common.level.xp_seed));
                     let gold = s.inputs[1].as_ref().map_or(0, |l| l.count as i32);
@@ -235,11 +237,15 @@ impl crate::game::ClientGame<'_> {
                                 bh,
                                 u32::MAX,
                             );
-                            batch.sprite(
+                            sunrise_client::ui::nine_slice(
+                                batch,
                                 atlas,
                                 &format!("container/enchanting_table/level_{}_disabled", i + 1),
                                 ox + bx + 1.0,
                                 oy + by + 1.0,
+                                16.0,
+                                16.0,
+                                u32::MAX,
                             );
                             let c = ((-9937334i32) & 16711422) >> 1;
                             let msg_color = argb(c | 0xFF00_0000u32 as i32);
@@ -268,11 +274,15 @@ impl crate::game::ClientGame<'_> {
                                 bh,
                                 u32::MAX,
                             );
-                            batch.sprite(
+                            sunrise_client::ui::nine_slice(
+                                batch,
                                 atlas,
                                 &format!("container/enchanting_table/level_{}", i + 1),
                                 ox + bx + 1.0,
                                 oy + by + 1.0,
+                                16.0,
+                                16.0,
+                                u32::MAX,
                             );
                             let msg_color = if hover { -128 } else { -9937334 };
                             self.galactic_deferred(
@@ -379,7 +389,16 @@ impl crate::game::ClientGame<'_> {
                         u32::MAX,
                     );
                     if has_input && s.result.is_none() {
-                        batch.sprite(atlas, "container/anvil/error", ox + 99.0, oy + 45.0);
+                        sunrise_client::ui::nine_slice(
+                            batch,
+                            atlas,
+                            "container/anvil/error",
+                            ox + 99.0,
+                            oy + 45.0,
+                            28.0,
+                            21.0,
+                            u32::MAX,
+                        );
                     }
                     // Drawn once this borrow of the station ends (`AnvilScreen` always registers
                     // `this.name`, toggling `setEditable(has_input)`).
@@ -425,7 +444,16 @@ impl crate::game::ClientGame<'_> {
                 }
                 Kind::Grindstone => {
                     if has_input && s.result.is_none() {
-                        batch.sprite(atlas, "container/grindstone/error", ox + 92.0, oy + 31.0);
+                        sunrise_client::ui::nine_slice(
+                            batch,
+                            atlas,
+                            "container/grindstone/error",
+                            ox + 92.0,
+                            oy + 31.0,
+                            28.0,
+                            21.0,
+                            u32::MAX,
+                        );
                     }
                 }
                 Kind::Smithing => {
@@ -456,7 +484,16 @@ impl crate::game::ClientGame<'_> {
                         }
                     }
                     if s.inputs.iter().all(Option::is_some) && s.result.is_none() {
-                        batch.sprite(atlas, "container/smithing/error", ox + 65.0, oy + 46.0);
+                        sunrise_client::ui::nine_slice(
+                            batch,
+                            atlas,
+                            "container/smithing/error",
+                            ox + 65.0,
+                            oy + 46.0,
+                            28.0,
+                            21.0,
+                            u32::MAX,
+                        );
                         if inside(local, 65.0, 46.0, 28.0, 21.0) {
                             onboarding = Some(self.translate_with_fallback(
                                 "container.upgrade.error_tooltip",
@@ -522,11 +559,15 @@ impl crate::game::ClientGame<'_> {
                     } else {
                         "scroller_disabled"
                     };
-                    batch.sprite(
+                    sunrise_client::ui::nine_slice(
+                        batch,
                         atlas,
                         &format!("container/stonecutter/{scroller}"),
                         ox + 119.0,
                         oy + 15.0 + (41.0 * offs).floor(),
+                        12.0,
+                        15.0,
+                        u32::MAX,
                     );
                     if active {
                         let max =

@@ -1413,12 +1413,13 @@ impl Loading {
             }
         }
         if self.menu.pending.is_some() {
-            self.bar =
-                sunrise_client::level_loading::ease_overlay(self.bar, self.progress.fraction());
+            let bar = self
+                .bar
+                .ease(self.progress.fraction(), std::time::Instant::now());
             sunrise_client::level_loading::draw_loading_overlay(
                 batch,
                 &gui.atlas,
-                self.bar,
+                bar,
                 sunrise_client::level_loading::OverlayFade::OPAQUE,
                 self.settings.file.bool("darkMojangStudiosBackground"),
             );

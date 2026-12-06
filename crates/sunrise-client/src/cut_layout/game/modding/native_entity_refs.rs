@@ -2,6 +2,9 @@
 #[path = "native_entity_refs/level_uuid_tests.rs"]
 pub(crate) mod level_uuid_tests;
 #[cfg(test)]
+#[path = "native_entity_refs/parked_entities_tests.rs"]
+pub(crate) mod parked_entities_tests;
+#[cfg(test)]
 #[path = "native_entity_refs/roll_loot_tests.rs"]
 pub(crate) mod roll_loot_tests;
 

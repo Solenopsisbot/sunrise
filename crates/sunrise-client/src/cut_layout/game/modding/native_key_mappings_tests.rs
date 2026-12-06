@@ -51,6 +51,26 @@ fn heard() -> Vec<String> {
     std::mem::take(&mut *HEARD.lock().unwrap())
 }
 
+fn options_click(
+    game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+    (width, height): (f32, f32),
+    x: f32,
+    y: f32,
+) -> Vec<sunrise_client::options_ui::Event> {
+    let events = game.client.chat_ui.options.click(
+        &mut game.client.settings,
+        &game.client.gui.atlas,
+        x,
+        y,
+        (width, height),
+        [(width * 2.0) as i32, (height * 2.0) as i32],
+        false,
+        false,
+    );
+    game.handle_option_events(events.clone()).unwrap();
+    events
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_control_socket_key_counts_as_a_window_key() {
@@ -272,10 +292,64 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
         with_client_game(|game| {
             game.apply_settings();
             game.set_screen(Screen::Playing);
+            game.client.settings.mods.installed = vec![sunrise_mod_package::mod_list::Installed {
+                id: "keys".into(),
+                title: "Keys".into(),
+                description: String::new(),
+                problem: None,
+                dev: false,
+                native: None,
+            }];
+            game.test_list_native_mods();
+            let native_page = game.client.settings.mods.installed[0]
+                .native
+                .as_ref()
+                .unwrap();
+            assert_eq!(native_page.mappings.len(), 3);
+            assert!(native_page.settings.is_empty());
+
+            // Open the generated Config page through Options > Mods after filtering to the
+            // registered fixture mod. It has key mappings only and no settings.
+            let mods_size = (427.0, 240.0);
+            game.open_options_at(false, sunrise_client::options_ui::Page::Mods);
+            options_click(game, mods_size, 50.0, 16.0);
+            game.client
+                .chat_ui
+                .options
+                .type_text(&game.client.gui.atlas, "keys");
+            options_click(game, mods_size, 30.0, 46.0);
+            let config_events = options_click(game, mods_size, 375.0, 192.0);
+            assert!(config_events.contains(&sunrise_client::options_ui::Event::NativeSettings(0)));
+            assert_eq!(
+                game.client.chat_ui.options.page(),
+                sunrise_client::options_ui::Page::NativeMod(0)
+            );
+
             let zoom = ClientInputClientHost::mod_key_mapping(game, "keys", "zoom").unwrap();
             let boost = ClientInputClientHost::mod_key_mapping(game, "keys", "boost").unwrap();
             let grab = ClientInputClientHost::mod_key_mapping(game, "keys", "grab").unwrap();
-            // Rebound to X with control: Z no longer counts; X counts only with control held.
+
+            // Capture a non-default binding through the Config UI: click the bind button to
+            // enter capture mode, then send N, and assert the live binding and the saved value.
+            // At this width the row's Bind button spans x 85 to 235 (`cx - 155`, 150 wide), its
+            // Reset 245 to 320.
+            let config_size = (480.0, 270.0);
+            let bind_events = options_click(game, config_size, 160.0, 99.0);
+            assert!(bind_events.contains(&sunrise_client::options_ui::Event::ButtonClick));
+            let capture_events = game.client.chat_ui.options.key(
+                &mut game.client.settings,
+                &game.client.gui.atlas,
+                winit::keyboard::KeyCode::KeyN,
+                None,
+            );
+            game.handle_option_events(capture_events).unwrap();
+            assert_eq!(
+                zoom.binding(game),
+                Ok(("key.keyboard.n", ClientModifiers::default()))
+            );
+            assert_eq!(saved("zoom"), ("key.keyboard.n".to_owned(), 0));
+
+            // Rebound by Host to X with control: Z no longer counts; X counts only with control held.
             assert_eq!(
                 zoom.set_binding(game, "key.keyboard.x", ClientModifiers::new(2)),
                 Ok(())
@@ -291,6 +365,9 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
                     .append(Text::literal(" + "))
                     .append(Text::literal("X")))
             );
+            // Return to Playing before gameplay key assertions: the screen being open suppresses
+            // key presses even for Universal mappings.
+            game.set_screen(Screen::Playing);
             line(game, "key z tap");
             line(game, "key x tap");
             assert!(!zoom.consume_click(game).unwrap());
@@ -300,6 +377,9 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
             assert!(zoom.consume_click(game).unwrap());
             // Saved as Controls saves it: the next start reads exactly this binding.
             assert_eq!(saved("zoom"), ("key.keyboard.x".to_owned(), 2));
+
+            // Re-open Config to continue the UI checks.
+            game.open_options_at(false, sunrise_client::options_ui::Page::NativeMod(0));
 
             // A modifier key bound on its own is the key, not a modifier held with itself.
             assert_eq!(
@@ -312,9 +392,10 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
             );
             assert_eq!(saved("boost"), ("key.keyboard.left.shift".to_owned(), 0));
 
-            // Reset: the declared default is back, Z counts again, and the saved list holds no
-            // binding of it any more (the default answers).
-            assert_eq!(zoom.reset_binding(game), Ok(()));
+            // Reset via Config click: the declared default is back, Z counts again, and the saved
+            // list holds no binding of it any more (the default answers).
+            let reset_events = options_click(game, config_size, 282.5, 99.0);
+            assert!(reset_events.contains(&sunrise_client::options_ui::Event::Changed));
             assert_eq!(
                 zoom.binding(game),
                 Ok(("key.keyboard.z", ClientModifiers::default()))
@@ -323,8 +404,47 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
                 zoom.translated_key_message(game),
                 Ok(Text::literal("").append(Text::literal("Z")))
             );
+            assert_eq!(saved("zoom"), ("default".to_owned(), 99));
+            // Gameplay check: return to Playing first so the key press is not dropped.
+            game.set_screen(Screen::Playing);
             line(game, "key z tap");
             assert!(zoom.consume_click(game).unwrap());
+            game.open_options_at(false, sunrise_client::options_ui::Page::NativeMod(0));
+
+            // A Host rebind and reset while Config stays open update the cached Reset state. A
+            // click that answers no event keeps the built layout, so each Host write below lands
+            // on a layout built before it, at the same page and size.
+            // zoom is at its default: the inactive Reset answers nothing and stays cached.
+            let inactive_reset = options_click(game, config_size, 282.5, 99.0);
+            assert!(inactive_reset.is_empty());
+            assert_eq!(
+                zoom.set_binding(game, "key.keyboard.x", ClientModifiers::default()),
+                Ok(())
+            );
+            assert_eq!(saved("zoom"), ("key.keyboard.x".to_owned(), 0));
+            // The rebind enabled Reset on the cached layout: the click resets.
+            let enabled_reset = options_click(game, config_size, 282.5, 99.0);
+            assert!(enabled_reset.contains(&sunrise_client::options_ui::Event::Changed));
+            assert_eq!(
+                zoom.binding(game),
+                Ok(("key.keyboard.z", ClientModifiers::default()))
+            );
+            assert_eq!(saved("zoom"), ("default".to_owned(), 99));
+            // Rebind again and build the layout with Reset enabled through an empty spot.
+            assert_eq!(
+                zoom.set_binding(game, "key.keyboard.x", ClientModifiers::default()),
+                Ok(())
+            );
+            let empty_spot = options_click(game, config_size, 2.0, 200.0);
+            assert!(empty_spot.is_empty());
+            // The Host reset disabled Reset on that cached layout: the click answers nothing.
+            assert_eq!(zoom.reset_binding(game), Ok(()));
+            let after_host_reset = options_click(game, config_size, 282.5, 99.0);
+            assert!(after_host_reset.is_empty());
+            assert_eq!(
+                zoom.binding(game),
+                Ok(("key.keyboard.z", ClientModifiers::default()))
+            );
             assert_eq!(saved("zoom"), ("default".to_owned(), 99));
 
             // Refusals change nothing, in the game or in the saved list.
@@ -434,6 +554,9 @@ fn a_mod_rebinds_and_resets_its_own_mapping() {
                 }]);
             let replacement =
                 ClientInputClientHost::mod_key_mapping(game, "keys", "replacement").unwrap();
+            // Config is still open from the UI checks above: back to Playing, or the open screen
+            // drops the tap before the mapping sees it.
+            game.set_screen(Screen::Playing);
             line(game, "key n tap");
             let file_before = file();
             assert_eq!(zoom.binding(game), Err(ModKeyRefusal::Stale));

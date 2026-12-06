@@ -525,7 +525,16 @@ impl crate::game::ClientGame<'_> {
                 } else {
                     ""
                 };
-                batch.sprite(atlas, &format!("recipe_book/{name}{suffix}"), x, y);
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    &format!("recipe_book/{name}{suffix}"),
+                    x,
+                    y,
+                    12.0,
+                    17.0,
+                    u32::MAX,
+                );
                 sunrise_client::widgets::record(label, [x, y, 12.0, 17.0], true);
             }
             let text = format!("{}/{pages_n}", page + 1);
@@ -545,21 +554,38 @@ impl crate::game::ClientGame<'_> {
             let (wells_in, wells_out, wells_h) = r.fluid_places(layout.width());
             let atlas = &self.client.gui.atlas;
             for &(sx, sy) in at.iter().filter(|p| p.0.is_finite()) {
-                batch.sprite(atlas, "container/slot", x + sx, y + sy);
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    "container/slot",
+                    x + sx,
+                    y + sy,
+                    18.0,
+                    18.0,
+                    u32::MAX,
+                );
             }
             if cooking {
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     atlas,
                     "container/furnace/lit_progress",
                     x + 2.0,
                     y + SLOT + 2.0,
+                    14.0,
+                    14.0,
+                    u32::MAX,
                 );
             }
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 atlas,
                 "container/furnace/burn_progress",
                 x + arrow.0,
                 y + arrow.1,
+                24.0,
+                16.0,
+                u32::MAX,
             );
             if self.client.screen != super::Screen::Creative
                 && let Some(enabled) = button
@@ -658,7 +684,7 @@ impl crate::game::ClientGame<'_> {
     /// its amount under it.
     fn draw_fluid_well(&self, batch: &mut HudBatch, well: &Well, x: f32, y: f32) {
         let atlas = &self.client.gui.atlas;
-        batch.sprite(atlas, "container/slot", x, y);
+        sunrise_client::ui::nine_slice(batch, atlas, "container/slot", x, y, 18.0, 18.0, u32::MAX);
         let dst = [x + 1.0, y + 1.0, 16.0, 16.0];
         let sprite = well
             .sprite
@@ -705,7 +731,16 @@ impl crate::game::ClientGame<'_> {
         let selected = pages.tab;
         for (i, (&(x, y), stack)) in places.iter().zip(tabs).enumerate() {
             let atlas = &self.client.gui.atlas;
-            batch.sprite(atlas, "container/slot", x, y);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "container/slot",
+                x,
+                y,
+                18.0,
+                18.0,
+                u32::MAX,
+            );
             let Some(stack) = stack else {
                 continue;
             };

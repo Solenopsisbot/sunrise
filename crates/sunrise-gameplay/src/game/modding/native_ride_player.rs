@@ -79,7 +79,7 @@ impl crate::game::ServerGame<'_> {
             return Err(RidePlayerRefusal::Cycle);
         }
         if !force {
-            if !self.seated_passengers(vehicle_id).is_empty() {
+            if self.has_seated_passengers(vehicle_id) {
                 return Err(RidePlayerRefusal::Full);
             }
             if cannot_ride {

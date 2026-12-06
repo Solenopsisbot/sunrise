@@ -168,6 +168,7 @@ shared_parts!(Boat, Boat, |e, _game| Shared {
     ..Shared::default()
 });
 shared_parts!(Minecart, Cart, |e, _game| Shared {
+    fire: Some(e.fire_ticks),
     ticks_frozen: Some(e.ticks_frozen),
     ..Shared::default()
 });
@@ -823,14 +824,7 @@ fn transient(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items, ou
         (e.luck, e.lure, e.last_deflected_by, random_words(&e.random)).hash(h);
         e.medium
             .as_ref()
-            .map(|medium| {
-                (
-                    medium.mod_id,
-                    &medium.answered,
-                    &medium.loot_table,
-                    medium.lure_ticks,
-                )
-            })
+            .map(|medium| (medium.mod_id, &medium.loot_table, medium.lure_ticks))
             .hash(h);
         entity_shared(
             game,

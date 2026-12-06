@@ -263,6 +263,19 @@ fn arena_pages_are_storage_only_while_flat_draws_or_a_pack_read_them() {
     assert_eq!(page(super::arena_storage(false, true)), 5592320);
 }
 
+/// Without `sunrise-extras` the renderer never asks the device, and so never reads `SUNRISE_SHADER_PACK_WITHOUT`.
+#[test]
+fn pack_terrain_reads_are_asked_only_with_extras() {
+    if crate::options_ui::sunrise_extras() {
+        assert!(super::pack_terrain_reads(|| true));
+        assert!(!super::pack_terrain_reads(|| false));
+    } else {
+        assert!(!super::pack_terrain_reads(|| panic!(
+            "asked the device without extras"
+        )));
+    }
+}
+
 /// No large translucent page starts to shrink until `SHRINK_SETTLE` after terrain
 /// last arrived, nor in a frame `compact_arena` copied in; terrain arriving after
 /// a try that found no room does not cut its `SHRINK_RETRY` short. Only starts
@@ -1564,4 +1577,213 @@ fn selection_outline_preserves_shape_edges_without_inflation() {
         ]]
     );
     assert!(super::outline_vertices(&[], glam::DVec3::ZERO).is_empty());
+}
+
+#[test]
+fn hand_depth_reset_scissor_bounds_clamps_and_falls_back() {
+    use super::draw_frame::hand_depth_reset_scissor;
+
+    let v = |pos: [f32; 3]| super::Vertex {
+        pos,
+        uv: [0.0; 2],
+        layer: 0,
+        color: u32::MAX,
+        light: 0,
+        normal: [0; 4],
+        glint_uv: [0.0; 2],
+    };
+
+    // Exact NDC -> framebuffer conversion (including wgpu Y flip) plus 2 px padding.
+    let quad = [
+        v([0.25, -0.75, 0.5]),
+        v([0.75, -0.75, 0.5]),
+        v([0.75, -0.25, 0.5]),
+        v([0.25, -0.25, 0.5]),
+    ];
+    assert_eq!(
+        hand_depth_reset_scissor(&quad, glam::Mat4::IDENTITY, [1920, 1080]),
+        Some([1198, 673, 484, 274])
+    );
+
+    // Partial off-screen bounds clamp strictly inside the framebuffer.
+    let edge = [
+        v([-1.5, 0.5, 0.5]),
+        v([-0.5, 0.5, 0.5]),
+        v([-0.5, 1.5, 0.5]),
+        v([-1.5, 1.5, 0.5]),
+    ];
+    assert_eq!(
+        hand_depth_reset_scissor(&edge, glam::Mat4::IDENTITY, [1920, 1080]),
+        Some([0, 0, 482, 272])
+    );
+
+    // Strictly off-screen geometry needs no depth clear at all.
+    let offscreen = [v([1.2, 0.0, 0.5]), v([1.5, 0.5, 0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&offscreen, glam::Mat4::IDENTITY, [1920, 1080]),
+        None
+    );
+
+    // Empty geometry or empty viewport returns None.
+    assert_eq!(
+        hand_depth_reset_scissor(&[], glam::Mat4::IDENTITY, [1920, 1080]),
+        None
+    );
+    assert_eq!(
+        hand_depth_reset_scissor(&quad, glam::Mat4::IDENTITY, [0, 1080]),
+        None
+    );
+
+    // Realistic perspective hand projection stays tight and strictly encloses all vertices.
+    let proj =
+        glam::Mat4::from_cols_array(&crate::camera::hand_projection(70.0, 1920.0, 1080.0, 192.0));
+    let hand = [
+        v([0.2, -0.45, -0.8]),
+        v([0.6, -0.45, -0.8]),
+        v([0.6, -0.1, -0.5]),
+        v([0.2, -0.1, -0.5]),
+    ];
+    let [sx, sy, sw, sh] = hand_depth_reset_scissor(&hand, proj, [1920, 1080]).expect("visible");
+    assert!(sx + sw <= 1920 && sy + sh <= 1080);
+    assert!(u64::from(sw) * u64::from(sh) < 1920 * 1080 / 3);
+    for vert in &hand {
+        let clip = proj * glam::Vec4::new(vert.pos[0], vert.pos[1], vert.pos[2], 1.0);
+        let px = (clip.x / clip.w * 0.5 + 0.5) * 1920.0;
+        let py = (0.5 - clip.y / clip.w * 0.5) * 1080.0;
+        assert!(px >= sx as f32 + 1.0 && px <= (sx + sw) as f32 - 1.0);
+        assert!(py >= sy as f32 + 1.0 && py <= (sy + sh) as f32 - 1.0);
+    }
+
+    // Any vertex on or behind the camera plane (clip.w <= 1e-5) or non-finite falls back safely.
+    let behind_camera = [v([0.2, -0.2, -0.5]), v([0.2, -0.2, 0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&behind_camera, proj, [1920, 1080]),
+        Some([0, 0, 1920, 1080])
+    );
+    let nan_vert = [v([f32::NAN, 0.0, -0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&nan_vert, proj, [1920, 1080]),
+        Some([0, 0, 1920, 1080])
+    );
+}
+
+/// Sunrise's switches, each with a value its reader acts on in a build with `sunrise-extras`.
+const EXTRAS_SWITCHES: &[(&str, &str)] = &[
+    ("SUNRISE_FLAT_DRAWS", "1"),
+    ("SUNRISE_HDR_OUTPUT", "pq"),
+    ("SUNRISE_HDR_DISPLAY", "{dir}/display"),
+    ("SUNRISE_HDR_DEBUG", "1"),
+    ("SUNRISE_HDR_FRAME", "float"),
+    ("SUNRISE_GPU_CULL", "all"),
+    ("SUNRISE_RAY_TRACING", "1"),
+    ("SUNRISE_RT_CHUNKS", "3"),
+    ("SUNRISE_GRAPHICS_API", "dx12"),
+    ("SUNRISE_OFFLINE_SKIN", "{dir}/skin.png"),
+    ("SUNRISE_OFFLINE_SKIN_MODEL", "slim"),
+    ("SUNRISE_OFFLINE_CAPE", "{dir}/cape.png"),
+    ("SUNRISE_SHADER_PACK", "pack.zip"),
+    ("SUNRISE_VISBUFFER", "1"),
+];
+
+/// `SUNRISE_FLAT_DRAWS=0` turns flat draws off only with `sunrise-extras` (in a child process).
+#[test]
+#[ignore = "daily"]
+fn flat_draws_off_is_read_only_with_extras() {
+    const CHILD: &str = "SUNRISE_TEST_FLAT_DRAWS_OFF_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::flat_draws_off_is_read_only_with_extras");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                name.split_once("::").unwrap().1,
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, "1")
+            .env("SUNRISE_FLAT_DRAWS", "0")
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child with flat draws off failed");
+        return;
+    }
+    let on = crate::options_ui::sunrise_extras();
+    assert_eq!(super::flat::switch(), on.then_some(false));
+}
+
+/// Each reader takes its switch with `sunrise-extras` and ignores it without (in a child process, so no other test sees them).
+#[test]
+#[ignore = "daily"]
+fn sunrise_switches_are_read_only_with_extras() {
+    let Some(dir) = std::env::var_os("SUNRISE_EXTRAS_SWITCHES_DIR") else {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("display"), "on").unwrap();
+        for (name, (w, h)) in [("skin.png", (64, 64)), ("cape.png", (64, 32))] {
+            let file = std::fs::File::create(dir.path().join(name)).unwrap();
+            let mut encoder = png::Encoder::new(file, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&vec![255; (w * h * 4) as usize])
+                .unwrap();
+        }
+        let shown = dir.path().to_str().unwrap();
+        let name = concat!(
+            module_path!(),
+            "::sunrise_switches_are_read_only_with_extras"
+        );
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                name.split_once("::").unwrap().1,
+                "--test-threads",
+                "1",
+            ])
+            .envs(
+                EXTRAS_SWITCHES
+                    .iter()
+                    .map(|(k, v)| (*k, v.replace("{dir}", shown))),
+            )
+            .env("SUNRISE_EXTRAS_SWITCHES_DIR", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child with every switch set failed");
+        return;
+    };
+    assert!(std::path::Path::new(&dir).join("skin.png").is_file());
+    let on = crate::options_ui::sunrise_extras();
+    let shown = dir.to_str().unwrap();
+    for (name, value) in EXTRAS_SWITCHES {
+        assert!(
+            std::env::var_os(name).is_some(),
+            "{name} is set in the child"
+        );
+        let value = on.then(|| value.replace("{dir}", shown));
+        assert_eq!(crate::options_ui::extras_env(name), value, "{name}");
+        let value = value.map(std::ffi::OsString::from);
+        assert_eq!(crate::options_ui::extras_env_os(name), value, "{name}");
+    }
+    let info = adapter(wgpu::DeviceType::DiscreteGpu);
+    assert_eq!(super::flat::switch(), on.then_some(true));
+    assert_eq!(super::flat::for_vanilla(&info), on);
+    assert_eq!(
+        super::flat::min_sections(&info),
+        if on { 0 } else { usize::MAX }
+    );
+    assert_eq!(super::hdr::offscreen_output().is_some(), on);
+    assert_eq!(super::hdr::offscreen_display().hdr, on.then_some(true));
+    assert_eq!(super::hdr::debug_switch().is_some(), on);
+    assert_eq!(super::cull::switch().as_deref(), on.then_some("all"));
+    assert_eq!(super::surface_setup::ray_query::requested(), on);
+    assert_eq!(
+        super::surface_setup::ray_query::ray_scene::reach(),
+        if on { 3 } else { 8 }
+    );
+    let api = crate::graphics::GraphicsApi::Vulkan;
+    let switched = crate::graphics::GraphicsApi::Dx12;
+    assert_eq!(api.with_env(), if on { switched } else { api });
+    assert_eq!(crate::skins::offline_skin().is_some(), on);
+    assert_eq!(crate::skins::offline_cape().is_some(), on);
 }

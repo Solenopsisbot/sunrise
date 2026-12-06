@@ -857,6 +857,9 @@ fn fixture_pending_packed(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (false, false))?;
+    // The compact layout needs flat draws on the device, though these frames draw per section:
+    // refused by name where it has none.
+    renderer.set_flat_draws(true)?;
     renderer.set_flat_draws(false)?;
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();

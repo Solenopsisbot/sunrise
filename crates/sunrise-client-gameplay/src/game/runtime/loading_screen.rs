@@ -91,7 +91,7 @@ pub struct Loading {
     pub panorama_rotation: sunrise_client::gfx::panorama::Rotation,
     pub progress: Progress,
     /// The bar as drawn, easing toward `progress` (`LoadingOverlay.currentProgress`).
-    pub bar: f32,
+    pub bar: sunrise_client::level_loading::OverlayBar,
     pub receiver: Receiver<LoaderMsg>,
     pub loaded: Option<std::result::Result<Loaded, super::resource_loader::LoaderFailure>>,
     /// The loader's `Done` arrived: its channel closing afterwards is expected.
@@ -463,7 +463,7 @@ impl Loading {
         if let Err(error) = required {
             game.selection_reload_failed(&error);
         }
-        game.previous = Instant::now();
+        game.client.previous = Instant::now();
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
         game.client.settings.file.set(
             "startedCleanly",

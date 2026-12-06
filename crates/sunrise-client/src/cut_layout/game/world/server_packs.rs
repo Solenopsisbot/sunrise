@@ -373,16 +373,8 @@ mod tests {
                                     .client
                                     .gui
                                     .atlas
-                                    .sprites
-                                    .entry("toast/system".into())
-                                    .or_insert(sunrise_client::hud::Rect {
-                                        u0: 0.25,
-                                        v0: 0.25,
-                                        u1: 0.5,
-                                        v1: 0.5,
-                                        w: 160,
-                                        h: 32,
-                                    });
+                                    .gui_draw_rect("toast/system")
+                                    .expect("toast/system sprite");
                                 let has_toast = |batch: &HudBatch, y| {
                                     batch.vertices.iter().any(|vertex| {
                                         vertex.uv == [rect.u0, rect.v0]

@@ -416,6 +416,18 @@ pub fn mob_meta(
             if flags != 0 {
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
+            if let Some(owner) = e.owner {
+                meta.push((
+                    19,
+                    serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                    Value::OptUuid(Some(sunrise_sim::lan::playerdata::ints_uuid(owner))),
+                ));
+            }
+            defaults.push((
+                19,
+                serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                Value::OptUuid(None),
+            ));
         }
         "minecraft:cat" | "minecraft:wolf" => {
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
@@ -423,6 +435,18 @@ pub fn mob_meta(
             if flags != 0 {
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
+            if let Some(owner) = e.owner {
+                meta.push((
+                    19,
+                    serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                    Value::OptUuid(Some(sunrise_sim::lan::playerdata::ints_uuid(owner))),
+                ));
+            }
+            defaults.push((
+                19,
+                serializer::OPTIONAL_LIVING_ENTITY_REFERENCE,
+                Value::OptUuid(None),
+            ));
             if kind == "minecraft:cat" {
                 // Cat.DATA_VARIANT_ID and DATA_SOUND_VARIANT_ID carry the world
                 // table's network id directly (`RegistryRef<K>`).

@@ -988,10 +988,12 @@ impl crate::game::ServerGame<'_> {
                 })
             }),
             MoveWho::Entity(handle) => {
-                let id = with_entity_mut!(self, handle, entity => {
+                let (id, from, to) = with_entity_mut!(self, handle, entity => {
+                    let from = entity.position();
                     entity.move_entity(gate, movement);
-                    entity.id()
+                    (entity.id(), from, entity.position())
                 });
+                self.entity_section_entered(id, from.components(), to.components());
                 Some(id)
             }
         };

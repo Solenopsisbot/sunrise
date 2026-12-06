@@ -700,21 +700,18 @@ impl crate::game::ServerGame<'_> {
                 .collect(),
         }
     }
-    /// The carts (indices into `carts`, as `near` holds them) that cart `i`
-    /// pushes this tick, as `OldMinecartBehavior.pushAndPickupEntities` asks
-    /// `EntitySelector.pushableBy(cart)`: a moving rideable cart keeps only
-    /// what its own team's and the target's collision rules allow; a still or
-    /// unrideable cart pushes every minecart in its box (no team filter).
+    /// The carts (indices into `carts`, as `near` holds them) that cart `i` pushes, as `EntitySelector.pushableBy(cart)` filters them: a rideable cart keeps only what its own team's and the target's collision rules allow, under `new` (`NewMinecartBehavior.pushEntities`) at any speed and otherwise (`OldMinecartBehavior.pushAndPickupEntities`) only while moving; any other cart pushes every minecart in its box.
     pub(in crate::game::server_side) fn cart_push_allowed(
         &self,
         carts: &[super::minecarts::Minecart],
         i: usize,
         near: &[u32],
+        new: bool,
     ) -> Vec<bool> {
         let v = carts[i].core.velocity;
-        let moving =
-            carts[i].kind == super::minecarts::CartKind::Rideable && v.x * v.x + v.z * v.z >= 0.01;
-        if !moving {
+        let filtered = carts[i].kind == super::minecarts::CartKind::Rideable
+            && (new || v.x * v.x + v.z * v.z >= 0.01);
+        if !filtered {
             return vec![true; near.len()];
         }
         let own = self.team_with_owner(carts[i].core.id, || None);

@@ -256,8 +256,7 @@ pub fn build_with_conditions(
                 {
                     namespaces.insert(namespace.to_owned());
                 }
-                let is_tag = file.contains("/tags/") && file.ends_with(".json");
-                if !is_tag {
+                if tag_file(&file).is_none() {
                     if file.starts_with(&declarations) {
                         continue;
                     }
@@ -312,16 +311,7 @@ pub fn build_with_conditions(
     // evaluating content-mod damage_type, modifier, and worldgen winners (`ConditionalOps`).
     let mut mod_tag_files: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
     for (file, merge) in &tags {
-        let Some(rest) = file.strip_prefix("data/") else {
-            continue;
-        };
-        let Some((ns, rest)) = rest.split_once('/') else {
-            continue;
-        };
-        let Some(rel) = rest
-            .strip_prefix("tags/")
-            .and_then(|s| s.strip_suffix(".json"))
-        else {
+        let Some((ns, rel)) = tag_file(file) else {
             continue;
         };
         let layers: Vec<_> = merge
@@ -496,10 +486,8 @@ pub fn build_with_conditions(
             .as_bytes(),
         )?;
         // data/<ns>/tags/block/<path>.json is the block tag <ns>:<path>.
-        let Some((ns, path)) = file
-            .strip_prefix("data/")
-            .and_then(|r| r.split_once("/tags/block/"))
-            .and_then(|(ns, p)| Some((ns, p.strip_suffix(".json")?)))
+        let Some((ns, path)) =
+            tag_file(file).and_then(|(ns, rel)| Some((ns, rel.strip_prefix("block/")?)))
         else {
             continue;
         };
@@ -526,10 +514,9 @@ pub fn build_with_conditions(
     let biome_tags: Vec<(String, &TagMerge)> = tags
         .iter()
         .filter_map(|(file, merge)| {
-            let (ns, path) = file
-                .strip_prefix("data/")?
-                .split_once("/tags/worldgen/biome/")?;
-            Some((format!("{ns}:{}", path.strip_suffix(".json")?), merge))
+            let (ns, rel) = tag_file(file)?;
+            let path = rel.strip_prefix("worldgen/biome/")?;
+            Some((format!("{ns}:{path}"), merge))
         })
         .collect();
     let mut biome_tag_doc = None;

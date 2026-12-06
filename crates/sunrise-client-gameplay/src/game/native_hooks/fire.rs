@@ -2,9 +2,9 @@ use crate::game::native_mob_draw::{MobRender, PlayerRender};
 use mod_api::{
     ActiveEffect, Answered, BlockEntityDataSource, BlockEntityDataView, BlockRim,
     ClientMiningPrediction, ClientPacket, ClientReloadListeners, ColoredLight,
-    EmissiveSpriteRegistration, EntityLayers, EntityRef, FrameModel, FrameModelEdit, GameMode,
-    GuiCanvas, GuiLayerRegistrar, HandDrawContext, HandRender, Identifier, InteractionAttempt,
-    InteractionKey, LevelRef, NameTagLine, PanelEvent, PlayerRef, RandomSource,
+    EmissiveSpriteRegistration, EntityLayers, EntityRef, EquipmentSlot, FrameModel, FrameModelEdit,
+    GameMode, GuiCanvas, GuiLayerRegistrar, HandDrawContext, HandRender, Identifier,
+    InteractionAttempt, InteractionKey, LevelRef, NameTagLine, PanelEvent, PlayerRef, RandomSource,
     RenderStateModifiers, ScreenOpening, ScreenView, ScreenWidgets, ScreenshotImage, SoundPlay,
     TooltipElement, TriState,
 };

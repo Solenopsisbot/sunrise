@@ -63,6 +63,7 @@ use sunrise_gameplay_common::game::remote::remote_player_head_turn;
 use sunrise_gameplay_common::game::remote::remote_text;
 use sunrise_gameplay_common::game::remote::remote_use_swings;
 use sunrise_gameplay_common::game::remote::selector_metadata::hurt_sound_for;
+use sunrise_gameplay_common::game::remote::set_mob_rotation;
 use sunrise_gameplay_common::game::remote::shape_meets;
 use sunrise_gameplay_common::game::remote::snap_target;
 use sunrise_gameplay_common::game::remote::synced_local_use;
@@ -1561,11 +1562,6 @@ impl ServicesKeys {
 #[cfg(test)]
 #[path = "level_sound_tests_client.rs"]
 pub(in crate::game) mod level_sound_tests;
-
-#[cfg(feature = "client")]
-#[cfg(test)]
-#[path = "frozen_screen_effects_tests_client.rs"]
-pub(in crate::game) mod frozen_screen_effects_tests;
 
 #[cfg(all(test, feature = "client"))]
 #[path = "client_break_progress_tests.rs"]

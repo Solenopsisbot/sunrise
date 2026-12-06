@@ -1350,6 +1350,13 @@ impl crate::game::ServerGame<'_> {
         (self.native_acting_player() == Some(player)).then_some(false)
     }
 
+    pub(in crate::game) fn player_language(&self, player: PlayerRef) -> Option<&str> {
+        if let Some(guest) = self.online_player_record(player) {
+            return Some(guest.info.language.as_str());
+        }
+        (self.native_acting_player() == Some(player)).then_some("en_us")
+    }
+
     pub fn player_set_respawn_config(
         &mut self,
         player: PlayerRef,

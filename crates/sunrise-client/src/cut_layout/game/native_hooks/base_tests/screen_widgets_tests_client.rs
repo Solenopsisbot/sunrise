@@ -5420,13 +5420,14 @@ fn closing_overlay_preserves_revealed_screen_widgets_without_reinit() {
 /// holding `*******` and keeps `hunter2` as its value. Each case runs in its own process:
 /// - `masked`: the caret at the end, one run at offset 0.
 /// - `caret`: the caret inside the value, the second run starts at the caret's offset.
+/// - `panics`: a formatter that panics draws nothing of the value, is contained, and is reported.
 #[test]
 #[ignore = "daily"]
 fn a_text_field_formatter_draws_in_place_of_the_value() {
     if run_fresh_cases(
         "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::a_text_field_formatter_draws_in_place_of_the_value",
         "SUNRISE_WIDGET_FORMATTER_CHILD",
-        &["masked", "caret"],
+        &["masked", "caret", "panics"],
     ) {
         return;
     }
@@ -5437,6 +5438,7 @@ fn a_text_field_formatter_draws_in_place_of_the_value() {
     let case = std::env::var("SUNRISE_WIDGET_FORMATTER_CHILD").unwrap();
     let runs: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
     struct Secret {
+        case: String,
         runs: Arc<Mutex<Vec<(String, usize)>>>,
     }
     #[mod_api::__subscriptions]
@@ -5445,19 +5447,26 @@ fn a_text_field_formatter_draws_in_place_of_the_value() {
             if event.screen.id != "paused" {
                 return;
             }
+            let case = self.case.clone();
             let runs = self.runs.clone();
             let field = event.widgets.add_text_field(
                 TextField::new([10.0, 40.0, 120.0, 20.0], 32)
                     .value("hunter2")
                     .formatter(move |run, at| {
                         runs.lock().unwrap().push((run.to_owned(), at));
+                        if case == "panics" {
+                            panic!("the formatter fails");
+                        }
                         ApiText::literal("*".repeat(run.chars().count()))
                     }),
             );
             event.widgets.set_initial_focus(field);
         }
     }
-    let secret = Secret { runs: runs.clone() };
+    let secret = Secret {
+        case: case.clone(),
+        runs: runs.clone(),
+    };
     with_mods(
         vec![ModEntry::new("secret_field", Box::new(secret))].into(),
         || {
@@ -5484,10 +5493,11 @@ fn a_text_field_formatter_draws_in_place_of_the_value() {
                 widgets::set_narrating(false);
                 let narration = widgets::take_last_narration();
 
+                let drawn_in_place = matches!(case.as_str(), "masked" | "caret");
                 let mut stock = HudBatch::scratch([320, 240]);
                 let mut stock_field = sunrise_client::ui::EditBox::new(10.0, 40.0, 120.0, 20.0);
                 stock_field.max_length = 32;
-                stock_field.set_value("*******");
+                stock_field.set_value(if drawn_in_place { "*******" } else { "hunter2" });
                 if case == "caret" {
                     stock_field.set_cursor(3, false);
                 }
@@ -5495,11 +5505,24 @@ fn a_text_field_formatter_draws_in_place_of_the_value() {
                 stock_field.reset_blink_at(focus_time);
                 stock_field.draw_at(&mut stock, &game.client.gui.atlas, None, visible_at);
                 assert!(!stock.vertices.is_empty());
-                assert_eq!(
-                    bytemuck::cast_slice::<_, u8>(&ours.vertices),
-                    bytemuck::cast_slice::<_, u8>(&stock.vertices),
-                    "the mask draws as the stock field holding the masked text"
-                );
+                if drawn_in_place {
+                    assert_eq!(
+                        bytemuck::cast_slice::<_, u8>(&ours.vertices),
+                        bytemuck::cast_slice::<_, u8>(&stock.vertices),
+                        "the mask draws as the stock field holding the masked text"
+                    );
+                } else {
+                    assert!(
+                        ours.vertices.len() < stock.vertices.len(),
+                        "a failing formatter draws nothing of the value: {} vertices against {}",
+                        ours.vertices.len(),
+                        stock.vertices.len()
+                    );
+                    let notices = mod_api::__private::take_hook_panics();
+                    assert_eq!(notices.len(), 1, "{notices:?}");
+                    assert_eq!(notices[0].hook, "text_field_format");
+                    assert_eq!(notices[0].mod_id, "secret_field");
+                }
                 if case == "caret" {
                     let runs = runs.lock().unwrap();
                     assert!(

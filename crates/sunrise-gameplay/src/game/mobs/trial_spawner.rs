@@ -3,11 +3,13 @@
 //! it adds and the rewards it ejects.
 use super::{natural_spawning::GameLevel, spawner::Planned};
 use std::collections::HashMap;
+use sunrise_core::nbt::Tag;
 use sunrise_core::{
     geometry::Vec3,
     random::{LegacyRandom, LevelRandom, RandomSource},
 };
 use sunrise_game_data::Result;
+use sunrise_gameplay_common::game::commands_common::{CommandsCommonGameExt2 as _, Target};
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
 use sunrise_sim::mobs::{
@@ -64,15 +66,25 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
         self.w.visual_hit(v(from), v(to))
     }
     fn entity_block(&self, uuid: Uuid) -> Option<[i32; 3]> {
-        let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
-        (!m.removed && m.alive()).then(|| {
-            [m.core.position.x, m.core.position.y, m.core.position.z].map(|v| v.floor() as i32)
-        })
+        if let Some(m) = self.trial_mob(uuid) {
+            return (!m.removed && m.alive()).then(|| {
+                [m.core.position.x, m.core.position.y, m.core.position.z].map(|v| v.floor() as i32)
+            });
+        }
+        // Any other entity of the level (`ServerLevel.getEntity`): alive while it is in place.
+        let t = trial_entity_target(self.game, uuid)?;
+        Some(self.game.target_position(t)?.map(|v| v.floor() as i32))
     }
     fn entity_box(&self, uuid: Uuid) -> Option<([f64; 3], f32)> {
-        let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
+        let Some(m) = self.trial_mob(uuid) else {
+            let t = trial_entity_target(self.game, uuid)?;
+            let kind = self.game.target_type(t);
+            let b = self.game.spawner_count_box(t, &kind)?;
+            return Some((
+                self.game.target_position(t)?,
+                (b.max_position().y - b.min_position().y) as f32,
+            ));
+        };
         let b = m.bounds();
         (!m.removed && m.alive()).then(|| {
             (
@@ -189,6 +201,8 @@ impl crate::game::ServerGame<'_> {
             pos: mod_api::BlockPos::new(key.0, key.1, key.2),
         });
         let mut uuids: Vec<(u32, Uuid)> = Vec::new();
+        // The entities outside the mob table it spawned, added after the tick as the mobs are.
+        let mut entities: Vec<(Uuid, crate::game::persist::StagedEntityTree)> = Vec::new();
         let mut ejected: Vec<(ItemStack, [f64; 3])> = Vec::new();
         let extras: (Vec<Mob>, Vec<(u32, u32)>);
         let next = {
@@ -196,6 +210,11 @@ impl crate::game::ServerGame<'_> {
             let loot = self.server.server_loot.0.get();
             let seed = self.common.level.seed;
             let mut spawn = |l: &GameLevel, rng: &mut LevelRandom, r: &SpawnerSpawn| {
+                if l.game.common.res.mob_types().get(r.id).is_none() {
+                    let (uuid, tree) = l.game.trial_spawner_entity(r, rng)?;
+                    entities.push((uuid, tree));
+                    return Some(uuid);
+                }
                 let mut sequences = sequences.borrow_mut();
                 let added =
                     l.game
@@ -264,6 +283,14 @@ impl crate::game::ServerGame<'_> {
                 by_uuid.insert(uuid, *id);
             }
         }
+        let mut placed: HashMap<Uuid, Target> = HashMap::new();
+        for (uuid, tree) in entities {
+            if let Some(t) =
+                self.spawn_staged_entity_from(tree, crate::game::persist::FreshTree::Spawner)
+            {
+                placed.insert(uuid, t);
+            }
+        }
         let center = pos.map(|v| f64::from(v) + 0.5);
         // Vec3.atBottomCenterOf(pos).relative(UP, 1.2), lowered by spawnItem.
         let above = [center[0], center[1] + 0.7 - 0.125, center[2]];
@@ -282,6 +309,12 @@ impl crate::game::ServerGame<'_> {
                 }
                 // Written with the state above.
                 TrialEvent::OminousSet(_) => {}
+                // `gameEvent(entity, ENTITY_PLACE, pos)`: `Context.of` the entity, a mob or not.
+                TrialEvent::EntityPlace(uuid, at) if placed.contains_key(&uuid) => {
+                    let center = at.map(|c| f64::from(c) + 0.5);
+                    let source = placed.get(&uuid).copied();
+                    self.entity_event_by("minecraft:entity_place", center, source);
+                }
                 TrialEvent::EntityPlace(uuid, at) => {
                     let who = by_uuid.get(&uuid).map(|id| Who::Mob(*id));
                     self.post_block_game_event("minecraft:entity_place", at, who, None);
@@ -303,6 +336,13 @@ impl crate::game::ServerGame<'_> {
                             self.spawn_at_location(at, 0.0, stack);
                         }
                         self.remove_mob_now(id, false);
+                    } else if let Some(t) = trial_entity_target(self, uuid)
+                        && let Some(id) =
+                            sunrise_gameplay_common::game::commands_common::target_id(t)
+                        && let Some(entity) = self.entity(id)
+                    {
+                        // `entity.remove(DISCARDED)` of an entity that is no mob.
+                        self.entity_discard(entity);
                     }
                 }
                 TrialEvent::SoundAt(name, at, pitch) => self.server_play_sound(
@@ -404,6 +444,74 @@ fn transform_bad_omen(effects: &mut sunrise_level::effects::PlayerEffects) -> bo
 }
 
 use sunrise_gameplay_common::game::GameGameExt1 as _;
+use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+fn trial_entity_target(game: &crate::game::ServerGame<'_>, uuid: Uuid) -> Option<Target> {
+    game.target_with_uuid(uuid).filter(|t| match *t {
+        Target::Mob(_) | Target::Player | Target::Guest(_) => false,
+        Target::Stand(id) => game
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .any(|stand| stand.core.id == id && stand.health > 0.0),
+        Target::Dragon(id) => game
+            .common
+            .entities
+            .dragon
+            .as_ref()
+            .is_some_and(|dragon| dragon.id == id && dragon.health > 0.0),
+        _ => true,
+    })
+}
+
+fn snap_tree_yaw(tag: &mut Tag, rng: &mut LevelRandom) {
+    let Tag::Compound(map) = tag else {
+        return;
+    };
+    let yaw = rng.next_float() * 360.0;
+    map.insert(
+        "Rotation".into(),
+        Tag::List(vec![Tag::Float(yaw.to_bits()), Tag::Float(0f32.to_bits())]),
+    );
+    if let Some(Tag::List(passengers)) = map.get_mut(&"Passengers".into()) {
+        for passenger in passengers {
+            snap_tree_yaw(passenger, rng);
+        }
+    }
+}
+
+impl GameLevel<'_, '_> {
+    /// The mob a trial spawner tracks by `uuid`.
+    fn trial_mob(&self, uuid: Uuid) -> Option<&Mob> {
+        let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
+        self.game.entities.mobs.iter().find(|m| m.core.id == *id)
+    }
+}
+
+impl crate::game::ServerGame<'_> {
+    fn trial_spawner_entity(
+        &self,
+        r: &SpawnerSpawn,
+        rng: &mut LevelRandom,
+    ) -> Option<(Uuid, crate::game::persist::StagedEntityTree)> {
+        let mut tree = self.load_spawner_entity_tree(r.entity, r.id, r.position)?;
+        let uuid = sunrise_sim::entity_nbt::entity_uuid(tree.tag())
+            .unwrap_or_else(sunrise_sim::save::random_uuid);
+        snap_tree_yaw(tree.tag_mut(), rng);
+        if let Tag::Compound(root) = tree.tag_mut() {
+            root.insert("UUID".into(), Tag::IntArray(uuid.to_vec()));
+        }
+        if self
+            .summon_tree_uuids(tree.tag())
+            .into_iter()
+            .any(|uuid| self.is_loaded_uuid_in_level(uuid))
+        {
+            return None;
+        }
+        Some((uuid, tree))
+    }
+}
 
 #[cfg(test)]
 mod omen_tests {
@@ -426,68 +534,5 @@ mod omen_tests {
         );
         assert_eq!(omen_of(&e), Some(Omen::Trial));
         assert!(!transform_bad_omen(&mut e));
-    }
-
-    #[cfg(any())]
-    #[test]
-    #[ignore = "daily"]
-    fn ominous_item_target_uses_the_reloaded_player_table() {
-        use std::sync::Arc;
-        use sunrise_core::nbt::parse_snbt;
-        use sunrise_level::chunk::Chunk;
-        use {
-            crate::game::native_entity_refs::tests::with_game,
-            crate::game::native_living_flags::tests::guest_server,
-            sunrise_gameplay_common::game::server_side::native_sound_refs::tests::guest,
-        };
-
-        with_game(|game| {
-            guest_server(game, false, false);
-            game.world
-                .chunks
-                .insert((-1, 0), Arc::new(Chunk::empty(-1, 0)));
-            game.load_server_loot();
-            game.level.seed = 0;
-            game.world.game_time = 1;
-            let (mut left, _left_rx) = guest(16, 16, [-1.5, 0.0, 0.5]);
-            let (mut right, _right_rx) = guest(1, 1, [2.5, 0.0, 0.5]);
-            for player in [&mut left, &mut right] {
-                player.loaded = true;
-                player.dimension = game.dim.id().to_owned();
-            }
-            game.server
-                .lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .extend([left, right]);
-
-            let ids = (32..45)
-                .map(|id| format!("[I;0,0,0,{id}]"))
-                .collect::<Vec<_>>();
-            let warmup = parse_snbt(&format!("{{registered_players:[{}]}}", ids.join(",")))
-                .unwrap()
-                .0;
-            let previous = TrialSpawner::load(&warmup, None);
-            let data = parse_snbt(
-                r#"{registered_players:[[I;0,0,0,1],[I;0,0,0,16]],spawn_data:{entity:{id:"minecraft:zombie"}},next_mob_spawns_at:100L}"#,
-            ).unwrap().0;
-            // Vanilla's fresh and grown-table positions for seed 13 (trial_spawner parity).
-            for (previous, expected) in
-                [(None, [-1.5, 2.5, 0.5]), (Some(&previous), [2.5, 2.5, 0.5])]
-            {
-                let mut spawner = TrialSpawner::load(&data, previous);
-                let count = game.entities.ominous_spawners.len();
-                game.world.random = LevelRandom::for_level(LegacyRandom::new(13));
-                game.server_tick_trial_spawner((0, 0, 0), &mut spawner, TrialState::Active, true)
-                    .unwrap();
-                assert_eq!(game.entities.ominous_spawners.len(), count + 1);
-                assert_eq!(
-                    game.entities.ominous_spawners.last().unwrap().position,
-                    expected
-                );
-            }
-        });
     }
 }

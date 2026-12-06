@@ -210,7 +210,22 @@ fn with_local_furnace(
     use sunrise_sim::lan::menu::Slots;
 
     with_local(|game| {
+        use sunrise_level::containers::{BlockEntity, Furnace, FurnaceKind};
         let game_mode = if game.common.creative { 1 } else { 0 };
+        // Capture the furnace identity now so later payload inserts can preserve it.
+        game.world.block_entities.insert(
+            pos,
+            BlockEntity::Furnace(Furnace {
+                kind: FurnaceKind::Furnace,
+                items: [None, None, None],
+                lit_remaining: 0,
+                lit_total: 0,
+                cooking_timer: 0,
+                cooking_total: 0,
+                speed: 1.0,
+                recipes_used: Default::default(),
+            }),
+        );
         let hub = &mut game.server.lan.as_mut().unwrap().hub;
         let inventory_menu = hub.guests[0].menu_before_replacement();
         let carried = hub.guests.update(0, |guest| {
@@ -3271,18 +3286,19 @@ pub mod item_part_tests {
                 // Simulate mod/custom non-BundleItem items whose default component prototype
                 // includes `minecraft:bundle_contents` (`info.bundle == true`) without a
                 // `BundleItem` class or template.
+                let item_map = std::sync::Arc::make_mut(&mut items.items);
                 for id in ["minecraft:stick", "minecraft:flint", "minecraft:paper"] {
-                    let info = items.items.get_mut(id).unwrap();
+                    let info = item_map.get_mut(id).unwrap();
                     info.bundle = true;
                     info.template = None;
                     assert!(!info.is_bundle_item());
                 }
-                let mut pouch = items.items["minecraft:stick"].clone();
+                let mut pouch = item_map["minecraft:stick"].clone();
                 pouch.id = "test:pouch".into();
                 pouch.bundle = true;
                 pouch.template = None;
                 assert!(!pouch.is_bundle_item());
-                items.items.insert("test:pouch".into(), pouch);
+                item_map.insert("test:pouch".into(), pouch);
                 game.server_items = Some(std::sync::Arc::new(items));
             };
         let stack_with_bundle_contents = |id: &str| {

@@ -609,18 +609,19 @@ impl crate::game::ServerGame<'_> {
         }
         Ok((true, count))
     }
-    /// The biome name at a block position.
+    /// Zoomed biome name at `p` (`execute if biome`), using the world's biome table.
     pub(in crate::game::server_side) fn biome_name_at_block(&self, p: [i32; 3]) -> Option<String> {
-        let chunk = self.common.world.chunks.get(&(p[0] >> 4, p[2] >> 4))?;
-        // The world's table (`world_biomes!`): a packed biome's id is past
-        // the built-in list, and `Biomes::get` would clamp it to the last
-        // vanilla one.
-        Some(
-            world_biomes!(self)
-                .get(chunk.biome(p[0], p[1], p[2]))
-                .name
-                .clone(),
-        )
+        self.common
+            .world
+            .biome_name_at_loaded_or(
+                self.server.streaming.biome_zoom,
+                world_biomes!(self),
+                p[0],
+                p[1],
+                p[2],
+                false,
+            )
+            .map(str::to_owned)
     }
     /// A biome id or `#tag` matched against a biome name.
     pub(in crate::game) fn biome_matches(&self, wanted: &str, biome: &str) -> bool {

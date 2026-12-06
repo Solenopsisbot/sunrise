@@ -339,6 +339,7 @@ fn placement_and_prediction_choose_from_their_local_item_providers() {
                     yaw: 0.0,
                     pitch: 0.0,
                     sneaking: false,
+                    rotation: None,
                 },
                 item: "minecraft:oak_log".to_owned(),
                 can_use_game_master_blocks: false,
@@ -552,7 +553,7 @@ pub(crate) struct BreakMod(pub(crate) BreakObserver);
 impl Hooks for BreakMod {
     fn register(&self, r: &mut dyn Registrar, context: &mod_api::RegistrationContext) {
         NeighbourMod.register(r, context);
-        for name in ["minecraft:dandelion", "minecraft:cobblestone"] {
+        for name in ["minecraft:oak_fence", "minecraft:stone"] {
             let key = r.block_key(name);
             r.block_part(key, self.0.clone());
         }
@@ -596,6 +597,9 @@ fn a_neighbour_s_survival_part_reads_the_prediction_s_blocks() {
     });
 }
 
+/// A fence connecting east to the broken stone hears its disconnection and the prediction keeps
+/// both writes: the dependent notice precedes the support's, both read the completed shape
+/// writes, and the break's sequence rolls the fence's write back too.
 #[cfg(feature = "client")]
 #[test]
 #[ignore = "daily"]
@@ -608,36 +612,49 @@ fn a_predicted_break_reconciles_its_neighbour_s_shape_change() {
     .into();
     on_a_client(mods, |game| {
         let registry = game.pack.assets.registry;
-        let dirt = registry.default_state("minecraft:dirt").unwrap();
-        let cobblestone = registry.default_state("minecraft:cobblestone").unwrap();
-        let dandelion = registry.default_state("minecraft:dandelion").unwrap();
+        let fence = |east: &str| {
+            registry
+                .resolve(&sunrise_world::chunk::BlockState {
+                    name: "minecraft:oak_fence".into(),
+                    properties: [("east".into(), east.into())].into_iter().collect(),
+                })
+                .unwrap()
+        };
+        let connected = fence("true");
+        let disconnected = fence("false");
+        let stone = registry.default_state("minecraft:stone").unwrap();
         let air = game.world.air;
-        // The template survives on dirt. Only the Part needs the block east of it.
-        game.world.set(0, 64, 0, dirt).unwrap();
-        game.world.set(0, 65, 0, dandelion).unwrap();
-        game.world.set(1, 65, 0, cobblestone).unwrap();
+        // A non-air neighbour shape change, which a client's own prediction does write: the
+        // fence notices the stone gone from its east side and disconnects.
+        game.world.set(0, 65, 0, connected).unwrap();
+        game.world.set(1, 65, 0, stone).unwrap();
 
-        game.predict_break([1, 65, 0], cobblestone, 7);
+        game.predict_break([1, 65, 0], stone, 7);
         let air_state = Some(air.try_into_api().unwrap());
+        let disconnected_state = Some(disconnected.try_into_api().unwrap());
         let at = sunrise_core::position::BlockPos::new;
         assert_eq!(
             *observer.0.lock().unwrap(),
             [
-                (at(0, 65, 0), air_state, air_state),
-                (at(1, 65, 0), air_state, air_state)
+                (at(0, 65, 0), disconnected_state, air_state),
+                (at(1, 65, 0), disconnected_state, air_state)
             ],
             "dependent notice precedes support notice; both read the completed shape writes"
         );
-        game.server_block([1, 65, 0], cobblestone.0 as i32, None);
+        game.server_block([1, 65, 0], stone.0 as i32, None);
         game.end_predictions(6).unwrap();
         assert_eq!(game.world.block(1, 65, 0), air);
-        assert_eq!(game.world.block(0, 65, 0), air, "the Part saw the break");
-
-        game.end_predictions(7).unwrap();
-        assert_eq!(game.world.block(1, 65, 0), cobblestone);
         assert_eq!(
             game.world.block(0, 65, 0),
-            dandelion,
+            disconnected,
+            "the fence's shape change is predicted"
+        );
+
+        game.end_predictions(7).unwrap();
+        assert_eq!(game.world.block(1, 65, 0), stone);
+        assert_eq!(
+            game.world.block(0, 65, 0),
+            connected,
             "the dependent write rolled back too"
         );
 
@@ -645,12 +662,16 @@ fn a_predicted_break_reconciles_its_neighbour_s_shape_change() {
         assert_eq!(game.world.block(1, 65, 0), air);
         assert_eq!(
             game.world.block(0, 65, 0),
-            dandelion,
+            connected,
             "server updates skip local shape rules"
         );
     });
 }
 
+/// A denied break of the wall sign itself restores its text, its block entity and its synced
+/// attachments. Vanilla's client only locally removes the directly broken block
+/// (`Block.updateOrDestroy` is a no-op for air on a client), so a dependent block's removal is
+/// never predicted.
 #[cfg(feature = "client")]
 #[test]
 #[ignore = "daily"]
@@ -771,7 +792,7 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
         });
         assert_eq!(attachment_values(game), [41]);
 
-        game.predict_break([1, 65, 0], support, 7);
+        game.predict_break([0, 65, 0], oak, 7);
         assert_eq!(game.world.block(0, 65, 0), game.world.air);
         assert!(game.world.block_entities.get(&pos).is_none());
         assert!(attachment_values(game).is_empty());
@@ -786,7 +807,7 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
 
         // A different authoritative block must not inherit the old data, even if
         // its block entity has the same type.
-        game.predict_break([1, 65, 0], support, 8);
+        game.predict_break([0, 65, 0], oak, 8);
         game.server_block([0, 65, 0], spruce.0 as i32, None);
         game.end_predictions(8).unwrap();
         assert_eq!(game.world.block(0, 65, 0), spruce);
@@ -806,7 +827,7 @@ fn a_denied_break_restores_wall_sign_text_and_synced_attachments() {
             }),
         };
         game.server_block(cell, spruce.0 as i32, Some(ReceivedGroup(published)));
-        game.predict_break([1, 65, 0], support, 9);
+        game.predict_break([0, 65, 0], spruce, 9);
         game.server_block(
             cell,
             spruce.0 as i32,

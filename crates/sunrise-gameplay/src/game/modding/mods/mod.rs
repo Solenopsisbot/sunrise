@@ -1947,7 +1947,7 @@ pub mod tests {
     /// the working directory, so children sharing one (the temp dir) race on that cache.
     pub fn run_in_child(test: &str, mode: &str) {
         use sunrise_gameplay_common::game::test_fixtures::{
-            child_test_name, output_within, ran_one_test,
+            child_test_name, output_within, print_child_output, ran_one_test,
         };
 
         let test = child_test_name(test);
@@ -1965,8 +1965,7 @@ pub mod tests {
         let output = output_within(&mut command, &test, mode);
         std::fs::remove_dir_all(&cwd).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        print!("{stdout}");
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        print_child_output(&test, mode, &output);
         assert!(output.status.success() && ran_one_test(&stdout));
     }
 
@@ -3013,6 +3012,14 @@ pub mod tests {
         assert_eq!(native_mods_detail(&[]), None);
     }
 
+    #[cfg(test)]
+    fn wanting(ids: &[&str]) -> mod_list::ModList {
+        mod_list::ModList {
+            enabled: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn native_mods_installed_but_not_built_get_a_row_saying_so() {
         let f = Fixture::new("not-built");
@@ -3021,20 +3028,36 @@ pub mod tests {
         }
         std::fs::write(f.0.join("notes.txt"), "not a mod").unwrap();
         std::fs::write(f.0.join("broken.smod"), "not a zip").unwrap();
-        let rows = not_built(&f.0, &[], &[]);
+        let mut list = wanting(&["veinminer", "zoom", "minimap", "machine_sample"]);
+        let rows = not_built(&f.0, &[], &list);
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["machine_sample", "minimap", "veinminer", "zoom"]);
         assert_eq!(rows[2].title, "veinminer 0.3.0");
         assert_eq!(rows[2].problem.as_deref(), Some(mod_list::NOT_BUILT));
         assert!(rows.iter().all(|r| r.native.is_none() && !r.dev));
-        let listed = Installed {
+        list.installed = vec![Installed {
             id: "minimap".into(),
             ..rows[0].clone()
-        };
-        let rows = not_built(&f.0, BUILT, &[listed]);
+        }];
+        let rows = not_built(&f.0, BUILT, &list);
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["veinminer", "zoom"]);
-        assert!(not_built(&f.0.join("missing"), &[], &[]).is_empty());
+        assert!(not_built(&f.0.join("missing"), &[], &list).is_empty());
+    }
+
+    #[test]
+    fn a_native_mod_the_player_did_not_ask_for_gets_no_not_built_row() {
+        let f = Fixture::new("not-built-unwanted");
+        for id in ["no_line", "turned_off", "on_then_off", "wanted"] {
+            smod(&f.0, id);
+        }
+        let mut list = wanting(&["turned_off", "on_then_off", "wanted"]);
+        list.enabled.remove("turned_off");
+        list.disabled.insert("turned_off".into());
+        list.disabled.insert("on_then_off".into());
+        let rows = not_built(&f.0, &[], &list);
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["wanted"]);
     }
 
     /// A root with mods that declare no mob effects leaves the registry open for the first one

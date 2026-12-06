@@ -282,8 +282,20 @@ fn snapshot_records_have_declared_field_bytes() {
         yaw: -45.0,
         pitch: 30.0,
         sneaking: true,
+        rotation: None,
     };
-    fields(player_source, (0u32, -45.0f32, 30.0f32, true));
+    fields(player_source, (0u32, -45.0f32, 30.0f32, true, None::<f32>));
+    // A fake player's `getRotation` override crosses as a present `Option<f32>`.
+    let rotated_source = PlacementSource::Player {
+        yaw: 180.0,
+        pitch: 0.0,
+        sneaking: false,
+        rotation: Some(-90.0),
+    };
+    fields(
+        rotated_source,
+        (0u32, 180.0f32, 0.0f32, false, Some(-90.0f32)),
+    );
     let directional_source = PlacementSource::Directional {
         direction: Direction::East,
     };

@@ -1437,7 +1437,7 @@ impl crate::game::ServerGame<'_> {
         for ((dim, id), kept) in level.mob_effects {
             let _ = self.with_effect_level(dim, |game| {
                 if let Some(mob) = game.entities.mobs.iter_mut().find(|mob| mob.core.id == id) {
-                    mob.extra.effects = kept.active;
+                    mob.restore_effects_snapshot(kept.active);
                     mob.extra.effect_chains = kept.chains;
                     mob.extra.ambient_effects = kept.ambient;
                     mob.extra.hidden_effects = kept.hidden;

@@ -55,7 +55,9 @@ impl crate::game::ServerGame<'_> {
     /// current tick, a vehicle takes its passengers along. In the entity's own
     /// level it is `entity_teleport_to` with the motion kept. False for what
     /// `entity_teleport_to` refuses, a dimension that isn't registered, and
-    /// kinds that cannot change level here (`teleport_target_across`).
+    /// kinds that cannot change level here (`teleport_target_across`). An entity of a parked
+    /// level moves from that level, entered for the move as `/execute in` enters it; false
+    /// inside a transaction, which journals the level in place only.
     pub fn entity_teleport_to_level(
         &mut self,
         entity: EntityRef,
@@ -63,6 +65,14 @@ impl crate::game::ServerGame<'_> {
         pos: [f64; 3],
         rotation: Option<[f32; 2]>,
     ) -> bool {
+        if let Some(t) = self.parked_entity_target(entity) {
+            return self.common.transactions.is_empty()
+                && self
+                    .in_target_level(t, |game| {
+                        game.entity_teleport_to_level(entity, dimension, pos, rotation)
+                    })
+                    .unwrap_or(false);
+        }
         let Some(t) = self.teleport_target(entity, pos, rotation) else {
             return false;
         };
@@ -165,6 +175,12 @@ impl crate::game::ServerGame<'_> {
             return Err(MoveWriteError::NotFinite);
         }
         let t = self.server_entity_target_for_move_write(entity)?;
+        let from = match t {
+            Target::Player | Target::Guest(_) => None,
+            _ => super::commands_server::targets::with_server_entity_projection(self, t, |body| {
+                body.projected_position().components()
+            }),
+        };
         let v = Vec3::new(pos[0], pos[1], pos[2]);
         match t {
             Target::Player => {
@@ -309,6 +325,9 @@ impl crate::game::ServerGame<'_> {
                     .ok_or(MoveWriteError::Unavailable)?;
                 with_entity_mut!(self, h, e => *e.position_mut() = v);
             }
+        }
+        if let Some(from) = from {
+            self.entity_section_entered(entity.id(), from, pos);
         }
         self.entity_section_moved_id(entity.id());
         self.tell_entity_sections();
@@ -842,6 +861,123 @@ use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCo
 pub(in crate::game) mod tests {
     #[cfg(test)]
     use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+    #[test]
+    #[ignore = "daily"]
+    fn native_move_set_pos_files_a_crossing_independent_of_spatial_reads() {
+        use crate::game::native_entity_refs::tests::{
+            prepare_entity_ticking_neighborhood, with_game,
+        };
+        use sunrise_core::position::ChunkPos;
+
+        with_game(|game| {
+            prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
+            let level = mod_api::LevelRef::new(
+                game.common.native_lifecycle.epoch().unwrap(),
+                game.common.dim.key(),
+            );
+            let kinds = ["end_crystal", "armor_stand", "pig", "oak_boat", "minecart"];
+            let timings = [(true, false), (false, false), (true, true)];
+            for (case, (kind, (query_first, late_arrival))) in kinds
+                .into_iter()
+                .flat_map(|kind| timings.map(|timing| (kind, timing)))
+                .enumerate()
+            {
+                let kind = format!("minecraft:{kind}");
+                let fixture_uuid = |rank| [0, 0, case as i32, rank];
+                let summon = |game: &mut crate::game::ServerGame<'_>, rank, y| {
+                    let nbt = format!("{{UUID:[I;0,0,{case},{rank}]}}");
+                    let target = game
+                        .summon_with_nbt(&kind, [4.0, y, 4.0], &nbt)
+                        .unwrap()
+                        .unwrap();
+                    game.resident_target_id(target).unwrap()
+                };
+                let a = summon(game, 1, 62.0);
+                let a = game.entity(a).unwrap();
+                if !late_arrival {
+                    summon(game, 2, 66.0);
+                }
+                if query_first {
+                    game.level_entities_in(level, [0.0, 48.0, 0.0], [16.0, 80.0, 16.0])
+                        .unwrap();
+                }
+                game.entity_set_pos(a, [4.0, 66.0, 4.0]).unwrap();
+                if late_arrival {
+                    summon(game, 2, 66.0);
+                }
+                let (columns, _) = game.snapshot_entity_chunks(
+                    &std::collections::HashSet::from([(0, 0)]),
+                    crate::game::persist::EntitySnapshot::Structure,
+                );
+                let order: Vec<_> = columns[0]
+                    .1
+                    .iter()
+                    .filter_map(|tag| {
+                        let uuid = sunrise_sim::entity_nbt::uuid(tag)?;
+                        if uuid == fixture_uuid(1) {
+                            Some("A")
+                        } else if uuid == fixture_uuid(2) {
+                            Some("B")
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let expected = if late_arrival { ["A", "B"] } else { ["B", "A"] };
+                assert_eq!(order, expected, "{kind}, query={query_first}");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn native_move_by_files_listed_body_crossings() {
+        use crate::game::native_entity_refs::tests::{
+            prepare_entity_ticking_neighborhood, with_game,
+        };
+        use mod_api::MoveCause;
+        use sunrise_core::position::ChunkPos;
+
+        with_game(|game| {
+            prepare_entity_ticking_neighborhood(game, ChunkPos::new(0, 0));
+            for kind in [
+                "minecraft:armor_stand",
+                "minecraft:pig",
+                "minecraft:oak_boat",
+                "minecraft:minecart",
+            ] {
+                let source = game
+                    .summon_with_nbt(kind, [4.0, 62.0, 4.0], "{}")
+                    .unwrap()
+                    .unwrap();
+                let source = game
+                    .entity(game.resident_target_id(source).unwrap())
+                    .unwrap();
+                let destination = game
+                    .summon_with_nbt(kind, [8.0, 66.0, 8.0], "{}")
+                    .unwrap()
+                    .unwrap();
+                let destination = game.resident_target_id(destination).unwrap();
+                assert_eq!(
+                    game.entity_move_by(source, [0.0, 4.0, 0.0], MoveCause::SelfMovement)
+                        .unwrap(),
+                    [0.0, 4.0, 0.0]
+                );
+                let entry = game
+                    .common
+                    .resident_entities
+                    .table
+                    .get_mut()
+                    .section_entry_order();
+                assert!(
+                    entry(source.id()).unwrap() > entry(destination).unwrap(),
+                    "{kind}"
+                );
+            }
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn moves_and_pushes_a_live_mob() {

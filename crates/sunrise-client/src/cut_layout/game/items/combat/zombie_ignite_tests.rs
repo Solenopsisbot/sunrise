@@ -30,8 +30,7 @@ type Case = (
     Difficulty,
 );
 
-/// What each blow did: the player's fire ticks afterwards (`-20`, where a
-/// player starts, when nothing set it alight), and the mob's next random float.
+/// The fresh player starts with zero fire ticks, and each blow records its fire and the mob’s next random float.
 fn blows(cases: &[Case]) -> Vec<(i32, f32)> {
     let mut out = Vec::new();
     with_game(|g| {
@@ -128,17 +127,17 @@ fn a_burning_zombies_burn_rides_a_blow_that_landed() {
     let expected = [
         (40, 0.875_477_85),
         (80, 0.875_477_85),
-        (-20, 0.320_431_77),
+        (0, 0.320_431_77),
         (80, 0.320_431_77),
         (40, 0.875_477_85),
         (40, 0.875_477_85),
         (40, 0.875_477_85),
-        (-20, 0.097_892_88),
-        (-20, 0.097_892_88),
-        (-20, 0.097_892_88),
-        (-20, 0.097_892_88),
-        (-20, 0.831_441),
-        (-20, 0.875_477_85),
+        (0, 0.097_892_88),
+        (0, 0.097_892_88),
+        (0, 0.097_892_88),
+        (0, 0.097_892_88),
+        (0, 0.831_441),
+        (0, 0.875_477_85),
     ];
     assert_eq!(blows(&cases), expected);
 }

@@ -652,13 +652,16 @@ impl crate::game::ServerGame<'_> {
                     .iter()
                     .find(|m| m.core.id == id && m.alive())
                     .ok_or(R::NoEntity)?;
-                let seats = self.seated_passengers(id);
-                let players = seats
-                    .iter()
-                    .filter(|(_, _, player)| *player)
-                    .count()
-                    .max(usize::from(mob.rider.is_some()));
-                let passengers = players + seats.iter().filter(|(_, _, player)| !*player).count();
+                let (mut players, mut others) = (0usize, 0usize);
+                self.any_passenger_seat(id, None, |(_, _, player)| {
+                    if player {
+                        players += 1;
+                    } else {
+                        others += 1;
+                    }
+                    false
+                });
+                let passengers = players.max(usize::from(mob.rider.is_some())) + others;
                 if !force && !sunrise_sim::mobs::riders::can_add_passenger(mob, passengers) {
                     return Err(R::Full);
                 }
@@ -667,13 +670,13 @@ impl crate::game::ServerGame<'_> {
                 if self.seat(id).is_none() {
                     return Err(R::UnsupportedVehicle);
                 }
-                if !force && !self.seated_passengers(id).is_empty() {
+                if !force && self.has_seated_passengers(id) {
                     return Err(R::Full);
                 }
             }
             // `Player` keeps `Entity.canAddPassenger`: one passenger unless forced.
             Target::Player | Target::Guest(_) => {
-                if !force && !self.seated_passengers(vehicle_id).is_empty() {
+                if !force && self.has_seated_passengers(vehicle_id) {
                     return Err(R::Full);
                 }
             }
@@ -851,15 +854,10 @@ impl crate::game::ServerGame<'_> {
         visit: &mut dyn FnMut(EntityRef) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, EntityReadError> {
         self.native_server_entity_target(entity)?;
-        let mut after = None;
-        let result = std::iter::from_fn(|| {
-            let id = self.next_passenger_seat(entity.id(), after)?;
-            after = Some(id);
-            Some(id)
-        })
-        .filter_map(|id| self.entity(id))
-        .try_for_each(visit);
-        Ok(result)
+        Ok(self.visit_ordered_passengers(entity.id(), |seat| {
+            self.entity(seat.id)
+                .map_or(ControlFlow::Continue(()), &mut *visit)
+        }))
     }
 
     /// Whether any object rides the entity, even one without a handle.

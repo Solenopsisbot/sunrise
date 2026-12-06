@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
-    /// `C::AddEntity`: admit the entity before replacing an old ID.
+    /// `C::AddEntity`: discard the id's previous occupant, then insert this replica.
     pub(in crate::game::client_side) fn apply_add_entity_packet(&mut self, p: play::AddEntity) {
         let kind = self
             .client
@@ -29,18 +29,23 @@ impl crate::game::ClientGame<'_> {
             );
             return;
         }
-        // ClientLevel.addEntity removes any existing entity with the same id before inserting.
-        self.detach_camera_if_matching(|cam_id| cam_id == p.id);
-        self.client.audio.0.remove_sound_entity(p.id as u32);
         let rotation = [p.yaw, p.pitch, p.head_yaw].map(sunrise_protocol::buf::unpack_degrees);
-        // ClientLevel.addEntity discards the old entity before inserting the new one.
-        if self
-            .client
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.general.rows.contains_key(&p.id))
-        {
+        // ClientLevel.addEntity: discard any existing occupant before inserting the new replica (#6871).
+        let occupied = self.client.remote.as_ref().is_some_and(|r| {
+            r.entities.contains_key(&p.id)
+                || r.level_entity_uuids.contains_key(&p.id)
+                || r.general.rows.contains_key(&p.id)
+        });
+        if occupied {
             self.apply_remove_entities_packet(play::RemoveEntities { ids: vec![p.id] });
+        } else {
+            self.detach_camera_if_matching(|cam_id| cam_id == p.id);
+            self.client.audio.0.remove_sound_entity(p.id as u32);
+            self.common
+                .entities
+                .crystals
+                .retain(|c| c.id != p.id as u32);
+            self.remove_remote_small_projectiles(p.id as u32);
         }
         if let Some(r) = self.client.remote.as_mut() {
             // ClientLevel.addEntity: an id it holds already is removed
@@ -89,14 +94,14 @@ impl crate::game::ClientGame<'_> {
         // The constructor's `EntityEvent.Size` comes before `EntityConstructing`.
         let constructed = self.native_constructing_size(p.id as u32, &kind);
         self.initialize_entity(holder, &kind);
-        let replace = self.tracks_remote_entity(p.id);
         self.spawn_entity(p.id, &kind, p.position, rotation);
         if let Some(r) = self.client.remote.as_mut() {
             r.cart_lerps.remove(&p.id);
             r.lerps.remove(&p.id);
         }
+        // The removal above emptied every store this id could still be in.
         if !self.spawn_remote_object(p.id, &kind, p.position, rotation, p.data) {
-            self.spawn_added_projectile(&p, &kind, (rotation[0], rotation[1]), replace);
+            self.spawn_remote_projectile_inner(&kind, &p, (rotation[0], rotation[1]));
         }
         // Entity.recreateFromPacket: objects must exist before applying motion.
         self.remote_motion(p.id, p.velocity);
