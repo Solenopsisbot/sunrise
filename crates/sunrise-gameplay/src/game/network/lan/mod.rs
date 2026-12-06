@@ -43,7 +43,7 @@ use sunrise_sim::{
         hub::{HostEvent, Hub, HubConfig, TickCtx},
         playerdata,
     },
-    mobs::{Mob, Species, leash::Holder},
+    mobs::{Mob, leash::Holder},
 };
 use sunrise_world::block_collision::BlockCollisionRegistry;
 
@@ -59,9 +59,8 @@ pub struct LanHost {
     pub menus: HashMap<u32, super::lan_menus::GuestMenus>,
     /// Blocks broken this tick (their sound is a level event for the guests).
     pub broken: Vec<[f64; 3]>,
-    /// Hurt time, death and swing time (while swinging) of the mobs guests
-    /// see; the players' hurt time by entity id.
-    pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
+    /// Death and swing time (while swinging) of the mobs guests see, by entity id.
+    pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (bool, Option<i32>)>>,
     /// Each placed guest's pose as the mods last heard it
     /// (`native_entity_pose_change`), by connection.
     pub poses: HashMap<u32, sunrise_sim::pose::Pose>,
@@ -413,6 +412,12 @@ impl crate::game::ServerGame<'_> {
         self.common.world.block_log = Some(Vec::new());
         self.common.world.connection_group_log = Some(Default::default());
         self.common.world.light_log = Some(Default::default());
+        for m in &mut self.common.entities.mobs {
+            m.pending_damage_events.clear();
+        }
+        if let Some(d) = self.common.entities.dragon.as_mut() {
+            d.pending_damage_events.clear();
+        }
         self.server.lan = Some(LanHost {
             players_told_left: false,
             hub,
@@ -472,6 +477,12 @@ impl crate::game::ServerGame<'_> {
         self.server.lan_songs.clear();
         self.server.lan_queues.critical_hits.clear();
         self.server.lan_cushion_breaks.clear();
+        for m in &mut self.common.entities.mobs {
+            m.pending_damage_events.clear();
+        }
+        if let Some(d) = self.common.entities.dragon.as_mut() {
+            d.pending_damage_events.clear();
+        }
         self.server.streaming.extra.clear();
         if announce {
             self.server_system_message(Text::translate(
@@ -3018,79 +3029,32 @@ impl crate::game::ServerGame<'_> {
             host.hub.global_level_event(level, kind, pos, data);
         }
         self.lan_broadcast_effects();
+        let has_guests = self
+            .server
+            .lan
+            .as_ref()
+            .is_some_and(|host| !host.hub.guests.is_empty());
+        if !has_guests {
+            if let Some(host) = self.server.lan.as_mut() {
+                host.mob_state.clear();
+            }
+            for m in &mut self.common.entities.mobs {
+                m.pending_damage_events.clear();
+            }
+            if let Some(d) = self.common.entities.dragon.as_mut() {
+                d.pending_damage_events.clear();
+            }
+            return;
+        }
         let Some(host) = self.server.lan.as_mut() else {
             return;
         };
-        if host.hub.guests.is_empty() {
-            host.mob_state.clear();
-            return;
-        }
-        // Hurt and death animations of mobs.
-        let mut seen = HashMap::new();
-        for m in &self.common.entities.mobs {
-            let dead = !m.alive();
-            let old = host
-                .mob_state
-                .get(&self.common.dim)
-                .and_then(|s| s.get(&m.core.id))
-                .copied();
-            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
-            // Villager hits already sent their damage in accepted-hit order.
-            // Other mobs still use the restarted hurt animation time at the normal flush.
-            if m.species() != Species::Villager
-                && m.hurt_animation_time > old.map_or(0, |o| o.0)
-                && !dead
-                && let Some((source, _)) = m.last_damage
-            {
-                use sunrise_sim::mobs::Who;
-                let kind = sunrise_gameplay_common::game::creatures::source_damage_type(source);
-                // The player a mob sees is the guest acting.
-                let cause = source.attacker.and_then(|who| match who {
-                    Who::Player => host
-                        .mob_players
-                        .get(&m.core.id)
-                        .and_then(|conn| host.hub.guest(*conn))
-                        .map(|g| g.entity_id),
-                    Who::Mob(id) => Some(id as i32),
-                });
-                // A projectile is the direct entity of its hit: not tracked here.
-                let direct = cause.filter(|_| super::combat::melee(source.kind));
-                host.hub
-                    .damage_event(m.core.id as i32, kind, cause, direct, at);
-            }
-            if dead && !old.is_some_and(|o| o.1) {
-                host.hub.entity_event(m.core.id as i32, 3);
-            }
-            // LivingEntity.swing on a server (a melee hit, a thrown potion):
-            // ClientboundSwingAnimationPacket for the players around. A swing
-            // started since the last flush, or restarted (its time went back).
-            let swing = m.ai.swinging.then_some(m.ai.swing_time);
-            if let Some(time) = swing
-                && !dead
-                && old.and_then(|o| o.2).is_none_or(|before| time < before)
-            {
-                host.hub
-                    .swing(m.core.id as i32, i32::from(m.swing_is_off_hand()), at, None);
-            }
-            seen.insert(m.core.id, (m.hurt_animation_time, dead, swing));
-        }
-        if let Some(d) = self.common.entities.dragon.as_ref().filter(|d| d.id != 0) {
-            let id = d.id;
-            let dead = !d.alive();
-            let old = host
-                .mob_state
-                .get(&self.common.dim)
-                .and_then(|s| s.get(&id))
-                .copied();
-            let at = [d.position.x, d.position.y, d.position.z];
-            if d.hurt_animation_time > old.map_or(0, |o| o.0) && !dead {
-                let (kind, cause, direct) =
-                    d.last_source.unwrap_or(("minecraft:generic", None, None));
-                host.hub.damage_event(id as i32, kind, cause, direct, at);
-            }
-            seen.insert(id, (d.hurt_animation_time, dead, None));
-        }
-        host.mob_state.insert(self.common.dim, seen);
+        flush_mob_effects(
+            host,
+            self.common.dim,
+            &mut self.common.entities.mobs,
+            self.common.entities.dragon.as_mut(),
+        );
         // Level.broadcastEntityEvent(player, 2) of a spear's stab.
         for attacker in kinetic_hits {
             if let Some(g) = attacker.and_then(|conn| host.hub.guest(conn)) {
@@ -3327,6 +3291,65 @@ impl crate::game::ServerGame<'_> {
             block: block.map(|(pos, face)| (self.block_name(pos), pos, face)),
         })
     }
+}
+
+/// Flush queued mob/dragon damage events, deaths, and swings to LAN guests in hit order.
+fn flush_mob_effects<'a>(
+    host: &mut LanHost,
+    dim: super::Dim,
+    mobs: impl IntoIterator<Item = &'a mut sunrise_sim::mobs::Mob>,
+    dragon: Option<&mut sunrise_gameplay_common::game::dragon_common::Dragon>,
+) {
+    let mut seen = HashMap::new();
+    for m in mobs {
+        let dead = !m.alive();
+        let old = host
+            .mob_state
+            .get(&dim)
+            .and_then(|s| s.get(&m.core.id))
+            .copied();
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+        // Villager hits send on accept; flush enabled non-villager damage events in hit order.
+        for (source, recorded_cause) in m.pending_damage_events.drain(..) {
+            use sunrise_sim::mobs::Who;
+            let kind = sunrise_gameplay_common::game::creatures::source_damage_type(source);
+            let cause = recorded_cause.or_else(|| {
+                source.attacker.and_then(|who| match who {
+                    Who::Player => host
+                        .mob_players
+                        .get(&m.core.id)
+                        .and_then(|conn| host.hub.guest(*conn))
+                        .map(|g| g.entity_id),
+                    Who::Mob(id) => Some(id as i32),
+                })
+            });
+            let direct = cause.filter(|_| super::combat::melee(source.kind));
+            host.hub
+                .damage_event(m.core.id as i32, kind, cause, direct, at);
+        }
+        if dead && !old.is_some_and(|o| o.0) {
+            host.hub.entity_event(m.core.id as i32, 3);
+        }
+        let swing = m.ai.swinging.then_some(m.ai.swing_time);
+        if let Some(time) = swing
+            && !dead
+            && old.and_then(|o| o.1).is_none_or(|before| time < before)
+        {
+            host.hub
+                .swing(m.core.id as i32, i32::from(m.swing_is_off_hand()), at, None);
+        }
+        seen.insert(m.core.id, (dead, swing));
+    }
+    if let Some(d) = dragon.filter(|d| d.id != 0) {
+        let id = d.id;
+        let dead = !d.alive();
+        let at = [d.position.x, d.position.y, d.position.z];
+        for (kind, cause, direct) in d.pending_damage_events.drain(..) {
+            host.hub.damage_event(id as i32, kind, cause, direct, at);
+        }
+        seen.insert(id, (dead, None));
+    }
+    host.mob_state.insert(dim, seen);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -5326,6 +5349,197 @@ pub(in crate::game) mod sources_tests {
         assert_eq!(key(&files), key(&files.clone()));
         assert_ne!(key(&files), key(&changed));
         assert_ne!(key(&files), key(&[]));
+    }
+    #[test]
+    fn mob_damage_events_flush_enabled_hits_in_order_without_leaking_suppressed_source() {
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use sunrise_core::geometry::Vec3;
+        use sunrise_protocol::packets::play::Clientbound;
+        use sunrise_sim::{
+            health::{DamageHooks, DamageLevel, Hurting, TestLevel},
+            lan::{
+                Joined, Lan, NetConfig, Out, PlayerSender,
+                chunks::ChunkEncoder,
+                data::SyncData,
+                guest::Guest,
+                hub::{Hub, HubConfig},
+            },
+            mobs::{Damage, DamageKind, Mob, Who},
+        };
+        use sunrise_world::living_damage::DamageContainer;
+
+        let mut sync = SyncData::empty();
+        sync.builtin.registries.insert(
+            "minecraft:damage_type".to_owned(),
+            sunrise_protocol::registry::Ids::from_names(vec![
+                "minecraft:mob_attack".to_owned(),
+                "minecraft:magic".to_owned(),
+            ]),
+        );
+        let mob_attack_id = sync
+            .id("minecraft:damage_type", "minecraft:mob_attack")
+            .unwrap();
+        let magic_id = sync.id("minecraft:damage_type", "minecraft:magic").unwrap();
+        let sync = Arc::new(sync);
+        let net = NetConfig {
+            listen: false,
+            announce: false,
+            ..NetConfig::loopback(0, String::new(), 2)
+        };
+        let lan = Lan::start_with(sync.clone(), net).unwrap();
+        let encoder = ChunkEncoder::new(
+            [] as [(Arc<str>, bool); 0],
+            &sunrise_protocol::registry::Builtin::default(),
+            &[],
+            &[],
+            Default::default(),
+        );
+        let config = HubConfig {
+            default_game_mode: 0,
+            guest_commands: false,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 10,
+            simulation_distance: 10,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 20,
+            integrated: false,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        };
+        let mut hub = Hub::new(
+            lan,
+            sync,
+            encoder,
+            config,
+            Arc::new(
+                sunrise_gameplay_common::game::test_server_load()
+                    .loop_context(sunrise_world::native_load_context::LoopSide::Server, []),
+            ),
+        );
+        let (tx, rx) = mpsc::channel();
+        let mut guest = Guest::new(
+            Joined {
+                conn: 1,
+                uuid: 2,
+                name: "Listener".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(8),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:1".parse().unwrap(),
+                expected: false,
+            },
+            1,
+            [0.5, 4.0, 0.5],
+            8,
+        );
+        guest.placed = true;
+        guest.dimension = "minecraft:overworld".into();
+        hub.guests.push(guest);
+        let mut host = super::LanHost::for_test(hub);
+        let decode_damage = || {
+            let mut out = Vec::new();
+            for msg in rx.try_iter() {
+                let Out::Packet(body) = msg else {
+                    continue;
+                };
+                let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                let id = reader.varint().unwrap();
+                if let Clientbound::DamageEvent(p) = Clientbound::decode(id, reader.rest()).unwrap()
+                {
+                    out.push((p.id, p.source_type, p.cause, p.direct));
+                }
+            }
+            out
+        };
+
+        let types = sunrise_gameplay_common::game::mods::living_mod_types();
+        let at = [0.5, 4.0, 0.5];
+        let mut mob = Mob::new(
+            77,
+            types["minecraft:zombie"].clone(),
+            Vec3::new(at[0], at[1], at[2]),
+            0.0,
+        );
+        let hit_a = Damage::mob(78, at);
+        let hit_b = Damage {
+            kind: DamageKind::Magic,
+            attacker: Some(Who::Mob(79)),
+            direct: None,
+            from: Some(at),
+            direct_on_fire: false,
+            attacker_species: None,
+        };
+
+        // Enabled hit A followed by a stronger suppressed cooldown hit B before one flush.
+        let mut plain = TestLevel::with_hooks(0, DamageHooks::NONE);
+        assert!(mob.damage(&mut plain.level(), 2.0, hit_a));
+        assert!(mob.damage(&mut plain.level(), 6.0, hit_b));
+        assert_eq!(
+            mob.last_damage
+                .map(|(source, _)| (source.kind, source.attacker)),
+            Some((DamageKind::Magic, Some(Who::Mob(79))))
+        );
+        super::flush_mob_effects(
+            &mut host,
+            super::super::Dim::Overworld,
+            std::slice::from_mut(&mut mob),
+            None,
+        );
+        assert_eq!(
+            decode_damage(),
+            vec![(77, mob_attack_id, Some(78), Some(78))]
+        );
+        super::flush_mob_effects(
+            &mut host,
+            super::super::Dim::Overworld,
+            std::slice::from_mut(&mut mob),
+            None,
+        );
+        assert!(decode_damage().is_empty());
+
+        // Enabled hit A followed by a stronger cooldown hit B re-enabled in Pre before one flush.
+        fn reenable_in_pre(_: DamageLevel<'_>, _: Hurting<'_>, container: &mut DamageContainer) {
+            assert!(!container.should_cause_side_effects());
+            container.record_should_cause_side_effects(true);
+        }
+        mob.health = 20.0;
+        mob.invulnerable = 0;
+        mob.hurt_time = 0;
+        mob.hurt_animation_time = 0;
+        assert!(mob.damage(&mut plain.level(), 2.0, hit_a));
+        let mut reenable = TestLevel::with_hooks(
+            0,
+            DamageHooks {
+                pre: Some(reenable_in_pre),
+                ..DamageHooks::NONE
+            },
+        );
+        assert!(mob.damage(&mut reenable.level(), 6.0, hit_b));
+        super::flush_mob_effects(
+            &mut host,
+            super::super::Dim::Overworld,
+            std::slice::from_mut(&mut mob),
+            None,
+        );
+        assert_eq!(
+            decode_damage(),
+            vec![
+                (77, mob_attack_id, Some(78), Some(78)),
+                (77, magic_id, Some(79), None),
+            ]
+        );
+        super::flush_mob_effects(
+            &mut host,
+            super::super::Dim::Overworld,
+            std::slice::from_mut(&mut mob),
+            None,
+        );
+        assert!(decode_damage().is_empty());
     }
     include!("sulfur_cube_meta_tests.rs");
 }

@@ -1486,11 +1486,11 @@ mod mixin or use it replaces in its design or PR."#]
   and an expiry hurt finishes before nectar and anger bookkeeping and the server AI controls.
   Post lends a read-only live `DamageContainerView` (no snapshot conversion). Its `container.should_cause_side_effects()` is `hurtServer`'s
   side-effects switch (`shouldCauseSideEffects`), controlling blocking effects (`onBlocked`) or the hurt-animation
-  broadcast (`broadcastDamageEvent`), motion sync (`markHurt`), knockback, and hurt/death sounds. It starts true for a
-  fresh hit (or a source bypassing the cooldown), is cleared to false for a stronger hit inside the invulnerability
-  window, and reflects any `set_should_cause_side_effects` write made in `living_incoming_damage` or
-  `living_damage_pre`. The flag is not inferred from final damage or invulnerability ticks, so a damage listener
-  changing those leaves it.
+  broadcast (`broadcastDamageEvent`), motion sync (`markHurt`), knockback, and hurt/death sounds. It starts true
+  entering `living_incoming_damage`, is cleared to false before `actuallyHurt` for a stronger hit inside the
+  invulnerability window (unless bypassing cooldown), and reflects any `set_should_cause_side_effects` write made in
+  `living_incoming_damage` (on fresh hits) or `living_damage_pre`. The flag is not inferred from final damage or
+  invulnerability ticks, so a damage listener changing those leaves it.
 
 A player's damage type is the source's own. A mob's and the dragon's come from the kind of damage Sunrise keeps for
 the hit, which doesn't tell every vanilla type apart yet:

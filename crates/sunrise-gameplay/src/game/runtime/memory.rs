@@ -132,6 +132,7 @@ impl ServerGame<'_> {
                 let bytes = size_of::<sunrise_sim::mobs::Mob>()
                     + size_of_val(&*m.ai)
                     + vec_bytes(&m.outbox)
+                    + vec_bytes(&m.pending_damage_events)
                     + string_bytes(&m.custom_name)
                     + string_bytes(&m.standing_on)
                     + string_bytes(&m.skin)

@@ -2244,15 +2244,17 @@ impl crate::game::ServerGame<'_> {
             // Mob.playHurtSound: the ambient sound clock starts again.
             d.ambient_time = -AMBIENT_INTERVAL;
             let at = [d.position.x, d.position.y, d.position.z];
-            if let Some(s) = base_count_source {
-                d.last_source = Some((
+            let source = if let Some(s) = base_count_source {
+                (
                     s.damage_type,
                     (s.causing != 0).then_some(s.causing),
                     (s.direct != 0).then_some(s.direct),
-                ));
+                )
             } else {
-                d.last_source = Some(("minecraft:generic", None, None));
-            }
+                ("minecraft:generic", None, None)
+            };
+            d.last_source = Some(source);
+            d.pending_damage_events.push(source);
             let pitch = 0.8 + self.common.world.random.next_float() * 0.3;
             self.server_play_sound("minecraft:entity.ender_dragon.hurt", at, 5.0, pitch);
             if kind.is("minecraft:thorns") {
@@ -2905,6 +2907,9 @@ impl crate::game::ServerGame<'_> {
         }
         d.hurt_time = (d.hurt_time - 1).max(0);
         d.hurt_animation_time = (d.hurt_animation_time - 1).max(0);
+        if self.server.lan.is_none() {
+            d.pending_damage_events.clear();
+        }
         d.invulnerable = (d.invulnerable - 1).max(0);
         for part in &mut d.parts {
             part.1 = part.0;

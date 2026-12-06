@@ -369,6 +369,7 @@ mod tests {
     struct TestHurtWorld {
         health: f32,
         blocked: f32,
+        has_blocking_component: bool,
         incoming_side_effects: Option<bool>,
         pre_side_effects: Option<bool>,
         pre_seen: Vec<bool>,
@@ -381,6 +382,7 @@ mod tests {
             Self {
                 health,
                 blocked: 0.0,
+                has_blocking_component: false,
                 incoming_side_effects: None,
                 pre_side_effects: None,
                 pre_seen: Vec::new(),
@@ -468,7 +470,7 @@ mod tests {
             Ok(())
         }
         fn blocking_component(&mut self, _: ()) -> Option<()> {
-            (self.blocked > 0.0).then_some(())
+            self.has_blocking_component.then_some(())
         }
         fn on_blocked(&mut self, _: &mut HurtState<u8>, _: ()) -> Result<(), ()> {
             self.events.push("on_blocked");
@@ -578,14 +580,32 @@ mod tests {
         assert_eq!(w.events, ["die"]);
         assert_eq!(w.post_seen, [false]);
 
-        // Clearing on a blocked hit suppresses on_blocked, knockback and hurt sounds.
+        // Clearing on a blocked hit with `BlocksAttacks` suppresses on_blocked, knockback and sounds.
         let mut s = fresh_state();
         let mut w = TestHurtWorld::new(20.0);
         w.blocked = 2.0;
+        w.has_blocking_component = true;
         w.incoming_side_effects = Some(false);
         assert!(hurt_server(&mut s, &mut w, 5.0).unwrap());
         assert_eq!(w.health, 17.0);
         assert!(w.events.is_empty());
+
+        // Synthetic partial block without `BlocksAttacks` keeps default damage broadcast.
+        let mut s = fresh_state();
+        let mut w = TestHurtWorld::new(20.0);
+        w.blocked = 2.0;
+        assert!(hurt_server(&mut s, &mut w, 5.0).unwrap());
+        assert_eq!(w.health, 17.0);
+        assert_eq!(
+            w.events,
+            [
+                "broadcast_damage",
+                "mark_hurt",
+                "knockback",
+                "hurt_sound",
+                "secondary_sound"
+            ]
+        );
 
         // Re-enabling in Pre on a stronger cooldown hit triggers all fresh-hit side effects.
         let mut s = fresh_state();

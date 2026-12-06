@@ -1148,10 +1148,10 @@ pub struct Mob {
     pub movement_emission: Option<MovementEmission>,
     pub health: f32,
     pub hurt_time: i32,
-    /// Client-visible hurt animation ticks (`ServerLevel.broadcastDamageEvent` /
-    /// `LivingEntity.handleDamageEvent`), kept separate from server `hurt_time` so clearing
-    /// `DamageContainer::should_cause_side_effects` suppresses the hurt animation broadcast.
+    /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
     pub hurt_animation_time: i32,
+    /// Enabled damage-event hits waiting for the LAN flush, in hit order.
+    pub pending_damage_events: Vec<(Damage, Option<i32>)>,
     /// `LivingEntity.damageCooldownTime`: 20 after a hit, counting down;
     /// while it is above 10 a weaker hit does only the difference.
     pub invulnerable: i32,
@@ -3594,6 +3594,7 @@ impl Mob {
             movement_emission: None,
             hurt_time: 0,
             hurt_animation_time: 0,
+            pending_damage_events: Vec::new(),
             invulnerable: 0,
             invulnerable_time: 0,
             death_time: 0,
@@ -4030,7 +4031,6 @@ impl Mob {
         // LivingEntity.applyItemBlocking: no mob raises a blocking item, but a native
         // mod may block for it.
         let mut blocked = 0.0;
-        let mut blocked_hit = false;
         if amount > 0.0
             && let Some(b) = level.shield_block(
                 crate::health::Hurting::Mob(self, &source),
@@ -4039,7 +4039,6 @@ impl Mob {
             )
         {
             blocked = b.blocked_damage;
-            blocked_hit = b.blocked;
             if b.blocked {
                 container.record_shield_damage(b.shield_damage.max(0) as f32);
             }
@@ -4102,7 +4101,6 @@ impl Mob {
         let mut reduced = ReducedHurt {
             amount,
             blocked,
-            blocked_hit,
             incoming,
             cooldown,
             absorbed,
@@ -4209,7 +4207,6 @@ impl Mob {
         let ReducedHurt {
             mut amount,
             blocked,
-            blocked_hit,
             incoming,
             cooldown,
             absorbed,
@@ -4342,16 +4339,19 @@ impl Mob {
         self.last_direct = None;
         hurt_by::resolve(self, &source);
         level.accepted_mob_hit(self, &source);
-        if knock && !blocked_hit {
+        // `onBlocked` requires a raised `BlocksAttacks` item (no mob has one), so synthetic blocks still broadcast.
+        if knock {
             self.hurt_animation_time = 10;
+            let attacker = level.attack().attacker;
+            let cause = match source.attacker {
+                Some(Who::Mob(id)) => Some(id as i32),
+                Some(Who::Player) if attacker != 0 => Some(attacker),
+                _ => None,
+            };
             if self.species() == Species::Villager {
-                let attacker = level.attack().attacker;
-                let cause = match source.attacker {
-                    Some(Who::Mob(id)) => Some(id as i32),
-                    Some(Who::Player) if attacker != 0 => Some(attacker),
-                    _ => None,
-                };
                 villager::ext_mut(self).pending_hurt_damage = Some((source, cause));
+            } else {
+                self.pending_damage_events.push((source, cause));
             }
         }
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
@@ -8806,5 +8806,35 @@ mod live_damage_reduction_tests {
             POST.with_borrow(|slot| slot.as_ref().map(|p| (p.health_damage, p.side_effects))),
             Some((4.0, false))
         );
+    }
+
+    #[test]
+    fn synthetic_partial_block_with_default_side_effects_broadcasts_animation() {
+        fn shield(
+            _: DamageLevel<'_>,
+            _: Hurting<'_>,
+            _: f32,
+            _: bool,
+            block: &mut crate::health::ShieldBlock,
+        ) {
+            block.blocked = true;
+            block.blocked_damage = 2.0;
+        }
+        let hooks = DamageHooks {
+            shield: Some(shield),
+            ..DamageHooks::NONE
+        };
+        let mut test_level = TestLevel::with_hooks(0, hooks);
+        let mut mob = Mob::new(4141, sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        let health = mob.health;
+        let source = Damage::mob(77, [3.0, 0.0, 0.0]);
+        assert!(mob.damage(&mut test_level.level(), 6.0, source));
+        assert_eq!(mob.health, health - 4.0);
+        assert_eq!(mob.hurt_time, 10);
+        assert_eq!(mob.hurt_animation_time, 10);
+        assert_eq!(mob.pending_damage_events.len(), 1);
+        assert_eq!(mob.pending_damage_events[0].0.kind, DamageKind::MobAttack);
+        assert_eq!(mob.pending_damage_events[0].1, Some(77));
+        assert!(mob.core.velocity.x < 0.0);
     }
 }

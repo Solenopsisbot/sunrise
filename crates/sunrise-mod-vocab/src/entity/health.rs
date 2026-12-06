@@ -326,17 +326,7 @@ impl<'a> DamageContainer<'a> {
         Ok(())
     }
 
-    /// Change whether `hurtServer` performs fresh-hit side effects for this hit
-    /// (`DamageContainer.setShouldCauseSideEffects`): blocking effects
-    /// (`BlocksAttacks.onBlocked`) or the hurt-animation broadcast
-    /// (`ServerLevel.broadcastDamageEvent`), motion sync (`Entity.markHurt`), knockback,
-    /// and hurt/death sounds.
-    ///
-    /// Starts `true` when the hit enters `living_incoming_damage`. A stronger hit inside
-    /// the hurt cooldown clears it to `false` before `actuallyHurt` (and
-    /// `living_damage_pre`), where a listener may change it again. Clearing it lets the hit
-    /// land without those side effects, without changing health damage, invulnerability
-    /// ticks, `lastHurt` or `hurtTime`.
+    /// Set `DamageContainer.setShouldCauseSideEffects` (gates `onBlocked`/`broadcastDamageEvent`, `markHurt`, knockback, and hurt/death sounds; starts `true`, cleared on cooldown hits before `living_damage_pre`, and does not suppress a client player's own `SetHealth` flash).
     pub fn set_should_cause_side_effects(&mut self, value: bool) {
         self.backend.set_should_cause_side_effects(value);
     }
