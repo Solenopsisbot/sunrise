@@ -74,15 +74,13 @@ impl From<crate::Overanswered> for StorageError {
 /// as every capability handler is. Writes require the innermost context on that host.
 /// Amounts are 64-bit: a million items is one call.
 pub trait ItemStorage {
-    /// How much of `resource` it holds.
+    /// How much of `resource` it holds (`u64::MAX` when unbounded).
     fn amount(
         &self,
         host: &mut dyn ServerHost,
         resource: &ItemResource,
     ) -> Result<u64, StorageError>;
-    /// A planning bound for `resource`, not an admission decision. The game's default
-    /// handler does not ask `BlockEntityPart::can_place_item` here; an insert checks the
-    /// actual offer and may take less.
+    /// Planning bound for `resource` (`u64::MAX` when unbounded), not an admission decision.
     fn space_for(
         &self,
         host: &mut dyn ServerHost,
@@ -305,49 +303,100 @@ impl Slots {
     }
 }
 
+/// Sums per-slot counts while treating `u64::MAX` on a single slot as an unbounded sentinel.
+enum SlotTotal {
+    Finite(u64),
+    Overflow,
+    Unbounded,
+}
+
+impl Default for SlotTotal {
+    fn default() -> Self {
+        Self::Finite(0)
+    }
+}
+
+impl SlotTotal {
+    /// Adds `count` slots each contributing `value`, returning `true` once unbounded.
+    fn add_slots(&mut self, value: u64, count: usize) -> bool {
+        if count == 0 {
+            return false;
+        }
+        if value == u64::MAX {
+            *self = Self::Unbounded;
+            return true;
+        }
+        if let Self::Finite(total) = *self {
+            match u64::try_from(count)
+                .ok()
+                .and_then(|slots| value.checked_mul(slots))
+                .and_then(|add| total.checked_add(add))
+            {
+                Some(sum) => *self = Self::Finite(sum),
+                None => *self = Self::Overflow,
+            }
+        }
+        false
+    }
+
+    fn finish(self) -> Result<u64, StorageError> {
+        match self {
+            Self::Finite(total) => Ok(total),
+            Self::Unbounded => Ok(u64::MAX),
+            Self::Overflow => Err(StorageError::Overflow),
+        }
+    }
+}
+
 impl ItemStorage for Slots {
     fn amount(
         &self,
         host: &mut dyn ServerHost,
         resource: &ItemResource,
     ) -> Result<u64, StorageError> {
-        let mut held = 0u64;
+        let mut held = SlotTotal::default();
         let mut indices = 0..self.0.size(host);
         while let Some(index) = advance_transfer_index(&self.0, host, &mut indices, None) {
-            if self.holds(host, index, resource) {
-                held = held
-                    .checked_add(self.0.amount(host, index))
-                    .ok_or(StorageError::Overflow)?;
+            if self.holds(host, index, resource)
+                && held.add_slots(self.0.amount(host, index), 1)
+            {
+                return Ok(u64::MAX);
             }
         }
-        Ok(held)
+        held.finish()
     }
     fn space_for(
         &self,
         host: &mut dyn ServerHost,
         resource: &ItemResource,
     ) -> Result<u64, StorageError> {
-        let mut room = 0u64;
-        visit_slots(host, &self.0, |host, slots, held| {
+        let mut room = SlotTotal::default();
+        let scan = visit_slots(host, &self.0, |host, slots, held| {
             let index = slots.start;
             let here = match held {
-                Some(held) if held == *resource => self
-                    .0
-                    .capacity(host, index, Some(resource))
-                    .saturating_sub(self.0.amount(host, index)),
+                Some(held) if held == *resource => {
+                    let capacity = self.0.capacity(host, index, Some(resource));
+                    if capacity == u64::MAX {
+                        u64::MAX
+                    } else {
+                        capacity.saturating_sub(self.0.amount(host, index))
+                    }
+                }
                 Some(_) => 0,
                 None if self.0.is_valid(host, index, resource) => {
                     self.0.capacity(host, index, Some(resource))
                 }
                 None => 0,
             };
-            let space = here
-                .checked_mul(slots.len() as u64)
-                .ok_or(StorageError::Overflow)?;
-            room = room.checked_add(space).ok_or(StorageError::Overflow)?;
-            Ok::<_, StorageError>(())
-        })?;
-        Ok(room)
+            if room.add_slots(here, slots.len()) {
+                return Err(());
+            }
+            Ok(())
+        });
+        if scan.is_err() {
+            return Ok(u64::MAX);
+        }
+        room.finish()
     }
     fn insert(
         &self,
@@ -1104,5 +1153,254 @@ mod tests {
         assert_eq!(counts.len(), 4);
         assert_eq!(counts[&r[0]], 2, "stone of any count is one key");
         assert_eq!(counts[&named], 2, "the patch keys its own entry");
+    }
+
+    #[test]
+    fn slots_unbounded_sentinels_compose_for_bounded_transfers_while_finite_totals_overflow() {
+        use crate::resource_util::{
+            CombinedResourceHandler, InfiniteResourceHandler, VoidingResourceHandler,
+        };
+
+        /// Fixed read-only slots for testing finite overflow and unbounded runs.
+        struct FixedSlots {
+            count: usize,
+            held: Option<(ItemResource, u64)>,
+            capacity: u64,
+            uniform: bool,
+        }
+        impl ResourceHandler<ItemResource> for FixedSlots {
+            fn size(&self, _: &mut dyn ServerHost) -> usize {
+                self.count
+            }
+            fn uniform_slots_end(
+                &self,
+                _: &mut dyn ServerHost,
+                indices: std::ops::Range<usize>,
+            ) -> usize {
+                if self.uniform {
+                    indices.end
+                } else {
+                    indices.start.saturating_add(1).min(indices.end)
+                }
+            }
+            fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
+                (index < self.count)
+                    .then(|| self.held.as_ref().map(|(r, _)| r.clone()))
+                    .flatten()
+            }
+            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u64 {
+                if index < self.count {
+                    self.held.as_ref().map_or(0, |(_, n)| *n)
+                } else {
+                    0
+                }
+            }
+            fn capacity(
+                &self,
+                _: &mut dyn ServerHost,
+                index: usize,
+                _: Option<&ItemResource>,
+            ) -> u64 {
+                if index < self.count { self.capacity } else { 0 }
+            }
+            fn insert_at(
+                &self,
+                host: &mut dyn ServerHost,
+                tx: &TransactionContext,
+                _: usize,
+                _: &ItemResource,
+                _: u32,
+            ) -> Result<u32, TransactionError<crate::Overanswered>> {
+                if !host.transaction_matches(Some(tx)) {
+                    return Err(TransactionError::InvalidContext);
+                }
+                Ok(0)
+            }
+            fn extract_at(
+                &self,
+                host: &mut dyn ServerHost,
+                tx: &TransactionContext,
+                _: usize,
+                _: &ItemResource,
+                _: u32,
+            ) -> Result<u32, TransactionError<crate::Overanswered>> {
+                if !host.transaction_matches(Some(tx)) {
+                    return Err(TransactionError::InvalidContext);
+                }
+                Ok(0)
+            }
+        }
+
+        let wrap = |handler: Box<dyn ResourceHandler<ItemResource>>| Capability::<dyn ItemStorage> {
+            handler: Box::new(Slots(Capability {
+                handler,
+                owner: Some("test:mod"),
+            })),
+            owner: None,
+        };
+
+        let (mut host, r) = host_with(&["minecraft:stone"]);
+        let stone = &r[0];
+        let level = host.level.level();
+        chest(&mut host, [0, 64, 0], &[Some((stone, 1))]);
+        chest(&mut host, [1, 64, 0], &[None]);
+        chest(&mut host, [2, 64, 0], &[Some((stone, 1))]);
+        chest(&mut host, [3, 64, 0], &[None]);
+        let one_stone_a = level.capability(&mut host, &ITEMS, [0, 64, 0], None).unwrap();
+        let empty_a = level.capability(&mut host, &ITEMS, [1, 64, 0], None).unwrap();
+        let one_stone_b = level.capability(&mut host, &ITEMS, [2, 64, 0], None).unwrap();
+        let empty_b = level.capability(&mut host, &ITEMS, [3, 64, 0], None).unwrap();
+        let host: &mut dyn ServerHost = &mut host;
+
+        // Infinite + finite slot in both orders compose to u64::MAX and allow bounded transfers.
+        let inf_first = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(InfiniteResourceHandler::new(stone.clone())),
+                Box::new(one_stone_a),
+            ],
+        )));
+        let inf_second = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(one_stone_b),
+                Box::new(InfiniteResourceHandler::new(stone.clone())),
+            ],
+        )));
+        // Voiding + empty slot in both orders compose to u64::MAX and allow bounded transfers.
+        let void_first = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![Box::new(VoidingResourceHandler), Box::new(empty_a)],
+        )));
+        let void_second = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![Box::new(empty_b), Box::new(VoidingResourceHandler)],
+        )));
+        for source in [&inf_first, &inf_second] {
+            assert_eq!(source.amount(host, stone), Ok(u64::MAX));
+            assert_eq!(source.space_for(host, stone), Ok(u64::MAX));
+        }
+        for dest in [&void_first, &void_second] {
+            assert_eq!(dest.space_for(host, stone), Ok(u64::MAX));
+        }
+        assert_eq!(
+            host.transaction(|host, tx| transfer(host, &inf_first, &void_first, stone, 1, tx)),
+            Ok(1)
+        );
+        assert_eq!(
+            host.transaction(|host, tx| transfer(host, &inf_second, &void_second, stone, 5, tx)),
+            Ok(5)
+        );
+
+        // Uniform runs of unbounded slots and occupied unbounded tanks stay unbounded.
+        let uniform_void = wrap(Box::new(FixedSlots {
+            count: 4,
+            held: None,
+            capacity: u64::MAX,
+            uniform: true,
+        }));
+        assert_eq!(uniform_void.space_for(host, stone), Ok(u64::MAX));
+        let occupied_unbounded = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: Some((stone.clone(), 500)),
+                    capacity: u64::MAX,
+                    uniform: false,
+                }),
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: None,
+                    capacity: 1_000,
+                    uniform: false,
+                }),
+            ],
+        )));
+        assert_eq!(occupied_unbounded.space_for(host, stone), Ok(u64::MAX));
+
+        // Finite totals exceeding u64::MAX still report StorageError::Overflow.
+        let finite_amount_overflow = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: Some((stone.clone(), u64::MAX - 5)),
+                    capacity: u64::MAX - 5,
+                    uniform: false,
+                }),
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: Some((stone.clone(), 10)),
+                    capacity: 10,
+                    uniform: false,
+                }),
+            ],
+        )));
+        assert_eq!(
+            finite_amount_overflow.amount(host, stone),
+            Err(StorageError::Overflow)
+        );
+        let finite_space_overflow = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: None,
+                    capacity: u64::MAX - 5,
+                    uniform: false,
+                }),
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: None,
+                    capacity: 10,
+                    uniform: false,
+                }),
+            ],
+        )));
+        assert_eq!(
+            finite_space_overflow.space_for(host, stone),
+            Err(StorageError::Overflow)
+        );
+
+        // An unbounded slot after a finite overflow still yields Ok(u64::MAX) (order-independent).
+        let amount_overflow_then_inf = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: Some((stone.clone(), u64::MAX - 5)),
+                    capacity: u64::MAX - 5,
+                    uniform: false,
+                }),
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: Some((stone.clone(), 10)),
+                    capacity: 10,
+                    uniform: false,
+                }),
+                Box::new(InfiniteResourceHandler::new(stone.clone())),
+            ],
+        )));
+        assert_eq!(amount_overflow_then_inf.amount(host, stone), Ok(u64::MAX));
+        let space_overflow_then_void = wrap(Box::new(CombinedResourceHandler::new(
+            host,
+            vec![
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: None,
+                    capacity: u64::MAX - 5,
+                    uniform: false,
+                }),
+                Box::new(FixedSlots {
+                    count: 1,
+                    held: None,
+                    capacity: 10,
+                    uniform: false,
+                }),
+                Box::new(VoidingResourceHandler),
+            ],
+        )));
+        assert_eq!(space_overflow_then_void.space_for(host, stone), Ok(u64::MAX));
     }
 }

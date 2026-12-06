@@ -293,8 +293,7 @@ fn the_comparator_counts_an_occupied_zero_capacity_index_as_zero_fill() {
     assert_eq!(comparator_signal(host, &tanks), 8);
 }
 
-/// A handler of `size` indices each holding `u64::MAX` of hydrogen in a capacity of 1: amounts
-/// and sizes past anything sane, which no query may panic on.
+/// A handler of `size` indices holding `u64::MAX` hydrogen in capacity 1 to guard against panics.
 struct Oversized(usize);
 
 impl ResourceHandler<Chemical> for Oversized {

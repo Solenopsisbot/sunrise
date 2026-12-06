@@ -9,11 +9,10 @@ It returns `Result<u32, TransactionError<Overanswered>>`: the amount moved, an
 accepted move is rolled back and retried with the accepted amount.
 
 `ENERGY` corresponds to NeoForge's `Capabilities.Energy.BLOCK`. An `EnergyHandler`
-reports a 64-bit `amount` and `capacity` (`amount_int` and `capacity_int` cap at
-`i32::MAX`), without a resource identity. Its `insert` and `extract` methods receive
-the innermost `&TransactionContext` and return `Result<u32, TransactionError<Overanswered>>`
-with the amount transferred (or `TransactionError::InvalidContext` for a mismatched
-transaction loan).
+reports an amount and a capacity without a resource identity, and moves energy through
+transactional `insert` and `extract` calls; see `EnergyHandler` in the
+[generated API reference](../../reference/api.md) for method signatures, integer widths
+and clamped read helpers.
 
 ## Block providers
 
