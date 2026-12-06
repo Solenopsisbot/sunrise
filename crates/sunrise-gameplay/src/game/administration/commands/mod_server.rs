@@ -1444,7 +1444,7 @@ impl crate::game::ServerGame<'_> {
                             sunrise_sim::mobs::DamageKind::GenericKill,
                         );
                         m.record_damage(source, f32::MAX);
-                        m.last_damage = Some((source, i64::from(m.age)));
+                        m.commit_entity_free_damage(source);
                     }
                     m.health = 0.0;
                     killed = alive.then(|| m.clone());

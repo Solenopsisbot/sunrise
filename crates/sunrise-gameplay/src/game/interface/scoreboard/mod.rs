@@ -205,13 +205,9 @@ impl crate::game::ServerGame<'_> {
             }
         }
     }
-    /// The scoreboard name a raw entity id already has
-    /// (`ScoreHolder.getScoreboardName`), without giving it a UUID: the resident
-    /// entity's name, else the UUID it was already given. None when it has
-    /// neither, so a removed or never-named entity stays nameless.
+    /// Existing scoreboard name of raw entity id `id`, without allocating a new UUID.
     pub(in crate::game) fn existing_holder_name_for_id(&self, id: u32) -> Option<String> {
-        // A player's scoreboard name is their name, not a UUID: check both the
-        // player in place and any connected LAN guest before entity residency.
+        // Check the acting player and connected LAN guests before entity residency.
         if self
             .common
             .player
@@ -232,7 +228,20 @@ impl crate::game::ServerGame<'_> {
         {
             return Some(name);
         }
-        self.common.persist.uuids.get(&id).copied().map(uuid_text)
+        self.common
+            .persist
+            .uuids
+            .get(&id)
+            .copied()
+            .or_else(|| {
+                self.common
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|shot| shot.core.id == id)
+                    .and_then(|shot| shot.uuid)
+            })
+            .map(uuid_text)
     }
     pub(in crate::game::server_side) fn holder_for(&mut self, t: Target) -> Option<Holder> {
         let name = self.holder_name(t)?;

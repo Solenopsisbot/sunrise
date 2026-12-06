@@ -94,6 +94,7 @@ impl TransferredEntityState {
         }
         if let Some(hit) = self.accepted_hit.take() {
             mob.last_damage = hit.committed;
+            mob.last_damage_provenance = None;
             mob.accepted_hit = Some(hit);
         }
     }

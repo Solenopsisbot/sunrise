@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_reads_the_direct_damagers_score lib daily resources

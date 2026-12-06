@@ -23,11 +23,15 @@ impl crate::game::ServerGame<'_> {
                 } else {
                     sunrise_sim::mobs::DamageKind::FallingBlock
                 };
+                let block_holder = self.existing_holder_name_for_id(block.core.id);
                 let attack = sunrise_sim::health::Attack {
                     attacker: block.core.id as i32,
+                    explicit_causing: Some(block.core.id as i32),
+                    attacker_type: Some("minecraft:falling_block".to_owned()),
+                    attacker_holder: block_holder.clone(),
                     direct: Some(block.core.id as i32),
                     direct_type: Some("minecraft:falling_block".to_owned()),
-                    direct_holder: self.existing_holder_name_for_id(block.core.id),
+                    direct_holder: block_holder,
                     position: Some([
                         block.core.position.x,
                         block.core.position.y,

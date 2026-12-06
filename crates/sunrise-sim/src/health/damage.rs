@@ -318,6 +318,12 @@ impl DirectEntity {
 pub struct Attack {
     /// The attacking entity's id, 0 for none.
     pub attacker: i32,
+    /// Explicitly supplied causing entity id (including `Some(0)` for none); `None` follows `Damage::attacker`.
+    pub explicit_causing: Option<i32>,
+    /// Entity type id of the causing entity (`DamageSource.getEntity`), retained across removal.
+    pub attacker_type: Option<String>,
+    /// Scoreboard holder (`Entity.getScoreboardName`) of the causing entity, retained across removal.
+    pub attacker_holder: Option<String>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
     /// The class family of [`Self::projectile`] (`AbstractArrow`, `LargeFireball`, or another `Projectile`).
@@ -332,11 +338,7 @@ pub struct Attack {
     pub direct_kind: Option<DirectEntity>,
     /// The entity type of an explicitly supplied direct entity.
     pub direct_type: Option<String>,
-    /// The scoreboard holder (`Entity.getScoreboardName`) of the resolved direct
-    /// entity, captured by the hit's producer while it was still resident. A
-    /// death's loot keeps it across the damager's removal, so a score provider
-    /// on `direct_attacking_entity` reads the right holder. None when the blow
-    /// has no direct entity, or it had no name yet.
+    /// Scoreboard holder (`Entity.getScoreboardName`) of the direct entity, retained across removal.
     pub direct_holder: Option<String>,
     /// `DamageSource.getSourcePosition`, as supplied by the hit's factory.
     pub position: Option<[f64; 3]>,
@@ -362,9 +364,40 @@ pub struct EnchantmentActor {
     pub motion: Option<(f64, bool)>,
 }
 
+/// Resolved causing and direct entity provenance committed with one mob blow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DamageProvenance {
+    /// Committed `(Damage, age)` pair this provenance belongs to.
+    pub committed: (Damage, i64),
+    /// Resolved causing entity id (`DamageSource.getEntity`), or 0 when absent.
+    pub causing_id: i32,
+    /// Entity type id of the resolved causing entity, when known.
+    pub causing_type: Option<String>,
+    /// Scoreboard holder of the resolved causing entity, when known.
+    pub causing_holder: Option<String>,
+    /// Whether `Attack::explicit_causing` supplied the causing entity directly.
+    pub explicit_causing: bool,
+    /// Resolved direct entity id (`DamageSource.getDirectEntity`), or 0 when absent.
+    pub direct_id: i32,
+    /// Entity type id of the resolved direct entity, when known.
+    pub direct_type: Option<String>,
+    /// Scoreboard holder of the resolved direct entity, when known.
+    pub direct_holder: Option<String>,
+    /// Whether `Attack::direct` explicitly supplied `Some(0)` (no direct entity).
+    pub explicit_direct_none: bool,
+}
+impl DamageProvenance {
+    pub fn belongs_to(&self, damage: Option<(Damage, i64)>) -> bool {
+        damage == Some(self.committed)
+    }
+}
+
 /// The attack of a hit nobody started: environment damage, falls, a level built outside a hit.
 pub static NO_ATTACK: Attack = Attack {
     attacker: 0,
+    explicit_causing: None,
+    attacker_type: None,
+    attacker_holder: None,
     projectile: None,
     projectile_kind: DirectEntity::Other,
     projectile_type: None,

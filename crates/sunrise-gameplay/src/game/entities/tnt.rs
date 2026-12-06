@@ -172,11 +172,22 @@ impl ServerGame<'_> {
         }
     }
     pub(in crate::game::server_side) fn take_removed_tnt(&mut self, id: u32) -> Option<PrimedTnt> {
-        self.with_destroying_vehicle(super::commands::Target::Tnt(id), |game| {
-            let i = game.entities.tnts.iter().position(|t| t.core.id == id)?;
-            crate::game::record_departure!(game.common.dim, id, "minecraft:tnt", Some("discarded"));
-            Some(game.entities.tnts.remove(i))
-        })?
+        let removed =
+            self.with_destroying_vehicle(super::commands::Target::Tnt(id), |game| {
+                let i = game.entities.tnts.iter().position(|t| t.core.id == id)?;
+                crate::game::record_departure!(
+                    game.common.dim,
+                    id,
+                    "minecraft:tnt",
+                    Some("discarded")
+                );
+                Some(game.entities.tnts.remove(i))
+            })??;
+        // PrimedTnt.tick discards before exploding, so EntityCallbacks.onDestroyed clears its scores now.
+        if let Some(uuid) = self.common.persist.uuids.get(&id).copied() {
+            self.score_destroyed_entity_once(id, uuid);
+        }
+        Some(removed)
     }
 
     /// `PrimedTnt.tick` for every primed TNT, in order; an expired fuse
@@ -274,8 +285,7 @@ impl ServerGame<'_> {
             let silent = self.entity_silent(id);
             let (owner, guest) = self.tnt_owner(id, owner, guest);
             let in_water = self.bounds_in_water(bounds);
-            // `ServerExplosion.getDirectSourceEntity` still names the TNT after
-            // `PrimedTnt.tick` removed it: keep the holder it already had.
+            // Retain the TNT holder for `ServerExplosion.getDirectSourceEntity` across discard.
             let direct_holder = self.existing_holder_name_for_id(id);
             if self.take_removed_tnt(id).is_none() {
                 return Ok(());

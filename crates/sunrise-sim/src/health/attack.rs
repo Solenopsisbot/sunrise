@@ -1,4 +1,4 @@
-use super::{Attack, DirectEntity, HurtSource, names_its_projectile};
+use super::{Attack, DamageProvenance, DirectEntity, HurtSource, names_its_projectile};
 use sunrise_entity_data::damage::{Damage, DamageKind};
 use sunrise_game_data::who::Who;
 
@@ -138,6 +138,83 @@ impl Attack {
             causing
         }
     }
+
+    /// Resolve causing and direct entity identities from `mob_source` for a committed blow.
+    pub fn capture_provenance(&self, committed: (Damage, i64)) -> DamageProvenance {
+        let source = mob_source(&committed.0, self);
+        let causing_id = source.causing;
+        let direct_id = source.direct;
+        let is_projectile = |id: i32| id != 0 && self.projectile == Some(id);
+        let is_explicit_direct = |id: i32| id != 0 && self.direct == Some(id);
+        let is_attacker = |id: i32| id != 0 && self.attacker == id;
+        let causing_type = if causing_id == 0 {
+            None
+        } else if is_attacker(causing_id) {
+            self.attacker_type
+                .clone()
+                .or_else(|| {
+                    self.enchantment_attacker
+                        .as_ref()
+                        .filter(|actor| actor.id == causing_id)
+                        .map(|actor| actor.kind.to_string())
+                })
+                .or_else(|| committed.0.attacker_species.map(str::to_owned))
+        } else if is_projectile(causing_id) {
+            self.projectile_type
+                .map(str::to_owned)
+                .or_else(|| committed.0.direct.map(str::to_owned))
+        } else if is_explicit_direct(causing_id) {
+            self.direct_type.clone()
+        } else {
+            committed.0.attacker_species.map(str::to_owned)
+        };
+        let causing_holder = if causing_id == 0 {
+            None
+        } else if is_attacker(causing_id) {
+            self.attacker_holder.clone().or_else(|| {
+                (is_explicit_direct(causing_id) || is_projectile(causing_id))
+                    .then(|| self.direct_holder.clone())
+                    .flatten()
+            })
+        } else if is_explicit_direct(causing_id) || is_projectile(causing_id) {
+            self.direct_holder.clone()
+        } else {
+            None
+        };
+        let direct_type = if direct_id == 0 {
+            None
+        } else if let Some(ty) = source.direct_type {
+            Some(ty.to_owned())
+        } else if direct_id == causing_id {
+            causing_type.clone()
+        } else {
+            committed.0.direct.map(str::to_owned)
+        };
+        let direct_holder = if direct_id == 0 {
+            None
+        } else if is_explicit_direct(direct_id) || is_projectile(direct_id) {
+            self.direct_holder.clone().or_else(|| {
+                (direct_id == causing_id)
+                    .then(|| causing_holder.clone())
+                    .flatten()
+            })
+        } else if direct_id == causing_id {
+            causing_holder.clone()
+        } else {
+            None
+        };
+        DamageProvenance {
+            committed,
+            causing_id,
+            causing_type,
+            causing_holder,
+            explicit_causing: self.explicit_causing.is_some(),
+            direct_id,
+            direct_type,
+            direct_holder,
+            explicit_direct_none: self.direct == Some(0),
+        }
+    }
 }
 /// The damage type id of a Sunrise damage kind, defined with the types it names.
 pub use sunrise_entity_data::damage::damage_type;
@@ -158,17 +235,20 @@ pub fn melee(kind: DamageKind) -> bool {
 /// the attacker in melee, or the projectile when this damage type names one
 /// (`arrow`, `wither_skull`). `magic()` does not, even during the impact.
 pub fn mob_source<'a>(damage: &Damage, attack: &'a Attack) -> HurtSource<'a> {
-    let causing = match damage.attacker {
-        Some(Who::Mob(id)) => id as i32,
-        Some(Who::Player) => attack.attacker,
-        None if matches!(
-            damage.kind,
-            DamageKind::FallingBlock | DamageKind::FallingAnvil | DamageKind::FallingStalactite
-        ) =>
-        {
-            attack.attacker
-        }
-        None => 0,
+    let causing = match attack.explicit_causing {
+        Some(explicit) => explicit,
+        None => match damage.attacker {
+            Some(Who::Mob(id)) => id as i32,
+            Some(Who::Player) => attack.attacker,
+            None if matches!(
+                damage.kind,
+                DamageKind::FallingBlock | DamageKind::FallingAnvil | DamageKind::FallingStalactite
+            ) =>
+            {
+                attack.attacker
+            }
+            None => 0,
+        },
     };
     let damage_type = source_damage_type(*damage);
     let direct = attack.direct.unwrap_or_else(|| {
@@ -178,9 +258,14 @@ pub fn mob_source<'a>(damage: &Damage, attack: &'a Attack) -> HurtSource<'a> {
             attack.projectile_direct(damage_type)
         }
     });
+    let causing = if attack.explicit_causing.is_some() {
+        causing
+    } else {
+        attack.arrow_cause(damage_type, causing)
+    };
     HurtSource {
         damage_type,
-        causing: attack.arrow_cause(damage_type, causing),
+        causing,
         direct,
         direct_type: attack.direct_entity_type(direct),
         position: damage.from,

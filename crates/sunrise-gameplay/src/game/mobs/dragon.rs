@@ -1405,8 +1405,7 @@ impl crate::game::ServerGame<'_> {
         {
             return;
         }
-        // `ServerExplosion.getDirectSourceEntity` still names the crystal after
-        // `EndCrystal.hurtServer` removes it: keep the holder it already had.
+        // Retain the crystal holder for `ServerExplosion.getDirectSourceEntity` across removal.
         let direct_holder =
             self.existing_holder_name_for_id(self.common.entities.crystals[index].id);
         let c = self.common.entities.crystals.remove(index);
@@ -1416,6 +1415,10 @@ impl crate::game::ServerGame<'_> {
             "minecraft:end_crystal",
             Some("killed")
         );
+        // EndCrystal.hurtServer removes before exploding, so EntityCallbacks.onDestroyed clears its scores now.
+        if let Some(uuid) = self.common.persist.uuids.get(&c.id).copied() {
+            self.score_destroyed_entity_once(c.id, uuid);
+        }
         // Read before the blast, which can take other respawn crystals.
         let respawn_crystal = self.server.fight.respawn.is_some()
             && self
@@ -4347,6 +4350,9 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:end_crystal",
                     Some("killed")
                 );
+                if let Some(uuid) = self.common.persist.uuids.get(&c.id).copied() {
+                    self.score_destroyed_entity_once(c.id, uuid);
+                }
                 self.common.world.modified.insert((
                     c.position.x.floor() as i32 >> 4,
                     c.position.z.floor() as i32 >> 4,

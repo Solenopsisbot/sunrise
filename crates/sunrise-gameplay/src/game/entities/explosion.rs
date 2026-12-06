@@ -1152,9 +1152,36 @@ impl crate::game::ServerGame<'_> {
         let mut blast_attack = self.server.combat.0.attack().clone();
         blast_attack.direct = Some(blast_direct_id);
         blast_attack.direct_kind = Some(blast_direct_kind);
-        // The direct entity's scoreboard holder: kept by its producer before it
-        // was removed (a primed TNT, a cart, a crystal, an exploding mob), else
-        // named here while it is still resident.
+        // Resolve the direct entity's type and scoreboard holder even if already removed.
+        blast_attack.direct_type = if blast_direct_id == 0 {
+            None
+        } else {
+            blast_source_spec
+                .damage_direct_kind
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.server
+                        .combat
+                        .0
+                        .explosion_direct
+                        .filter(|&(id, _)| id == blast_direct_id as u32)
+                        .map(|(_, kind)| kind.to_owned())
+                })
+                .or_else(|| {
+                    self.server
+                        .combat
+                        .0
+                        .exploded_kinds
+                        .iter()
+                        .rev()
+                        .find(|(id, _)| *id == blast_direct_id as u32)
+                        .map(|(_, kind)| kind.clone())
+                })
+                .or_else(|| {
+                    self.enchantment_actor(blast_direct_id)
+                        .map(|actor| actor.kind.into_owned())
+                })
+        };
         blast_attack.direct_holder = if blast_direct_id == 0 {
             None
         } else {
@@ -1176,11 +1203,40 @@ impl crate::game::ServerGame<'_> {
         if let Some(actor) = self.enchantment_actor(blast_direct_id) {
             blast_attack.enchantment_direct = Some(actor);
         }
-        if blast_attack.attacker == 0
-            && let Some(Some(cause)) = &self.server.combat.0.explicit_explosion_cause
-            && cause.player
-        {
-            blast_attack.attacker = cause.entity.0 as i32;
+        if blast_attack.attacker == 0 {
+            if let Some(Some(cause)) = &self.server.combat.0.explicit_explosion_cause
+                && cause.player
+            {
+                blast_attack.attacker = cause.entity.0 as i32;
+            } else if let Some(&(id, _)) = attacker.as_ref() {
+                blast_attack.attacker = id as i32;
+            }
+        }
+        if blast_attack.attacker != 0 {
+            let cause_id = blast_attack.attacker;
+            if blast_attack.attacker_type.is_none() {
+                blast_attack.attacker_type = self
+                    .server
+                    .combat
+                    .0
+                    .exploded_kinds
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| *id == cause_id as u32)
+                    .map(|(_, kind)| kind.clone())
+                    .or_else(|| {
+                        self.enchantment_actor(cause_id)
+                            .map(|actor| actor.kind.into_owned())
+                    });
+            }
+            if blast_attack.attacker_holder.is_none() {
+                blast_attack.attacker_holder =
+                    if Some(cause_id as u32) == self.server.combat.0.explosion_source {
+                        self.server.combat.0.explosion_source_holder.clone()
+                    } else {
+                        self.existing_holder_name_for_id(cause_id as u32)
+                    };
+            }
         }
         if blast_attack.player_uuid.is_none() {
             if let Some(Some(cause)) = &self.server.combat.0.explicit_explosion_cause

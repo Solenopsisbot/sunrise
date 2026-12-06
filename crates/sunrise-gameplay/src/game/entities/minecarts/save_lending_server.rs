@@ -42,8 +42,7 @@ impl crate::game::ServerGame<'_> {
         // The cart is the explosion's source: it is gone before the blast
         // looks for entities, so it can't hit itself.
         let silent = explodes && self.entity_silent(c.core.id);
-        // `ServerExplosion.getDirectSourceEntity` still names the cart after its
-        // removal: keep the holder it already had.
+        // Retain the cart holder for `ServerExplosion.getDirectSourceEntity` across removal.
         let direct_holder = self.existing_holder_name_for_id(c.core.id);
         if self
             .with_destroying_vehicle(target, |game| {

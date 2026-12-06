@@ -182,8 +182,16 @@ impl crate::game::ServerGame<'_> {
                 .and_then(|host| host.hub.guests.iter().find(|g| g.entity_id == attacker))
                 .map(|g| sunrise_sim::lan::playerdata::uuid_ints(g.uuid))
         };
+        let enchantment_attacker = self.enchantment_actor(attacker);
         Attack {
             attacker,
+            explicit_causing: None,
+            attacker_type: enchantment_attacker
+                .as_ref()
+                .map(|actor| actor.kind.to_string()),
+            attacker_holder: (attacker != 0)
+                .then(|| self.existing_holder_name_for_id(attacker as u32))
+                .flatten(),
             held,
             projectile: None,
             projectile_kind: sunrise_sim::health::DirectEntity::Other,
@@ -198,7 +206,7 @@ impl crate::game::ServerGame<'_> {
                 .then(|| self.known_attacker_uuid(attacker as u32))
                 .flatten(),
             player_uuid,
-            enchantment_attacker: self.enchantment_actor(attacker),
+            enchantment_attacker,
             enchantment_direct: None,
         }
     }

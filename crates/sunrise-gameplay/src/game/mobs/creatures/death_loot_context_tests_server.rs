@@ -427,132 +427,470 @@ fn death_loot_change_preserves_block_tool() {
     });
 }
 
-/// A `minecraft:score` provider on `direct_attacking_entity` reads the actual
-/// direct damager's holder through an ordinary death: the holder the hit kept
-/// across the projectile's removal, never the causing entity's, even when death
-/// resolution follows the captured accepted hit. A blow with no direct entity
-/// uses the provider's fallback.
+/// End-to-end death loot score provenance across lethal settlement, removals, `/kill`, `/damage`, falling blocks, creepers, and TNT.
 #[test]
 #[ignore = "daily"]
 fn death_loot_reads_the_direct_damagers_score() {
-    use crate::game::native_entity_refs::tests::with_game;
-    use sunrise_sim::mobs::{Damage, DamageKind, Who};
-    const TABLE: &str = r#"{"type":"minecraft:entity","pools":[
+    use crate::game::commands::Target;
+    use crate::game::native_entity_refs::tests::with_game_at;
+    use sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS};
+    use sunrise_sim::mobs::{Damage, DamageKind, MobEvent, Species, Who};
+    use sunrise_sim::projectiles::{Hit, Projectile, ProjectileKind};
+    struct RecordDrops(Arc<Mutex<Vec<(u32, String, i32)>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for RecordDrops {
+        fn loot_drops(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::LootDropsEvent<'_, '_>,
+        ) {
+            let Some((entity_id, _)) = event.context.entity else {
+                return;
+            };
+            let mut log = self.0.lock().unwrap();
+            for stack in event.drops.iter() {
+                if let Some(item) = mod_api::__private::item_key_id(stack.item()) {
+                    log.push((entity_id, item.to_owned(), stack.count() as i32));
+                }
+            }
+        }
+    }
+    const DIRECT_SCORE: &str = r#"{"type":"minecraft:entity","pools":[
         {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
          "modifier":{"type":"minecraft:set_count","count":
             {"type":"minecraft:score","target":"direct_attacker","score":"points","fallback":64}}}]}]}"#;
-    with_game(|game| {
+    const DIRECT_ENTITY_SCORES: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+         "condition":{"type":"minecraft:entity_scores","entity":"direct_attacker","scores":{"points":3}}}]}]}"#;
+    const DIRECT_PRESENT: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:emerald",
+         "condition":{"type":"minecraft:entity_scores","entity":"direct_attacker","scores":{}}}]}]}"#;
+    const CAUSE_AND_DIRECT: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:gold_ingot",
+         "modifier":{"type":"minecraft:set_count","count":
+            {"type":"minecraft:score","target":"attacker","score":"points","fallback":64}}}]},
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+         "modifier":{"type":"minecraft:set_count","count":
+            {"type":"minecraft:score","target":"direct_attacker","score":"points","fallback":64}}}]},
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+         "condition":{"type":"minecraft:damage_source_properties","predicate":{"is_direct":false}}}]}]}"#;
+    const NO_SCORES: &str = r#"{"type":"minecraft:entity","pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:emerald",
+         "modifier":{"type":"minecraft:set_count","count":2}}]}]}"#;
+    let root = crate::prepared_test_root::prepared_root(&[WORLDGEN_INPUTS, SERVER_INPUTS]);
+    with_game_at(root, |game| {
         game.build_registries();
         game.set_allow_commands(true);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
         game.server.next_entity = 1000;
-        let files = vec![(
-            "minecraft/test_death_direct_score".to_owned(),
-            vec![TABLE.as_bytes().to_vec()],
-        )];
-        let loot = sunrise_world::loot::LootData::load(
-            &game.options.resources,
-            &sunrise_world::loot::PackOverlay::new(&files),
-            game.res.item_defaults(),
-        )
-        .unwrap();
-        game.server.server_loot.0.set(Some(Arc::new(loot)));
+        let files = vec![
+            (
+                "loot_table/minecraft:test_death_direct_score".to_owned(),
+                vec![DIRECT_SCORE.as_bytes().to_vec()],
+            ),
+            (
+                "loot_table/minecraft:test_death_direct_entity_scores".to_owned(),
+                vec![DIRECT_ENTITY_SCORES.as_bytes().to_vec()],
+            ),
+            (
+                "loot_table/minecraft:test_death_direct_present".to_owned(),
+                vec![DIRECT_PRESENT.as_bytes().to_vec()],
+            ),
+            (
+                "loot_table/minecraft:test_death_cause_and_direct".to_owned(),
+                vec![CAUSE_AND_DIRECT.as_bytes().to_vec()],
+            ),
+            (
+                "loot_table/minecraft:test_death_no_scores".to_owned(),
+                vec![NO_SCORES.as_bytes().to_vec()],
+            ),
+        ];
+        let loot = Arc::new(
+            sunrise_world::loot::LootData::load(
+                &game.options.resources,
+                &sunrise_world::loot::PackOverlay::new(&files),
+                game.res.item_defaults(),
+            )
+            .unwrap(),
+        );
+        for id in [
+            "minecraft:test_death_direct_score",
+            "minecraft:test_death_direct_entity_scores",
+            "minecraft:test_death_direct_present",
+            "minecraft:test_death_cause_and_direct",
+            "minecraft:test_death_no_scores",
+        ] {
+            assert!(
+                loot.has_table(id),
+                "overlay loot table failed to load: {id}"
+            );
+        }
+        game.server.server_loot.0.set(Some(loot.clone()));
         assert!(game.run_command("scoreboard objectives add points dummy"));
-        // The causing entity and the actual direct damager carry different
-        // scores: the table must read the direct damager's.
+        assert!(game.run_command("scoreboard objectives add other_obj dummy"));
         let causing = sunrise_sim::save::uuid_text([0, 0, 0, 0x0a]);
         let direct = sunrise_sim::save::uuid_text([0, 0, 0, 0xd1]);
+        let boat_holder = sunrise_sim::save::uuid_text([0, 0, 0, 0xb0]);
+        let falling_holder = sunrise_sim::save::uuid_text([0, 0, 0, 0xfb]);
+        let creeper_holder = sunrise_sim::save::uuid_text([0, 0, 0, 0xc1]);
+        let tnt_holder = sunrise_sim::save::uuid_text([0, 0, 0, 0x77]);
         assert!(game.run_command(&format!("scoreboard players set {causing} points 5")));
+        assert!(game.run_command(&format!("scoreboard players set {causing} other_obj 99")));
         assert!(game.run_command(&format!("scoreboard players set {direct} points 3")));
+        assert!(game.run_command(&format!("scoreboard players set {direct} other_obj 77")));
+        assert!(game.run_command(&format!("scoreboard players set {boat_holder} points 7")));
+        assert!(game.run_command(&format!("scoreboard players set {falling_holder} points 9")));
+        assert!(game.run_command(&format!("scoreboard players set {creeper_holder} points 4")));
+        assert!(game.run_command(&format!("scoreboard players set {tnt_holder} points 3")));
+        assert!(game.run_command("scoreboard players set unrelated_holder points 42"));
+        assert!(game.run_command("scoreboard players set unrelated_holder other_obj 88"));
+
+        // Non-score tables collect nothing from a populated board; score tables collect only what they need.
+        assert!(
+            game.death_scores_for_roll(
+                &loot,
+                &["minecraft:test_death_no_scores"],
+                &[Some(&direct), Some(&causing)],
+            )
+            .is_none()
+        );
+        let targeted = game
+            .death_scores_for_roll(
+                &loot,
+                &["minecraft:test_death_direct_score"],
+                &[Some(&direct), Some(&causing)],
+            )
+            .expect("score table collects needed entries");
+        assert!(!targeted.contains_key("unrelated_holder"));
+        assert_eq!(targeted[&direct].len(), 1);
+        assert_eq!(targeted[&direct]["points"], 3);
+        assert!(!targeted[&direct].contains_key("other_obj"));
+
         let ty = game
             .res
             .mob_types()
             .get("minecraft:zombie")
             .unwrap()
             .clone();
-        // The causing entity is a live mob whose holder is its persisted UUID.
         game.common.persist.uuids.insert(41, [0, 0, 0, 0x0a]);
         game.entities
             .mobs
-            .push(Mob::new(41, ty.clone(), Vec3::ZERO, 0.0));
-        let diamonds = |game: &crate::game::ServerGame<'_>| -> i32 {
+            .push(Mob::new(41, ty.clone(), Vec3::new(10.0, 64.0, 10.0), 0.0));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![mod_api::ModEntry::new(
+            "record_drops",
+            Box::new(RecordDrops(recorded.clone())) as Box<dyn mod_api::Hooks>,
+        )]
+        .into();
+        let rolled_for = |victim_id: u32, item: &str| -> i32 {
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, name, _)| *id == victim_id && name == item)
+                .map(|(_, _, count)| *count)
+                .sum()
+        };
+        let count_item = |game: &crate::game::ServerGame<'_>, item: &str| -> i32 {
             game.entities
                 .dropped
                 .iter()
-                .filter(|drop| &*drop.stack.item == "minecraft:diamond")
+                .filter(|drop| &*drop.stack.item == item)
                 .map(|drop| drop.stack.count as i32)
                 .sum()
         };
-        // Drive a real arrow hit through `damage_projectile_with_weapon` so the
-        // direct holder is captured at hit time, then remove the arrow before
-        // death loot runs with `accepted_hit` present.
-        game.entities.dropped.clear();
-        let mut arrow = sunrise_sim::projectiles::Projectile::new(
-            sunrise_sim::projectiles::ProjectileKind::Arrow {
-                base_damage: 2.0,
-                critical: false,
-                effect: None,
-            },
-            Vec3::ZERO,
-            Some(Who::Mob(41)),
-        );
-        arrow.uuid = Some([0, 0, 0, 0xd1]);
-        let arrow_id = game.add_projectile(arrow);
-        let arrow = game
-            .entities
-            .projectiles
-            .iter()
-            .find(|shot| shot.core.id == arrow_id)
-            .unwrap()
-            .clone();
-        let mut victim = Mob::new(900, ty.clone(), Vec3::ZERO, 0.0);
-        victim.extra.death_loot_table = Some("minecraft:test_death_direct_score".into());
-        game.entities.mobs.push(victim);
-        let mut shot_damage = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
-        shot_damage.attacker = Some(Who::Mob(41));
-        assert!(game.damage_projectile_with_weapon(&arrow, 900, 2.0, shot_damage, None));
-        // Remove the arrow from the level before death loot runs.
-        game.entities
-            .projectiles
-            .retain(|shot| shot.core.id != arrow_id);
-        let mut victim = game
-            .entities
-            .mobs
-            .iter()
-            .find(|m| m.core.id == 900)
-            .unwrap()
-            .clone();
-        assert_eq!(victim.last_direct_holder.as_deref(), Some(direct.as_str()));
-        // Death resolution follows the accepted hit: its source names no
-        // direct entity, so only the retained holder can identify one.
-        let accepted = sunrise_sim::health::HurtSource {
-            damage_type: "minecraft:arrow",
-            causing: 41,
-            direct: 0,
-            direct_type: None,
-            position: None,
+        let spawn_victim = |game: &mut crate::game::ServerGame<'_>,
+                            id: u32,
+                            at: Vec3,
+                            health: f32,
+                            table: &str| {
+            let mut victim = Mob::new(id, ty.clone(), at, 0.0);
+            victim.health = health;
+            victim.extra.death_loot_table = Some(table.into());
+            game.entities.mobs.push(victim);
         };
-        victim.accepted_hit = Some(Arc::new(sunrise_sim::health::AcceptedHit::capture(
-            accepted,
-            &sunrise_sim::health::NO_ATTACK,
-            victim.last_damage,
-        )));
-        game.mob_die(&victim);
-        assert_eq!(
-            diamonds(game),
-            3,
-            "the death's loot reads the direct damager's score, not the causing entity's"
-        );
-        // A blow with no direct entity uses the provider's fallback.
-        game.entities.dropped.clear();
-        let mut fallen = Mob::new(901, ty, Vec3::ZERO, 0.0);
-        fallen.extra.death_loot_table = Some("minecraft:test_death_direct_score".into());
-        fallen.last_damage = Some((Damage::fall(), 0));
-        fallen.last_direct_holder = None;
-        game.mob_die(&fallen);
-        assert_eq!(
-            diamonds(game),
-            64,
-            "a blow with no direct entity uses the provider's fallback"
-        );
+
+        mod_platform::testing::with_mods(mods, || {
+            // 1. Normal lethal arrow hit (removed from level before hit settlement) reads arrow score & entity_scores.
+            for (victim_id, table, expect_diamonds) in [
+                (900, "minecraft:test_death_direct_score", 3),
+                (901, "minecraft:test_death_direct_entity_scores", 1),
+            ] {
+                game.entities.dropped.clear();
+                let mut arrow = Projectile::new(
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                    Vec3::new(0.5, 64.0, 0.5),
+                    Some(Who::Mob(41)),
+                );
+                arrow.uuid = Some([0, 0, 0, 0xd1]);
+                let arrow_id = game.add_projectile(arrow);
+                let arrow = game
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|shot| shot.core.id == arrow_id)
+                    .unwrap()
+                    .clone();
+                game.entities
+                    .projectiles
+                    .retain(|shot| shot.core.id != arrow_id);
+                spawn_victim(game, victim_id, Vec3::new(0.5, 64.0, 0.5), 2.0, table);
+                let mut shot_damage = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
+                shot_damage.attacker = Some(Who::Mob(41));
+                assert!(game.damage_projectile_with_weapon(
+                    &arrow,
+                    victim_id,
+                    20.0,
+                    shot_damage,
+                    None
+                ));
+                assert_eq!(
+                    count_item(game, "minecraft:diamond"),
+                    expect_diamonds,
+                    "{table}"
+                );
+                assert_eq!(
+                    rolled_for(victim_id, "minecraft:diamond"),
+                    expect_diamonds,
+                    "{table}"
+                );
+            }
+
+            // 2. Non-score loot table still drops normally with a populated scoreboard.
+            game.entities.dropped.clear();
+            spawn_victim(
+                game,
+                902,
+                Vec3::new(0.5, 64.0, 0.5),
+                2.0,
+                "minecraft:test_death_no_scores",
+            );
+            assert!(game.mob_hits_mob(902, 20.0, Damage::fall()));
+            assert_eq!(count_item(game, "minecraft:emerald"), 2);
+
+            // 3. Ownerless wither skull deals entity-free `magic()` and never leaks its skull holder.
+            for (victim_id, table, item, expected) in [
+                (
+                    903,
+                    "minecraft:test_death_direct_score",
+                    "minecraft:diamond",
+                    64,
+                ),
+                (
+                    904,
+                    "minecraft:test_death_direct_present",
+                    "minecraft:emerald",
+                    0,
+                ),
+            ] {
+                game.entities.dropped.clear();
+                let mut skull = Projectile::new(
+                    ProjectileKind::WitherSkull { dangerous: false },
+                    Vec3::new(0.5, 64.0, 0.5),
+                    None,
+                );
+                skull.uuid = Some([0, 0, 0, 0xd1]);
+                let skull_id = game.add_projectile(skull);
+                let skull = game
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|shot| shot.core.id == skull_id)
+                    .unwrap()
+                    .clone();
+                spawn_victim(game, victim_id, Vec3::new(0.5, 64.0, 0.5), 2.0, table);
+                game.projectile_hit(
+                    &skull,
+                    Hit::Entity {
+                        who: Who::Mob(victim_id),
+                        at: Vec3::new(0.5, 64.0, 0.5),
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    rolled_for(victim_id, item),
+                    expected,
+                    "ownerless wither skull {table}"
+                );
+            }
+
+            // 4. `/kill` after a non-lethal arrow hit clears prior projectile provenance.
+            for (victim_id, table, item, expected) in [
+                (
+                    905,
+                    "minecraft:test_death_direct_score",
+                    "minecraft:diamond",
+                    64,
+                ),
+                (
+                    906,
+                    "minecraft:test_death_direct_present",
+                    "minecraft:emerald",
+                    0,
+                ),
+            ] {
+                game.entities.dropped.clear();
+                let mut arrow = Projectile::new(
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                    Vec3::new(0.5, 64.0, 0.5),
+                    Some(Who::Mob(41)),
+                );
+                arrow.uuid = Some([0, 0, 0, 0xd1]);
+                let arrow_id = game.add_projectile(arrow);
+                let arrow = game
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|shot| shot.core.id == arrow_id)
+                    .unwrap()
+                    .clone();
+                spawn_victim(game, victim_id, Vec3::new(0.5, 64.0, 0.5), 20.0, table);
+                let mut shot_damage = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
+                shot_damage.attacker = Some(Who::Mob(41));
+                assert!(game.damage_projectile_with_weapon(
+                    &arrow,
+                    victim_id,
+                    2.0,
+                    shot_damage,
+                    None
+                ));
+                assert!(game.kill_target_in_level(Target::Mob(victim_id)));
+                assert_eq!(
+                    count_item(game, item),
+                    expected,
+                    "/kill after arrow {table}"
+                );
+            }
+
+            // 5. `/damage ... by <arrow> from <nonliving>` preserves distinct causing and direct holders.
+            game.entities.dropped.clear();
+            assert!(game.run_command("summon oak_boat 2.5 64 2.5"));
+            let boat_id = game.entities.boats.last().unwrap().core.id;
+            game.common.persist.uuids.insert(boat_id, [0, 0, 0, 0xb0]);
+            let mut cmd_arrow = Projectile::new(
+                ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: false,
+                    effect: None,
+                },
+                Vec3::new(2.5, 64.0, 2.5),
+                None,
+            );
+            cmd_arrow.uuid = Some([0, 0, 0, 0xd1]);
+            let cmd_arrow_id = game.add_projectile(cmd_arrow);
+            spawn_victim(
+                game,
+                907,
+                Vec3::new(2.5, 64.0, 2.5),
+                2.0,
+                "minecraft:test_death_cause_and_direct",
+            );
+            assert!(game.hurt_target(
+                Target::Mob(907),
+                20.0,
+                "minecraft:arrow",
+                Some(Target::Projectile(cmd_arrow_id)),
+                Some(Target::Boat(boat_id)),
+                None,
+            ));
+            assert_eq!(count_item(game, "minecraft:gold_ingot"), 7);
+            assert_eq!(count_item(game, "minecraft:diamond"), 3);
+            assert_eq!(count_item(game, "minecraft:stick"), 1);
+
+            // 6. Falling-block lethal impact populates both causing and direct holders.
+            game.entities.dropped.clear();
+            assert!(game.run_command(
+                r#"summon falling_block 4.5 64 4.5 {BlockState:{Name:"minecraft:anvil"},HurtEntities:1b,FallHurtAmount:40.0f,FallHurtMax:40}"#
+            ));
+            let mut falling = game.entities.falling.pop().unwrap();
+            falling.fall_distance = 10.0;
+            game.common
+                .persist
+                .uuids
+                .insert(falling.core.id, [0, 0, 0, 0xfb]);
+            spawn_victim(
+                game,
+                908,
+                Vec3::new(4.5, 64.0, 4.5),
+                2.0,
+                "minecraft:test_death_cause_and_direct",
+            );
+            game.falling_block_impact(&mut falling);
+            assert_eq!(count_item(game, "minecraft:gold_ingot"), 9);
+            assert_eq!(count_item(game, "minecraft:diamond"), 9);
+            assert_eq!(count_item(game, "minecraft:stick"), 0);
+
+            // 7. Removed non-charged creeper explosion reconstructs both causing and direct holders.
+            game.entities.dropped.clear();
+            let creeper_id = 950;
+            game.common
+                .persist
+                .uuids
+                .insert(creeper_id, [0, 0, 0, 0xc1]);
+            spawn_victim(
+                game,
+                909,
+                Vec3::new(6.5, 64.0, 6.5),
+                1.0,
+                "minecraft:test_death_cause_and_direct",
+            );
+            game.handle_mob_events(vec![
+                MobEvent::ExplosionSource {
+                    mob: creeper_id,
+                    charged: false,
+                    name: sunrise_game_data::text::Text::literal("Creeper"),
+                    in_water: false,
+                    kind: "minecraft:creeper".into(),
+                },
+                MobEvent::Explode([6.5, 64.0, 6.5], 3.0, Species::Creeper, false),
+            ])
+            .unwrap();
+            assert_eq!(rolled_for(909, "minecraft:gold_ingot"), 4);
+            assert_eq!(rolled_for(909, "minecraft:diamond"), 4);
+            assert_eq!(rolled_for(909, "minecraft:stick"), 0);
+
+            // 8. Discarded PrimedTnt clears its scores before exploding while preserving direct presence.
+            game.entities.dropped.clear();
+            assert!(game.run_command("summon tnt 8.5 64 8.5 {fuse:1}"));
+            let tnt_index = game.entities.tnts.len() - 1;
+            let tnt_id = game.entities.tnts[tnt_index].core.id;
+            game.common.persist.uuids.insert(tnt_id, [0, 0, 0, 0x77]);
+            spawn_victim(
+                game,
+                910,
+                Vec3::new(8.5, 64.0, 8.5),
+                1.0,
+                "minecraft:test_death_direct_score",
+            );
+            spawn_victim(
+                game,
+                911,
+                Vec3::new(8.5, 64.0, 8.5),
+                1.0,
+                "minecraft:test_death_direct_present",
+            );
+            spawn_victim(
+                game,
+                912,
+                Vec3::new(8.5, 64.0, 8.5),
+                1.0,
+                "minecraft:test_death_direct_entity_scores",
+            );
+            game.tick_one_tnt(tnt_index, &[]).unwrap();
+            assert!(!game.common.score.board.scores.contains_key(&tnt_holder));
+            assert_eq!(rolled_for(910, "minecraft:diamond"), 64);
+            assert_eq!(rolled_for(911, "minecraft:emerald"), 1);
+            assert_eq!(rolled_for(912, "minecraft:diamond"), 0);
+        });
     });
 }

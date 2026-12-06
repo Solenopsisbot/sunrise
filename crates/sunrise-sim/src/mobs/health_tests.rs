@@ -47,15 +47,20 @@ fn the_weapon_is_the_attackers_main_hand_only_for_its_own_hit() {
     assert_eq!(NO_ATTACK.weapon_of(0), None);
 }
 
-/// The committed blow keeps the direct entity's scoreboard holder, captured by
-/// the producer while it was still resident, so a death's loot can name it after
-/// the projectile or TNT is gone. A later hit without one clears it.
+/// Committed blows keep resolved causing/direct provenance, drop it on entity-free hits, and never leak across `/kill` or `magic()`.
 #[test]
 fn a_committed_blow_keeps_its_direct_entitys_scoreboard_holder() {
-    use crate::mobs::{Damage, DamageKind, Mob};
-    let holder = "00000000-0000-0000-0000-0000000000d1";
+    use crate::mobs::{Damage, DamageKind, Mob, Who};
+    let direct_holder = "00000000-0000-0000-0000-0000000000d1";
+    let cause_holder = "00000000-0000-0000-0000-00000000000a";
     let attack = Attack {
-        direct_holder: Some(holder.into()),
+        attacker: 41,
+        attacker_type: Some("minecraft:skeleton".into()),
+        attacker_holder: Some(cause_holder.into()),
+        projectile: Some(12),
+        projectile_kind: DirectEntity::Arrow,
+        projectile_type: Some("minecraft:arrow"),
+        direct_holder: Some(direct_holder.into()),
         ..Default::default()
     };
     let mut test_level = TestLevel::with_hooks(0, DamageHooks::NONE);
@@ -65,21 +70,79 @@ fn a_committed_blow_keeps_its_direct_entitys_scoreboard_holder() {
         Default::default(),
         0.0,
     );
+    let mut arrow = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
+    arrow.attacker = Some(Who::Mob(41));
+    assert!(mob.damage(&mut test_level.level().attacked_by(&attack), 2.0, arrow));
+    let provenance = mob.last_damage_provenance.as_ref().unwrap();
+    assert!(provenance.belongs_to(mob.last_damage));
+    assert_eq!(provenance.causing_id, 41);
+    assert_eq!(provenance.causing_holder.as_deref(), Some(cause_holder));
+    assert_eq!(provenance.direct_id, 12);
+    assert_eq!(provenance.direct_holder.as_deref(), Some(direct_holder));
+    // A subsequent entity-free hit on the same mob replaces the prior projectile provenance.
+    mob.invulnerable = 0;
+    assert!(mob.damage(&mut test_level.level(), 1.0, Damage::of(DamageKind::Fall)));
+    let after_fall = mob.last_damage_provenance.as_ref().unwrap();
+    assert!(after_fall.belongs_to(mob.last_damage));
+    assert_eq!(after_fall.causing_id, 0);
+    assert_eq!(after_fall.direct_id, 0);
+    assert_eq!(after_fall.causing_holder, None);
+    assert_eq!(after_fall.direct_holder, None);
+    // An ownerless wither skull dealing entity-free `magic()` must not leak its projectile holder.
+    let skull_attack = Attack {
+        projectile: Some(77),
+        projectile_kind: DirectEntity::Projectile,
+        projectile_type: Some("minecraft:wither_skull"),
+        direct_holder: Some(direct_holder.into()),
+        ..Default::default()
+    };
+    mob.invulnerable = 0;
     assert!(mob.damage(
-        &mut test_level.level().attacked_by(&attack),
-        2.0,
+        &mut test_level.level().attacked_by(&skull_attack),
+        1.0,
+        Damage::of(DamageKind::Magic)
+    ));
+    let after_magic = mob.last_damage_provenance.as_ref().unwrap();
+    assert_eq!(after_magic.causing_id, 0);
+    assert_eq!(after_magic.direct_id, 0);
+    assert_eq!(after_magic.causing_holder, None);
+    assert_eq!(after_magic.direct_holder, None);
+    // `/kill` (`commit_entity_free_damage`) clears prior projectile provenance atomically.
+    mob.invulnerable = 0;
+    assert!(mob.damage(&mut test_level.level().attacked_by(&attack), 1.0, arrow));
+    assert_eq!(
+        mob.last_damage_provenance
+            .as_ref()
+            .and_then(|p| p.direct_holder.as_deref()),
+        Some(direct_holder)
+    );
+    mob.commit_entity_free_damage(Damage::of(DamageKind::GenericKill));
+    assert_eq!(mob.last_damage_provenance, None);
+    // Explicit non-living cause (`explicit_causing`) stays distinct from an arrow direct entity.
+    let cmd_attack = Attack {
+        attacker: 20,
+        explicit_causing: Some(20),
+        attacker_type: Some("minecraft:oak_boat".into()),
+        attacker_holder: Some(cause_holder.into()),
+        direct: Some(12),
+        direct_kind: Some(DirectEntity::Arrow),
+        direct_type: Some("minecraft:arrow".into()),
+        direct_holder: Some(direct_holder.into()),
+        ..Default::default()
+    };
+    mob.invulnerable = 0;
+    assert!(mob.damage(
+        &mut test_level.level().attacked_by(&cmd_attack),
+        1.0,
         Damage::of(DamageKind::Arrow)
     ));
-    assert_eq!(mob.last_direct_holder.as_deref(), Some(holder));
-    // A later hit whose attack names no direct entity leaves none behind.
-    let mut bare = Mob::new(
-        9203,
-        crate::mobs::sensor_scan_tests::kind(),
-        Default::default(),
-        0.0,
-    );
-    assert!(bare.damage(&mut test_level.level(), 2.0, Damage::of(DamageKind::Fall)));
-    assert_eq!(bare.last_direct_holder, None);
+    let cmd_prov = mob.last_damage_provenance.as_ref().unwrap();
+    assert_eq!(cmd_prov.causing_id, 20);
+    assert_eq!(cmd_prov.causing_type.as_deref(), Some("minecraft:oak_boat"));
+    assert_eq!(cmd_prov.causing_holder.as_deref(), Some(cause_holder));
+    assert_eq!(cmd_prov.direct_id, 12);
+    assert_eq!(cmd_prov.direct_type.as_deref(), Some("minecraft:arrow"));
+    assert_eq!(cmd_prov.direct_holder.as_deref(), Some(direct_holder));
 }
 #[test]
 fn magic_during_a_projectile_impact_names_no_direct_entity() {

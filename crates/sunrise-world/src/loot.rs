@@ -286,6 +286,8 @@ pub struct LootData {
     bindings: types::Bindings,
     component_defaults: Arc<HashMap<String, Compound>>,
     copies_entity_nbt: bool,
+    enchantment_score_needs: ScoreNeeds,
+    score_needs_cache: Mutex<HashMap<String, ScoreNeeds>>,
     tables: Arc<LootTables>,
     global_modifiers: Arc<global_modifiers::GlobalLootModifiers>,
     modifiers: Arc<HashMap<String, Value>>,
@@ -339,9 +341,7 @@ pub struct LootEntity {
     pub components: Compound,
     /// The canonical entity tag used by NBT predicates, when the caller has its live state.
     pub nbt: Option<Arc<Tag>>,
-    /// `ScoreHolder.getScoreboardName` of this entity, when the caller already
-    /// knows it: a `minecraft:score` provider on this target reads it even after
-    /// the entity is removed. None when the entity had no name yet.
+    /// Scoreboard holder (`ScoreHolder.getScoreboardName`) kept for score lookups after removal.
     pub holder: Option<String>,
 }
 impl LootEntity {
@@ -606,7 +606,7 @@ use loot_conditions::overlay_map;
 #[path = "loot_copy.rs"]
 pub mod copy;
 pub use copy::{
-    LootLevel, LootPlace, LootScores, current_native_loot_place, with_native_loot_place,
+    LootLevel, LootPlace, LootScores, ScoreNeeds, current_native_loot_place, with_native_loot_place,
 };
 #[path = "loot_item_predicates.rs"]
 pub mod item_predicates;
@@ -1034,6 +1034,8 @@ impl LootData {
         let mut loaded = Self {
             holder_sets: Default::default(),
             copies_entity_nbt: false,
+            enchantment_score_needs: ScoreNeeds::default(),
+            score_needs_cache: Mutex::new(HashMap::new()),
             component_defaults: copy::component_defaults(defaults)
                 .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?,
             bindings: Default::default(),
@@ -1623,12 +1625,7 @@ impl<R: RandomSource> Context<'_, R> {
             _ => 0.,
         }
     }
-    /// `minecraft:score` (`ContextScoreboardNameProvider` / `ScoreboardNameProvider`):
-    /// the score of the holder the target names, in the objective the provider
-    /// names, read from the board the roll's place carries. The holder is the
-    /// entity's known name, kept even after the entity is gone, or the place's
-    /// for `this`. A roll with no holder, an unknown objective or a missing
-    /// score uses the provider's fallback.
+    /// `minecraft:score` (`ScoreboardValue`): reads a holder's objective score, or falls back.
     fn score_number(&mut self, v: &Value) -> i32 {
         let found = match (self.score_holder(&v["target"]), v["score"].as_str()) {
             (Some(holder), Some(objective)) => self
@@ -1646,10 +1643,7 @@ impl<R: RandomSource> Context<'_, R> {
             (None, None) => 0,
         }
     }
-    /// The holder a `minecraft:score` provider's target names, when the roll can
-    /// reach it: `this` is `THIS_ENTITY` (or the place's kept holder), a `fixed`
-    /// target keeps its name, and a `context` target names another
-    /// `LootContext.EntityTarget`.
+    /// Scoreboard holder named by a `ScoreboardNameProviders` target (`context` or `fixed`).
     fn score_holder<'s>(&'s self, target: &'s Value) -> Option<&'s str> {
         match target {
             Value::String(name) => self.entity_holder(name),
@@ -1664,26 +1658,49 @@ impl<R: RandomSource> Context<'_, R> {
             _ => None,
         }
     }
-    /// The `ScoreHolder.getScoreboardName` of one `LootContext.EntityTarget`: the
-    /// entity's known holder, or the place's for `this` when no entity names one.
-    fn entity_holder(&self, name: &str) -> Option<&str> {
-        let facts = self.entity?;
+    /// Whether `LootContext.EntityTarget` resolves to a present entity on this roll.
+    fn entity_present(&self, name: &str) -> bool {
         match name {
-            "this" => facts
-                .this
-                .holder
-                .as_deref()
+            "this" => {
+                self.entity.is_some()
+                    || self
+                        .place
+                        .as_deref()
+                        .and_then(|p| p.this_holder.as_deref())
+                        .is_some()
+            }
+            "attacker" => self.entity.is_some_and(|f| {
+                f.damage
+                    .and_then(|d| d.source.as_ref())
+                    .or(f.attacker)
+                    .is_some()
+            }),
+            "direct_attacker" => self
+                .entity
+                .is_some_and(|f| f.damage.and_then(|d| d.direct.as_ref()).is_some()),
+            "attacking_player" => self.entity.is_some_and(|f| f.player.is_some()),
+            _ => false,
+        }
+    }
+    /// `ScoreHolder.getScoreboardName` of one `LootContext.EntityTarget`.
+    fn entity_holder(&self, name: &str) -> Option<&str> {
+        match name {
+            "this" => self
+                .entity
+                .and_then(|facts| facts.this.holder.as_deref())
                 .or_else(|| self.place.as_deref()?.this_holder.as_deref()),
-            "attacker" => facts
+            "attacker" => self
+                .entity?
                 .damage
                 .and_then(|d| d.source.as_ref())
-                .or(facts.attacker)
+                .or(self.entity?.attacker)
                 .and_then(|e| e.holder.as_deref()),
-            "direct_attacker" => facts
+            "direct_attacker" => self
+                .entity?
                 .damage
                 .and_then(|d| d.direct.as_ref())
                 .and_then(|e| e.holder.as_deref()),
-            "attacking_player" => facts.player.and_then(|e| e.holder.as_deref()),
+            "attacking_player" => self.entity?.player.and_then(|e| e.holder.as_deref()),
             _ => None,
         }
     }
@@ -1797,17 +1814,21 @@ impl<R: RandomSource> Context<'_, R> {
                             .as_bool()
                             .is_none_or(|want| damage.is_direct == want)
                 }
-                // EntityHasScoreCondition: every named objective must hold for
-                // the target entity's own holder, read from the board the roll's
-                // place carries. A missing holder or score fails.
+                // EntityHasScoreCondition: requires entity presence, then matches every named score.
                 "minecraft:entity_scores" => {
                     let Some(entity_target) = c["entity"].as_str() else {
                         return false;
                     };
-                    let Some(holder) = self.entity_holder(entity_target).map(str::to_owned) else {
+                    let Some(scores_obj) = c["scores"].as_object() else {
                         return false;
                     };
-                    let Some(scores_obj) = c["scores"].as_object() else {
+                    if !self.entity_present(entity_target) {
+                        return false;
+                    }
+                    if scores_obj.is_empty() {
+                        return true;
+                    }
+                    let Some(holder) = self.entity_holder(entity_target).map(str::to_owned) else {
                         return false;
                     };
                     let tests: Vec<(String, Value)> = scores_obj
@@ -4422,6 +4443,168 @@ mod custom_data_predicate_tests {
         assert_eq!(doubled(Some("{h:1}")), ["orange", "light_gray"]);
         assert_eq!(doubled(Some("{entries:[]}")), ["lime", "light_gray"]);
         assert_eq!(doubled(None), ["light_gray"]);
+    }
+
+    #[test]
+    fn entity_scores_and_score_needs_cover_presence_direct_attacker_and_non_score_tables() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("items.json"),
+            r#"{"minecraft:diamond":{},"minecraft:emerald":{}}"#,
+        )
+        .unwrap();
+        let defaults = crate::item_defaults::read(root.path()).unwrap();
+        let direct_match = serde_json::json!({"pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:diamond",
+            "condition": {"type": "minecraft:entity_scores", "entity": "direct_attacker", "scores": {"points": 3}}
+        }]}]});
+        let direct_presence = serde_json::json!({"pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:diamond",
+            "condition": {"type": "minecraft:entity_scores", "entity": "direct_attacker", "scores": {}}
+        }]}]});
+        let fixed_and_ref = serde_json::json!({"pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:diamond",
+            "condition": "test:check_points",
+            "modifier": {"type": "minecraft:set_count", "count": {
+                "type": "minecraft:score",
+                "target": {"type": "minecraft:fixed", "name": "bank"},
+                "score": "gold",
+                "fallback": 1
+            }}
+        }]}]});
+        let non_score = serde_json::json!({"pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:emerald"
+        }]}]});
+        let pred = serde_json::json!({
+            "type": "minecraft:entity_scores",
+            "entity": "attacker",
+            "scores": {"points": {"min": 1, "max": 5}}
+        });
+        let files = vec![
+            (
+                "loot_table/test:direct_match".to_owned(),
+                vec![serde_json::to_vec(&direct_match).unwrap()],
+            ),
+            (
+                "loot_table/test:direct_presence".to_owned(),
+                vec![serde_json::to_vec(&direct_presence).unwrap()],
+            ),
+            (
+                "loot_table/test:fixed_and_ref".to_owned(),
+                vec![serde_json::to_vec(&fixed_and_ref).unwrap()],
+            ),
+            (
+                "loot_table/test:non_score".to_owned(),
+                vec![serde_json::to_vec(&non_score).unwrap()],
+            ),
+            (
+                "predicate/test:check_points".to_owned(),
+                vec![serde_json::to_vec(&pred).unwrap()],
+            ),
+        ];
+        let loot = LootData::load(root.path(), &PackOverlay::new(&files), &defaults).unwrap();
+        // Ordinary tables and empty `entity_scores` require no scoreboard snapshot.
+        assert!(loot.table_score_needs(&["test:non_score"], true).is_empty());
+        assert!(
+            loot.table_score_needs(&["test:direct_presence"], true)
+                .is_empty()
+        );
+        let direct_needs = loot.table_score_needs(&["test:direct_match"], true);
+        assert!(direct_needs.context_targets);
+        assert!(direct_needs.fixed_holders.is_empty());
+        assert_eq!(
+            direct_needs.objectives.iter().cloned().collect::<Vec<_>>(),
+            vec!["points".to_owned()]
+        );
+        let ref_needs = loot.table_score_needs(&["test:fixed_and_ref"], true);
+        assert!(ref_needs.context_targets);
+        assert_eq!(
+            ref_needs.fixed_holders.iter().cloned().collect::<Vec<_>>(),
+            vec!["bank".to_owned()]
+        );
+        assert_eq!(
+            ref_needs.objectives.iter().cloned().collect::<Vec<_>>(),
+            vec!["gold".to_owned(), "points".to_owned()]
+        );
+        let scores = Arc::new(LootScores::from([
+            (
+                "direct-uuid".to_owned(),
+                BTreeMap::from([("points".to_owned(), 3)]),
+            ),
+            (
+                "cause-uuid".to_owned(),
+                BTreeMap::from([("points".to_owned(), 5)]),
+            ),
+            ("bank".to_owned(), BTreeMap::from([("gold".to_owned(), 4)])),
+        ]));
+        let with_direct = |holder: Option<&str>, direct_present: bool| EntityLootParams {
+            damage: Some(LootDamage {
+                kind: "minecraft:arrow".into(),
+                source: Some(LootEntity {
+                    kind: "minecraft:skeleton".into(),
+                    holder: Some("cause-uuid".into()),
+                    ..Default::default()
+                }),
+                direct: direct_present.then(|| LootEntity {
+                    kind: "minecraft:arrow".into(),
+                    holder: holder.map(str::to_owned),
+                    ..Default::default()
+                }),
+                is_direct: false,
+            }),
+            ..EntityLootParams::default()
+        };
+        let roll = |table: &str, params: &EntityLootParams, with_scores: bool| {
+            let place = LootPlace {
+                scores: with_scores.then(|| scores.clone()),
+                ..Default::default()
+            };
+            with_native_loot_place(place, || {
+                loot.roll_entity(table, &mut LegacyRandom::new(1), params)
+            })
+        };
+        assert_eq!(
+            roll(
+                "test:direct_match",
+                &with_direct(Some("direct-uuid"), true),
+                true
+            )
+            .len(),
+            1
+        );
+        assert!(
+            roll(
+                "test:direct_match",
+                &with_direct(Some("other-uuid"), true),
+                true
+            )
+            .is_empty()
+        );
+        assert!(roll("test:direct_match", &with_direct(None, true), true).is_empty());
+        assert!(roll("test:direct_match", &with_direct(None, false), true).is_empty());
+        // Empty `entity_scores` tests entity presence even without scores or a holder.
+        assert_eq!(
+            roll(
+                "test:direct_presence",
+                &with_direct(Some("other-uuid"), true),
+                false
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            roll("test:direct_presence", &with_direct(None, true), false).len(),
+            1
+        );
+        assert!(roll("test:direct_presence", &with_direct(None, false), true).is_empty());
+        // Referenced predicate (`attacker`) and fixed-holder score provider both resolve.
+        let fixed_drops = roll(
+            "test:fixed_and_ref",
+            &with_direct(Some("direct-uuid"), true),
+            true,
+        );
+        assert_eq!(fixed_drops.len(), 1);
+        assert_eq!(fixed_drops[0].count, 4);
     }
 }
 

@@ -196,8 +196,7 @@ impl crate::game::ServerGame<'_> {
         {
             return false;
         }
-        let attacker = cause.and_then(|t| self.network_entity_id(t));
-        let attack = self.command_attack(attacker.unwrap_or(0), by);
+        let attack = self.command_attack(cause, by);
         self.with_attack(attack, |g| {
             g.hurt_target_from_source(target, amount, ty, by, cause, from)
         })
@@ -206,21 +205,31 @@ impl crate::game::ServerGame<'_> {
     /// `DamageCommand.damage`: an explicit direct entity keeps its actual class and weapon.
     pub(in crate::game::server_side) fn command_attack(
         &self,
-        attacker: i32,
+        cause: Option<Target>,
         direct: Option<Target>,
     ) -> sunrise_sim::health::Attack {
         use sunrise_sim::health::DirectEntity;
+        let holder_of = |target: Target| {
+            self.existing_holder_name(target).or_else(|| {
+                self.network_entity_id(target)
+                    .and_then(|id| u32::try_from(id).ok())
+                    .and_then(|id| self.existing_holder_name_for_id(id))
+            })
+        };
+        let attacker = cause
+            .and_then(|target| self.network_entity_id(target))
+            .unwrap_or(0);
         let mut attack = self.attack_of(attacker);
+        attack.explicit_causing = Some(attacker);
+        attack.attacker_type = cause.map(|target| self.target_type(target));
+        attack.attacker_holder = cause.and_then(holder_of);
         attack.direct = Some(
             direct
                 .and_then(|target| self.network_entity_id(target))
                 .unwrap_or(0),
         );
         attack.direct_type = direct.map(|target| self.target_type(target));
-        attack.direct_holder = direct
-            .and_then(|target| self.network_entity_id(target))
-            .and_then(|id| u32::try_from(id).ok())
-            .and_then(|id| self.existing_holder_name_for_id(id));
+        attack.direct_holder = direct.and_then(holder_of);
         attack.enchantment_direct =
             direct
                 .zip(attack.direct)

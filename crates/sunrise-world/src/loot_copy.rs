@@ -11,10 +11,33 @@ use std::borrow::Cow;
 use std::{cell::RefCell, sync::Arc};
 use sunrise_core::nbt::{Compound, Tag};
 
-/// A holder's scores by objective, as a [`LootPlace`] carries the board: the
-/// facts a `minecraft:score` number provider and a `minecraft:entity_scores`
-/// condition read of `LootContext.getLevel().getScoreboard()`.
+/// Scoreboard values by holder and objective for `minecraft:score` and `minecraft:entity_scores`.
 pub type LootScores = std::collections::BTreeMap<String, std::collections::BTreeMap<String, i32>>;
+
+/// Scoreboard holders and objectives one loot table (and its references) may read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScoreNeeds {
+    /// Whether any provider or condition reads a context entity holder.
+    pub context_targets: bool,
+    /// Fixed holder names requested by `{"type":"fixed","name":...}` score providers.
+    pub fixed_holders: std::collections::BTreeSet<String>,
+    /// Objective names requested by `minecraft:score` or `minecraft:entity_scores`.
+    pub objectives: std::collections::BTreeSet<String>,
+    /// Set when opaque global loot modifiers could roll arbitrary tables.
+    pub all: bool,
+}
+impl ScoreNeeds {
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.objectives.is_empty()
+    }
+    pub fn extend_from(&mut self, other: &Self) {
+        self.context_targets |= other.context_targets;
+        self.all |= other.all;
+        self.fixed_holders
+            .extend(other.fixed_holders.iter().cloned());
+        self.objectives.extend(other.objectives.iter().cloned());
+    }
+}
 
 /// Where a loot roll happens, as a mod's own loot kinds see it:
 /// `LootContextParams.ORIGIN`, `LootContextParams.BLOCK_ENTITY`, and what
@@ -33,13 +56,9 @@ pub struct LootPlace {
     pub block_components: Option<Compound>,
     /// Server command storage, shared without cloning its compounds on a roll.
     pub storage: Option<Arc<StorageData>>,
-    /// The scoreboard holder `LootContextParams.THIS_ENTITY` has
-    /// (`ScoreHolder.getScoreboardName`), which the caller keeps even after the
-    /// entity is gone. None when the roll names no holder.
+    /// Scoreboard holder of `LootContextParams.THIS_ENTITY`, retained even after removal.
     pub this_holder: Option<String>,
-    /// The board's scores (holder, then objective), for the `minecraft:score`
-    /// provider and the `minecraft:entity_scores` condition. None when the roll
-    /// can reach no board.
+    /// Scoreboard entries (holder then objective) needed by this roll, if any.
     pub scores: Option<Arc<LootScores>>,
     /// The level the roll is in.
     pub level: Option<LootLevel>,
@@ -148,7 +167,160 @@ impl super::LootData {
             .map(|id| &self.tables[id])
             .chain(self.modifiers.values())
             .any(may_read_entity_nbt);
+        let mut enchantment_scores = ScoreNeeds::default();
+        let mut visited = ScoreScanVisited::default();
+        for enchantment in &self.enchantments {
+            let effects = &enchantment.effects["minecraft:equipment_drops"];
+            if !effects.is_null() {
+                self.scan_score_needs(effects, &mut visited, &mut enchantment_scores);
+            }
+        }
+        self.enchantment_score_needs = enchantment_scores;
+        self.score_needs_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
+
+    /// Scoreboard holders and objectives needed for rolling `tables` (cached per table).
+    pub fn table_score_needs(&self, tables: &[&str], include_equipment_drops: bool) -> ScoreNeeds {
+        let mut needs = ScoreNeeds::default();
+        if !self.global_modifiers.is_empty() {
+            needs.all = true;
+            return needs;
+        }
+        for &table in tables {
+            let cached = self
+                .score_needs_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(table)
+                .cloned();
+            let table_needs = match cached {
+                Some(entry) => entry,
+                None => {
+                    let mut scanned = ScoreNeeds::default();
+                    if let Some(json) = self.tables.get(table) {
+                        let mut visited = ScoreScanVisited::default();
+                        visited.tables.insert(table.to_owned());
+                        self.scan_score_needs(json, &mut visited, &mut scanned);
+                    }
+                    self.score_needs_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(table.to_owned(), scanned.clone());
+                    scanned
+                }
+            };
+            needs.extend_from(&table_needs);
+        }
+        if include_equipment_drops {
+            needs.extend_from(&self.enchantment_score_needs);
+        }
+        needs
+    }
+
+    fn scan_score_needs(
+        &self,
+        value: &Value,
+        visited: &mut ScoreScanVisited,
+        needs: &mut ScoreNeeds,
+    ) {
+        match value {
+            Value::Object(object) => {
+                if let Some(kind) = object.get("type").and_then(Value::as_str) {
+                    let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+                    match kind {
+                        "score" => {
+                            if let Some(objective) = object.get("score").and_then(Value::as_str) {
+                                needs.objectives.insert(objective.to_owned());
+                            }
+                            match object.get("target") {
+                                Some(Value::String(_)) => needs.context_targets = true,
+                                Some(Value::Object(target)) => {
+                                    match target.get("type").and_then(Value::as_str) {
+                                        Some("fixed" | "minecraft:fixed") => {
+                                            if let Some(name) =
+                                                target.get("name").and_then(Value::as_str)
+                                            {
+                                                needs.fixed_holders.insert(name.to_owned());
+                                            }
+                                        }
+                                        Some("context" | "minecraft:context") => {
+                                            needs.context_targets = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        "entity_scores" => {
+                            if let Some(scores) = object.get("scores").and_then(Value::as_object)
+                                && !scores.is_empty()
+                            {
+                                needs.context_targets = true;
+                                for objective in scores.keys() {
+                                    needs.objectives.insert(objective.clone());
+                                }
+                            }
+                        }
+                        "loot_table" => {
+                            if let Some(id) = object.get("value").and_then(Value::as_str)
+                                && visited.tables.insert(id.to_owned())
+                                && let Some(sub) = self.tables.get(id)
+                            {
+                                self.scan_score_needs(sub, visited, needs);
+                            }
+                        }
+                        "reference" => {
+                            if let Some(id) = object.get("name").and_then(Value::as_str) {
+                                if visited.predicates.insert(id.to_owned())
+                                    && let Some(pred) = self.predicates.get(id)
+                                {
+                                    self.scan_score_needs(pred, visited, needs);
+                                }
+                                if visited.modifiers.insert(id.to_owned())
+                                    && let Some(modifier) = self.modifiers.get(id)
+                                {
+                                    self.scan_score_needs(modifier, visited, needs);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for child in object.values() {
+                    self.scan_score_needs(child, visited, needs);
+                }
+            }
+            Value::Array(array) => {
+                for child in array {
+                    self.scan_score_needs(child, visited, needs);
+                }
+            }
+            Value::String(id) => {
+                if let Some(pred) = self.predicates.get(id)
+                    && visited.predicates.insert(id.clone())
+                {
+                    self.scan_score_needs(pred, visited, needs);
+                }
+                if let Some(modifier) = self.modifiers.get(id)
+                    && visited.modifiers.insert(id.clone())
+                {
+                    self.scan_score_needs(modifier, visited, needs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScoreScanVisited {
+    tables: std::collections::HashSet<String>,
+    predicates: std::collections::HashSet<String>,
+    modifiers: std::collections::HashSet<String>,
 }
 
 /// Cold, conservative metadata: ordinary tables need no entity serialization.

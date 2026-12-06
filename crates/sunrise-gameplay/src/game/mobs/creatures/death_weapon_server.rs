@@ -53,24 +53,121 @@ impl crate::game::ServerGame<'_> {
             shot.arrow_damage_with_base(base) + shot.bonus.damage
         }
     }
-    /// The board's scores as a death's loot roll reads them (`minecraft:score`,
-    /// `minecraft:entity_scores`).
-    pub(in crate::game) fn death_scoreboard(&self) -> sunrise_world::loot::LootScores {
-        self.common
-            .score
-            .board
-            .scores
-            .iter()
-            .map(|(holder, scores)| {
-                (
-                    holder.clone(),
+    /// Collect only scoreboard entries the chosen death roll's tables read, or `None` when unneeded.
+    pub(in crate::game) fn death_scores_for_roll(
+        &self,
+        loot: &sunrise_world::loot::LootData,
+        tables: &[&str],
+        context_holders: &[Option<&str>],
+    ) -> Option<std::sync::Arc<sunrise_world::loot::LootScores>> {
+        let board = &self.common.score.board.scores;
+        if board.is_empty() {
+            return None;
+        }
+        let needs = loot.table_score_needs(tables, true);
+        if needs.is_empty() {
+            return None;
+        }
+        if needs.all {
+            let all: sunrise_world::loot::LootScores = board
+                .iter()
+                .map(|(holder, scores)| {
+                    (
+                        holder.clone(),
+                        scores
+                            .iter()
+                            .map(|(objective, score)| (objective.clone(), score.value))
+                            .collect(),
+                    )
+                })
+                .collect();
+            return (!all.is_empty()).then(|| std::sync::Arc::new(all));
+        }
+        let mut collected = sunrise_world::loot::LootScores::new();
+        let mut add_holder = |holder: &str| {
+            if collected.contains_key(holder) {
+                return;
+            }
+            let Some(scores) = board.get(holder) else {
+                return;
+            };
+            let matched: std::collections::BTreeMap<String, i32> = needs
+                .objectives
+                .iter()
+                .filter_map(|objective| {
                     scores
-                        .iter()
-                        .map(|(objective, score)| (objective.clone(), score.value))
-                        .collect(),
-                )
-            })
-            .collect()
+                        .get(objective)
+                        .map(|score| (objective.clone(), score.value))
+                })
+                .collect();
+            if !matched.is_empty() {
+                collected.insert(holder.to_owned(), matched);
+            }
+        };
+        if needs.context_targets {
+            for holder in context_holders.iter().flatten() {
+                add_holder(holder);
+            }
+        }
+        for holder in &needs.fixed_holders {
+            add_holder(holder);
+        }
+        (!collected.is_empty()).then(|| std::sync::Arc::new(collected))
+    }
+
+    /// Build a `LootEntity` for a resolved damage entity id, falling back to retained provenance.
+    fn provenance_loot_entity(
+        &mut self,
+        id: i32,
+        kind: Option<&str>,
+        holder: Option<&str>,
+    ) -> sunrise_world::loot::LootEntity {
+        use crate::game::server_side::lan_actions_server::CombatPlayer;
+        if let Ok(raw_id) = u32::try_from(id)
+            && let Some(player) = self.combat_player(raw_id)
+        {
+            return match player {
+                CombatPlayer::InPlace => self.killer_loot_entity(self.server.lan_acting),
+                CombatPlayer::Parked(guest) => {
+                    let conn = guest.conn;
+                    self.killer_loot_entity(Some(conn))
+                }
+                CombatPlayer::Displaced(_, _) => sunrise_world::loot::LootEntity {
+                    holder: holder
+                        .map(str::to_owned)
+                        .or_else(|| self.existing_holder_name_for_id(raw_id)),
+                    ..sunrise_world::loot::LootEntity::new("minecraft:player")
+                },
+            };
+        }
+        if let Some(target) = self.level_entity(id) {
+            let mut entity = self.target_loot_entity(target);
+            if entity.holder.is_none() {
+                entity.holder = holder.map(str::to_owned).or_else(|| {
+                    u32::try_from(id)
+                        .ok()
+                        .and_then(|raw| self.existing_holder_name_for_id(raw))
+                });
+            }
+            return entity;
+        }
+        let mut entity = sunrise_world::loot::LootEntity {
+            kind: kind.unwrap_or_default().to_owned(),
+            living: false,
+            holder: holder.map(str::to_owned).or_else(|| {
+                u32::try_from(id)
+                    .ok()
+                    .and_then(|raw| self.existing_holder_name_for_id(raw))
+            }),
+            ..Default::default()
+        };
+        if let Ok(raw) = u32::try_from(id)
+            && self.server.combat.0.charged_exploders.contains(&raw)
+        {
+            entity.powered = true;
+            entity.living = true;
+        }
+        entity
     }
     pub fn drop_death_loot(
         &mut self,
@@ -280,14 +377,13 @@ impl crate::game::ServerGame<'_> {
         let Some(loot) = self.server.server_loot.0.get() else {
             return self.death_experience(m, player_uuid, player_killed, consumed);
         };
+        let provenance = m
+            .last_damage_provenance
+            .as_ref()
+            .filter(|p| p.belongs_to(m.last_damage));
         let player = || killer.clone();
         let damage = m.last_damage.map(|(d, _)| {
-            let direct_kind = d
-                .direct
-                .map(str::to_owned)
-                .or_else(|| m.last_direct.map(str::to_owned))
-                .or_else(|| m.last_direct_type.clone());
-            let source = match d.attacker {
+            let mut source = match d.attacker {
                 Some(Who::Player) => Some(player()),
                 Some(Who::Mob(id)) => self
                     .common
@@ -305,16 +401,66 @@ impl crate::game::ServerGame<'_> {
                             .contains(&id)
                             .then(|| LootEntity {
                                 powered: true,
-                                holder: direct_kind
-                                    .is_none()
-                                    .then(|| m.last_direct_holder.clone())
-                                    .flatten(),
+                                holder: provenance
+                                    .and_then(|p| p.causing_holder.clone())
+                                    .or_else(|| self.existing_holder_name_for_id(id)),
                                 ..LootEntity::new("minecraft:creeper")
                             })
+                    })
+                    // Non-charged exploding or removed causing mobs still keep type and holder.
+                    .or_else(|| {
+                        let kind =
+                            provenance
+                                .and_then(|p| p.causing_type.clone())
+                                .or_else(|| {
+                                    self.server
+                                        .combat
+                                        .0
+                                        .exploded_kinds
+                                        .iter()
+                                        .rev()
+                                        .find(|(mob, _)| *mob == id)
+                                        .map(|(_, kind)| kind.clone())
+                                })?;
+                        Some(LootEntity {
+                            holder: provenance
+                                .and_then(|p| p.causing_holder.clone())
+                                .or_else(|| self.existing_holder_name_for_id(id)),
+                            ..LootEntity::new(&kind)
+                        })
                     }),
-                None => None,
+                None => provenance.filter(|p| p.causing_id != 0).map(|p| {
+                    self.provenance_loot_entity(
+                        p.causing_id,
+                        p.causing_type.as_deref(),
+                        p.causing_holder.as_deref(),
+                    )
+                }),
             };
-            loot_damage(d, source, direct_kind, m.last_direct_holder.clone())
+            if let Some(entity) = source.as_mut()
+                && entity.holder.is_none()
+            {
+                entity.holder = provenance.and_then(|p| p.causing_holder.clone());
+            }
+            let direct = provenance.and_then(|p| {
+                if p.direct_id == 0 {
+                    return None;
+                }
+                if p.direct_id == p.causing_id
+                    && let Some(mut entity) = source.clone()
+                {
+                    if entity.holder.is_none() {
+                        entity.holder = p.direct_holder.clone();
+                    }
+                    return Some(entity);
+                }
+                Some(self.provenance_loot_entity(
+                    p.direct_id,
+                    p.direct_type.as_deref().or(d.direct).or(m.last_direct),
+                    p.direct_holder.as_deref(),
+                ))
+            });
+            loot_damage_with_provenance(d, source, direct, m.last_direct, provenance)
         });
         let vehicle = m.extra.mount.and_then(|id| self.vehicle_loot_entity(id));
         let kind = sunrise_gameplay_common::game::native_hooks::mob_kind(m);
@@ -354,12 +500,38 @@ impl crate::game::ServerGame<'_> {
             [m.core.position.x, m.core.position.y, m.core.position.z],
             None,
         );
-        // `LootContextParams.THIS_ENTITY`'s holder, and the board a
-        // `minecraft:score` provider on the death's direct attacker reads.
+        // Populate `THIS_ENTITY`'s holder and only the scoreboard entries this death roll reads.
         place.this_holder =
             self.existing_holder_name(crate::game::commands::Target::Mob(m.core.id));
-        place.scores = (!self.common.score.board.scores.is_empty())
-            .then(|| std::sync::Arc::new(self.death_scoreboard()));
+        let mob_table = drops::death_loot_table(m, death.mob_drops);
+        let mut roll_tables: Vec<&str> = Vec::with_capacity(2);
+        if let Some(table) = mob_table.as_deref() {
+            roll_tables.push(table);
+        }
+        if death
+            .damage
+            .as_ref()
+            .and_then(|d| d.source.as_ref())
+            .is_some_and(|s| s.kind == "minecraft:creeper" && s.powered)
+            && death.mob_drops
+        {
+            roll_tables.push("minecraft:charged_creeper/root");
+        }
+        let context_holders = [
+            place.this_holder.as_deref(),
+            death
+                .damage
+                .as_ref()
+                .and_then(|d| d.source.as_ref())
+                .and_then(|e| e.holder.as_deref()),
+            death
+                .damage
+                .as_ref()
+                .and_then(|d| d.direct.as_ref())
+                .and_then(|e| e.holder.as_deref()),
+            death.player.as_ref().and_then(|e| e.holder.as_deref()),
+        ];
+        place.scores = self.death_scores_for_roll(&loot, &roll_tables, &context_holders);
         let hurt = accepted.as_ref().map(|hit| hit.source()).or_else(|| {
             source.map(|(damage_type, causing)| {
                 let mut hit = death_hurt_source(damage_type, causing);
@@ -599,23 +771,57 @@ const OWN_CAUSE: [&str; 5] = [
     "minecraft:small_fireball",
 ];
 
+fn loot_damage_with_provenance(
+    d: Damage,
+    source: Option<sunrise_world::loot::LootEntity>,
+    direct: Option<sunrise_world::loot::LootEntity>,
+    last_direct: Option<&'static str>,
+    provenance: Option<&sunrise_sim::health::DamageProvenance>,
+) -> sunrise_world::loot::LootDamage {
+    if let Some(p) = provenance {
+        let direct = direct.or_else(|| {
+            d.direct
+                .or(last_direct)
+                .map(|kind| sunrise_world::loot::LootEntity {
+                    kind: kind.to_owned(),
+                    ..Default::default()
+                })
+        });
+        let own_cause = source.is_none()
+            && !p.explicit_causing
+            && p.causing_id == 0
+            && direct
+                .as_ref()
+                .is_some_and(|entity| OWN_CAUSE.contains(&&*entity.kind));
+        let source = if own_cause { direct.clone() } else { source };
+        let (direct, is_direct) = match direct {
+            Some(direct) => {
+                let same = own_cause || (p.causing_id != 0 && p.causing_id == p.direct_id);
+                (Some(direct), same)
+            }
+            None if p.explicit_direct_none => (None, source.is_none()),
+            None if p.causing_id != 0 && p.direct_id == 0 => (None, false),
+            None => (source.clone(), true),
+        };
+        return sunrise_world::loot::LootDamage {
+            kind: source_damage_type(d).into(),
+            source,
+            direct,
+            is_direct,
+        };
+    }
+    loot_damage(d, source, d.direct.or(last_direct))
+}
+
 fn loot_damage(
     d: Damage,
     source: Option<sunrise_world::loot::LootEntity>,
-    direct_kind: Option<String>,
-    direct_holder: Option<String>,
+    direct_kind: Option<&str>,
 ) -> sunrise_world::loot::LootDamage {
-    // The entity that landed the blow when it was not the attacker, as the hit recorded it. A
-    // blow with no recorded one (a `/damage` of an arrow's type) has none: the damage source's
-    // direct entity is its causing entity, or no entity at all.
     let projectile = direct_kind.map(|kind| sunrise_world::loot::LootEntity {
-        kind,
-        holder: direct_holder.clone(),
+        kind: kind.to_owned(),
         ..Default::default()
     });
-    // An arrow, a thrown trident or a fireball with no owner is its own causing entity
-    // (`damageSources().arrow(this, owner == null ? this : owner)`, and the trident's and
-    // fireballs' alike): both `source` and `direct`, so the blow is direct.
     let own_cause = d.attacker.is_none()
         && projectile
             .as_ref()
@@ -626,22 +832,7 @@ fn loot_damage(
         source
     };
     let is_direct = projectile.is_none() || own_cause;
-    let direct = projectile.or_else(|| {
-        source
-            .clone()
-            .map(|mut entity| {
-                if entity.holder.is_none() {
-                    entity.holder = direct_holder.clone();
-                }
-                entity
-            })
-            .or_else(|| {
-                direct_holder.map(|holder| sunrise_world::loot::LootEntity {
-                    holder: Some(holder),
-                    ..Default::default()
-                })
-            })
-    });
+    let direct = projectile.or_else(|| source.clone());
     sunrise_world::loot::LootDamage {
         kind: source_damage_type(d).into(),
         source,

@@ -20,6 +20,8 @@ fn data(tables: Vec<(&str, Value)>) -> LootData {
         holder_sets: Default::default(),
         component_defaults: Arc::default(),
         copies_entity_nbt: false,
+        enchantment_score_needs: ScoreNeeds::default(),
+        score_needs_cache: Mutex::new(HashMap::new()),
         bindings,
         tables,
         global_modifiers: Arc::default(),
