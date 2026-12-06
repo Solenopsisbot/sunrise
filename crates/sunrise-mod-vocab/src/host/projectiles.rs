@@ -47,21 +47,8 @@ pub trait ProjectilesServerHost {
     /// Narrows an entity to a cast fishing hook. None for another kind, a
     /// stale handle, a client, or a hook taken out for its tick.
     fn fishing_hook(&self, entity: EntityRef) -> Option<FishingHookRef>;
-    /// Side: server.
-    /// `FishingRodItem.use`'s cast, for a rod a mod drives: builds
-    /// `FishingHook(player, level, luck, lure)` with the given `luck` and
-    /// `lure` (not read from the stack's enchantment effects), has it join the
-    /// level through `entity_join_level` and sets it as the player's
-    /// `fishing` hook. The hook starts at the owner's eyes minus 0.3 blocks
-    /// along the look direction and is aimed with `Projectile.shoot`'s three
-    /// draws from the hook's own random; negative `luck` and `lure` values are
-    /// clamped to zero (as vanilla's `FishingHook` constructor clamps `luck`
-    /// and `lureSpeed` with `Math.max(0, ...)`). None for a client,
-    /// a stale, dead or non-player owner, one already holding a hook, or a join a mod
-    /// cancels (`canceled`), in which case nothing is cast and the player is
-    /// left without one. Does not consume the rod, play its sound, award its
-    /// statistic or apply the rod's `projectile_spawned` enchantment effects:
-    /// the caller's own rod does.
+    /// Side: server. Casts `FishingHook(player, level, luck, lure)` (clamping negative `luck`/`lure` to 0, starting at eye height offset 0.3 horizontally along yaw with `FishingHook`'s three `triangle(0.5, 0.0103365)` velocity draws), joins it through `entity_join_level` (at commit in an open transaction), and installs it as `Player.fishing`; `None` on client, partial/unavailable hosts, exhausted ids, stale/dead/non-player owner, existing or extracted hook, or canceled/discarded join.
+    #[decline_unavailable]
     fn spawn_fishing_hook(
         &mut self,
         player: PlayerRef,
@@ -102,9 +89,7 @@ pub trait ProjectilesBackend {
     /// `FishingHook.isOpenWaterFishing`, which the `fishing` loot's
     /// `in_open_water` predicate reads. None for a stale handle.
     fn fishing_hook_open_water(&self, hook: FishingHookRef) -> Option<bool>;
-    /// Side: server.
-    /// `Player.fishing`: the player's current cast hook. None when they have
-    /// none, for a stale player handle, or for a client.
+    /// Side: server. `Player.fishing`: the player's current live cast hook, or `None` when absent, discarded/pending-removed, stale, or on a client.
     fn player_fishing_hook(&self, player: PlayerRef) -> Option<FishingHookRef>;
 }
 /// The handles' writes of the `projectiles` area, implemented by the game and reached through [`BackendMut`].
@@ -158,15 +143,6 @@ pub trait ProjectilesBackendMut {
     /// `AbstractArrow.setCritArrow`; clients see the flag at once through the
     /// entity data. False for a stale handle or a projectile that is not an arrow.
     fn projectile_set_critical(&mut self, projectile: ProjectileRef, critical: bool) -> bool;
-    /// Side: server.
-    /// `FishingHook.retrieve(rod)`: reels the hook in for a rod a mod drives. A
-    /// hooked entity or item is pulled toward the player and `fishing_rod_hooked`
-    /// fires; a bite rolls its catch and spawns it, with `item_fished`
-    /// (NeoForge's `ItemFishedEvent`) able to change the catch, the rod damage or
-    /// cancel the rewards. Returns the rod damage vanilla would apply, for the
-    /// caller to wear its own stack its own way; a negative value wears nothing,
-    /// as `ItemStack.hurtAndBreak` does. The hook is taken out of the level as
-    /// `Entity.discard`. None for a stale handle, a hook that is not the player's
-    /// current one, or a client; nothing is reeled in then.
+    /// Side: server. `FishingHook.retrieve(rod)` in the current level: checks `shouldStopFishing` (live non-spectator owner, held `FISHING_ROD_CAST`-capable rod, squared distance `<= 1024`; discards and returns `Some(0)` when ineligible), else pulls any hooked entity/item (`fishing_rod_hooked`) or rolls/spawns bite loot (`item_fished`), discards the hook (`entity_leave_level`), and returns raw signed `i32` rod damage (`ItemStack.hurtAndBreak` applies non-zero negative deltas as negative damage changes clamped at zero); `None` for a stale handle, a hook in another level, a non-current hook, or a client.
     fn fishing_hook_retrieve(&mut self, hook: FishingHookRef, rod: &ItemStack) -> Option<i32>;
 }

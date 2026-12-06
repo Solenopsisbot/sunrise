@@ -976,6 +976,8 @@ pub struct ServerState {
     /// the pulls on them waiting for the hub (game/items/fishing.rs).
     pub(in crate::game::server_side) hook_targets: Vec<crate::game::fishing::HookTarget>,
     pub(in crate::game::server_side) hook_pulls: Vec<(u32, sunrise_core::geometry::Vec3)>,
+    /// Fishing hooks temporarily extracted for ticking or retrieval, keyed by owner and level.
+    pub(in crate::game::server_side) extracted_hooks: Vec<crate::game::fishing::ExtractedHook>,
     /// Mace smash knockback on the other players from a guest's turn, waiting
     /// for it to end (game/items/mace.rs).
     pub(in crate::game::server_side) smash_pushes: Vec<crate::game::mace::SmashPush>,
@@ -1416,6 +1418,7 @@ impl ServerState {
             late_wind_pushes: Default::default(),
             hook_targets: Default::default(),
             hook_pulls: Default::default(),
+            extracted_hooks: Default::default(),
             smash_pushes: Default::default(),
             sweeps: Default::default(),
             trader: Default::default(),

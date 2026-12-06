@@ -14,7 +14,9 @@ impl crate::game::ServerGame<'_> {
             return Some((h, false));
         }
         let (id, join, position, velocity) = (h.id, h.join, h.position, h.velocity);
+        let caster = self.server.lan_acting;
         let target = self.native_impact_target(hit);
+        self.release_extracted_hook(caster, id);
         self.common.hook.put_back(h);
         let canceled = self.native_separate_projectile_impact(
             id,
@@ -31,6 +33,7 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let h = self.common.hook.extract()?;
+        self.reserve_extracted_hook(caster, self.common.dim.key(), id);
         if self
             .common
             .persist

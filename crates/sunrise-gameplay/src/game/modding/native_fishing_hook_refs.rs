@@ -1,19 +1,16 @@
-//! Fishing-hook handles for native server mods. A cast hook lives with the
-//! player who cast it, not in a level list, so a handle finds it through them.
+//! Fishing-hook handles for native server mods, resolved through the casting player's hook slot.
 use super::commands::Target;
 use mod_api::{EntityRef, FishingHookRef, PlayerRef};
 use sunrise_items::items::ItemStack;
 
 impl crate::game::ServerGame<'_> {
-    /// Narrows an entity to a cast fishing hook. None for another kind, a
-    /// stale handle, a client, or a hook taken out for its tick.
+    /// Narrows an entity to a live cast fishing hook in the current level, or `None` when stale, extracted, or on a client.
     pub fn fishing_hook(&self, entity: EntityRef) -> Option<FishingHookRef> {
         matches!(self.native_entity_target(entity)?, Target::Hook(_))
             .then(|| FishingHookRef::new(entity))
     }
 
-    /// `FishingHook.getPlayerOwner`: the player who cast it. None for a stale
-    /// handle.
+    /// `FishingHook.getPlayerOwner`: the player who cast it, or `None` for a stale handle.
     pub(in crate::game) fn fishing_hook_player_owner(
         &self,
         hook: FishingHookRef,
@@ -30,8 +27,7 @@ impl crate::game::ServerGame<'_> {
         self.entity(id)
     }
 
-    /// `FishingHook.getHookedIn`: what it holds. None when it holds nothing,
-    /// what it holds is gone, or for a stale handle.
+    /// `FishingHook.getHookedIn`: what the hook holds, or `None` when empty, gone, or stale.
     pub(in crate::game) fn fishing_hook_hooked_in(
         &self,
         hook: FishingHookRef,
@@ -41,18 +37,17 @@ impl crate::game::ServerGame<'_> {
         self.entity(found.hooked_in()?)
     }
 
-    /// `FishingHook.isOpenWaterFishing`, which the `fishing` loot's
-    /// `in_open_water` predicate reads. None for a stale handle.
+    /// `FishingHook.isOpenWaterFishing`: whether the hook counts as open-water fishing, or `None` for a stale handle.
     pub(in crate::game) fn fishing_hook_open_water(&self, hook: FishingHookRef) -> Option<bool> {
         self.fishing_hook(hook.entity())?;
         let (found, _) = self.fishing_hook_by_id(hook.entity().id())?;
         Some(found.open_water())
     }
 
-    /// `Player.fishing`: the player's current cast hook. None when they have
-    /// none, for a stale player handle, or for a client.
+    /// `Player.fishing`: the player's current live cast hook, or `None` when absent, removed/pending-removed, stale, or on a client.
     pub fn player_fishing_hook(&self, player: PlayerRef) -> Option<FishingHookRef> {
         use sunrise_gameplay_common::game::native_server::PlayerRead;
+        use sunrise_sim::join_seq::residency::table::EntityLookup;
         if !self.common.is_logical_server() {
             return None;
         }
@@ -68,18 +63,22 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()?
                 .id(),
         };
-        Some(FishingHookRef::new(EntityRef::new(
-            player.entity().epoch(),
-            id,
-        )))
+        if self.server.held_out.contains(&id) {
+            return None;
+        }
+        match self.server_resident_entity(id) {
+            EntityLookup::Found {
+                value: Target::Hook(_),
+                ..
+            } => Some(FishingHookRef::new(EntityRef::new(
+                player.entity().epoch(),
+                id,
+            ))),
+            _ => None,
+        }
     }
 
-    /// `FishingRodItem.use`'s cast for a rod a mod drives: the acting player's
-    /// hook, with `luck` and `lure` clamped to at least zero (`Math.max(0, ...)`
-    /// as in vanilla's `FishingHook` constructor), joined through
-    /// `entity_join_level` and set as their `fishing`. None for a client, a
-    /// stale, dead or non-player owner, one already holding a hook, or a
-    /// canceled join; nothing is cast then.
+    /// Casts a fishing hook for `player` with clamped `luck`/`lure` and joins it through `entity_join_level`, returning `None` on refusal.
     pub fn spawn_fishing_hook(
         &mut self,
         player: PlayerRef,
@@ -101,11 +100,7 @@ impl crate::game::ServerGame<'_> {
         hook
     }
 
-    /// `FishingHook.retrieve(rod)` for a rod a mod drives: reels the player's
-    /// current hook in, pulling what it holds, rolling a bite's catch with
-    /// `item_fished` and `fishing_rod_hooked`, and taking the hook out of the
-    /// level. Returns the rod damage vanilla would apply; None for a stale
-    /// handle, a hook that is not the player's current one, or a client.
+    /// Reels in a current-level cast hook via `FishingHook.retrieve(rod)` with `shouldStopFishing` guards, returning signed rod damage or `None`.
     pub fn fishing_hook_retrieve(&mut self, hook: FishingHookRef, rod: &ItemStack) -> Option<i32> {
         self.fishing_hook(hook.entity())?;
         let id = hook.entity().id();

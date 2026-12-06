@@ -116,6 +116,24 @@ pub(in crate::game) struct HookTarget {
     pub(in crate::game) id: u32,
     pub(in crate::game) bounds: Aabb,
 }
+/// Fishing hook temporarily extracted during ticking or retrieval, keyed by owner and level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game::server_side) struct ExtractedHook {
+    pub(in crate::game::server_side) caster: Option<u32>,
+    pub(in crate::game::server_side) dimension: mod_api::DimensionKey,
+    pub(in crate::game::server_side) id: u32,
+}
+/// Releases an extracted fishing hook's per-owner reservation when its callback scope exits.
+struct HookExtractionGuard<'a, 'g> {
+    game: &'a mut crate::game::ServerGame<'g>,
+    caster: Option<u32>,
+    id: u32,
+}
+impl Drop for HookExtractionGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.game.release_extracted_hook(self.caster, self.id);
+    }
+}
 #[cfg(test)]
 pub(in crate::game::server_side) fn segment_entry(
     start: Vec3,
@@ -274,6 +292,7 @@ impl crate::game::ServerGame<'_> {
             damage: 0,
             extra: None,
         };
+        let old_offhand = self.common.offhand.replace(rod.clone());
         let mut rows = Vec::new();
         for seed in [0_i64, 1, 42, 123456789, -1] {
             let position = self
@@ -314,6 +333,7 @@ impl crate::game::ServerGame<'_> {
                 "seed": seed, "level_next": self.common.world.random.next_long(), "items": items, "xp": xp,
             }));
         }
+        self.common.offhand = old_offhand;
         rows
     }
     /// Exercise `FishingHook.tick` in a still-water block on the server.
@@ -428,6 +448,57 @@ impl crate::game::ServerGame<'_> {
         self.common.held().is_some_and(|s| self.casts(s))
             || self.common.offhand.as_ref().is_some_and(|s| self.casts(s))
     }
+    /// `FishingHook.shouldStopFishing`: true unless the owner is alive, non-spectator, holds a casting rod, and is within 32 blocks.
+    fn should_stop_fishing(&self, hook: &Hook) -> bool {
+        let Some(player) = self.native_live_acting_body() else {
+            return true;
+        };
+        if player.health.dead || self.common.spectator() || !self.holds_rod() {
+            return true;
+        }
+        let owner = player.position;
+        let d2 = (hook.position.x - owner.x).powi(2)
+            + (hook.position.y - owner.y).powi(2)
+            + (hook.position.z - owner.z).powi(2);
+        d2.is_nan() || d2 > 1024.0
+    }
+    /// Whether `caster` currently has a fishing hook extracted for ticking or retrieval.
+    pub(in crate::game::server_side) fn has_extracted_hook(&self, caster: Option<u32>) -> bool {
+        self.server
+            .extracted_hooks
+            .iter()
+            .any(|entry| entry.caster == caster)
+    }
+    /// Reserves `caster`'s hook slot while hook `id` is temporarily extracted.
+    pub(in crate::game::server_side) fn reserve_extracted_hook(
+        &mut self,
+        caster: Option<u32>,
+        dimension: mod_api::DimensionKey,
+        id: u32,
+    ) {
+        if !self
+            .server
+            .extracted_hooks
+            .iter()
+            .any(|entry| entry.caster == caster && entry.id == id)
+        {
+            self.server.extracted_hooks.push(ExtractedHook {
+                caster,
+                dimension,
+                id,
+            });
+        }
+    }
+    /// Releases `caster`'s extraction reservation for hook `id`.
+    pub(in crate::game::server_side) fn release_extracted_hook(
+        &mut self,
+        caster: Option<u32>,
+        id: u32,
+    ) {
+        self.server
+            .extracted_hooks
+            .retain(|entry| !(entry.caster == caster && entry.id == id));
+    }
     /// `FishingRodItem.use`.
     pub fn use_fishing_rod(&mut self, stack: &ItemStack) -> bool {
         if !self.is_rod(stack) {
@@ -461,12 +532,14 @@ impl crate::game::ServerGame<'_> {
             self.damage_held(damage);
             let pitch = 0.4 / (self.common.world.random.next_float() * 0.4 + 0.8);
             self.server_play_sound("minecraft:entity.fishing_bobber.retrieve", at, 1.0, pitch);
-            // A rod that broke during retrieval is now an empty ItemStack,
-            // whose use-effects component is absent.
+            // A rod that broke during retrieval is now an empty ItemStack without use effects.
             if let Some(rod) = self.common.held().cloned() {
                 self.use_vibration(&rod, "minecraft:item_interact_finish");
             }
         } else {
+            if self.has_extracted_hook(self.server.lan_acting) {
+                return false;
+            }
             let pitch = 0.4 / (self.common.world.random.next_float() * 0.4 + 0.8);
             self.server_play_sound("minecraft:entity.fishing_bobber.throw", at, 0.5, pitch);
             // FishingRodItem samples lure time, then luck, from the fisher's stream.
@@ -495,18 +568,27 @@ impl crate::game::ServerGame<'_> {
         self.swing_arm();
         true
     }
-    /// `FishingHook(Player, Level, luck, lure)` and `Level.addFreshEntity`, for
-    /// a rod a mod drives (`spawn_fishing_hook`): casts the acting player's hook
-    /// with `luck` and `lure` clamped to at least zero (matching vanilla's
-    /// `FishingHook` constructor, `Math.max(0, ...)`), not read from a stack.
-    /// None when they already hold a hook, have no body, or a mod cancels the
-    /// join (`entity_join_level`); nothing is cast then.
+    /// Casts `FishingHook(Player, Level, luck, lure)` with clamped `luck`/`lure` and joins it via `entity_join_level`, returning `None` on refusal.
     pub(in crate::game) fn cast_fishing_hook(
         &mut self,
         luck: i32,
         lure: i32,
     ) -> Option<FishingHookRef> {
-        if self.common.hook.is_some() {
+        if let Some(existing) = self.common.hook.as_ref() {
+            let existing_target = super::commands::Target::Hook(existing.id);
+            if self.common.persist.removals.contains(&existing_target) {
+                let existing_id = existing.id;
+                self.common
+                    .persist
+                    .removals
+                    .retain(|t| *t != existing_target);
+                self.common.hook.discard();
+                self.forget_entity(existing_id);
+            } else {
+                return None;
+            }
+        }
+        if self.has_extracted_hook(self.server.lan_acting) || self.entity_ids_exhausted() {
             return None;
         }
         let (pos, eye_height) = self
@@ -526,8 +608,7 @@ impl crate::game::ServerGame<'_> {
         // The hook's own random (`Entity.random`).
         let mut random = random_source::entity();
         let uuid = sunrise_sim::save::insecure_uuid(&mut random);
-        // FishingHook's second random is reseeded from UUID/game time on
-        // use, but its construction still takes its own unique seed.
+        // FishingHook's synchronized random is reseeded on use, but still consumes a unique seed at construction.
         let _synchronized = random_source::create();
         let v = cast_velocity(y_sin, y_cos, dir_y, &mut random);
         let [hook_yaw, hook_pitch] = hook_rotation(v);
@@ -548,7 +629,7 @@ impl crate::game::ServerGame<'_> {
             left_owner: false,
             yaw: hook_yaw,
             pitch: hook_pitch,
-            // Projectile.shoot ends with yRotO = getYRot(), xRotO = getXRot().
+            // FishingHook initializes yRotO/xRotO to its initial yaw/pitch.
             previous_yaw: hook_yaw,
             previous_pitch: hook_pitch,
             last_deflected_by: None,
@@ -570,48 +651,39 @@ impl crate::game::ServerGame<'_> {
             random,
             base: Default::default(),
         });
-        // `FishingRodItem.use` adds it with `Projectile.spawnProjectile`, so
-        // `entity_join_level` hears it as it joins.
-        if !self.admit_fishing_hook_join(id) {
-            if self.common.hook.as_ref().is_some_and(|h| h.id == id) {
-                self.common.hook.discard();
-            }
-            return None;
-        }
-        if !self.common.hook.as_ref().is_some_and(|h| h.id == id) {
+        let join = self.common.hook.as_ref()?.join;
+        // Announce through the entity join/transaction lifecycle, retiring rejected candidates by identity.
+        if !self.announce_fresh_fishing_hook_join(id, join) {
             return None;
         }
         let epoch = self.common.native_lifecycle.epoch()?;
-        Some(FishingHookRef::new(EntityRef::new(epoch, id)))
+        if !self
+            .common
+            .hook
+            .as_ref()
+            .is_some_and(|h| h.id == id && h.join == join)
+        {
+            return None;
+        }
+        self.fishing_hook(EntityRef::new(epoch, id))
     }
-    /// Tells `entity_join_level` for the freshly cast hook `id`, as
-    /// `Level.addFreshEntity` does. False, and the hook must go back out, when a
-    /// mod cancels the join. Nothing is told with no mod loaded.
-    fn admit_fishing_hook_join(&mut self, id: u32) -> bool {
-        let Some(epoch) = self.common.native_lifecycle.epoch() else {
-            return true;
-        };
-        let Some(position) = self.common.hook.as_ref().map(|hook| hook.position) else {
-            return false;
-        };
-        let mut canceled = false;
-        self.native_entity_join_level(
-            self.common.dim.id(),
-            "minecraft:fishing_bobber",
-            [position.x, position.y, position.z],
-            false,
-            EntityRef::new(epoch, id),
-            &mut canceled,
-        );
-        !canceled
-    }
-    /// `FishingHook.retrieve`: the rod damage it costs, and takes the acting
-    /// player's cast hook out of the level. None when none is cast.
+    /// `FishingHook.retrieve`: returns signed rod damage and removes the acting player's cast hook, or `None` when absent.
     pub fn retrieve_hook_damage(&mut self, rod: &ItemStack) -> Option<i32> {
         let mut hook = self.common.hook.extract()?;
         let (id, join) = (hook.id, hook.join);
-        let damage = self.retrieve_hook_extracted(rod, &mut hook);
+        let caster = self.server.lan_acting;
+        let dim = self.common.dim.key();
+        self.reserve_extracted_hook(caster, dim, id);
+        let damage = {
+            let guard = HookExtractionGuard {
+                game: self,
+                caster,
+                id,
+            };
+            guard.game.retrieve_hook_extracted(rod, &mut hook)
+        };
         self.common.hook.retire_extracted(id, join);
+        self.native_entity_left(id);
         crate::game::record_departure!(
             self.common.dim,
             id,
@@ -620,12 +692,14 @@ impl crate::game::ServerGame<'_> {
         );
         Some(damage)
     }
-    /// `FishingHook.retrieve` as the rod item wears from it: `0` when no hook
-    /// is out, and a negative override wears nothing (`ItemStack.hurtAndBreak`).
+    /// `FishingHook.retrieve` as Sunrise's held-rod wear applies it: `0` when no hook is out or when negative.
     pub fn retrieve_hook(&mut self, rod: &ItemStack) -> u32 {
         self.retrieve_hook_damage(rod).unwrap_or(0).max(0) as u32
     }
     pub fn retrieve_hook_extracted(&mut self, rod: &ItemStack, hook: &mut Hook) -> i32 {
+        if self.should_stop_fishing(hook) {
+            return 0;
+        }
         let Some(p) = self.common.player.as_ref() else {
             return 0;
         };
@@ -1071,13 +1145,25 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<R> {
         let hook = self.common.hook.extract()?;
         let (id, join) = (hook.id, hook.join);
-        match work(self, hook) {
+        let caster = self.server.lan_acting;
+        let dim = self.common.dim.key();
+        self.reserve_extracted_hook(caster, dim, id);
+        let outcome = {
+            let guard = HookExtractionGuard {
+                game: self,
+                caster,
+                id,
+            };
+            work(guard.game, hook)
+        };
+        match outcome {
             Some((hook, result)) => {
                 self.common.hook.put_back(hook);
                 Some(result)
             }
             None => {
                 self.common.hook.retire_extracted(id, join);
+                self.native_entity_left(id);
                 crate::game::record_departure!(
                     self.common.dim,
                     id,
@@ -1105,14 +1191,10 @@ impl crate::game::ServerGame<'_> {
         mut h: Hook,
     ) -> Option<Hook> {
         h.needs_sync = false;
-        let owner = self.common.player.as_ref().map(|p| p.position)?;
-        // shouldStopFishing: a rod in either hand, within 32 blocks.
-        let d2 = (h.position.x - owner.x).powi(2)
-            + (h.position.y - owner.y).powi(2)
-            + (h.position.z - owner.z).powi(2);
-        if !self.holds_rod() || d2 > 1024.0 {
+        if self.should_stop_fishing(&h) {
             return None;
         }
+        let owner = self.common.player.as_ref().map(|p| p.position)?;
         h.tick_count += 1;
         h.previous_yaw = h.yaw;
         h.previous_pitch = h.pitch;
@@ -1757,6 +1839,7 @@ impl crate::game::ServerGame<'_> {
         {
             play.hook.discard();
         }
+        self.native_entity_left(id);
     }
 }
 

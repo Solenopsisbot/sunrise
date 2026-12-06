@@ -400,25 +400,7 @@ impl crate::game::ServerGame<'_> {
     ) {
         self.fire_entity_enter_love_mode(entity, kind, player);
     }
-    /// An entity joins the server level `dimension` (NeoForge's
-    /// `EntityJoinLevelEvent`): vanilla's `PersistentEntitySectionManager.addEntity`.
-    /// `loaded_from_disk` is true for an entity coming back with its chunk,
-    /// false for one added fresh (`addFreshEntity`: a drop, an orb, `/summon`,
-    /// an arrival through a portal). `entity` is its ID and `kind` its type
-    /// (`minecraft:item`). It is already in the level's lists, so helpers that
-    /// take an entity ID find it. Set `canceled` to keep it out: it is taken
-    /// back out as if never added, and a `/summon` of it fails. Tells every
-    /// kind in the game's entity lists (items, orbs, mobs, boats, minecarts,
-    /// armor stands, primed TNT, falling blocks, projectiles, rockets,
-    /// tridents, end crystals, the dragon, cushions, paintings, item frames),
-    /// and a cast fishing hook (`minecraft:fishing_bobber`),
-    /// once each, in the order they were created; check `kind`. A drop, an
-    /// orb, a mob, a `/summon` and a chunk's entities are told at once, any
-    /// other spawn between the tick's phases (it is checked after the blocks,
-    /// the vehicles, the projectiles, the items and the mobs, and at the
-    /// tick's end). A mod that cancels one of the others sees it removed
-    /// before it ticks again. Not told: the entities Sunrise keeps without
-    /// simulating (displays, markers, interactions). Server-side.
+    /// Dispatches `entity_join_level` (`EntityJoinLevelEvent`, including cast `minecraft:fishing_bobber` hooks at cast or transaction commit) on the server.
     pub(crate) fn native_entity_join_level(
         &mut self,
         dimension: &str,

@@ -217,6 +217,136 @@ impl crate::game::ServerGame<'_> {
         self.common.native_lifecycle.admitting_joins.pop();
         kept
     }
+
+    /// Announces a cast fishing hook join now, or holds it for transaction/commit publication while running `entity_constructing`.
+    pub(in crate::game) fn announce_fresh_fishing_hook_join(
+        &mut self,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+    ) -> bool {
+        if !self.common.is_logical_server() || mod_api::__private::mods().is_empty() {
+            return true;
+        }
+        if self.common.hold_announcement(
+            sunrise_gameplay_common::game::transactions::entities::Announcement::FreshFishingHook {
+                id,
+                join,
+            },
+        ) {
+            self.construct_joining(id, "minecraft:fishing_bobber");
+            return true;
+        }
+        self.admit_fresh_fishing_hook_join(id, join)
+    }
+
+    /// Admits one cast fishing hook by `(id, join)`, either at cast or when its transaction/commit queue runs.
+    pub(in crate::game) fn admit_fresh_fishing_hook_join(
+        &mut self,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+    ) -> bool {
+        if self.join_was_announced(id) {
+            return true;
+        }
+        let Some(at) = self.live_fishing_hook_position_by_identity(id, join) else {
+            return false;
+        };
+        if join > self.common.persist.joined_seq {
+            self.common.persist.admitted_joins.push((join, id));
+        }
+        self.common.native_lifecycle.admitting_joins.push(id);
+        let kept = self.admit_fishing_hook(id, join, at);
+        self.common.native_lifecycle.admitting_joins.pop();
+        kept
+    }
+
+    /// Runs `entity_constructing` and `entity_join_level` for cast hook `(id, join)`, retiring rejected or discarded candidates by identity.
+    fn admit_fishing_hook(
+        &mut self,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+        at: Vec3,
+    ) -> bool {
+        let mut canceled = false;
+        let dimension = self.common.dim.id();
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.push(id);
+        let admission = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.construct_joining(id, "minecraft:fishing_bobber");
+            if let Some(epoch) = self.common.native_lifecycle.epoch() {
+                self.native_entity_join_level(
+                    dimension,
+                    "minecraft:fishing_bobber",
+                    [at.x, at.y, at.z],
+                    false,
+                    mod_api::EntityRef::new(epoch, id),
+                    &mut canceled,
+                );
+            }
+        }));
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.pop();
+        if canceled || admission.is_err() {
+            self.retire_refused_fishing_hook(id, join);
+            if let Err(payload) = admission {
+                std::panic::resume_unwind(payload);
+            }
+            self.common.persist.joins_canceled += 1;
+            return false;
+        }
+        if self
+            .live_fishing_hook_position_by_identity(id, join)
+            .is_some()
+        {
+            self.file_admitted_join(id, "minecraft:fishing_bobber".to_owned(), at);
+            true
+        } else {
+            if self.common.persist.removals.contains(&Target::Hook(id)) {
+                self.retire_refused_fishing_hook(id, join);
+            }
+            false
+        }
+    }
+
+    /// Returns the position of the live, non-removed fishing hook matching `(id, join)` in the current level.
+    fn live_fishing_hook_position_by_identity(
+        &self,
+        id: u32,
+        join: sunrise_sim::join_seq::JoinSeq,
+    ) -> Option<Vec3> {
+        let epoch = self.common.native_lifecycle.epoch()?;
+        self.fishing_hook(mod_api::EntityRef::new(epoch, id))?;
+        let (hook, _) = self.fishing_hook_by_id(id)?;
+        (hook.id == id && hook.join == join).then_some(hook.position)
+    }
+
+    /// Retires a refused or discarded candidate fishing hook matching exact identity `(id, join)`.
+    fn retire_refused_fishing_hook(&mut self, id: u32, join: sunrise_sim::join_seq::JoinSeq) {
+        self.common
+            .persist
+            .removals
+            .retain(|t| *t != Target::Hook(id));
+        if self
+            .common
+            .hook
+            .as_ref()
+            .is_some_and(|hook| hook.id == id && hook.join == join)
+        {
+            self.common.hook.discard();
+        } else if let Some(host) = self.server.lan.as_mut() {
+            for play in host.play.values_mut() {
+                if play
+                    .hook
+                    .as_ref()
+                    .is_some_and(|hook| hook.id == id && hook.join == join)
+                {
+                    play.hook.discard();
+                    break;
+                }
+            }
+        }
+        self.forget_entity(id);
+    }
     /// [`Self::native_joins_flush`], never announcing the entities `removed` names and, with a
     /// `through`, none that joined after it: a root commit's, for the entities its transaction
     /// added and removed, each held flush keeping its own `loaded_from_disk`.
@@ -724,6 +854,33 @@ impl crate::game::ServerGame<'_> {
         self.server.others.0.iter().for_each(|e| seen(e.id));
         if let Some(d) = self.common.entities.dragon.as_ref() {
             seen(d.id);
+        }
+        let dim_key = self.common.dim.key();
+        if let Some(hook) = self.common.hook.as_ref()
+            && self
+                .common
+                .hook
+                .resident_location()
+                .is_none_or(|at| at.owner.dimension == dim_key)
+        {
+            seen(hook.id());
+        }
+        if let Some(host) = self.server.lan.as_ref() {
+            for play in host.play.values() {
+                if let Some(hook) = play.hook.as_ref()
+                    && play
+                        .hook
+                        .resident_location()
+                        .is_none_or(|at| at.owner.dimension == dim_key)
+                {
+                    seen(hook.id());
+                }
+            }
+        }
+        for extracted in &self.server.extracted_hooks {
+            if extracted.dimension == dim_key {
+                seen(extracted.id);
+            }
         }
         while let Some(i) = self.common.persist.live.iter().position(|l| !l.2) {
             let (id, kind, _) = self.common.persist.live.remove(i);

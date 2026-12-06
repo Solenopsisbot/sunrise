@@ -84,6 +84,8 @@ pub enum Announcement {
     },
     /// `addFreshEntity` for one row, independent of unrelated joins held by `item_toss`.
     FreshJoin { handle: EntityHandle, id: u32 },
+    /// `addFreshEntity` for a cast fishing hook, identified by entity id and join sequence.
+    FreshFishingHook { id: u32, join: JoinSeq },
     /// `native_entity_left`.
     Left(u32),
     /// `native_leaves_flush`.
@@ -92,7 +94,10 @@ pub enum Announcement {
 
 impl Announcement {
     pub fn is_join(self) -> bool {
-        matches!(self, Self::Joins { .. } | Self::FreshJoin { .. })
+        matches!(
+            self,
+            Self::Joins { .. } | Self::FreshJoin { .. } | Self::FreshFishingHook { .. }
+        )
     }
 }
 

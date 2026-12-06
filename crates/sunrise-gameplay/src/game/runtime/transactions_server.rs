@@ -2366,6 +2366,11 @@ impl crate::game::ServerGame<'_> {
                     self.admit_fresh_join(handle, id);
                 }
             }
+            entities::Announcement::FreshFishingHook { id, join } => {
+                if !removed.contains(&id) {
+                    self.admit_fresh_fishing_hook_join(id, join);
+                }
+            }
             entities::Announcement::Left(id) => self.entity_left_now(id),
             entities::Announcement::Leaves => {
                 self.native_removals_flush();
@@ -2476,12 +2481,35 @@ impl crate::game::ServerGame<'_> {
             self.discard_resident_dragon();
             gone.push(id);
         }
+        let dim_key = self.common.dim.key();
         if let Some(id) = (self.common.hook.as_ref())
-            .filter(|hook| added(hook.id(), hook.join_seq()))
+            .filter(|hook| {
+                self.common
+                    .hook
+                    .resident_location()
+                    .is_none_or(|at| at.owner.dimension == dim_key)
+                    && added(hook.id(), hook.join_seq())
+            })
             .map(|hook| hook.id())
         {
             self.common.hook.discard();
             gone.push(id);
+        }
+        if let Some(host) = self.server.lan.as_mut() {
+            for play in host.play.values_mut() {
+                if let Some(id) = (play.hook.as_ref())
+                    .filter(|hook| {
+                        play.hook
+                            .resident_location()
+                            .is_none_or(|at| at.owner.dimension == dim_key)
+                            && added(hook.id(), hook.join_seq())
+                    })
+                    .map(|hook| hook.id())
+                {
+                    play.hook.discard();
+                    gone.push(id);
+                }
+            }
         }
         (self.common.native_lifecycle.pending_item_spawns).retain(|spawn| !gone.contains(&spawn.0));
         for id in gone.into_iter().filter(|&id| id != 0) {

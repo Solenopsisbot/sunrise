@@ -1,2 +1,6 @@
 sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::a_mod_casts_and_reels_in_a_players_fishing_hook lib daily resources
 sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::negative_luck_and_lure_are_clamped_to_zero lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::discarding_bobber_during_entity_join_level_returns_none_and_clears_slot lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::reentrant_cast_during_tick_fishing_and_item_fished_is_refused lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::direct_retrieve_enforces_should_stop_fishing_eligibility_guards lib daily resources
