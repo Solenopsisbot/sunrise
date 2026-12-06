@@ -112,6 +112,7 @@ impl Hub {
         // move waits for the next tick, but the arm swing the client sent right after
         // the action is still handled with it, as vanilla handles both in this tick
         // (the swing starts the attack strength again, #7817).
+        let mut pending_turn = false;
         loop {
             if self.discard_closed_input(i) || self.holds_for_move(i) {
                 if self.pause_for_move(i, &mut credits, events) {
@@ -126,6 +127,21 @@ impl Hub {
                 )
             {
                 break;
+            }
+            // Let queued game turns finish before a later hub-applied input or stance packet mutates the guest.
+            if pending_turn
+                && matches!(
+                    self.guests[i].inbox.front(),
+                    Some(InboxItem::Packet(
+                        S::PlayerInput(_)
+                            | S::PlayerAbilities(_)
+                            | S::PlayerCommand(play::PlayerCommand { action: 1 | 2, .. }),
+                        _
+                    ))
+                )
+            {
+                events.push(HostEvent::InputCredits(credits));
+                return true;
             }
             let Some(entry) = self.guests.update(i, |g| g.inbox.pop_front()) else {
                 break;
@@ -401,11 +417,13 @@ impl Hub {
                                 });
                             }
                             let sneaking = p.flags & 32 != 0;
-                            if g.sneaking != sneaking {
-                                g.sneaking = sneaking;
-                                if listening {
-                                    events.push(HostEvent::Sneak { conn, sneaking });
-                                }
+                            let changed = g.sneaking != sneaking;
+                            g.sneaking = sneaking;
+                            if let Some(m) = g.motion.as_mut() {
+                                m.shift_key_down = sneaking;
+                            }
+                            if changed && listening {
+                                events.push(HostEvent::Sneak { conn, sneaking });
                             }
                         }
                     });
@@ -533,6 +551,12 @@ impl Hub {
                 // subsequent packet must read those writes, not just the accepted position.
                 events.push(HostEvent::InputCredits(credits));
                 return true;
+            }
+            if events[event_start..]
+                .iter()
+                .any(|event| !matches!(event, HostEvent::Warn(_) | HostEvent::InputCredits(_)))
+            {
+                pending_turn = true;
             }
         }
         events.push(HostEvent::InputCredits(credits));

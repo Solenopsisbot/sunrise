@@ -94,6 +94,8 @@ pub(in crate::game) struct Controls {
     pub(in crate::game) click_hands: Vec<Hand>,
     /// Each `right_click_block`'s `click.sneaking`, in order.
     pub(in crate::game) click_sneaks: Vec<bool>,
+    /// Each server `right_click_block`'s `PlayerRef::is_secondary_use_active`, in order.
+    pub(in crate::game) click_secondary_active: Vec<Option<bool>>,
     pub(in crate::game) use_item_on_packets: usize,
     pub(in crate::game) use_item_packets: usize,
     /// The click is the host's own, not the fixture guest's: skip the guest identity asserts.
@@ -140,11 +142,21 @@ impl Hooks for Observer {
         }
         Flow::Continue
     }
-    fn right_click_block(&self, _: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+    fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+        let secondary = match host {
+            HostSide::Server(host) => Some(
+                host.player(event.click.player)
+                    .and_then(|player| player.is_secondary_use_active(host)),
+            ),
+            HostSide::Client(_) => None,
+        };
         let mut state = self.0.lock().unwrap();
         state.clicks += 1;
         state.click_hands.push(event.click.hand);
         state.click_sneaks.push(event.click.sneaking);
+        if let Some(secondary) = secondary {
+            state.click_secondary_active.push(secondary);
+        }
         if let Some(answer) = state.click_answer {
             *event.cancellation_result = answer;
             return Flow::Cancel;

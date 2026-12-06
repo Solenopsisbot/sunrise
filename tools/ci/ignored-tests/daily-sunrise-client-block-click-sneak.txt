@@ -1,2 +1,3 @@
-# BlockClick.sneaking (#7792): the click event's sneak flag, driven on both sides.
+# BlockClick.sneaking (#7792): the click event's sneak flag on both sides and LAN packet order.
 sunrise-client cut_layout::game::server_side::remote_server::interaction_event_tests::right_click_block_carries_the_players_sneak_state_on_both_sides lib daily resources
+sunrise-client cut_layout::game::server_side::remote_server::interaction_event_tests::lan_guest_use_item_on_and_player_input_follow_packet_order lib daily resources

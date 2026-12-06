@@ -454,3 +454,132 @@ fn raw_never_overtakes_deferred_movement_and_cannot_reset_its_next_tick_deferral
         });
     }
 }
+
+fn use_item_on(sequence: i32) -> S {
+    S::UseItemOn(play::UseItemOn {
+        hand: 0,
+        pos: [0, 64, 0],
+        face: 1,
+        cursor: [0.5, 1.0, 0.5],
+        inside: false,
+        world_border: false,
+        sequence,
+    })
+}
+
+fn player_input(shift: bool) -> S {
+    S::PlayerInput(play::PlayerInput {
+        flags: if shift { 32 } else { 0 },
+    })
+}
+
+#[test]
+fn player_input_never_overtakes_an_earlier_use_item_on_in_one_inbox_pass() {
+    for before in [false, true] {
+        let (mut hub, _out) = hub_with_a_guest();
+        let provider = hub.lan.shared.events.clone();
+        hub.guests.update(0, |g| {
+            g.loaded = true;
+            g.load_timeout = 0;
+            g.received_moves = 5;
+            g.known_moves = 0;
+            g.client_is_floating = true;
+            g.above_ground_ticks = 0;
+            g.sneaking = before;
+            g.input = if before { 32 } else { 0 };
+        });
+        publish_packet(&hub, use_item_on(1));
+        publish_packet(&hub, player_input(!before));
+        with_input_context(|ctx| {
+            drop(hub.poll(ctx));
+            let first = hub.drain_packets(ctx);
+            assert!(hub.packets_paused());
+            assert!(first.iter().any(|e| matches!(
+                e,
+                HostEvent::Packet(_, packet) if matches!(&**packet, S::UseItemOn(p) if p.sequence == 1)
+            )));
+            assert_eq!(hub.guests[0].sneaking, before);
+            assert_eq!(hub.guests[0].input, if before { 32 } else { 0 });
+            assert_eq!(hub.guests[0].known_moves, 5);
+            assert_eq!(hub.guests[0].above_ground_ticks, 0);
+            drop(first);
+
+            let second = hub.drain_packets(ctx);
+            assert!(!hub.packets_paused());
+            assert_eq!(hub.guests[0].sneaking, !before);
+            assert_eq!(hub.guests[0].input, if !before { 32 } else { 0 });
+            assert!(hub.guests[0].inbox.is_empty());
+            assert_eq!(hub.guests[0].known_moves, 5);
+            assert_eq!(hub.guests[0].above_ground_ticks, 1);
+            drop(second);
+            assert_eq!(provider.stats().reserved_bytes, 0);
+        });
+    }
+}
+
+#[test]
+fn player_input_before_use_item_on_updates_sneak_before_the_click_runs() {
+    for next in [true, false] {
+        let (mut hub, _out) = hub_with_a_guest();
+        let provider = hub.lan.shared.events.clone();
+        hub.guests.update(0, |g| {
+            g.loaded = true;
+            g.load_timeout = 0;
+            g.sneaking = !next;
+            g.input = if !next { 32 } else { 0 };
+        });
+        publish_packet(&hub, player_input(next));
+        publish_packet(&hub, use_item_on(2));
+        with_input_context(|ctx| {
+            drop(hub.poll(ctx));
+            let events = hub.drain_packets(ctx);
+            assert!(!hub.packets_paused());
+            assert_eq!(hub.guests[0].sneaking, next);
+            assert!(events.iter().any(|e| matches!(
+                e,
+                HostEvent::Packet(_, packet) if matches!(&**packet, S::UseItemOn(p) if p.sequence == 2)
+            )));
+            drop(events);
+            assert_eq!(provider.stats().reserved_bytes, 0);
+        });
+    }
+}
+
+#[test]
+fn alternating_player_input_and_use_item_on_preserve_packet_order() {
+    let (mut hub, _out) = hub_with_a_guest();
+    let provider = hub.lan.shared.events.clone();
+    hub.guests.update(0, |g| {
+        g.loaded = true;
+        g.load_timeout = 0;
+    });
+    publish_packet(&hub, player_input(true));
+    publish_packet(&hub, use_item_on(1));
+    publish_packet(&hub, player_input(false));
+    publish_packet(&hub, use_item_on(2));
+    with_input_context(|ctx| {
+        drop(hub.poll(ctx));
+        let first = hub.drain_packets(ctx);
+        assert!(hub.packets_paused());
+        assert!(hub.guests[0].sneaking);
+        assert!(first.iter().any(|e| matches!(
+            e,
+            HostEvent::Packet(_, packet) if matches!(&**packet, S::UseItemOn(p) if p.sequence == 1)
+        )));
+        assert!(!first.iter().any(|e| matches!(
+            e,
+            HostEvent::Packet(_, packet) if matches!(&**packet, S::UseItemOn(p) if p.sequence == 2)
+        )));
+        drop(first);
+
+        let second = hub.drain_packets(ctx);
+        assert!(!hub.packets_paused());
+        assert!(!hub.guests[0].sneaking);
+        assert!(second.iter().any(|e| matches!(
+            e,
+            HostEvent::Packet(_, packet) if matches!(&**packet, S::UseItemOn(p) if p.sequence == 2)
+        )));
+        drop(second);
+        assert_eq!(provider.stats().reserved_bytes, 0);
+    });
+}

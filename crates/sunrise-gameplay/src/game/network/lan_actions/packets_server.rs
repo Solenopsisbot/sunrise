@@ -1011,6 +1011,9 @@ impl crate::game::ServerGame<'_> {
                     .guests
                     .update(gi, |g| {
                         g.sneaking = p.secondary;
+                        if let Some(m) = g.motion.as_mut() {
+                            m.shift_key_down = p.secondary;
+                        }
                     });
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 let _ = self.guest_interact(conn, gi, p.id, hand, p.location);

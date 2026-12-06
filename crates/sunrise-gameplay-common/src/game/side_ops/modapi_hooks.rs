@@ -52,9 +52,7 @@ pub trait ModapiHooksSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_clicker(self)
     }
 
-    /// Whether the clicking player's sneak is held for this click, as the click itself
-    /// reads it: the acting player's flag on a server, the local player's last-tick
-    /// input on a client.
+    /// Whether the clicking player's sneak is held for this click: the acting flag on a server, or the local player's last-tick input on a client.
     fn side_click_sneaking(&mut self) -> bool {
         <Self::State as SideOps>::side_click_sneaking(self)
     }

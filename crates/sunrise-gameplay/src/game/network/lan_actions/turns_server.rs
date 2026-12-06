@@ -218,6 +218,7 @@ impl crate::game::ServerGame<'_> {
         motion.yaw = g.yaw;
         motion.pitch = g.pitch;
         motion.sprinting = g.sprinting;
+        motion.shift_key_down = g.sneaking;
         let abilities = g.abilities;
         let spectator = g.spectator();
         motion.spectator = spectator;

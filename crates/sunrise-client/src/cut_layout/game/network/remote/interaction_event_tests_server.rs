@@ -1433,26 +1433,30 @@ fn right_click_block_carries_the_players_sneak_state_on_both_sides() {
             use_item: TriState::False,
             ..Controls::default()
         };
-        // The click event hears the sneak held for the click itself, so a block can
-        // tell a plain click from a sneak click. Every hand's click carries it.
+        // Both hands report the sneak state held for the click itself.
         for sneaking in [false, true] {
             S::interaction_set_sneak(game, sneaking);
-            game.world.set(0, 64, 0, lever).unwrap();
-            use_block(game);
-            let state = observer.0.lock().unwrap();
-            assert!(
-                !state.click_sneaks.is_empty(),
-                "{:?}: the click fired",
-                S::LOGICAL_SIDE
-            );
-            assert!(
-                state.click_sneaks.iter().all(|heard| *heard == sneaking),
-                "{:?}: a click with sneak {sneaking} heard {:?}",
-                S::LOGICAL_SIDE,
-                state.click_sneaks
-            );
-            drop(state);
-            observer.0.lock().unwrap().click_sneaks.clear();
+            for hand in [Hand::Main, Hand::Off] {
+                game.world.set(0, 64, 0, lever).unwrap();
+                S::interaction_use_block_hand(game, hand);
+                let mut state = observer.0.lock().unwrap();
+                assert_eq!(
+                    state.click_hands,
+                    vec![hand],
+                    "{:?}: click fired for {hand:?}",
+                    S::LOGICAL_SIDE
+                );
+                assert_eq!(
+                    state.click_sneaks,
+                    vec![sneaking],
+                    "{:?}: {hand:?} click with sneak {sneaking} heard {:?}",
+                    S::LOGICAL_SIDE,
+                    state.click_sneaks
+                );
+                state.click_hands.clear();
+                state.click_sneaks.clear();
+                state.click_secondary_active.clear();
+            }
         }
     }
 
@@ -1464,8 +1468,178 @@ fn right_click_block_carries_the_players_sneak_state_on_both_sides() {
     .into();
     sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
     mod_platform::testing::with_mods(mods, || {
-        with_interaction_server_game(|game| run(&observer, game));
-        with_interaction_client_game(|game| run(&observer, game));
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        with_interaction_server_game_at(root.clone(), |game| run(&observer, game));
+        with_interaction_client_game_at(root, |game| {
+            run(&observer, game);
+            // Client prediction reads the last-tick sneak input rather than the live key in this frame.
+            for (last_tick, live_key) in [(false, true), (true, false)] {
+                game.set_mapping_held("key.sneak", live_key);
+                let remote = game.client.remote.as_mut().unwrap();
+                if last_tick {
+                    remote.last_input |= sunrise_gameplay_common::game::remote::SHIFT_INPUT;
+                } else {
+                    remote.last_input &= !sunrise_gameplay_common::game::remote::SHIFT_INPUT;
+                }
+                use_block(game);
+                let mut state = observer.0.lock().unwrap();
+                assert_eq!(
+                    state.click_sneaks,
+                    vec![last_tick],
+                    "client click with last_tick={last_tick} live_key={live_key} heard {:?}",
+                    state.click_sneaks
+                );
+                state.click_hands.clear();
+                state.click_sneaks.clear();
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn lan_guest_use_item_on_and_player_input_follow_packet_order() {
+    use sunrise_protocol::packets::play::{self, Serverbound as S};
+    use sunrise_sim::lan::guest::InboxItem;
+
+    let observer = Observer::default();
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "lan_packet_order_sneak_observer",
+        Box::new(observer.clone()),
+    )]
+    .into();
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
+            game.options.dedicated = Some(Vec::new());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)));
+            game.set_mode_id(1);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let _receiver = setup_interaction_guest(game);
+            let dim = game.dim.id().to_owned();
+            game.server
+                .lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |guest| {
+                    guest.dimension = dim;
+                    guest.loaded = true;
+                    guest.load_timeout = 0;
+                    guest.inventory[0] = Some(ItemStack::new("minecraft:stone", 16));
+                })
+                .unwrap();
+
+            let registry = game.pack.assets.registry;
+            let air = registry.default_state("minecraft:air").unwrap();
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let lever = game
+                .with_props(
+                    registry.default_state("minecraft:lever").unwrap(),
+                    &[("face", "floor")],
+                )
+                .unwrap();
+            game.world.set(0, 63, 0, stone).unwrap();
+
+            let use_item_on = |sequence| {
+                S::UseItemOn(play::UseItemOn {
+                    hand: 0,
+                    pos: [0, 64, 0],
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border: false,
+                    sequence,
+                })
+            };
+            let player_input = |shift| {
+                S::PlayerInput(play::PlayerInput {
+                    flags: if shift { 32 } else { 0 },
+                })
+            };
+
+            // Verify click-then-input (press and release) and input-then-click in one inbox pass without a move.
+            let cases = [
+                ("click_then_press", false, true, false, false),
+                ("click_then_release", true, false, false, true),
+                ("press_then_click", false, true, true, true),
+                ("release_then_click", true, false, true, false),
+            ];
+            for (index, (label, start_sneak, next_sneak, input_first, expected_click_sneak)) in
+                cases.into_iter().enumerate()
+            {
+                game.world.set(0, 64, 0, lever).unwrap();
+                game.world.set(0, 65, 0, air).unwrap();
+                *observer.0.lock().unwrap() = Controls::default();
+                let seq = (index + 1) as i32;
+                let packets = if input_first {
+                    [player_input(next_sneak), use_item_on(seq)]
+                } else {
+                    [use_item_on(seq), player_input(next_sneak)]
+                };
+                game.server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |guest| {
+                        guest.sneaking = start_sneak;
+                        guest.input = if start_sneak { 32 } else { 0 };
+                        if let Some(motion) = guest.motion.as_mut() {
+                            motion.shift_key_down = start_sneak;
+                        }
+                        guest.inventory[0] = Some(ItemStack::new("minecraft:stone", 16));
+                        guest.inbox.extend(
+                            packets
+                                .into_iter()
+                                .map(|packet| InboxItem::Packet(packet, None)),
+                        );
+                    })
+                    .unwrap();
+
+                game.server.level_pass = Default::default();
+                game.tick_lan_packets();
+
+                let state = observer.0.lock().unwrap();
+                assert_eq!(
+                    state.click_sneaks,
+                    vec![expected_click_sneak],
+                    "{label}: BlockClick::sneaking mismatch"
+                );
+                assert_eq!(
+                    state.click_secondary_active,
+                    vec![Some(expected_click_sneak)],
+                    "{label}: PlayerRef::is_secondary_use_active mismatch"
+                );
+                drop(state);
+
+                // Non-sneak clicks toggle the lever; sneak clicks with a held block bypass the lever and place stone.
+                let placed = game.world.block(0, 65, 0) == stone;
+                let toggled = game.world.block(0, 64, 0) != lever;
+                assert_eq!(
+                    placed, expected_click_sneak,
+                    "{label}: server sneak gate placement decision mismatch"
+                );
+                assert_eq!(
+                    toggled, !expected_click_sneak,
+                    "{label}: server sneak gate lever toggle mismatch"
+                );
+
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert_eq!(
+                    guest.sneaking, next_sneak,
+                    "{label}: final guest sneaking after tick"
+                );
+                assert_eq!(
+                    guest.motion.as_ref().map(|m| m.shift_key_down),
+                    Some(next_sneak),
+                    "{label}: final guest motion shift_key_down after tick"
+                );
+            }
+        });
     });
 }
 
