@@ -511,6 +511,7 @@ cargo = [
   { package = "sunrise-client", target = "lib", filter = "game::creatures::pending_birth_matrix_tests" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::game_mode::adventure_gate_tests::" },
   { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::entity_sizes_client_tests::" },
+  { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::client_ambient::add_running_effects_tests::" },
   { package = "sunrise-mod-api-gen", target = "lib", filter = "dispatch::tests::setting_changes_notify_only_the_owner" },
   { package = "sunrise-gameplay", target = "lib", filter = "native_mods_installed_but_not_built_get_a_row_saying_so" },
   { package = "sunrise-gameplay", target = "lib", filter = "a_native_mod_the_player_did_not_ask_for_gets_no_not_built_row" },

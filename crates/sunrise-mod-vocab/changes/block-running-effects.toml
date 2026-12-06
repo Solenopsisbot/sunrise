@@ -1,3 +1,3 @@
 ids = ["hook:add_running_effects", "method:BlockPart::add_running_effects", "type:AddRunningEffectsEvent", "type:HookId.AddRunningEffects"]
 why = "BlockPart::add_running_effects matches IBlockExtension.addRunningEffects on the client and server. The supporting block can cancel the crumb before the entity draws its offsets, including when the server particle sink is inert."
-migrate = "Match HostSide::Client or HostSide::Server in the callback. Read the level random through event.level.with_random(&mut host, draw). Add HookId::AddRunningEffects to exhaustive matches."
+migrate = "Match HostSide::Client or HostSide::Server in the callback. Read the level random through event.level.with_random(&mut host, draw)."

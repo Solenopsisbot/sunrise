@@ -119,43 +119,49 @@ impl crate::game::ClientGame<'_> {
         if p.event == 45 {
             self.fox_eat_particles(p.id as u32);
         }
-        // Rabbit.handleEntityEvent(1): the hop clocks, and
-        // Entity.spawnSprintParticle (one block-dust crumb).
+        // Rabbit.handleEntityEvent(1): spawnSprintParticle runs before resetting hop counters.
         if p.event == 1 {
-            let hop = {
-                let m = self
-                    .common
-                    .mob_index
-                    .get_mut(&mut self.common.entities.mobs, p.id as u32);
-                if let Some(m) = m
-                    && m.species() == sunrise_sim::mobs::Species::Rabbit
-                {
-                    let sample = (
+            let id = p.id as u32;
+            let hop = self
+                .common
+                .mob_index
+                .get_mut(&mut self.common.entities.mobs, id)
+                .filter(|m| m.species() == sunrise_sim::mobs::Species::Rabbit)
+                .map(|m| {
+                    (
                         m.core.position,
-                        m.core.velocity,
-                        f64::from(m.width()),
                         m.ground.supporting_block.map(|p| [p.x, p.y, p.z]),
-                    );
-                    sunrise_sim::mobs::rabbit::hop_event(m);
-                    Some(sample)
-                } else {
-                    None
-                }
-            };
-            if let Some((position, movement, width, support)) = hop {
-                let id = p.id as u32;
+                    )
+                });
+            if let Some((position, support)) = hop {
                 let entity = self
                     .common
                     .native_lifecycle
                     .epoch()
                     .map(|epoch| mod_api::EntityRef::new(epoch, id));
-                self.sprint_particle(position, movement, support, width, entity, |game| {
+                self.sprint_particle(position, support, entity, |game| {
                     // this.random: the rabbit's own, x then z.
-                    game.common
+                    let m = game
+                        .common
                         .mob_index
-                        .get_mut(&mut game.common.entities.mobs, id)
-                        .map(|m| (m.random.next_double(), m.random.next_double()))
+                        .get_mut(&mut game.common.entities.mobs, id)?;
+                    Some(
+                        crate::game::client_side::client_ambient::SprintParticleSample {
+                            position: m.core.position,
+                            movement: m.core.velocity,
+                            width: f64::from(m.width()),
+                            offsets: (m.random.next_double(), m.random.next_double()),
+                        },
+                    )
                 });
+                if let Some(m) = self
+                    .common
+                    .mob_index
+                    .get_mut(&mut self.common.entities.mobs, id)
+                    && m.species() == sunrise_sim::mobs::Species::Rabbit
+                {
+                    sunrise_sim::mobs::rabbit::hop_event(m);
+                }
             }
         }
         if p.event == 19

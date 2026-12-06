@@ -1835,8 +1835,7 @@ pub struct ClientState {
     /// the game's own draws during the call go through it (`with_lent_level_random`).
     pub lent_level_random:
         ClientOnly<Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>>,
-    /// Whether `add_running_effects` is being asked: a sprint particle a listener spawns draws
-    /// vanilla's crumb instead of asking the block parts again.
+    /// True inside `add_running_effects` so an explicit `sprint_particles` draws vanilla's crumb.
     pub(in crate::game) sprint_hook_active: bool,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     pub live_scenes: ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,

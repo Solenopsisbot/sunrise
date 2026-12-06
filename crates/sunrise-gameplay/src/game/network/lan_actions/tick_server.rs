@@ -210,26 +210,11 @@ impl crate::game::ServerGame<'_> {
             });
         }
         self.guest_sleep_tick(gi, body);
-        let gi = if body
-            && self.server.lan.as_ref().is_some_and(|host| {
-                guest_by_hint(&host.hub.guests, gi, conn).is_some_and(|guest| guest.sprinting)
-            }) {
-            // `ServerPlayer.tick` reaches `Entity.baseTick`'s sprint crumbs only for a player still in
-            // the level. A guest who left has no turn and no crumbs (the check below then returns);
-            // a nested turn here would mean this tick began inside another guest's turn, a fault.
-            match self.as_guest_at(gi, conn, |game| game.player_running_effects()) {
-                Ok(()) | Err(TurnRefused::Gone) => {}
-                Err(TurnRefused::Nested) => {
-                    log::error!("guest {conn}: sprint crumbs refused: already inside a turn");
-                }
+        let gi = if body {
+            match self.guest_running_effects(gi, conn) {
+                Some(current) => current,
+                None => return,
             }
-            let Some(current) = self.server.lan.as_ref().and_then(|host| {
-                let i = host.hub.guests.connection_index(conn)?;
-                host.hub.here(&host.hub.guests[i]).then_some(i)
-            }) else {
-                return;
-            };
-            current
         } else {
             gi
         };

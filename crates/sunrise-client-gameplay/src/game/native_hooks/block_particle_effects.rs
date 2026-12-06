@@ -51,10 +51,7 @@ impl crate::game::ClientGame<'_> {
         Some(cancel)
     }
 
-    /// Ask the block parts for a runner's crumb (`Entity.spawnSprintParticle`) before vanilla's
-    /// invisible-state test. `None` when no part is attached to `state`, or while a listener's own
-    /// `sprint_particles` call is drawing the crumb that asked it. `Some(true)` means a part
-    /// replaced or dropped vanilla's crumb.
+    /// Ask `add_running_effects` before the invisible check; `Some(true)` suppresses vanilla's crumb.
     pub(in crate::game) fn mod_add_running_effects(
         &mut self,
         state: BlockStateId,
