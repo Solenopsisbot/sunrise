@@ -205,8 +205,7 @@ impl FluidKind {
             Self::ModFlowing(fluid) => &fluid.get().flowing_id,
         }
     }
-    /// The id a mod declared this fluid with, for both its source and flowing forms: the key a
-    /// `FluidPart` attaches by. Vanilla's fluids and an empty cell have none.
+    /// The id a mod declared this fluid with for both source and flowing forms (the `FluidPart` key), or `None` for vanilla fluids and empty cells.
     pub fn declared_mod_fluid(self) -> Option<&'static str> {
         match self {
             Self::Mod(fluid) | Self::ModFlowing(fluid) => Some(&fluid.get().id),

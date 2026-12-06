@@ -1,24 +1,7 @@
 //! The `fluid_entity_inside` hook and helpers: declarations the mod API generator reads (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// Called once for each swept cell whose fluid shape the entity touches, after the block's
-    /// parts at that cell. Both source and flowing states use the declared fluid id.
-    /// Mobs, items, projectiles and players run this during their server walk. A locally
-    /// controlled player also runs it on the predicting client. Remote players and replayed
-    /// client ticks do not dispatch it.
-    ///
-    /// `LevelRandomSide::Server` lends the level's random stream. `LevelRandomSide::Client`
-    /// lends the client's read-only level. Both sides collect effects in the same ordered
-    /// slots as that sweep's block parts and built-ins. `run_before` and `run_after` receive
-    /// the swept entity at flush time. Server callbacks can change its live level and deal
-    /// damage. The client predicts local entity effects and leaves world writes and damage
-    /// to the server.
-    ///
-    /// Flushing stops on death. A panic during collection drops the part's staged work and
-    /// disables that mod's fluid hook for the session. The shared collector reports a panic
-    /// in a queued callback under `entity_inside` and skips that mod's remaining queued
-    /// callbacks. Completed live writes persist unless an existing transaction journals them.
-    /// Other mods' callbacks and built-in effects continue while the entity is alive.
+    /// Called once per swept cell whose fluid shape the entity touches, after the cell's block parts, under the declared fluid id for source and flowing states alike. Runs during the server walk for mobs, items, arrows and other projectiles, and players, and on the predicting client for a locally controlled player (never for remote players or replayed client ticks). `LevelRandomSide::Server` lends the level random stream and `LevelRandomSide::Client` lends the read-only client level; both queue effects and `run_before`/`run_after` callbacks into the sweep's shared ordered `InsideEffects` collector, where server callbacks may change the live level and deal damage while the client predicts local entity effects. Flushing stops on death; a panic during collection, a queued callback, or capture disposal is reported under `fluid_entity_inside`, disables only that mod's `fluid_entity_inside` hook for the session, and skips that mod's remaining queued `fluid_entity_inside` callbacks while leaving its `entity_inside` callbacks and other mods' work active. Completed live writes persist unless an existing transaction journals them.
     #[hook(
         side = "both",
         version = 2,

@@ -527,8 +527,11 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
                 },
             );
         },
-        fluid_inside_listens: || {
+        any_fluid_inside: || {
             mod_api::__private::has_scoped_hook(mod_api::HookId::FluidEntityInside)
+        },
+        fluid_inside_listens: |fluid| {
+            mod_api::__private::fluid_listens(mod_api::HookId::FluidEntityInside, fluid)
         },
         fluid_inside_fire: |level, dimension, fluid, effects| {
             with_contact_host(level, |host| {

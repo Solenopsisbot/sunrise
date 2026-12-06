@@ -744,11 +744,11 @@ pub struct Hooks {
         bool,
         &mut mod_api::InsideEffects,
     ),
-    /// Whether a fluid Part subscribes to `fluid_entity_inside`: the walk asks
-    /// before it lends a level.
-    pub fluid_inside_listens: fn() -> bool,
-    /// `FluidState.entityInside` for a mod fluid's parts, told mid-walk with the
-    /// same staged collector as `inside_fire`.
+    /// Whether any fluid Part subscribes to `fluid_entity_inside`, checked once when a walk starts.
+    pub any_fluid_inside: fn() -> bool,
+    /// Whether this declared mod fluid has a Part subscribing to `fluid_entity_inside`, checked before swept geometry or host lending.
+    pub fluid_inside_listens: fn(&str) -> bool,
+    /// `FluidState.entityInside` for a mod fluid's parts, told mid-walk with the same staged collector as `inside_fire`.
     pub fluid_inside_fire:
         fn(StepLevel<'_, '_>, &'static str, FluidInside<'_>, &mut mod_api::InsideEffects),
     /// Convert an engine block state id to the mod API's `BlockState`.
@@ -757,14 +757,12 @@ pub struct Hooks {
     pub state_to_engine: fn(mod_api::BlockState) -> Option<BlockStateId>,
 }
 
-/// The entity and the mod fluid a swept cell holds, as `FluidState.entityInside` and the
-/// fluid's Parts see them.
+/// The entity and mod fluid a swept cell holds, as `FluidState.entityInside` and fluid Parts see them.
 #[derive(Clone, Copy, Debug)]
 pub struct FluidInside<'a> {
     pub entity: i32,
     pub kind: &'a str,
-    /// The fluid the cell holds, by the id its mod declared it with: its source and flowing
-    /// forms answer the same id.
+    /// The id its mod declared the fluid with, shared by its source and flowing forms.
     pub fluid: &'static str,
     pub position: BlockPos,
 }

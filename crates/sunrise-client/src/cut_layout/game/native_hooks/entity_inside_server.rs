@@ -223,9 +223,7 @@ pub(crate) mod sweep_tests {
         });
     }
 
-    /// A mod world fluid's part is told at every cell the fluid fills, for both its source and
-    /// flowing forms, under the id its mod declared it with, after the block state's parts at the
-    /// same cell; and what it queues flushes in the same ordered list as theirs.
+    /// A mod fluid's part is told once per cell for source and flowing forms under its declared id after block parts, sharing their ordered flush.
     #[test]
     #[ignore = "daily"]
     fn a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms() {
@@ -246,13 +244,26 @@ pub(crate) mod sweep_tests {
                 _: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::FluidEntityInsideEvent<'_>,
             ) {
+                let pos = event.pos;
                 self.0.0.lock().unwrap().push(format!(
                     "fluid {} ({}, {}, {})",
-                    event.fluid, event.pos.x, event.pos.y, event.pos.z
+                    event.fluid, pos.x, pos.y, pos.z
                 ));
-                let seen = self.0.clone();
+                let before = self.0.clone();
+                event.run_before(mod_api::InsideEffect::Extinguish, move |_| {
+                    before
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("fluid-before ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+                let after = self.0.clone();
                 event.run_after(mod_api::InsideEffect::Extinguish, move |_| {
-                    seen.0.lock().unwrap().push("flushed".into());
+                    after
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("fluid-after ({}, {}, {})", pos.x, pos.y, pos.z));
                 });
             }
         }
@@ -264,10 +275,28 @@ pub(crate) mod sweep_tests {
                 _: &mut dyn mod_api::LevelRandomHost,
                 event: &mut mod_api::EntityInsideEvent<'_>,
             ) {
-                self.0.0.lock().unwrap().push(format!(
-                    "block ({}, {}, {})",
-                    event.pos.x, event.pos.y, event.pos.z
-                ));
+                let pos = event.pos;
+                self.0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .push(format!("block ({}, {}, {})", pos.x, pos.y, pos.z));
+                let before = self.0.clone();
+                event.run_before(mod_api::InsideEffect::Extinguish, move |_| {
+                    before
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("block-before ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+                let after = self.0.clone();
+                event.run_after(mod_api::InsideEffect::Extinguish, move |_| {
+                    after
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("block-after ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
             }
         }
         struct Oily(Seen);
@@ -320,12 +349,15 @@ pub(crate) mod sweep_tests {
                     Some("minecraft:overworld"),
                     || game.sweep_item_inside(&mut item, None),
                 );
-                // Both forms answer the one id the fluid was declared with, the block state's
-                // parts come first at each cell, and the queued callbacks flush in step order.
+                // Both forms use the declared id, block parts run before fluid parts per cell, and their callbacks interleave per slot and step.
                 assert_eq!(
                     seen.0.lock().unwrap().join("; "),
                     "block (1, 100, 0); fluid oily:oil (1, 100, 0); \
-                     block (2, 100, 0); fluid oily:oil (2, 100, 0); flushed; flushed"
+                     block (2, 100, 0); fluid oily:oil (2, 100, 0); \
+                     block-before (1, 100, 0); fluid-before (1, 100, 0); \
+                     block-after (1, 100, 0); fluid-after (1, 100, 0); \
+                     block-before (2, 100, 0); fluid-before (2, 100, 0); \
+                     block-after (2, 100, 0); fluid-after (2, 100, 0)"
                 );
             },
         );

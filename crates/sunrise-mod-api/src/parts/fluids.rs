@@ -15,6 +15,43 @@ pub mod tests {
     use crate::*;
 
     #[test]
+    fn fluid_listens_distinguishes_subscribed_and_unsubscribed_fluids() {
+        struct Hot;
+        #[crate::sunrise_part]
+        impl FluidPart for Hot {
+            fn fluid_entity_inside(
+                &self,
+                _: LevelRandomSide<'_>,
+                _: &mut FluidEntityInsideEvent<'_>,
+            ) {
+            }
+        }
+        struct OilMod;
+        #[crate::__subscriptions]
+        impl Hooks for OilMod {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.declare_world_fluid("oil", WorldFluid::default());
+                r.declare_world_fluid("cold", WorldFluid::default());
+                r.fluid_part("oily:oil", Hot);
+            }
+        }
+        let entries = vec![ModEntry::new("oily", Box::new(OilMod))];
+        crate::__private::install_parts(&entries, &crate::parts::tests::rule_schema(), |_| false)
+            .unwrap();
+        let mods: Mods = entries.into();
+        crate::testing::with_dispatch(mods, || {
+            assert!(mod_vocab::__private::fluid_listens(
+                HookId::FluidEntityInside,
+                "oily:oil"
+            ));
+            assert!(!mod_vocab::__private::fluid_listens(
+                HookId::FluidEntityInside,
+                "oily:cold"
+            ));
+        });
+    }
+
+    #[test]
     fn world_fluid_declarations_refuse_generated_names() {
         for (first, second) in [("oil", "flowing_oil"), ("flowing_oil", "oil")] {
             let mut registrar = super::PartRegistrar::new("maker");

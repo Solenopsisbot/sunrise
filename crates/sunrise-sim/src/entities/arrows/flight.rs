@@ -1117,7 +1117,7 @@ impl<F: FnMut(BlockStateId, BlockPos, bool)> crate::block_contact::InsideWalk
                 effects.apply(Effect::ClearFreeze);
                 effects.apply(Effect::LavaIgnite);
             }
-            // A mod's fluid does nothing to an entity inside it.
+            // Mod fluid parts run on the shared batch sweep (`Game::sweep_projectile_inside`).
             FluidKind::Empty | FluidKind::Mod(_) | FluidKind::ModFlowing(_) => {}
         }
         Ok(())

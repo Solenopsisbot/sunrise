@@ -709,9 +709,7 @@ pub(super) fn emit<'a>(
         let mut rollback: Vec<(String, bool)> = Vec::new();
         let mut cloned: Vec<String> = Vec::new();
         let mut surfaces: Vec<String> = Vec::new();
-        // A scoped collect whose output is the sweep's `InsideEffects` collector hands every
-        // part its own staged collector, so a part's panic drops only what that part queued and
-        // block and fluid parts of one cell share one ordered slot list.
+        // Hand every inside-effects part its own staged collector so a panic drops only that part's work while sharing one ordered slot list.
         let staged_inside = contract == Contract::Collect
             && !answered_return
             && output.as_ref().is_some_and(|(_, ty)| {
@@ -2249,7 +2247,7 @@ pub(super) fn emit<'a>(
                     let invoke_inside = call(&part_item, &listener_id, "return false;", "break");
                     format!(
                         "for ({listener_id}, {part_item}) in super::entered_parts(HookId::{hook_id}, {part_list}, \"{name}\") {{
-                             {effects_field}.stage({listener_id}, |{inside_stage}| {{
+                             {effects_field}.stage(HookId::{hook_id}, \"{name}\", {listener_id}, |{inside_stage}| {{
                                  let mut {event} = {event_type} {{ {staged_inits} }};
                                  {invoke_inside}
                                  true
