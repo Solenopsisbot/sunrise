@@ -101,6 +101,33 @@ fn an_undeclared_fake_entity_kind_after_resolution_is_a_setup_error() {
 }
 
 #[test]
+fn fake_host_resolves_block_entity_part_holder_and_rejects_stale_or_other_level() {
+    let mut host = FakeHost::new();
+    let level = host.level.level();
+    let pos = [1, 64, 2];
+    host.level.block_entity(pos);
+    let entity = host.block_entity(level, pos).unwrap();
+
+    assert_eq!(
+        crate::LevelHost::block_entity_part_holder(&host, entity),
+        Ok(sunrise_mod_runtime::attachments::Holder::BlockEntity(pos))
+    );
+    let other_level = crate::BlockEntityRef {
+        level: crate::LevelRef::new(level.epoch(), crate::DimensionKey::NETHER),
+        ..entity
+    };
+    assert_eq!(
+        crate::LevelHost::block_entity_part_holder(&host, other_level),
+        Err(crate::PartStateError::OtherLevel)
+    );
+    host.level.remove_block_entity(pos).unwrap();
+    assert_eq!(
+        crate::LevelHost::block_entity_part_holder(&host, entity),
+        Err(crate::PartStateError::Stale)
+    );
+}
+
+#[test]
 fn fake_living_declines_broadcast_item_break() {
     use crate::prelude::ItemsHost;
     let mut host = FakeHost::new();

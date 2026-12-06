@@ -67,13 +67,8 @@ impl crate::game::ClientGame<'_> {
         win.frame = now;
         win.screen.advance(delta_ticks);
     }
-    pub(in crate::game::client_side) fn draw_win_screen(&mut self, batch: &mut HudBatch) {
-        let Some(win) = self.client.win.as_ref() else {
-            self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
-            self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
-            return;
-        };
-        sunrise_client::widgets::begin_screen(|| win.screen.screen_info());
+    /// Returns the atlas sprites and day-fraction game time sampled by `RenderPipelines.END_PORTAL`.
+    pub(in crate::game) fn end_portal_fill(&self) -> EndPortalFill {
         let sprite = |n: &str| {
             self.client
                 .gui
@@ -82,13 +77,23 @@ impl crate::game::ClientGame<'_> {
                 .get(n)
                 .map_or([0.0; 4], |r| [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0])
         };
-        let fill = EndPortalFill {
+        EndPortalFill {
             sprites: [
                 sprite("environment/end_sky"),
                 sprite("entity/end_portal/end_portal"),
             ],
             game_time: (self.common.world.game_time % 24000) as f32 / 24000.0,
+        }
+    }
+
+    pub(in crate::game::client_side) fn draw_win_screen(&mut self, batch: &mut HudBatch) {
+        let Some(win) = self.client.win.as_ref() else {
+            self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
+            self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Foreground);
+            return;
         };
+        sunrise_client::widgets::begin_screen(|| win.screen.screen_info());
+        let fill = self.end_portal_fill();
         win.screen
             .draw_background(batch, &self.client.gui.atlas, fill);
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);

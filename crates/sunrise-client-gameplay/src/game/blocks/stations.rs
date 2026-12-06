@@ -1153,23 +1153,6 @@ impl crate::game::ClientGame<'_> {
 
     // ---------------------------------------------------------------- drawing
 
-    pub(in crate::game::client_side) fn part(
-        batch: &mut HudBatch,
-        atlas: &sunrise_client::hud::HudAtlas,
-        name: &str,
-        src: (f32, f32),
-        size: (f32, f32),
-        dst: (f32, f32),
-    ) {
-        if let Some(mut r) = atlas.gui_rect(name).copied() {
-            let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-            r.u0 += src.0 * du;
-            r.v0 += src.1 * dv;
-            r.u1 = r.u0 + size.0 * du;
-            r.v1 = r.v0 + size.1 * dv;
-            batch.rect_uv(dst.0, dst.1, size.0, size.1, r, u32::MAX);
-        }
-    }
     /// Text in the Standard Galactic alphabet (`minecraft:alt`), cut to `max` pixels.
     pub(in crate::game::client_side) fn galactic(
         &self,

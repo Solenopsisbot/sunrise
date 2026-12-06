@@ -218,66 +218,70 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Publish what gameplay and drawing read of the open world's data-driven registries, from
-    /// the tables just opened: the block transformers, the trial spawner configs, the sulfur cube
-    /// archetypes and the decorated pot patterns, replacing the last world's.
+    /// the tables just opened: the block transformers, the trial spawner configs and the sulfur
+    /// cube archetypes, replacing the last world's.
     pub(in crate::game) fn install_registry_snapshots(&self) {
-        use sunrise_sim::mobs::{sulfur_cube, trial_spawner};
-        let Some(tables) = self.server.world_tables.0.as_ref() else {
-            return;
-        };
-        let registries = &tables.packed_registries;
+        if let Some(tables) = self.server.world_tables.0.as_ref() {
+            self.publish_registry_snapshots(tables);
+        }
+    }
+
+    /// [`Self::install_registry_snapshots`]'s publication, from `tables`.
+    fn publish_registry_snapshots(&self, tables: &WorldTables) {
         self.common
             .res
             .set_transformers(tables.transformers.clone());
-        trial_spawner::install(
-            registries
-                .validated("minecraft:trial_spawner")
-                .into_iter()
-                .filter_map(|(id, value)| {
-                    let config =
-                        <trial_spawner::TrialConfig as trial_spawner::TrialConfigExt>::decode(
-                            &sunrise_game_data::scoreboard::json_to_tag(value),
-                        )?;
-                    Some((id, config))
-                })
-                .collect(),
-        );
-        sulfur_cube::install(sulfur_cube::build(
-            &registries.validated("minecraft:sulfur_cube_archetype"),
-            &tables.items.item_tags,
-        ));
+        publish_mob_registry_snapshots(&tables.packed_registries, &tables.items.item_tags);
     }
 
-    /// The resource root's own `block_transformer` files as the world's registry, for tests that
-    /// boot a game without opening a world.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn install_root_block_transformers(&self) {
-        let dir = self
-            .common
-            .options
-            .resources
-            .join("data/minecraft/block_transformer");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        let files: Vec<_> = entries
-            .filter_map(|entry| {
-                let path = entry.unwrap().path();
-                (path.extension().and_then(|e| e.to_str()) == Some("json")).then(|| {
-                    let id = format!("minecraft:{}", path.file_stem().unwrap().to_string_lossy());
-                    let value =
-                        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap())
-                            .unwrap();
-                    (id, value)
-                })
-            })
-            .collect();
-        let transformers = sunrise_sim::block_transform::Transformers::build(
-            files.iter().map(|(id, value)| (id.as_str(), value)),
+    /// The world's block transformers from `registries`: the block registry binds each
+    /// transform's blocks and states, so a name it does not know refuses the load.
+    fn block_transformers(
+        &self,
+        registries: &sunrise_sim::lan::data::PackRegistryDefinitions,
+    ) -> std::result::Result<sunrise_sim::block_transform::Transformers, String> {
+        sunrise_sim::block_transform::Transformers::build(
+            registries
+                .validated("minecraft:block_transformer")
+                .iter()
+                .map(|(id, value)| (id.as_str(), *value)),
             self.common.pack.assets.registry,
         )
-        .unwrap();
+    }
+
+    /// For tests that boot a game without opening a world: the registry snapshots a world open
+    /// publishes ([`Self::install_registry_snapshots`]), from the resource root's own block
+    /// transformers, trial spawner configs and sulfur cube archetypes alone. Each kind is staged
+    /// through its world-open codec and published by the same step; no other registry, pack, mod
+    /// hook or world file is read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_root_registry_snapshots(&self) {
+        let items = self.common.res.items();
+        let sound_exists = |id: &str| {
+            items
+                .component_registry
+                .ids("minecraft:sound_event")
+                .binary_search_by(|sound| sound.as_str().cmp(id))
+                .is_ok()
+        };
+        let registries = sunrise_sim::lan::data::PackRegistryDefinitions::stage_prepared(
+            &self.common.options.resources,
+            self.common.res.item_defaults(),
+            &items.component_registry,
+            sound_exists,
+            &[
+                "minecraft:block_transformer",
+                "minecraft:trial_spawner",
+                "minecraft:sulfur_cube_archetype",
+            ],
+        )
+        .expect("the resource root's registry files stage");
+        let transformers = self
+            .block_transformers(&registries)
+            .expect("the resource root's block transformers bind")
+            .with_extra(Default::default(), Some(&items.block_tags));
         self.common.res.set_transformers(Arc::new(transformers));
+        publish_mob_registry_snapshots(&registries, &items.item_tags);
     }
 
     /// Publishes every level's dimension type overrides and the world's `minecraft:timeline`
@@ -689,6 +693,8 @@ impl crate::game::ServerGame<'_> {
             )
             .ok()
         };
+        // The items' structure tags bind against these holders too (`bind_world_registry_tags`).
+        let mut structure_holders = None;
         if let Some(generator) = generator {
             const STRUCTURES: &str = "minecraft:worldgen/structure";
             let mut holders = std::collections::BTreeSet::new();
@@ -699,7 +705,8 @@ impl crate::game::ServerGame<'_> {
                 })
                 .is_some()
             {
-                view.ids.insert(STRUCTURES.to_owned(), holders);
+                view.ids.insert(STRUCTURES.to_owned(), holders.clone());
+                structure_holders = Some(holders);
                 bind_tags(STRUCTURES, &mut view)?;
             }
             // Placed features are holders too: the decoded ones (the codecs live generation
@@ -797,15 +804,8 @@ impl crate::game::ServerGame<'_> {
             &overlay,
             self.common.res.item_defaults(),
         );
-        // The block registry binds each transform's blocks and states, so a name it does not
-        // know refuses the load with the other registry errors.
-        let transformers = sunrise_sim::block_transform::Transformers::build(
-            packed_registry_definitions
-                .validated("minecraft:block_transformer")
-                .iter()
-                .map(|(id, value)| (id.as_str(), *value)),
-            self.common.pack.assets.registry,
-        );
+        // Refused with the other registry errors.
+        let transformers = self.block_transformers(&packed_registry_definitions);
         // Item damage predicates use the same frozen registry as player hurt.
         Arc::make_mut(&mut items.enchantments).bind_damage_catalog(&health.damage);
         items.bind_component_damage_catalog(&health.damage);
@@ -867,6 +867,7 @@ impl crate::game::ServerGame<'_> {
             &tag_files,
             &overlay,
             &biomes.table,
+            structure_holders.as_ref(),
         )?;
         if reload {
             items.retain_unbound_tags(self.items());
@@ -1131,3 +1132,28 @@ impl crate::game::ServerGame<'_> {
 use sunrise_gameplay_common::game::native_data_bound::NativeDataBoundGameExt1 as _;
 
 use sunrise_gameplay_common::game::primary_items::PrimaryItemsGameExt1 as _;
+
+/// The trial spawner configs and the sulfur cube archetypes of `registries`, published as the
+/// world's tables (each replaces the last); the archetypes take their items from `item_tags`.
+fn publish_mob_registry_snapshots(
+    registries: &sunrise_sim::lan::data::PackRegistryDefinitions,
+    item_tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) {
+    use sunrise_sim::mobs::{sulfur_cube, trial_spawner};
+    trial_spawner::install(
+        registries
+            .validated("minecraft:trial_spawner")
+            .into_iter()
+            .filter_map(|(id, value)| {
+                let config = <trial_spawner::TrialConfig as trial_spawner::TrialConfigExt>::decode(
+                    &sunrise_game_data::scoreboard::json_to_tag(value),
+                )?;
+                Some((id, config))
+            })
+            .collect(),
+    );
+    sulfur_cube::install(sulfur_cube::build(
+        &registries.validated("minecraft:sulfur_cube_archetype"),
+        item_tags,
+    ));
+}

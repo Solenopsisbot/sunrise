@@ -758,6 +758,7 @@ impl EntityTable {
             lifted: FxHashMap::default(),
         }
     }
+    /// Check an assigned player’s applied row and pending structural events without draining.
     pub fn is_settled_player(&self, member: &Member) -> bool {
         let Some((journal, owner, identity)) = member.assigned_binding() else {
             return false;
@@ -1123,11 +1124,12 @@ impl EntityTable {
         |id| Some(self.rows.get(&NonZeroU32::new(id)?)?.entry)
     }
 
-    /// Clone the current producer authority when binding storage.
+    /// Whether this table’s journal collects membership.
     pub fn membership_enabled(&self) -> bool {
         self.journal.membership_enabled()
     }
 
+    /// Clone the current producer authority when binding storage.
     pub fn producer(&self) -> Journal {
         self.journal.clone()
     }

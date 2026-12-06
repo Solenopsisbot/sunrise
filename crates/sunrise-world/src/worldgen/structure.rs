@@ -34,7 +34,9 @@ use std::{
 use sunrise_core::geometry::Direction;
 pub mod block_entity_transform;
 
-pub use template::{BlockInfo, EntityInfo, JigsawInfo, StructureTemplate, save_nbt};
+pub use template::{
+    BlockInfo, EntityInfo, JigsawInfo, StructureTemplate, TemplateReadError, save_nbt,
+};
 use {
     crate::registry::{BlockRegistry, BlockStateId},
     sunrise_core::nbt::Limits,

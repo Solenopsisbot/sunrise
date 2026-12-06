@@ -1389,8 +1389,14 @@ fn child_screen_lifecycle_parent_stack_veto_hdr_chain_and_first_click() {
             // Deferred save while on Screen::Mod: apply_render_controls marks dirty instead of saving per step.
             let mut change = RenderControlsChange::default();
             change.sky = Some(false);
+            let sky = game.client.settings.sunrise.sky;
             ClientOptionsClientHost::apply_render_controls(game, &change);
-            assert!(game.test_mod_settings_dirty());
+            let extras = cfg!(feature = "sunrise-extras");
+            assert_eq!(game.test_mod_settings_dirty(), extras);
+            assert_eq!(
+                game.client.settings.sunrise.sky,
+                if extras { false } else { sky }
+            );
 
             // Vetoed child open leaves video_plus and stack intact.
             *answer.lock().unwrap() = Some(ScreenOpening::Cancel);

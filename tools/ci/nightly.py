@@ -14,8 +14,9 @@
     nightly.py sdk-archives        the assets the SDK's packing legs make (tools/prebuilt_game.py gather), one per line
     nightly.py sdk-assets          every asset a complete sdk-<sha> release holds: those, sdk.json and the signed sums
     nightly.py sdk-index <sha> <out>     writes sdk-<sha>'s sdk.json to <out>, checked against its SHA256SUMS
-    nightly.py sdk-body <sdk.json> <out> writes the sdk-<sha> release body (the change notes since the previous SDK)
-                                   to <out>, as Markdown
+    nightly.py sdk-body <sdk.json> <out> [--previous-surface P --surface S]  writes the sdk-<sha> release body (each
+                                   hook whose declared version changed, from the two surface.json files, then the
+                                   change notes since the previous SDK) to <out>, as Markdown
     nightly.py sdk-previous <sha> <out>  prints the SDK published before <sha> on its history, and writes its
                                    surface.json to <out>, checked; prints nothing when there is none
     nightly.py stable-mod-api <sha> <tag> <notes>  checks the stable mod API step and appends changed mixin targets
@@ -267,6 +268,7 @@ def package_format() -> int:
 # The SDK's packing legs (prebuilt-game-build.yml's matrix): each target, and the Linux server's side.
 SDK_LEGS = (("x86_64-unknown-linux-gnu", ""), ("x86_64-unknown-linux-gnu", "-server"),
             ("x86_64-pc-windows-gnu", ""), ("aarch64-apple-darwin", ""))
+SDK_CORE_LEGS = tuple(leg for leg in SDK_LEGS if leg[0] != "aarch64-apple-darwin")
 SDK_BUILD_DATA = "build-data.tar.xz"
 SDK_SURFACE = "surface.json"
 # Every asset sdk-publish requires: each leg's slices, each client target's tool, the gathered data and the API source.
@@ -274,9 +276,14 @@ SDK_ARCHIVES = (tuple(f"{kind}-{target}{side}.tar.xz" for target, side in SDK_LE
                       for kind in ("runtime", "api", "engine"))
                 + tuple(f"tool-{target}.tar.xz" for target, side in SDK_LEGS if not side)
                 + ("api-source.tar.xz", SDK_BUILD_DATA, SDK_SURFACE))
+SDK_CORE_ARCHIVES = (tuple(f"{kind}-{target}{side}.tar.xz" for target, side in SDK_CORE_LEGS
+                           for kind in ("runtime", "api", "engine"))
+                     + tuple(f"tool-{target}.tar.xz" for target, side in SDK_CORE_LEGS if not side)
+                     + ("api-source.tar.xz", SDK_BUILD_DATA, SDK_SURFACE))
 # Beside them in the release: the index and the signed sums (`sunrise_mod_package::sdk::BESIDE_ASSETS`).
 SDK_INDEX = "sdk.json"
 SDK_ASSETS = SDK_ARCHIVES + (SDK_INDEX, "SHA256SUMS", "SHA256SUMS.sig")
+SDK_CORE_ASSETS = SDK_CORE_ARCHIVES + (SDK_INDEX, "SHA256SUMS", "SHA256SUMS.sig")
 
 
 def published_releases(drafts: bool = False):
@@ -286,11 +293,14 @@ def published_releases(drafts: bool = False):
     return (release for page in pages for release in page if drafts or not release["draft"])
 
 
-def ready_sdk_shas(drafts: bool = False) -> set[str]:
+def ready_sdk_shas(drafts: bool = False, allow_without_macos: bool | None = None) -> set[str]:
     """Snapshot of the complete published `sdk-<sha>` releases (and drafts, with `drafts`); API failures fail closed."""
+    if allow_without_macos is None:
+        allow_without_macos = os.environ.get("SUNRISE_DECOUPLE_MACOS") == "on"
+    required = set(SDK_CORE_ASSETS if allow_without_macos else SDK_ASSETS)
     return {release["tag_name"].removeprefix("sdk-")
             for release in published_releases(drafts) if re.fullmatch(r"sdk-[0-9a-f]{40}", release["tag_name"])
-            and set(SDK_ASSETS) <= {asset["name"] for asset in release["assets"]}}
+            and required <= {asset["name"] for asset in release["assets"]}}
 
 
 def sdk_ready(sha: str, drafts: bool = False) -> bool:
@@ -487,10 +497,36 @@ def checked_index(sha: str, index: bytes) -> dict:
 GITHUB_RELEASE_BODY_LIMIT = 125000
 
 
-def sdk_body(index: dict) -> str:
-    """The release body of the SDK `index` (its sdk.json) describes: what the build is, then the change notes since
-    the SDK it was compared with, those naming the earliest of `surface.changes` (breaking first) first. It stops at
-    a whole note before GitHub's limit."""
+def hook_versions(previous: dict, current: dict) -> list[tuple[str, int | None, int | None]]:
+    """Each hook whose version differs between two surface.json documents, as `(id, before, after)` by id, `None`
+    where a surface has no such hook. A surface's `hooks` records are exported from the `#[hook(..., version = N)]`
+    declarations, so this list is the declarations', never versions written by hand in change notes."""
+    def versions(surface: dict) -> dict[str, int]:
+        return {hook["id"]: hook.get("version", 1) for hook in surface.get("hooks", [])}
+    before, after = versions(previous), versions(current)
+    return [(id, before.get(id), after.get(id)) for id in sorted(before.keys() | after.keys())
+            if before.get(id) != after.get(id)]
+
+
+def hook_version_line(id: str, before: int | None, after: int | None) -> str:
+    if before is None:
+        return f"- `{id}`: new, version {after}\n"
+    if after is None:
+        return f"- `{id}`: removed (was version {before})\n"
+    return f"- `{id}`: version {before} → {after}\n"
+
+
+def notes_cut_line(left: int) -> str:
+    return f"\nThe remaining notes ({left}) are in {SDK_INDEX}'s `surface.notes`.\n"
+
+
+def sdk_body(index: dict, previous_surface: dict | None = None, current_surface: dict | None = None) -> str:
+    """The release body of the SDK `index` (its sdk.json) describes: what the build is, then, given the surface.json
+    of both SDKs, a section of each hook whose version changed ([`hook_versions`]), then the changes section with
+    the change notes since the SDK it was compared with, those naming the earliest of `surface.changes` (breaking
+    first) first. Each list stops at a whole line (a version line, a note) before GitHub's limit, with a notice of
+    what it left out where the notice fits. The fixed text (what the build is, the two headings and the verdict) is
+    always written: a few hundred characters, far under the limit."""
     commit = index["build"]["commit"]
     surface = index["surface"]
     head = (f"The mod SDK of game build {commit}: {SDK_INDEX} lists every asset; "
@@ -506,23 +542,43 @@ def sdk_body(index: dict) -> str:
                                                default=len(changes)))
     named = {id for note in notes for id in note["ids"]}
     unnamed = len([id for id in changes if id not in named])
-    lines = [head, f"## Changes since sdk-{previous}\n",
-             f"Verdict: {surface['source']}; {len(changes)} records changed.\n"]
+    lines = [f"## Changes since sdk-{previous}\n", f"Verdict: {surface['source']}; {len(changes)} records changed.\n"]
     if unnamed:
         lines.append(f"{unnamed} changed records are named by no note below; "
                      "`cargo sunrise-mod sdk diff` lists them.\n")
-    body = "\n".join(lines)
+    section = "\n".join(lines)
+    # The notes' longest cut line, kept free while the version list is written.
+    notes_cut = notes_cut_line(len(notes)) if notes else ""
+    body = head
+    if previous_surface is not None and current_surface is not None:
+        # Its own section before the change notes', so a note never reads as part of the version list.
+        changed = hook_versions(previous_surface, current_surface)
+        body += f"\n## Hook versions since sdk-{previous}\n\n"
+        if not changed:
+            body += "No hook's version changed.\n"
+        for shown, (id, before, after) in enumerate(changed):
+            entry = hook_version_line(id, before, after)
+            cut = (f"\nThe remaining hook versions ({len(changed) - shown}) are in the two SDKs' "
+                   f"{SDK_SURFACE} `hooks`.\n")
+            # Room is kept for the changes section after the list, and for its notes' cut line.
+            if len(body) + len(entry) + len(cut) + len(section) + 1 + len(notes_cut) > GITHUB_RELEASE_BODY_LIMIT:
+                # The notice only where it fits: the changes section must still follow.
+                if len(body) + len(cut) + len(section) + 1 <= GITHUB_RELEASE_BODY_LIMIT:
+                    body += cut
+                break
+            body += entry
+    body += "\n" + section
     for shown, note in enumerate(notes):
         entry = f"\n- {note['why']}\n"
         if note.get("migrate"):
             entry += f"  Migrate: {note['migrate']}\n"
         entry += "  " + ", ".join(f"`{id}`" for id in note["ids"]) + "\n"
         left = len(notes) - shown
-        cut = f"\nThe remaining notes ({left}) are in {SDK_INDEX}'s `surface.notes`.\n"
+        cut = notes_cut_line(left)
         # The last note needs no room for the cut line after it.
         after = len(cut) if left > 1 else 0
         if len(body) + len(entry) + after > GITHUB_RELEASE_BODY_LIMIT:
-            return body + cut
+            return body + cut if len(body) + len(cut) <= GITHUB_RELEASE_BODY_LIMIT else body
         body += entry
     return body
 
@@ -1271,7 +1327,8 @@ def main() -> None:
     reserve.add_argument("sha")
     reserve.add_argument("tag")
     sub.add_parser("sdk-archives")
-    sub.add_parser("sdk-assets")
+    assets_cmd = sub.add_parser("sdk-assets")
+    assets_cmd.add_argument("--without-macos", action="store_true")
     index = sub.add_parser("sdk-index")
     index.add_argument("sha")
     index.add_argument("out", type=Path)
@@ -1281,6 +1338,8 @@ def main() -> None:
     body = sub.add_parser("sdk-body")
     body.add_argument("index", type=Path)
     body.add_argument("out", type=Path)
+    body.add_argument("--previous-surface", type=Path, help="the previous SDK's surface.json, for the hook versions")
+    body.add_argument("--surface", type=Path, help="this SDK's surface.json, for the hook versions")
     sums = sub.add_parser("verify-sums")
     sums.add_argument("--tag", required=True)
     sums.add_argument("--signature", default="SHA256SUMS.sig")
@@ -1315,11 +1374,13 @@ def main() -> None:
     elif args.cmd == "sdk-archives":
         print("\n".join(SDK_ARCHIVES))
     elif args.cmd == "sdk-assets":
-        print("\n".join(SDK_ASSETS))
+        print("\n".join(SDK_CORE_ASSETS if args.without_macos else SDK_ASSETS))
     elif args.cmd == "sdk-index":
         args.out.write_bytes(published_index(args.sha))
     elif args.cmd == "sdk-body":
-        args.out.write_text(sdk_body(json.loads(args.index.read_text())))
+        surfaces = (json.loads(args.previous_surface.read_text()), json.loads(args.surface.read_text())) \
+            if args.previous_surface and args.surface else (None, None)
+        args.out.write_text(sdk_body(json.loads(args.index.read_text()), *surfaces))
     elif args.cmd == "sdk-previous":
         if build := previous_sdk(args.sha):
             args.out.write_bytes(released(build, SDK_SURFACE))

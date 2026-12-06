@@ -1999,6 +1999,15 @@ pub trait LevelHost {
     ) -> Result<crate::AttachmentBatch, crate::PartStateError> {
         Err(crate::PartStateError::Stale)
     }
+    /// Validates `entity` against this level's identity and live block-entity generation without snapshotting attachments.
+    // hidden: typed BlockEntityPartState write holder validation.
+    #[doc(hidden)]
+    fn block_entity_part_holder(
+        &self,
+        _entity: crate::BlockEntityRef,
+    ) -> Result<crate::Holder, crate::PartStateError> {
+        Err(crate::PartStateError::Stale)
+    }
     /// Read this level's copy of a block entity's saved data without identity or position
     /// metadata. This never loads chunks or opens loot containers. A mod holder
     /// without declared inventory slots exposes saved `Items` as mod-owned NBT
@@ -2117,6 +2126,10 @@ pub trait LevelHost {
     /// available. `None` in a callback whose level view has no dimension: the friction and hit
     /// hooks have none.
     fn dimension(&self) -> Option<DimensionKey> {
+        None
+    }
+    /// Shared server game time (`Level.getGameTime`), or `None` in callbacks whose level view has no world time (friction and hit hooks).
+    fn game_time(&self) -> Option<i64> {
         None
     }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.

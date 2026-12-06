@@ -102,6 +102,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
                 yaw: case["yaw"].as_f64().unwrap() as f32,
                 pitch: case["pitch"].as_f64().unwrap() as f32,
                 sneaking: case["sneak"].as_bool().unwrap(),
+                rotation: None,
             },
             item: case["item"].as_str().unwrap().to_owned(),
             can_use_game_master_blocks: false,

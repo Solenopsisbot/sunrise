@@ -464,6 +464,62 @@ pub fn resources(
     let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
     let merged = merged_resources(&base, packs, &stacks);
     let mut filtered_leaves = base.cached_get::<FilteredLeaves>().is_some_and(|f| f.0);
+    if filters.is_empty() {
+        let mut overrides = BTreeMap::new();
+        for (name, (_, (_, source, inner))) in files {
+            overrides.insert(name, Resource::file(source, inner));
+        }
+        for (name, bytes) in merged {
+            overrides.insert(name, Resource::bytes(bytes));
+        }
+        let mut hidden_set: BTreeSet<String> = hidden.into_iter().collect();
+        if !overrides.contains_key(sunrise_core::prepared_files::FILE_NAME) {
+            hidden_set.insert(sunrise_core::prepared_files::FILE_NAME.to_owned());
+        }
+        let deprecated = VANILLA_LANG_DEPRECATIONS;
+        if base.contains(deprecated) {
+            overrides.insert(
+                deprecated.to_owned(),
+                Resource::file(base.clone(), deprecated.to_owned()),
+            );
+            hidden_set.remove(deprecated);
+        } else {
+            overrides.remove(deprecated);
+            hidden_set.insert(deprecated.to_owned());
+        }
+        let mut raw_overrides = BTreeMap::new();
+        let mut raw_hidden = BTreeSet::new();
+        let mut stacked = base.layers().cloned().unwrap_or_default();
+        for (name, provided) in layers {
+            if let Some((_, (_, source, inner))) = provided.last() {
+                raw_overrides.insert(name.clone(), Resource::file(source.clone(), inner.clone()));
+            }
+            let below = base.stack(&name);
+            let copies = provided
+                .into_iter()
+                .map(|(_, (_, source, inner))| Resource::file(source, inner));
+            stacked.insert(name, below.into_iter().chain(copies).collect());
+        }
+        if !raw_overrides.contains_key(sunrise_core::prepared_files::FILE_NAME) {
+            raw_hidden.insert(sunrise_core::prepared_files::FILE_NAME.to_owned());
+        }
+        stacked.retain(|name, _| {
+            overrides.contains_key(name) || (!hidden_set.contains(name) && base.contains(name))
+        });
+        let raw = ResourceSource::overlay_with_layers(
+            base.raw_pack_files().clone(),
+            raw_overrides,
+            raw_hidden,
+            BTreeMap::new(),
+            None,
+        );
+        let out =
+            ResourceSource::overlay_with_layers(base, overrides, hidden_set, stacked, Some(raw));
+        if filtered_leaves {
+            out.cached(|| FilteredLeaves(true));
+        }
+        return Ok(out);
+    }
     let mut index_base = |source: &ResourceSource, track_filtered: bool| -> BTreeMap<_, _> {
         source
             .list("")
@@ -778,19 +834,8 @@ fn unpack_budget(packs: &[Pack]) -> u64 {
 fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
     use serde_json::{Map, Value};
     if kind == Merge::Lang {
-        // The client reads each original file in its own order. A non-primitive
-        // ends that file, not the rest of the stack; merging JSON objects first
-        // can both lose and admit the wrong entries.
-        let mut strings = std::collections::HashMap::new();
-        for layer in layers {
-            sunrise_game_data::lang::read_lang_file(layer, &mut strings);
-        }
-        return serde_json::to_vec(&Map::from_iter(
-            strings
-                .into_iter()
-                .map(|(key, value)| (key, Value::String(value))),
-        ))
-        .ok();
+        // Delegate lang files to the lenient layer reader so a non-primitive ends only its layer.
+        return sunrise_game_data::lang::merge_lang_file(layers);
     }
     let mut parsed: Vec<Map<String, Value>> = layers
         .iter()
@@ -1627,6 +1672,26 @@ mod tests {
         assert_eq!(language.get("z"), Some("1.50"));
         assert_eq!(language.get("h"), Some("higher pack still loads"));
         assert_eq!(language.get("b"), None);
+    }
+
+    #[test]
+    fn a_pack_over_a_mods_english_wins_in_the_merged_language_file() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let name = "assets/ruby/lang/en_us.json";
+        let merged = merge(
+            Merge::Lang,
+            &[
+                br#"{"item.ruby.gem":"Ruby Gem","item.ruby.count":1.5}"#.to_vec(),
+                br#"{"item.ruby.gem":"Pack Gem"}"#.to_vec(),
+            ],
+        )
+        .unwrap();
+        let layer =
+            ResourceSource::indexed(BTreeMap::from([(name.to_owned(), Resource::bytes(merged))]));
+        let language = sunrise_game_data::lang::Language::load(&[&layer], "en_us");
+        assert_eq!(language.get("item.ruby.gem"), Some("Pack Gem"));
+        assert_eq!(language.get("item.ruby.count"), Some("1.5"));
     }
 
     #[test]

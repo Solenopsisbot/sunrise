@@ -7,7 +7,6 @@
 
 use crate::game::ClientGame;
 use crate::game::client_side::remote_client::Remote;
-#[cfg(test)]
 use crate::game::client_side::remote_client::Tracked;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -204,11 +203,7 @@ pub(in crate::game::client_side) fn mob_camera_entity(
     }
 }
 
-/// `Camera.alignWithEntity`'s view of an armor stand, the usual camera of a
-/// server's cutscene or menu scene. `ArmorStand.setYHeadRot` keeps its head
-/// on `yRot`, so its view turns with its yaw; its eyes are its dimensions'
-/// (`getDimensionsMarker`): none for a marker, `BABY_DIMENSIONS`' 0.9875 for
-/// a small stand, the type's 1.7775 otherwise.
+/// `Camera.alignWithEntity` for an armor stand (inherits `LivingEntity.getViewYRot` from head yaw).
 #[cfg(test)]
 pub(in crate::game::client_side) fn stand_camera_entity(a: &ArmorStand) -> CameraEntity {
     stand_camera_entity_with(a, (1.0, 4.0))
@@ -227,9 +222,9 @@ pub(in crate::game::client_side) fn stand_camera_entity_with(
         position: [a.core.position.x, a.core.position.y, a.core.position.z],
         previous: [a.previous.x, a.previous.y, a.previous.z],
         x_rot: a.pitch,
-        y_rot: a.yaw,
+        y_rot: a.head_yaw,
         x_rot_o: a.previous_pitch,
-        y_rot_o: a.previous_yaw,
+        y_rot_o: a.previous_head_yaw,
         eye_height,
         living: Some(LivingCamera {
             scale,
@@ -344,6 +339,14 @@ pub(in crate::game::client_side) fn interaction_camera_entity(
         eye_height: i.eye_height(),
         living: None,
         mount: None,
+    }
+}
+
+/// Applies the hanging entity's tracked rotation (`setDirection`, rotation packets, or `absSnapRotationTo`).
+fn turn_as_tracked(camera: &mut CameraEntity, tracked: Option<&Tracked>) {
+    if let Some(t) = tracked {
+        (camera.y_rot, camera.x_rot) = (t.yaw, t.pitch);
+        (camera.y_rot_o, camera.x_rot_o) = (t.previous_yaw, t.previous_pitch);
     }
 }
 
@@ -1130,25 +1133,29 @@ impl ClientGame<'_> {
             post_effect: entity_post_effect(kind),
             detached_hud: None,
         };
-        // The Ender Dragon's live pose and living state live in `self.entities.dragon` (`self.entities.mobs` only holds metadata).
+        // The Ender Dragon's live pose lives in `self.entities.dragon`, while living head yaw comes from `self.entities.mobs`.
         if let Some(d) = self.common.entities.dragon.as_ref().filter(|d| d.id == uid) {
             let (scale, camera_distance) = self.remote_entity_living_values(id);
             let dead = (d.health <= 0.0).then_some(d.death_time);
-            let fog_effects = self
+            let mob = self
                 .common
                 .mob_index
-                .get_ref(&self.common.entities.mobs, uid)
+                .get_ref(&self.common.entities.mobs, uid);
+            let fog_effects = mob
                 .map(|m| {
                     CameraFogEffects::from_effects(&m.extra.client_effects, m.extra.darkness_blend)
                 })
                 .unwrap_or_default();
+            let (y_rot, y_rot_o) = mob.map_or((d.head_yaw, d.head_yaw), |m| {
+                (m.head_yaw, m.previous_head_yaw)
+            });
             let camera = CameraEntity {
                 position: [d.position.x, d.position.y, d.position.z],
                 previous: [d.previous.x, d.previous.y, d.previous.z],
-                x_rot: 0.0,
-                y_rot: d.yaw,
-                x_rot_o: 0.0,
-                y_rot_o: d.previous_yaw,
+                x_rot: d.pitch,
+                y_rot,
+                x_rot_o: d.pitch,
+                y_rot_o,
                 eye_height: self.common.type_eye_height("minecraft:ender_dragon") as f32 * scale,
                 living: Some(LivingCamera {
                     scale,
@@ -1313,11 +1320,13 @@ impl ClientGame<'_> {
             };
             let mut camera = frame_camera_entity(f);
             camera.mount = mount;
+            turn_as_tracked(&mut camera, remote.entities.get(&id));
             return Some(non_living_subject(camera, EntityContextKind::Other, kind));
         }
         if let Some(p) = self.common.entities.paintings.iter().find(|p| p.id == uid) {
             let mut camera = painting_camera_entity(p);
             camera.mount = mount;
+            turn_as_tracked(&mut camera, remote.entities.get(&id));
             return Some(non_living_subject(
                 camera,
                 EntityContextKind::Other,
@@ -1739,7 +1748,8 @@ mod tests {
     #[test]
     fn an_armor_stand_holds_the_camera_at_its_eyes() {
         let mut stand = ArmorStand::new(7, Vec3::new(10.5, 64.0, -3.5), 90.0);
-        stand.yaw = 135.0;
+        stand.yaw = 45.0;
+        stand.head_yaw = 135.0;
         stand.previous_pitch = -5.0;
         stand.pitch = -20.0;
         let view = stand_camera_entity(&stand);

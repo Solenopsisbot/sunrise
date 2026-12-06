@@ -979,7 +979,7 @@ pub(crate) mod sweep_tests {
         use sunrise_level::chunk::Chunk;
         use sunrise_sim::{mobs::Mob, ticket_levels::Sources};
 
-        type TeleportObservation = Arc<Mutex<Option<(bool, [f64; 3])>>>;
+        type TeleportObservation = Arc<Mutex<Option<(bool, [f64; 3], [[f64; 3]; 2])>>>;
         #[derive(Clone, Default)]
         struct TeleportPart(TeleportObservation);
         #[mod_api::sunrise_part]
@@ -992,11 +992,14 @@ pub(crate) mod sweep_tests {
                 let seen = self.0.clone();
                 event.run_before(mod_api::InsideEffect::Freeze, move |view| {
                     let hurt = view.hurt("minecraft:generic", 2.0);
-                    *seen.lock().unwrap() = Some((hurt, [0.0; 3]));
+                    *seen.lock().unwrap() = Some((hurt, [0.0; 3], [[0.0; 3]; 2]));
                 });
                 let seen = self.0.clone();
                 event.run_after(mod_api::InsideEffect::Freeze, move |view| {
-                    seen.lock().unwrap().as_mut().unwrap().1 = view.position();
+                    let mut guard = seen.lock().unwrap();
+                    let entry = guard.as_mut().unwrap();
+                    entry.1 = view.position();
+                    entry.2 = view.bounding_box();
                 });
             }
         }
@@ -1062,7 +1065,7 @@ pub(crate) mod sweep_tests {
                     0x4059_0000_0000_0000,
                     0x4027_5895_7e8d_db18,
                 ];
-                let (hurt, at_hurt_return) = part.0.lock().unwrap().unwrap();
+                let (hurt, at_hurt_return, bounds_at_hurt_return) = part.0.lock().unwrap().unwrap();
                 assert!(hurt);
                 assert_eq!(at_hurt_return.map(f64::to_bits), expected);
                 let mob = game
@@ -1072,6 +1075,14 @@ pub(crate) mod sweep_tests {
                     .find(|m| m.core.id == 200)
                     .unwrap();
                 assert_eq!(mob.core.position.components().map(f64::to_bits), expected);
+                let mob_bounds = mob.bounds();
+                assert_eq!(
+                    bounds_at_hurt_return,
+                    [
+                        mob_bounds.min_position().components(),
+                        mob_bounds.max_position().components(),
+                    ]
+                );
                 assert_eq!(mob.random.state(), 0xf46e_d8cd_4912);
             });
         });

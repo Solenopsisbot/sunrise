@@ -89,18 +89,18 @@ pub const ENTITY_FLUIDS: EntityCapabilityKey<
     Option<Direction>,
 > = EntityCapabilityKey::new("sunrise:entity_fluids");
 
+/// Every living entity type (`LivingEntity`): family id for `Registrar::entity_capability` covering mobs, players, and armor stands.
+pub const LIVING_ENTITY_FAMILY: &str = "minecraft:living_entity";
+/// Every entity type, living or not: family id for `Registrar::entity_capability` and `Registrar::entity_capability_all`.
+pub const ALL_ENTITY_FAMILY: &str = "minecraft:entity";
+
 /// The player inventory default's type domain, shared with registration-time coverage.
 pub(crate) fn builtin_player_inventory_type(kind: &str) -> bool {
     kind == "minecraft:player"
 }
 
 impl EntityRef {
-    /// `key`'s handler for this entity (`Entity.getCapability`), its providers given `context`
-    /// (`()` for [`ENTITY_ITEMS`], the side asked about for [`ENTITY_AUTOMATION`],
-    /// [`ENTITY_ENERGY`] and [`ENTITY_FLUIDS`]): the first provider to answer, of those mods registered for its type
-    /// `before_game`, the game's own, and the mods' others, each in registration order. None for
-    /// a stale handle and for an entity outside the level in place: no provider is asked for one.
-    /// Disabled mods' providers are skipped until their mod is re-enabled.
+    /// `key`'s handler for this entity (`Entity.getCapability`): runs `before_game`, game default, then ordinary providers (exact -> living -> all per tier); `None` if stale or outside the in-place level.
     pub fn capability<T: ?Sized + 'static, C: Copy + 'static>(
         self,
         host: &mut dyn ServerHost,

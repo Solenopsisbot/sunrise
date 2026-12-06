@@ -135,13 +135,20 @@ pub struct Lerp {
     pub steps: u32,
 }
 
-/// `SteppedInterpolationHandler.doInterpolate`'s `setPos` and `setRot` on a
-/// mob: its yaw kept continuous (the same turn as vanilla's, without the
-/// wrap that would spin it in the frame between ticks), its pitch clamped.
+/// Applies `SteppedInterpolationHandler.doInterpolate` (`setPos` and `setRot`) to a mob.
 pub fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.core.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    m.yaw += wrap_degrees(at.yaw - m.yaw);
-    m.head_pitch = (at.pitch % 360.0).clamp(-90.0, 90.0);
+    set_mob_rotation(m, at.yaw, at.pitch);
+}
+
+/// Applies `Entity.setRot` to a mob with continuous yaw, clamped pitch, and non-finite axes discarded.
+pub fn set_mob_rotation(m: &mut Mob, yaw: f32, pitch: f32) {
+    if yaw.is_finite() {
+        m.yaw += wrap_degrees(yaw - m.yaw);
+    }
+    if pitch.is_finite() {
+        m.head_pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+    }
 }
 
 /// Where a mob is, as its `SteppedInterpolationHandler` sees it.

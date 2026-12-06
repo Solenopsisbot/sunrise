@@ -1,6 +1,7 @@
 //! Resident client world: streamed chunk columns plus the bookkeeping the game
 //! loop needs to relight and remesh after edits.
 use crate::{
+    biome::Biomes,
     chunk::{CellEdit, Chunk, ColumnLayout, ConnectionCell, LevelShape},
     fast_hash::{FxHashMap, FxHashSet},
     section_mask::SectionMask,
@@ -578,6 +579,38 @@ impl World {
     ) -> Option<u16> {
         let [qx, qy, qz] = zoom.quart_at_block(sunrise_core::position::BlockPos::new(x, y, z));
         self.noise_biome(qx << 2, qy << 2, qz << 2)
+    }
+    /// `LevelReader.getBiome` name (`None` when the selected cell's chunk is unloaded).
+    pub fn biome_name_at<'b>(
+        &self,
+        zoom: sunrise_core::biome::BiomeZoom,
+        biomes: &'b Biomes,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&'b str> {
+        let biome = self.biome_at(zoom, x, y, z)?;
+        Some(&biomes.get(biome).name)
+    }
+    /// Zoomed biome name when loaded, or side-specific fallback when only the queried column is loaded.
+    pub fn biome_name_at_loaded_or<'b>(
+        &self,
+        zoom: sunrise_core::biome::BiomeZoom,
+        biomes: &'b Biomes,
+        x: i32,
+        y: i32,
+        z: i32,
+        client_plains_fallback: bool,
+    ) -> Option<&'b str> {
+        if let Some(name) = self.biome_name_at(zoom, biomes, x, y, z) {
+            return Some(name);
+        }
+        let queried = self.noise_biome(x, y, z)?;
+        if client_plains_fallback {
+            Some("minecraft:plains")
+        } else {
+            Some(&biomes.get(queried).name)
+        }
     }
     /// One above the highest block Y the level's chunks hold.
     pub fn top_y(&self) -> i32 {
@@ -1597,6 +1630,55 @@ mod tests {
         assert_eq!(world.biome_at(zoom, 16, 64, 8), Some(1));
         assert_eq!(world.biome_at(zoom, 17, 64, 8), Some(2));
         assert_eq!(world.biome_at(zoom, 40, 64, 8), None);
+    }
+
+    /// `World::biome_name_at` reads the zoomed quart's biome and falls back cleanly when that column is absent.
+    #[test]
+    fn biome_name_at_names_the_biome_the_zoom_picks() {
+        use crate::biome::Biomes;
+        use serde_json::json;
+        use sunrise_core::biome::{BiomeZoom, obfuscate_seed};
+        let mut world = World::new(BlockStateId(0), 12345);
+        for (cx, biome) in [(0, 0), (1, 1)] {
+            let mut chunk = Chunk::empty(cx, 0);
+            for qy in 0..SECTIONS as i32 * 4 {
+                for qz in 0..4 {
+                    for qx in 0..4 {
+                        chunk.set_biome_cell(qx, qy, qz, biome);
+                    }
+                }
+            }
+            world.chunks.insert((cx, 0), Arc::new(chunk));
+        }
+        let biomes = Biomes::from_jsons(&[
+            ("minecraft:plains", json!({})),
+            ("minecraft:desert", json!({})),
+        ]);
+        let zoom = BiomeZoom::new(obfuscate_seed(12345));
+        assert_eq!(
+            world.biome_name_at(zoom, &biomes, 16, 64, 8),
+            Some("minecraft:plains")
+        );
+        assert_eq!(
+            world.biome_name_at(zoom, &biomes, 17, 64, 8),
+            Some("minecraft:desert")
+        );
+        assert_eq!(world.biome_name_at(zoom, &biomes, 40, 64, 8), None);
+        // With winning chunk (0, 0) absent and queried chunk (1, 0) present, side fallbacks apply.
+        world.chunks.remove(&(0, 0));
+        assert_eq!(world.biome_name_at(zoom, &biomes, 16, 64, 8), None);
+        assert_eq!(
+            world.biome_name_at_loaded_or(zoom, &biomes, 16, 64, 8, true),
+            Some("minecraft:plains")
+        );
+        assert_eq!(
+            world.biome_name_at_loaded_or(zoom, &biomes, 16, 64, 8, false),
+            Some("minecraft:desert")
+        );
+        assert_eq!(
+            world.biome_name_at_loaded_or(zoom, &biomes, 40, 64, 8, true),
+            None
+        );
     }
 
     /// A box misses a state only where no section it reaches lists it, and

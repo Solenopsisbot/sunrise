@@ -160,22 +160,33 @@ impl crate::game::ClientGame<'_> {
         if let Some(multiplier) = stuck {
             f.stuck = multiplier;
         }
+        // Lava or a lava cauldron lights the client's copy too; only the server hurts it.
         let fluids = &self.common.res.motion().fluids;
-        let touches = |family| {
+        let in_lava = sunrise_sim::entities::lava_contacts(
+            from,
+            f.core.position,
+            recorded.then_some(wanted),
+            sunrise_sim::falling_block::bounds,
+            |p| sunrise_sim::entities::LavaCell::at(world, registry, fluids, p),
+        ) > 0;
+        let in_water = || {
             sunrise_sim::entities::fluid_contacts(
                 from,
                 f.core.position,
                 recorded.then_some(wanted),
                 sunrise_sim::falling_block::bounds,
-                |p| sunrise_sim::entities::fluid_height(world, fluids, p, family),
+                |p| {
+                    let water = sunrise_world::fluid::FluidKind::Water;
+                    sunrise_sim::entities::fluid_height(world, fluids, p, water)
+                },
             ) > 0
         };
         let previous_fire = f.fire_ticks;
         let mut fire = previous_fire;
-        if touches(sunrise_world::fluid::FluidKind::Lava) {
+        if in_lava {
             fire = fire.max(300);
         }
-        if fire > 0 && touches(sunrise_world::fluid::FluidKind::Water) {
+        if fire > 0 && in_water() {
             fire = 0;
         }
         if fire <= 0 && fire <= previous_fire {

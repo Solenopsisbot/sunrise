@@ -53,7 +53,7 @@ impl ClientGame<'_> {
             exit: Cell::new(false),
             flow: Cell::new(ControlFlow::Poll),
         };
-        self.common.previous = Instant::now();
+        self.client.previous = Instant::now();
         while !ctl.exit.get() {
             let started = Instant::now();
             ctl.flow.set(ControlFlow::Poll);

@@ -877,6 +877,15 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
     }
 
     #[inline]
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        self.game.common.player.as_ref().map_or([[0.0; 3]; 2], |p| {
+            let b = p.bounds();
+            let (lo, hi) = (b.min_position(), b.max_position());
+            [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
+        })
+    }
+
+    #[inline]
     fn delta_movement(&self) -> [f64; 3] {
         self.game
             .common

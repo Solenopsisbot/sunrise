@@ -118,6 +118,19 @@ pub trait BlockEntityPartState: BlockEntityPart + Sized {
     {
         edit_part_state(host, entity, self.state_key(), edit)
     }
+
+    /// Changes the block entity's value through a hook's level writer, journalled with the running write and readable via `state_in` in the same call.
+    fn edit_state_in<R>(
+        &self,
+        level: &mut dyn crate::LevelWriteHost,
+        entity: BlockEntityRef,
+        edit: impl FnOnce(&mut Self::Data) -> R,
+    ) -> Result<R, PartStateError>
+    where
+        Self::Data: Clone,
+    {
+        edit_part_state_in(level, entity, self.state_key(), edit)
+    }
 }
 
 fn read_block_state_in<T: Send + Sync + 'static, R>(
@@ -557,9 +570,129 @@ pub fn edit_part_state<H: PartStateHolder, T: Clone + Send + Sync + 'static, R>(
     }
 }
 
+/// Edits a block entity's Part state through a hook's level writer without opening a nested transaction.
+fn edit_part_state_in<T: Clone + Send + Sync + 'static, R>(
+    level: &mut dyn crate::LevelWriteHost,
+    entity: BlockEntityRef,
+    key: &AttachmentKey<T>,
+    edit: impl FnOnce(&mut T) -> R,
+) -> Result<R, PartStateError> {
+    let checked = key.live().map_err(|error| attachment(key, error))?;
+    let _editing = Editing::enter(AttachmentHolder::BlockEntity(entity), key)?;
+    let at = level.block_entity_part_holder(entity)?;
+    let current = checked
+        .get_existing(level.attachments(), at, |value| value.cloned())
+        .map_err(|error| attachment(key, error))?;
+    let revision = checked
+        .binding_revision(level.attachments(), at)
+        .map_err(|error| attachment(key, error))?;
+    let mut value = current.unwrap_or_else(|| checked.default_value());
+    let answer = edit(&mut value);
+    let checked = key.live().map_err(|error| attachment(key, error))?;
+    let at = level.block_entity_part_holder(entity)?;
+    let now = checked
+        .binding_revision(level.attachments(), at)
+        .map_err(|error| attachment(key, error))?;
+    if revision != now {
+        return Err(PartStateError::Changed);
+    }
+    checked
+        .set(level.attachments(), at, value)
+        .map_err(|error| attachment(key, error))?;
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A level writer over one block entity and a real attachment store for unit testing without a game.
+    struct WriteLevel {
+        level: crate::LevelRef,
+        holder: Option<BlockEntityRef>,
+        loaned: bool,
+        attachments: crate::Attachments,
+    }
+
+    impl WriteLevel {
+        fn new(entity: BlockEntityRef) -> Self {
+            Self {
+                level: entity.level,
+                holder: Some(entity),
+                loaned: false,
+                attachments: crate::Attachments::default(),
+            }
+        }
+
+        fn stored(&mut self, key: &AttachmentKey<i32>, entity: BlockEntityRef) -> Option<i32> {
+            key.live()
+                .unwrap()
+                .get_existing(
+                    &mut self.attachments,
+                    Holder::BlockEntity(entity.position),
+                    |value| value.cloned(),
+                )
+                .unwrap()
+        }
+    }
+
+    impl LevelHost for WriteLevel {
+        fn dimension(&self) -> Option<crate::DimensionKey> {
+            Some(self.level.dimension())
+        }
+
+        fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            (!self.loaned)
+                .then_some(self.holder)
+                .flatten()
+                .filter(|entity| entity.position == pos)
+        }
+
+        fn block_entity_part_holder(
+            &self,
+            entity: BlockEntityRef,
+        ) -> Result<Holder, PartStateError> {
+            if self.level != entity.level {
+                return Err(PartStateError::OtherLevel);
+            }
+            if self.holder != Some(entity) {
+                return Err(PartStateError::Stale);
+            }
+            Ok(Holder::BlockEntity(entity.position))
+        }
+
+        fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
+            None
+        }
+    }
+
+    impl LevelRandomHost for WriteLevel {
+        fn attachments(&mut self) -> &mut dyn AttachmentStore {
+            &mut self.attachments
+        }
+    }
+
+    impl LevelTicksHost for WriteLevel {}
+
+    impl LevelWriteHost for WriteLevel {}
+
+    /// A Part that keeps an answer to a neighbour change in its block entity.
+    struct Machine {
+        answer: AttachmentKey<i32>,
+    }
+
+    #[mod_api::sunrise_part]
+    impl BlockPart for Machine {}
+
+    #[mod_api::sunrise_part]
+    impl BlockEntityPart for Machine {}
+
+    impl BlockEntityPartState for Machine {
+        type Data = i32;
+        fn state_key(&self) -> &AttachmentKey<i32> {
+            &self.answer
+        }
+    }
 
     fn key(sync: bool, copy_on_death: bool, codec: bool) -> AttachmentKey<i32> {
         const CODEC: AttachmentCodec<i32> = AttachmentCodec {
@@ -625,5 +758,109 @@ mod tests {
             edit_part_state(&mut host, entity, &first, |_, _tx, _| panic!("ran")),
             expected
         );
+    }
+
+    #[test]
+    fn a_level_writer_stores_its_block_entitys_state_or_refuses_the_handle() {
+        let answer = crate::parts::install_attachment_fixture(
+            "machine",
+            AttachmentDescriptor::new("machine:answer", || 0_i32),
+        );
+        let machine = Machine {
+            answer: answer.clone(),
+        };
+        let host = crate::testing::FakeHost::default();
+        let entity = BlockEntityRef {
+            level: host.level.level(),
+            position: [0, 64, 0],
+            generation: 1,
+        };
+        let mut level = WriteLevel::new(entity);
+
+        // The value starts from the default, and the writer's own store holds it.
+        assert_eq!(
+            machine.edit_state_in(&mut level, entity, |n| *n += 5),
+            Ok(())
+        );
+        assert_eq!(level.stored(&answer, entity), Some(5));
+        assert_eq!(
+            machine.edit_state_in(&mut level, entity, |n| {
+                *n += 1;
+                *n
+            }),
+            Ok(6)
+        );
+        assert_eq!(level.stored(&answer, entity), Some(6));
+
+        // A handle that no longer names the block entity there runs no edit and stores nothing.
+        level.holder = None;
+        let mut ran = false;
+        assert_eq!(
+            machine.edit_state_in(&mut level, entity, |_| ran = true),
+            Err(PartStateError::Stale)
+        );
+        assert!(!ran, "a refused handle runs no edit");
+        level.holder = Some(BlockEntityRef {
+            generation: 2,
+            ..entity
+        });
+        assert_eq!(
+            machine.edit_state_in(&mut level, entity, |n| *n = 9),
+            Err(PartStateError::Stale)
+        );
+        assert_eq!(level.stored(&answer, entity), Some(6));
+
+        // A handle from another level answers only in its own.
+        let elsewhere = BlockEntityRef {
+            level: crate::testing::FakeLevel::new("minecraft:the_nether").level(),
+            ..entity
+        };
+        assert_eq!(
+            machine.edit_state_in(&mut level, elsewhere, |n| *n = 9),
+            Err(PartStateError::OtherLevel)
+        );
+        assert_eq!(level.stored(&answer, entity), Some(6));
+
+        // Stale handles from a prior open of the same dimension report `OtherLevel` on both occupied and empty cells.
+        let prior_epoch = BlockEntityRef {
+            level: crate::LevelRef::with_generation(
+                crate::WorldEpoch::new(entity.level.epoch().0 + 1),
+                entity.level.dimension(),
+                entity.level.generation(),
+            ),
+            ..entity
+        };
+        let prior_open = BlockEntityRef {
+            level: crate::LevelRef::with_generation(
+                entity.level.epoch(),
+                entity.level.dimension(),
+                entity.level.generation() + 1,
+            ),
+            ..entity
+        };
+        level.holder = Some(entity);
+        for stale_level in [prior_epoch, prior_open] {
+            assert_eq!(
+                machine.edit_state_in(&mut level, stale_level, |n| *n = 9),
+                Err(PartStateError::OtherLevel)
+            );
+        }
+        level.holder = None;
+        for stale_level in [prior_epoch, prior_open] {
+            assert_eq!(
+                machine.edit_state_in(&mut level, stale_level, |n| *n = 9),
+                Err(PartStateError::OtherLevel)
+            );
+        }
+
+        // A temporarily loaned live block entity is absent from `block_entity(pos)` but keeps its live identity and accepts edits.
+        level.holder = Some(entity);
+        level.loaned = true;
+        assert_eq!(level.block_entity(entity.position), None);
+        assert_eq!(
+            machine.edit_state_in(&mut level, entity, |n| *n = 11),
+            Ok(())
+        );
+        assert_eq!(level.stored(&answer, entity), Some(11));
     }
 }

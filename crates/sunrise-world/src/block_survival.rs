@@ -212,7 +212,7 @@ pub struct BlockSurvivalRegistry<'r> {
     small_dripleaf: BTreeSet<BlockStateId>,
     sugar_cane: BTreeSet<BlockStateId>,
     sugar_cane_adjacent: BTreeSet<BlockStateId>,
-    fluid_tags: [u8; 5],
+    fluid_tags: [crate::fluid::FluidSet; 5],
     bubble_up: BTreeSet<BlockStateId>,
     bubble_down: BTreeSet<BlockStateId>,
 }
@@ -469,17 +469,16 @@ impl<'r> BlockSurvivalRegistry<'r> {
                 .filter(|id| names.contains(&registry.state(*id).unwrap().name))
                 .collect())
         };
-        let fluid_tag = |name: &str| -> io::Result<u8> {
+        let fluid_tag = |name: &str| -> io::Result<crate::fluid::FluidSet> {
             fluid_tags
                 .get(name)
                 .into_iter()
                 .flatten()
-                .try_fold(0, |mask, name| {
-                    Ok(mask
-                        | FluidKind::from_name(name)
-                            .ok_or_else(|| invalid("unknown survival fluid tag member"))?
-                            .mask())
+                .map(|name| {
+                    FluidKind::from_name(name)
+                        .ok_or_else(|| invalid("unknown survival fluid tag member"))
                 })
+                .collect()
         };
         Ok(Self {
             registry,
@@ -660,7 +659,7 @@ impl<'r> BlockSurvivalRegistry<'r> {
                 .is_some_and(|v| v == "lower")
     }
     fn fluid_matches(&self, tag: usize, fluid: FluidState) -> bool {
-        self.fluid_tags[tag] & fluid.kind().mask() != 0
+        self.fluid_tags[tag].contains(fluid.kind())
     }
     pub fn can_survive<W: SurvivalWorld>(
         &self,
@@ -1263,5 +1262,192 @@ mod rule_or_skip_tests {
         assert!(rule_or_skip("minecraft:kelp", bad(), &mut skipped).is_err());
         let good = rule_or_skip("biomesoplenty:high_grass", Ok(Rule::Always), &mut skipped);
         assert!(matches!(good.unwrap(), Some(Rule::Always)));
+    }
+
+    #[test]
+    fn sugar_cane_survives_beside_a_mod_fluid_in_supports_sugar_cane_adjacently() {
+        use super::{
+            BlockCollisionRegistry, BlockPropertiesRegistry, BlockRegistry, BlockStateId,
+            BlockSupportRegistry, BlockSurvivalRegistry, DynamicCollisionWorld, FluidKind,
+            FluidState, SurvivalDefinitions, SurvivalRule, SurvivalWorld,
+        };
+        use crate::block_collision::ShulkerCollisionState;
+        use crate::collision::CachedCollisionRegistry;
+        use crate::dynamic_support::DynamicSupportWorld;
+        use crate::fluid::FluidStateTable;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        use sunrise_core::nbt::Tag;
+
+        let mod_fluid = crate::fluid::register_mod_fluid(crate::fluid::ModFluidType {
+            id: "test:cane_fluid_7383".into(),
+            flowing_id: "test:flowing_cane_fluid_7383".into(),
+            block_id: "test:cane_fluid_7383".into(),
+            bucket: None,
+            rules: crate::fluid::ModFluidRules {
+                tick_delay: 5,
+                drop_off: 1,
+                slope_find_distance: 4,
+                converts_to_source: false,
+            },
+        })
+        .unwrap();
+
+        let names = ["minecraft:air", "minecraft:dirt", "minecraft:sugar_cane"];
+        let mut nbt_states: Vec<Tag> = names.iter().map(|&n| Tag::String(n.into())).collect();
+        let mut defaults: sunrise_core::nbt::Compound = names
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| (n.into(), Tag::Int(i as i32)))
+            .collect();
+        defaults.insert(
+            "test:cane_fluid_7383".into(),
+            Tag::Int(nbt_states.len() as i32),
+        );
+        nbt_states.push(Tag::compound([
+            ("id", Tag::String("test:cane_fluid_7383".into())),
+            (
+                "properties",
+                Tag::compound([("level", Tag::String("0".into()))]),
+            ),
+        ]));
+        let flowing_id = BlockStateId(nbt_states.len() as u32);
+        nbt_states.push(Tag::compound([
+            ("id", Tag::String("test:cane_fluid_7383".into())),
+            (
+                "properties",
+                Tag::compound([("level", Tag::String("1".into()))]),
+            ),
+        ]));
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("states", Tag::List(nbt_states.clone())),
+            ("defaults", Tag::Compound(defaults)),
+        ]))
+        .unwrap();
+        let empty = Tag::compound([
+            ("x", Tag::LongArray(vec![0])),
+            ("y", Tag::LongArray(vec![0])),
+            ("z", Tag::LongArray(vec![0])),
+            ("occupied", Tag::ByteArray(vec![])),
+            ("cube", Tag::Byte(0)),
+            ("cube_axes", Tag::Byte(0)),
+            ("discrete_min", Tag::IntArray(vec![0; 3])),
+            ("discrete_max", Tag::IntArray(vec![0; 3])),
+        ]);
+        let collision_tag = Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("states", Tag::List(nbt_states.clone())),
+            ("shapes", Tag::List(vec![empty.clone()])),
+            ("cached_shapes", Tag::IntArray(vec![0; nbt_states.len()])),
+        ]);
+        let support_tag = Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("Kind", Tag::String("block_support".into())),
+            ("states", Tag::List(nbt_states.clone())),
+            ("shapes", Tag::List(vec![empty])),
+            ("cached_shapes", Tag::IntArray(vec![0; nbt_states.len()])),
+        ]);
+        let collisions = CachedCollisionRegistry::from_nbt(&collision_tag, &registry).unwrap();
+        let support = Arc::new(BlockSupportRegistry::from_nbt(&support_tag, &registry).unwrap());
+        let blocks = names
+            .iter()
+            .copied()
+            .chain(["test:cane_fluid_7383"])
+            .map(|name| (name.into(), Tag::Byte(0)))
+            .collect();
+        let properties = BlockPropertiesRegistry::from_nbt(
+            &Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                ("states", Tag::List(nbt_states)),
+                ("blocks", Tag::Compound(blocks)),
+                ("occlusion", collision_tag),
+            ]),
+            &collisions,
+        )
+        .unwrap();
+        let collision = Arc::new(BlockCollisionRegistry::new(Arc::new(collisions)).unwrap());
+        let definitions = SurvivalDefinitions {
+            rules: BTreeMap::from([("minecraft:sugar_cane".into(), SurvivalRule::SugarCane)]),
+            ..Default::default()
+        };
+        let block_tags = BTreeMap::from([(
+            "minecraft:supports_sugar_cane".into(),
+            vec!["minecraft:dirt".into()],
+        )]);
+        let fluid_tags = BTreeMap::from([(
+            "minecraft:supports_sugar_cane_adjacently".into(),
+            vec!["minecraft:water".into(), "test:cane_fluid_7383".into()],
+        )]);
+        let survival = BlockSurvivalRegistry::new(
+            &registry,
+            &properties,
+            support,
+            collision,
+            &definitions,
+            &block_tags,
+            &fluid_tags,
+        )
+        .unwrap();
+        let fluid_table = FluidStateTable::new(&registry).unwrap();
+        let air = registry.default_state("minecraft:air").unwrap();
+        let dirt = registry.default_state("minecraft:dirt").unwrap();
+        let cane = registry.default_state("minecraft:sugar_cane").unwrap();
+        let mod_source = registry.default_state("test:cane_fluid_7383").unwrap();
+        assert_eq!(
+            fluid_table.get(mod_source).unwrap().kind(),
+            FluidKind::Mod(mod_fluid)
+        );
+        assert_eq!(
+            fluid_table.get(flowing_id).unwrap().kind(),
+            FluidKind::ModFlowing(mod_fluid)
+        );
+
+        struct MapWorld<'a> {
+            blocks: BTreeMap<[i32; 3], BlockStateId>,
+            default: BlockStateId,
+            fluids: &'a FluidStateTable,
+        }
+        impl DynamicSupportWorld for MapWorld<'_> {
+            type Error = std::convert::Infallible;
+            fn shulker_is_closed(&mut self, _: [i32; 3]) -> Result<Option<bool>, Self::Error> {
+                Ok(None)
+            }
+            fn moving_piston_shape(
+                &mut self,
+                _: [i32; 3],
+            ) -> Result<Option<sunrise_core::geometry::VoxelShape>, Self::Error> {
+                Ok(None)
+            }
+        }
+        impl DynamicCollisionWorld for MapWorld<'_> {
+            fn shulker_collision_state(
+                &mut self,
+                _: [i32; 3],
+            ) -> Result<Option<ShulkerCollisionState>, Self::Error> {
+                Ok(None)
+            }
+        }
+        impl SurvivalWorld for MapWorld<'_> {
+            fn fluid_state(&mut self, pos: [i32; 3]) -> Result<FluidState, Self::Error> {
+                let state = self.blocks.get(&pos).copied().unwrap_or(self.default);
+                Ok(self.fluids.get(state).unwrap_or(FluidState::EMPTY))
+            }
+            fn raw_brightness(&mut self, _: [i32; 3], _: i32) -> Result<i32, Self::Error> {
+                Ok(15)
+            }
+            fn block_state(&mut self, pos: [i32; 3]) -> Result<BlockStateId, Self::Error> {
+                Ok(self.blocks.get(&pos).copied().unwrap_or(self.default))
+            }
+        }
+
+        let mut world = MapWorld {
+            blocks: BTreeMap::from([([0, 0, 0], dirt), ([1, 0, 0], mod_source)]),
+            default: air,
+            fluids: &fluid_table,
+        };
+        assert!(survival.can_survive(&mut world, cane, [0, 1, 0]).unwrap());
+        world.blocks.insert([1, 0, 0], flowing_id);
+        assert!(!survival.can_survive(&mut world, cane, [0, 1, 0]).unwrap());
     }
 }

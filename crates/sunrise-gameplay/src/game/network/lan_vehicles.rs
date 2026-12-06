@@ -554,6 +554,8 @@ impl crate::game::ServerGame<'_> {
         // the driver is put back whatever the distance - the flag comes from
         // the gate, not from the numbers.
         let overridden = gate.overridden();
+        // A cancelled move skips `vehicle.move`, so it records nothing and rolls nothing back.
+        let skipped = gate.skipped();
         let resolved = sunrise_sim::move_gate::scene_resolve(
             &mut gate, &mut scene, bounds, wanted, step, on_ground,
         )
@@ -592,6 +594,15 @@ impl crate::game::ServerGame<'_> {
         // like the hub's unobstructed-start check.
         if overridden || (free_before && (wrongly || !free_after)) {
             log::warn!("vehicle {id} moved wrongly");
+            if let Some(i) = boat
+                && !skipped
+            {
+                // Recorded by `vehicle.move` unless blocked, then `removeLatestMovementRecording`.
+                self.common.entities.boats.update(i, |b| {
+                    b.record_move(old, wanted, resolved);
+                    b.remove_latest_move();
+                });
+            }
             back(self.server.lan.as_mut().unwrap(), old, yaw);
             return;
         }
@@ -723,6 +734,8 @@ impl crate::game::ServerGame<'_> {
         };
         self.common.entities.boats.update(i, |b| {
             b.previous = old;
+            // `vehicle.move` records the accepted move for the boat's next pass.
+            b.record_move(old, wanted, resolved);
             b.core.velocity = target.subtract(old);
             b.core.position = target;
             b.previous_yaw = b.yaw;
@@ -734,7 +747,17 @@ impl crate::game::ServerGame<'_> {
         // water (updateFluidInteraction), which this boat's skipped tick
         // doesn't run.
         use super::entity::Entity as _;
+        // The probe reads only where the boat is, so its copy leaves the recorded moves out.
+        let moves = self
+            .common
+            .entities
+            .boats
+            .update(i, |b| std::mem::take(&mut b.recorded_moves));
         let mut probe = self.common.entities.boats[i].clone();
+        self.common
+            .entities
+            .boats
+            .update(i, |b| b.recorded_moves = moves);
         let in_water = probe
             .push_by_fluid(
                 &self.common.world,

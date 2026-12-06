@@ -79,6 +79,7 @@ impl crate::game::ClientGame<'_> {
         self.client.packet_holds.borrow_mut().clear();
         self.client.native_client_commands.pending_commands.clear();
         self.client.native_client_commands.pending_chats.clear();
+        self.client.respawn_attributes = Default::default();
         if let Some(mut r) = self.client.remote.take() {
             r.session.disconnect();
             self.clear_spectated_entity_post_effect();
@@ -574,6 +575,7 @@ impl crate::game::ClientGame<'_> {
         let chat_tree = self.chat_tree_for(None);
 
         self.common.ui.registries.selector_tokens.clear();
+        self.client.respawn_attributes = Default::default();
         self.client.remote = Some(self.build_remote(RemoteInit {
             session,
             professions,
@@ -666,7 +668,7 @@ impl crate::game::ClientGame<'_> {
         self.common.container = None;
         self.common.carried = None;
         self.common.using = None;
-        self.common.clicks.miss_time = 0;
+        self.client.clicks.miss_time = 0;
         // A new LocalPlayer has no effects: the server sends what it has
         // (ClientboundUpdateMobEffectPacket on placement).
         self.common.potions = Default::default();
@@ -703,6 +705,7 @@ impl crate::game::ClientGame<'_> {
             .get("connect.connecting")
             .cloned()
             .unwrap_or_else(|| "Connecting to the server...".into());
+        self.client.respawn_attributes = Default::default();
         self.client.remote = Some(self.build_remote(RemoteInit {
             session,
             professions,

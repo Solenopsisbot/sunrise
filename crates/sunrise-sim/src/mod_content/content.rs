@@ -776,9 +776,6 @@ struct Plan<'a> {
     sounds: BTreeMap<String, J>,
     /// The mods' creative tabs, in mod order.
     tabs: Vec<&'a CreativeTab>,
-    /// The mods' English names of their items and blocks (`item.<ns>.<path>`,
-    /// `block.<ns>.<path>`), for the search tab.
-    names: BTreeMap<String, String>,
 }
 
 /// Component types present in the vanilla item table.
@@ -971,10 +968,18 @@ pub fn accept_mod(
     Ok(())
 }
 
+/// Whether `content` declares any item or item-bearing block requiring `items.json` component validation.
+pub fn needs_known_components(content: &sunrise_mod_package::Content) -> bool {
+    !content.items.is_empty() || content.blocks.iter().any(|b| b.item)
+}
+
 fn validate_components(
     content: &sunrise_mod_package::Content,
     known: &BTreeSet<String>,
 ) -> Result<()> {
+    if !needs_known_components(content) {
+        return Ok(());
+    }
     for (id, components) in content.items.iter().map(|i| (&i.id, &i.components)).chain(
         content
             .blocks

@@ -92,6 +92,7 @@ pub(in crate::game) fn run_placement_preview_checks_obstruction_without_changing
                 yaw: 0.0,
                 pitch: 45.0,
                 sneaking: false,
+                rotation: None,
             },
             item: item.into(),
             can_use_game_master_blocks: false,

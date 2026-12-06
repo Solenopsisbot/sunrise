@@ -108,4 +108,112 @@ pub(crate) mod creative_close_tests {
             });
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn creative_screen_draws_high_res_pack_at_logical_gui_sizes() {
+        with_client_game(|game| {
+            let unit = |u0, w, h| sunrise_client::hud::Rect {
+                u0,
+                v0: 0.0,
+                u1: u0 + 0.1,
+                v1: 1.0,
+                w,
+                h,
+            };
+            game.client.gui.atlas.gui.insert(
+                "container/creative_inventory/tab_top_unselected_1".into(),
+                sunrise_client::hud::GuiSprite::Present {
+                    rect: unit(0.1, 104, 128),
+                    scaling: None,
+                },
+            );
+            game.client.gui.atlas.gui.insert(
+                "container/creative_inventory/tab_bottom_selected_6".into(),
+                sunrise_client::hud::GuiSprite::Present {
+                    rect: unit(0.2, 104, 128),
+                    scaling: None,
+                },
+            );
+            game.client.gui.atlas.sprites.insert(
+                "gui/container/creative_inventory/tab_inventory".into(),
+                unit(0.3, 1024, 1024),
+            );
+            for (i, icon) in ["helmet", "chestplate", "leggings", "boots", "shield"]
+                .into_iter()
+                .enumerate()
+            {
+                game.client.gui.atlas.gui.insert(
+                    format!("container/slot/{icon}"),
+                    sunrise_client::hud::GuiSprite::Present {
+                        rect: unit(0.4 + i as f32 * 0.1, 64, 64),
+                        scaling: None,
+                    },
+                );
+            }
+            game.client.creative_screen.0.tabs = vec![
+                sunrise_client::creative::Tab {
+                    id: "minecraft:building_blocks".into(),
+                    title: "Building Blocks".into(),
+                    icon: "minecraft:bricks".into(),
+                    items: Vec::new(),
+                    top: true,
+                    column: 0,
+                    search: false,
+                    inventory: false,
+                    hotbar: false,
+                    page: 0,
+                    name: None,
+                },
+                sunrise_client::creative::Tab {
+                    id: "minecraft:inventory".into(),
+                    title: "Survival Inventory".into(),
+                    icon: "minecraft:chest".into(),
+                    items: Vec::new(),
+                    top: false,
+                    column: 5,
+                    search: false,
+                    inventory: true,
+                    hotbar: false,
+                    page: 0,
+                    name: None,
+                },
+            ];
+            game.client.creative_screen.0.select(1);
+            game.client.screen = Screen::Creative;
+
+            let batch = game.hud_layers([400, 300]);
+            let quads: Vec<_> = batch
+                .vertices
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .filter(|q| q[0].text == 0)
+                .collect();
+            let quad_size = |u0: f32| {
+                let q = quads
+                    .iter()
+                    .find(|q| (q[0].uv[0] - u0).abs() < 1e-5)
+                    .unwrap_or_else(|| panic!("missing quad for u0={u0}"));
+                (
+                    q[2].pos[0] - q[0].pos[0],
+                    q[2].pos[1] - q[0].pos[1],
+                    q[2].uv[0] - q[0].uv[0],
+                    q[2].uv[1] - q[0].uv[1],
+                )
+            };
+            let (tw, th, _, _) = quad_size(0.1);
+            assert_eq!((tw, th), (26.0, 32.0));
+            let (sw, sh, _, _) = quad_size(0.2);
+            assert_eq!((sw, sh), (26.0, 32.0));
+            let (bw, bh, du, dv) = quad_size(0.3);
+            assert_eq!((bw, bh), (195.0, 136.0));
+            assert!((du - 0.1 * (195.0 / 256.0)).abs() < 1e-5);
+            assert!((dv - 136.0 / 256.0).abs() < 1e-5);
+            for i in 0..5 {
+                let (iw, ih, _, _) = quad_size(0.4 + i as f32 * 0.1);
+                assert_eq!((iw, ih), (16.0, 16.0));
+            }
+        });
+    }
 }

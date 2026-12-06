@@ -44,7 +44,7 @@ capabilities = ["registries"]
         }];
         let inventory = EnabledMods::new([("peaceful_test".into(), mod_api::Side::Both)]);
         let root = mod_content::resource_root(
-            &fixture::fixture_root(),
+            &crate::prepared_test_root::prepared_root(&[]),
             scratch.path(),
             &mods,
             scratch.path(),

@@ -5,24 +5,24 @@ pub(in crate::game) fn tick(
     id: u32,
     i: usize,
     index: &mut CartIndex,
-) -> (bool, Option<(Vec3, Vec3)>) {
-    let loot = game.entities.carts.update(i, |c| c.loot.take());
+) -> Option<(Vec3, Vec3)> {
+    // The loot and the move log go to the copy instead of being cloned; the store gives them back.
+    let (loot, moves) = game.entities.carts.update(i, |c| {
+        (c.loot.take(), std::mem::take(&mut c.recorded_moves))
+    });
     let mut cart = game.entities.carts[i].clone();
     let from = cart.core.position;
-    cart.loot = loot;
+    (cart.loot, cart.recorded_moves) = (loot, moves);
     let alive = game.tick_cart(&mut cart, [0.0; 2], i, index);
     game.hopper_cart_tick(&mut cart, alive);
-    let Some(i) = cart_at(&game.entities.carts, id, i) else {
-        return (false, None);
-    };
+    let i = cart_at(&game.entities.carts, id, i)?;
     if !alive {
-        return (false, None);
+        return None;
     }
-    let due = std::mem::take(&mut cart.command_due);
     let to = cart.core.position;
     index.moved(i, cart.bounds());
     let stored = game.store_cart_back(i, cart);
-    (due, stored.then_some((from, to)))
+    stored.then_some((from, to))
 }
 
 pub(in crate::game) fn tick_riding(
@@ -31,7 +31,13 @@ pub(in crate::game) fn tick_riding(
     i: usize,
     intent: [f64; 2],
 ) -> Option<(usize, bool, Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>)> {
+    // The move log goes to the copy instead of being cloned; the store gives it back.
+    let moves = game
+        .entities
+        .carts
+        .update(i, |c| std::mem::take(&mut c.recorded_moves));
     let mut cart = game.entities.carts[i].clone();
+    cart.recorded_moves = moves;
     let from = cart.core.position;
     let alive = game.tick_cart(&mut cart, intent, i, &mut CartIndex::default());
     // `MinecartHopper.tick`'s `tryConsumeItems` runs in the rider's turn too.

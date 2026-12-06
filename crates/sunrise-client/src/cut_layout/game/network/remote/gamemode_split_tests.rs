@@ -976,17 +976,17 @@ pub(crate) fn run_split_mode_hud_rendering_reach_miss_inventory_and_input_rules(
                 game.handle_packet(abilities_packet(0x08, 0.05, 0.10))
                     .unwrap();
                 game.set_test_forced_hit(None);
-                game.clicks.miss_time = 0;
+                game.client.clicks.miss_time = 0;
                 assert!(game.has_miss_time());
                 game.remote_start_attack();
-                assert_eq!(game.clicks.miss_time, 10);
+                assert_eq!(game.client.clicks.miss_time, 10);
                 game.handle_packet(change_mode_packet(1.0)).unwrap();
                 game.handle_packet(abilities_packet(0x00, 0.05, 0.10))
                     .unwrap();
-                game.clicks.miss_time = 0;
+                game.client.clicks.miss_time = 0;
                 assert!(!game.has_miss_time());
                 game.remote_start_attack();
-                assert_eq!(game.clicks.miss_time, 0);
+                assert_eq!(game.client.clicks.miss_time, 0);
 
                 // #13: server-opened container menus stay open even with instabuild=true, while
                 // the two player-inventory screens reconcile on tick and preserve the carried stack.

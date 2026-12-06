@@ -2857,6 +2857,8 @@ impl Hub {
                 Value::Byte(info.model_customisation as i8),
             ));
         }
+        // Avatar.DATA_PLAYER_MODE_CUSTOMISATION defaults to 0 so clearing all parts still sends.
+        defaults.push((16, serializer::BYTE, Value::Byte(0)));
         meta.extend(effect_meta);
         EntityState {
             id,
@@ -2925,7 +2927,6 @@ impl Hub {
         >,
     ) {
         let prepare_span = crate::spans::guard("lan_track_prepare");
-        let mut all: Vec<EntityState> = Vec::with_capacity(ctx.entities.len() + self.guests.len());
         let modified_particles =
             mod_api::__private::listened(mod_api::HookId::EffectParticleModification);
         let placed: Vec<usize> = (0..self.guests.len())
@@ -2971,8 +2972,7 @@ impl Hub {
                 state
             })
             .collect();
-        all.extend(guest_states);
-        let mut entities: Vec<&EntityState> = all.iter().chain(ctx.entities).collect();
+        let mut entities = tracked_entity_refs(&guest_states, ctx.entities);
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
             .entities
@@ -3218,6 +3218,15 @@ impl Hub {
                 g.send(&C::SetEntityData(play::SetEntityData {
                     id: g.entity_id,
                     values: vec![(0, serializer::BYTE, Value::Byte(shared))],
+                }));
+            }
+            // ServerEntity.sendDirtyEntityData sends skin layers to the player itself as well as trackers.
+            let bits = g.info.model_customisation;
+            if bits != g.sent_model_customisation {
+                g.sent_model_customisation = bits;
+                g.send(&C::SetEntityData(play::SetEntityData {
+                    id: g.entity_id,
+                    values: vec![(16, serializer::BYTE, Value::Byte(bits as i8))],
                 }));
             }
             let pose = g.pose();
@@ -3869,6 +3878,13 @@ fn equipment_source(g: &Guest, index: usize) -> Option<&ItemStack> {
     }
 }
 
+fn tracked_entity_refs<'a>(
+    guest_states: &'a [EntityState],
+    level_entities: &'a [EntityState],
+) -> Vec<&'a EntityState> {
+    guest_states.iter().chain(level_entities).collect()
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     mod carried_check_tests;
@@ -3889,6 +3905,7 @@ pub(super) mod tests {
     mod pending_move_bound_tests;
     mod pending_move_scope_tests;
     mod pending_move_tests;
+    mod skin_parts_tests;
     mod sound_tests;
     use super::*;
 
@@ -4167,6 +4184,42 @@ pub(super) mod tests {
         }
         assert!(saw_block_update);
         assert!(!saw_entity_data);
+    }
+
+    #[test]
+    fn tracked_entity_refs_preserve_order_without_extra_capacity() {
+        let guest_states = [
+            EntityState {
+                id: 2,
+                ..EntityState::default()
+            },
+            EntityState {
+                id: 4,
+                ..EntityState::default()
+            },
+        ];
+        let level_entities = [
+            EntityState {
+                id: 7,
+                ..EntityState::default()
+            },
+            EntityState {
+                id: 11,
+                ..EntityState::default()
+            },
+            EntityState {
+                id: 13,
+                ..EntityState::default()
+            },
+        ];
+
+        let refs = super::tracked_entity_refs(&guest_states, &level_entities);
+
+        assert_eq!(refs.capacity(), guest_states.len() + level_entities.len());
+        assert_eq!(
+            refs.iter().map(|entity| entity.id).collect::<Vec<_>>(),
+            [2, 4, 7, 11, 13]
+        );
     }
 
     #[test]

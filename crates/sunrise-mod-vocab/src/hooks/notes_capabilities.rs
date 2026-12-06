@@ -14,7 +14,7 @@ pub trait Notes {
   `DrawContext::text_width(text)` measures what `native_text` draws, in GUI pixels, to lay text out before drawing
   it (`Font.width`). A sprite's own size is `gui_sprite(&id)`'s `size`, read once in `texture_atlas_stitched`.
   Diverges from upstream: there `native_text` takes an opaque `0xRRGGBB`.
-  Slot clicks keep their `SlotClicked` numbering: inputs, then results.
+  Slot clicks keep their `SlotClicked` numbering: inputs, then results, then `extra_inputs`, then `extra_outputs`.
 
 - `GameLevel::native_send_particles` on authoritative servers. It sends supported
   vanilla particles to nearby players. Block particles require a valid block state; item particles
@@ -272,7 +272,10 @@ pub trait Notes {
   position and state, before the block handles it. The hook may change the block with
   `LevelWriteHost::set_block_property` and the flags the block's own tick would write with (an observer's tick
   uses `BlockUpdateFlags::CLIENTS`) and set `handled` to skip the block's own tick. Without `handled`, the block then takes
-  its own tick as it is now, if it is still the tick's block.
+  its own tick as it is now, if it is still the tick's block. The level view reads the game time
+  (`LevelHost::game_time`) and lends the block's block entity with `LevelHost::block_entity(pos)`, whose
+  `BlockEntityRef::level` addresses the container at `pos` through `LevelHost::container_size` and
+  `LevelHost::with_container_stack`.
 
 - The commands a mod owns on the client, as NeoForge's `RegisterClientCommandsEvent`: push a `ClientCommandRegistration` made by `Command::new("x <mode:word>").executes_client(...)`. The chat display combines the two trees, while client and server execute in separate dispatchers. Only an unknown client command or argument is sent to the server. The client refuses nonzero operator levels, server-only argument kinds and custom argument types with a server suggestion provider. Asked at connect and when the server sends its tree, never per frame.
 - The keys a mod registers on Options > Controls, as NeoForge's `RegisterKeyMappingsEvent`: call

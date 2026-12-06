@@ -227,6 +227,7 @@ impl LevelHost for JournalLevelWrite<'_, '_> {
         fn container_size(&self, at: BlockSide) -> Option<usize>;
         fn lend_container_stack(&self, at: BlockSide, slot: usize, read: &mut dyn for<'a> FnMut(ItemStackView<'a>));
         fn block_entity_part_snapshot(&self, entity: BlockEntityRef, namespace: &str, name: &str) -> Result<AttachmentBatch, PartStateError>;
+        fn block_entity_part_holder(&self, entity: BlockEntityRef) -> Result<mod_api::Holder, PartStateError>;
         fn block_state(&self, pos: [i32; 3]) -> Option<BlockState>;
         fn block_state_id(&self, name: &str) -> Option<BlockState>;
         fn block_state_default(&self, block: BlockKey) -> Option<BlockState>;
@@ -241,6 +242,7 @@ impl LevelHost for JournalLevelWrite<'_, '_> {
         fn is_raining_at(&self, pos: [i32; 3]) -> bool;
         fn is_raining(&self) -> Option<bool>;
         fn sky_darken(&self) -> Option<i32>;
+        fn game_time(&self) -> Option<i64>;
         fn enabled_features(&self) -> FeatureFlags;
     }
     #[inline]

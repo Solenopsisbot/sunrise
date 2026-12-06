@@ -14,7 +14,7 @@ const SECOND: EntityUuid = EntityUuid((7 << 96) | 2);
 enum Seen {
     /// In the Overworld's tick: the Nether's lookups of both zombies, the Overworld's own
     /// lookup of the first, the first one's level, then its health and its discard while the
-    /// Nether is parked.
+    /// Nether is parked (the discard removes it in the Nether).
     Overworld {
         first: Option<EntityRef>,
         second: Option<EntityRef>,
@@ -83,8 +83,9 @@ impl Hooks for Lookup {
 }
 
 /// From an Overworld hook, the Nether's handle finds a zombie of the parked Nether by UUID;
-/// the zombie's health and removal answer through that handle once the Nether is in place,
-/// after which the lookup answers `None`, as it does for a zombie whose chunk unloaded.
+/// its health doesn't read there, but its discard removes it in the Nether, so the Nether's own
+/// tick reads it gone and the lookup answers `None`, as it does for a zombie whose chunk
+/// unloaded.
 #[test]
 #[ignore = "daily"]
 fn a_parked_levels_uuid_lookup_finds_its_entity_until_removed_or_unloaded() {
@@ -143,11 +144,11 @@ fn a_parked_levels_uuid_lookup_finds_its_entity_until_removed_or_unloaded() {
                         first_at_home: None,
                         first_level: Some(nether),
                         parked_health: None,
-                        parked_discard: false,
+                        parked_discard: true,
                     },
                     Seen::Nether {
-                        health: Some(20.0),
-                        discarded: true,
+                        health: None,
+                        discarded: false,
                         after: None,
                     },
                     Seen::Overworld {

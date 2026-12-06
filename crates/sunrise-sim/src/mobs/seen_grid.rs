@@ -34,6 +34,7 @@ fn width(b: Aabb) -> f64 {
     (b.max(Axis::X) - b.min(Axis::X)).max(b.max(Axis::Z) - b.min(Axis::Z))
 }
 
+/// The multiset of widths in a retained projection.
 pub struct SnapshotWidths(BTreeMap<u64, usize>);
 
 impl SnapshotWidths {
@@ -161,6 +162,7 @@ impl SeenGrid {
         };
         list.insert(idx, i as u32);
     }
+    /// Reset cell search reach to the widest bound in the current projection.
     pub fn reset_reach(&mut self, widths: &SnapshotWidths) {
         self.reach = widths
             .0

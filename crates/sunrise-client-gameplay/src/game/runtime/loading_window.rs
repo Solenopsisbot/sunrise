@@ -333,7 +333,7 @@ pub fn start_client_game<'a>(
 ) -> Result<Option<super::ClientGame<'a>>> {
     let handoff = prepared.is_some();
     if let Some(d) = options.distance_override {
-        settings.render_distance = d;
+        settings.override_render_distance(d);
     }
     // A synchronous launch has no handoff worker: build its CPU resources
     // here, from the same entity-model document the rest worker read.
@@ -438,6 +438,7 @@ pub fn start_client_game<'a>(
         let startup_fixture = [
             "SUNRISE_NATIVE_CLIENT_PARTICLES_FIXTURE",
             "SUNRISE_BOAT_RIDER_FIXTURE",
+            "SUNRISE_PASSENGER_ROTATION_FIXTURE",
             "SUNRISE_BOAT_AUTHORITY_FIXTURE",
             "SUNRISE_SCREEN_BUILD_FIXTURE",
             "SUNRISE_DISPENSE_FIXTURE",
@@ -518,6 +519,10 @@ impl crate::game::ClientGame<'_> {
         }
         if let Some(directory) = std::env::var_os("SUNRISE_BOAT_RIDER_FIXTURE") {
             game.run_boat_rider_fixture(std::path::Path::new(&directory))?;
+            return Ok(false);
+        }
+        if let Some(directory) = std::env::var_os("SUNRISE_PASSENGER_ROTATION_FIXTURE") {
+            game.run_passenger_rotation_fixture(std::path::Path::new(&directory))?;
             return Ok(false);
         }
         if let Some(directory) = std::env::var_os("SUNRISE_BOAT_AUTHORITY_FIXTURE") {

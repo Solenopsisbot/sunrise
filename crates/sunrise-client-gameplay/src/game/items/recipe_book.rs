@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sunrise_client::{
-    hud::{HudBatch, Rect, rgba},
+    hud::{HudBatch, rgba},
     recipe_book_screen::{
         self as screen, ButtonView, Call, Drawn, GhostView, ItemCall, OverlayRecipe, OverlayView,
         Screen as Layout, Search, TabView,
@@ -2062,35 +2062,33 @@ impl crate::game::ClientGame<'_> {
                 },
             )
         });
-        match resolved {
-            sunrise_client::widgets::ResolvedEngineWidget::Skip => {}
+        let draw = match resolved {
+            sunrise_client::widgets::ResolvedEngineWidget::Skip => None,
             sunrise_client::widgets::ResolvedEngineWidget::Unchanged => {
-                batch.sprite(
-                    &self.client.gui.atlas,
-                    &sprite(if hover {
-                        "button_highlighted"
-                    } else {
-                        "button"
-                    }),
-                    bx,
-                    by,
-                );
+                Some((hover, [bx, by, 20.0, 18.0], u32::MAX))
             }
             sunrise_client::widgets::ResolvedEngineWidget::Draw(props) => {
                 let lit = props
                     .override_render_highlighted_sprite
                     .unwrap_or(props.active && props.hovered);
-                let tint = sunrise_client::widgets::white_abgr_alpha(props.alpha);
-                batch.sprite_scaled(
-                    &self.client.gui.atlas,
-                    &sprite(if lit { "button_highlighted" } else { "button" }),
-                    props.rect[0],
-                    props.rect[1],
-                    props.rect[2],
-                    props.rect[3],
-                    tint,
-                );
+                Some((
+                    lit,
+                    props.rect,
+                    sunrise_client::widgets::white_abgr_alpha(props.alpha),
+                ))
             }
+        };
+        if let Some((lit, r, tint)) = draw {
+            sunrise_client::ui::nine_slice(
+                batch,
+                &self.client.gui.atlas,
+                &sprite(if lit { "button_highlighted" } else { "button" }),
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                tint,
+            );
         }
     }
 
@@ -2636,39 +2634,36 @@ impl crate::game::ClientGame<'_> {
         let atlas = &self.client.gui.atlas;
         match &d.call {
             Call::Blit {
-                x, y, w, h, u, v, ..
+                x,
+                y,
+                w,
+                h,
+                u,
+                v,
+                tw,
+                th,
+                ..
             } => {
-                if let Some(r) = atlas.sprites.get("gui/recipe_book").copied() {
-                    let (w, h) = (*w as f32, *h as f32);
-                    batch.rect_uv(
-                        *x as f32,
-                        *y as f32,
-                        w,
-                        h,
-                        sub_rect(r, [*u, *v, w, h]),
-                        u32::MAX,
-                    );
-                }
+                batch.sprite_region_uv(
+                    atlas,
+                    "gui/recipe_book",
+                    [*x as f32, *y as f32, *w as f32, *h as f32],
+                    [*u, *v],
+                    *tw as f32,
+                    *th as f32,
+                );
             }
             Call::Sprite { id, x, y, w, h } => {
-                let name = id.as_str();
-                let native = atlas
-                    .gui_rect(name)
-                    .is_some_and(|r| r.w as i32 == *w && r.h as i32 == *h);
-                if native {
-                    batch.sprite(atlas, name, *x as f32, *y as f32);
-                } else {
-                    sunrise_client::ui::nine_slice(
-                        batch,
-                        atlas,
-                        name,
-                        *x as f32,
-                        *y as f32,
-                        *w as f32,
-                        *h as f32,
-                        u32::MAX,
-                    );
-                }
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    atlas,
+                    id.as_str(),
+                    *x as f32,
+                    *y as f32,
+                    *w as f32,
+                    *h as f32,
+                    u32::MAX,
+                );
             }
             Call::Fill {
                 x0,
@@ -2767,19 +2762,6 @@ impl crate::game::ClientGame<'_> {
 pub(in crate::game) fn argb(c: i32) -> u32 {
     let c = c as u32;
     rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
-}
-
-/// A sub-rectangle of a sprite given in texels.
-pub(in crate::game) fn sub_rect(r: Rect, [x, y, w, h]: [f32; 4]) -> Rect {
-    let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-    Rect {
-        u0: r.u0 + x * du,
-        v0: r.v0 + y * dv,
-        u1: r.u0 + (x + w) * du,
-        v1: r.v0 + (y + h) * dv,
-        w: w as u32,
-        h: h as u32,
-    }
 }
 
 #[cfg(feature = "client")]

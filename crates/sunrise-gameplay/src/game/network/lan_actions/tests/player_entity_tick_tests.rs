@@ -96,6 +96,22 @@ fn open(game: &crate::game::ServerGame<'_>, gi: usize) -> bool {
         .is_some()
 }
 
+#[test]
+#[ignore = "daily"]
+fn a_fresh_guest_starts_with_zero_fire_ticks() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        game.as_guest(12, |game| {
+            let player = game.common.player.as_ref().unwrap();
+            assert_eq!(player.position, Vec3::new(3.0, 64.0, 5.0));
+            assert_eq!(player.velocity, Vec3::ZERO);
+            assert!(!player.ground.on_ground);
+            assert_eq!(player.fall_distance, 0.0);
+            assert_eq!(player.fire_ticks, 0);
+        })
+        .unwrap();
+    });
+}
+
 /// A Pre that cancels a player's tick skips its `ServerPlayer.tick` for that player alone: the
 /// container check, run for every guest at once, closes the other guest's far chest and leaves
 /// its own open, and the warden spawn tracker of the world's owner (the canceled player) does

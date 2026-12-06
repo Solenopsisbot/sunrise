@@ -258,9 +258,7 @@ pub(crate) mod tests {
         });
     }
 
-    /// `LoadingOverlay.isReadyToFadeOut`: a reload that stages at once still
-    /// keeps its overlay up - the 1000 ms `fadeInStart` gate - so a small pack
-    /// does not flash the Mojang logo for a frame or two.
+    /// `LoadingOverlay.isReadyToFadeOut`'s 1000 ms gate (a server's reload) holds a reload that staged at once.
     #[test]
     fn a_fast_reload_keeps_the_overlay_up_before_it_applies() {
         assert_eq!(OVERLAY_HOLD, Duration::from_millis(1000));

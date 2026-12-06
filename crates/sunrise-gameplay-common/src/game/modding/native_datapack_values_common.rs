@@ -461,6 +461,8 @@ struct ReadOnlyLevel<'a> {
     facts: &'a BlockFacts,
     biomes: &'a Biomes,
     dimension: LevelDimension,
+    /// `BiomeManager`'s zoom of the level the read names, for `LevelReader.getBiome`.
+    zoom: sunrise_core::biome::BiomeZoom,
     sea_level: i32,
     /// Only `LevelAccess::random` asks for it. `WouldSurvivePredicate.test` calls
     /// `BlockState.canSurvive(LevelReader, BlockPos)`, which takes no random and draws none, and
@@ -516,8 +518,8 @@ impl LevelAccess for ReadOnlyLevel<'_> {
     }
 
     fn biome_name(&self, pos: BlockPos) -> Option<&str> {
-        let chunk = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4))?;
-        Some(&self.biomes.get(chunk.biome(pos.x, pos.y, pos.z)).name)
+        self.world
+            .biome_name_at(self.zoom, self.biomes, pos.x, pos.y, pos.z)
     }
 
     fn dimension(&self) -> LevelDimension {
@@ -631,6 +633,8 @@ pub struct DatapackReadWorld<'a, 'g, G: DatapackValuesSide<'g>> {
     registry: &'static BlockRegistry,
     facts: &'a BlockFacts,
     biomes: &'a Biomes,
+    /// `BiomeManager`'s zoom of the level the read names, for `LevelReader.getBiome`.
+    zoom: sunrise_core::biome::BiomeZoom,
     biome_ids: &'a BTreeMap<String, BiomeId>,
     block_tags: &'a HashMap<String, HashSet<String>>,
     dimension: LevelDimension,
@@ -674,6 +678,7 @@ impl<'g, G: DatapackValuesSide<'g>> PlacementContext for DatapackReadWorld<'_, '
             facts: self.facts,
             biomes: self.biomes,
             dimension: self.dimension,
+            zoom: self.zoom,
             sea_level: self.sea_level,
             random: LegacyRandom::new(0),
         };
@@ -701,15 +706,16 @@ impl<'g, G: DatapackValuesSide<'g>> PlacementContext for DatapackReadWorld<'_, '
     }
 
     fn biome_identity(&mut self, position: [i32; 3]) -> Result<BiomeId, PlacementQueryError> {
-        let chunk = self
+        let name = self
             .world
-            .chunks
-            .get(&(position[0] >> 4, position[2] >> 4))
+            .biome_name_at(
+                self.zoom,
+                self.biomes,
+                position[0],
+                position[1],
+                position[2],
+            )
             .ok_or(PlacementQueryError::Unavailable)?;
-        let name = &self
-            .biomes
-            .get(chunk.biome(position[0], position[1], position[2]))
-            .name;
         self.biome_ids
             .get(name)
             .copied()
@@ -776,6 +782,9 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
         let world = self
             .native_level_read_world(level)
             .ok_or(DatapackValueError::Unavailable)?;
+        let zoom = self
+            .native_level_biome_zoom(level)
+            .ok_or(DatapackValueError::Unavailable)?;
         let dimension = Dim::from_id(level.dimension_id()).level();
         let sea_level = Dim::sea_level_of_id(level.dimension_id());
         let biomes = common
@@ -791,6 +800,7 @@ pub trait GameDatapackValues<'g>: DatapackValuesSide<'g> {
             registry: common.pack.assets.registry,
             facts: common.res.facts(),
             biomes,
+            zoom,
             biome_ids: &table.biome_ids,
             block_tags,
             dimension,
@@ -884,6 +894,62 @@ impl<'g, G: DatapackValuesSide<'g>> GameDatapackValues<'g> for G {}
 mod tests {
     use super::*;
     use mod_api::{LegacyRandomSource, RandomSource};
+
+    /// Every quart cell of chunk `(cx, cz)` holds `biome`.
+    fn paint_chunk(world: &mut World, cx: i32, cz: i32, biome: u16) {
+        let mut chunk = sunrise_level::chunk::Chunk::empty(cx, cz);
+        for qy in 0..chunk.sections.len() as i32 * 4 {
+            for qz in 0..4 {
+                for qx in 0..4 {
+                    chunk.set_biome_cell(qx, qy, qz, biome);
+                }
+            }
+        }
+        world.chunks.insert((cx, cz), Arc::new(chunk));
+    }
+
+    /// At seed 12345, `(16, 64, 8)` zooms into chunk `0 0`, so `ReadOnlyLevel::biome_name` reads the neighbour.
+    #[test]
+    fn read_only_level_biome_name_follows_the_biome_zoom() {
+        use serde_json::json;
+        use sunrise_core::biome::{BiomeZoom, obfuscate_seed};
+
+        let mut world = World::new(BlockStateId(0), 12345);
+        // Chunk 0 0 is plains (id 0), chunk 1 0 is desert (id 1).
+        paint_chunk(&mut world, 0, 0, 0);
+        paint_chunk(&mut world, 1, 0, 1);
+        let biomes = Biomes::from_jsons(&[
+            ("minecraft:plains", json!({})),
+            ("minecraft:desert", json!({})),
+        ]);
+        let facts = BlockFacts {
+            states: Vec::new(),
+            air: BlockStateId(0),
+            woods: HashMap::new(),
+            sign_texts: HashMap::new(),
+        };
+        let level = ReadOnlyLevel {
+            world: &world,
+            facts: &facts,
+            biomes: &biomes,
+            dimension: LevelDimension::Overworld,
+            zoom: BiomeZoom::new(obfuscate_seed(12345)),
+            sea_level: 63,
+            random: LegacyRandom::new(0),
+        };
+        // The block's own quart is chunk 1 0's desert...
+        assert_eq!(world.noise_biome(16, 64, 8), Some(1));
+        // ...but the zoom picks chunk 0 0, and a block that keeps to chunk 1 0 stays desert.
+        assert_eq!(
+            level.biome_name(BlockPos::new(16, 64, 8)),
+            Some("minecraft:plains")
+        );
+        assert_eq!(
+            level.biome_name(BlockPos::new(17, 64, 8)),
+            Some("minecraft:desert")
+        );
+        assert_eq!(level.biome_name(BlockPos::new(40, 64, 8)), None);
+    }
 
     /// A hostile mod RNG that returns an out-of-range value from `next_int_bound`: must return
     /// `EvaluationFailed` rather than panicking inside engine indexing.

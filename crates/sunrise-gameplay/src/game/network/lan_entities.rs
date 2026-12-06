@@ -1150,6 +1150,23 @@ impl ServerGame<'_> {
                     e.meta
                         .push((8, serializer::ITEM_STACK, Value::Item(hub.stack(&p.item))));
                 }
+                // ThrowableItemProjectile.DATA_ITEM_STACK: record default for resets, send non-default item.
+                _ if let Some(default_item) = p.kind.default_thrown_item() => {
+                    e.defaults.push((
+                        8,
+                        serializer::ITEM_STACK,
+                        Value::Item(
+                            hub.stack(&Some(sunrise_items::items::ItemStack::new(default_item, 1))),
+                        ),
+                    ));
+                    if let Some(custom) = p.custom_thrown_item() {
+                        e.meta.push((
+                            8,
+                            serializer::ITEM_STACK,
+                            Value::Item(hub.stack(&Some(custom.clone()))),
+                        ));
+                    }
+                }
                 _ => {}
             }
             // ChunkMap.addEntity (#7461): a fresh arrow joined before its first tick
@@ -1219,7 +1236,9 @@ impl ServerGame<'_> {
             // Projectile.getAddEntityPacket: the owner's id, the guest's that
             // threw it.
             e.data = data;
-            push_arrow_meta(&mut e.meta, false, t.no_physics, 0, t.in_ground);
+            push_arrow_meta(&mut e.meta, t.critical, t.no_physics, 0, t.in_ground);
+            // Reset `ID_FLAGS` to default 0 when crit/no_physics clear so tracked clients see it.
+            e.defaults.push((8, serializer::BYTE, Value::Byte(0)));
             // Entity.DATA_SHARED_FLAGS_ID: FLAG_ONFIRE.
             if t.fire_ticks > 0 {
                 e.meta.push((0, serializer::BYTE, Value::Byte(1)));
@@ -2317,6 +2336,139 @@ mod tests {
         );
     }
 
+    /// #6916: non-default throwable items sync on entry 8 and reset to default when cleared.
+    #[test]
+    #[ignore = "daily"]
+    fn a_throwables_own_item_is_sent_to_guests() {
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            concat!(module_path!(), "::a_throwables_own_item_is_sent_to_guests")
+                .split_once("::")
+                .unwrap()
+                .1,
+            "SUNRISE_THROWN_ITEM_SYNC_SERVER_CHILD",
+            &["thrown-item"],
+        ) {
+            return;
+        }
+        use sunrise_protocol::{buf::Reader, packets::play::Clientbound};
+        use sunrise_sim::lan::entity::{Entities, Tracker, Viewer};
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+            &["gameplay-facts.json"],
+        ]);
+        crate::game::native_guest_turn_tests::with_guests_at(root, |game| {
+            game.options.dedicated = Some(Vec::new());
+            game.common.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+            );
+            for kind in ["ender_pearl", "snowball", "egg"] {
+                for (nbt, sent) in [
+                    (r#"{Item:{id:"minecraft:diamond",count:1}}"#, true),
+                    ("{}", false),
+                ] {
+                    game.summon_with_nbt(&format!("minecraft:{kind}"), [3.0, 64.0, 5.0], nbt)
+                        .unwrap();
+                    let id = game.common.entities.projectiles.last().unwrap().core.id;
+                    let mut rows = States::default();
+                    game.lan_object_states(&mut rows, false, 0);
+                    let diamond = game.server.lan.as_mut().unwrap().hub.stack(&Some(
+                        sunrise_items::items::ItemStack::new("minecraft:diamond", 1),
+                    ));
+                    let item = rows
+                        .as_slice()
+                        .iter()
+                        .find(|e| e.id == id as i32)
+                        .unwrap()
+                        .meta
+                        .iter()
+                        .find(|(index, ..)| *index == 8)
+                        .cloned();
+                    let expected = sent.then(|| (8, serializer::ITEM_STACK, Value::Item(diamond)));
+                    assert_eq!(item, expected, "{kind} {nbt}");
+                }
+            }
+            // Returning a tracked diamond pearl to a plain ender pearl emits a field-8 reset packet.
+            game.summon_with_nbt(
+                "minecraft:ender_pearl",
+                [3.0, 64.0, 5.0],
+                r#"{Item:{id:"minecraft:diamond",count:1}}"#,
+            )
+            .unwrap();
+            let id = game.common.entities.projectiles.last().unwrap().core.id;
+            let pearl = game.server.lan.as_mut().unwrap().hub.stack(&Some(
+                sunrise_items::items::ItemStack::new("minecraft:ender_pearl", 1),
+            ));
+            let mut level = Entities::default();
+            let mut tracker = Tracker::default();
+            let chunks = [(0, 0)].into_iter().collect();
+            let riding = Riding::default();
+            let tick_once = |game: &mut crate::game::ServerGame<'_>,
+                             level: &mut Entities,
+                             tracker: &mut Tracker| {
+                let mut rows = States::default();
+                game.lan_object_states(&mut rows, false, 0);
+                game.lan_entity_uuids(&mut rows);
+                let rows: Vec<_> = rows.as_slice().iter().collect();
+                let mut out = Vec::new();
+                let sync = game.server.lan.as_ref().unwrap().hub.sync_data();
+                let mut viewers = [Viewer {
+                    entity_id: 12,
+                    spectator: false,
+                    permission: 0,
+                    sunrise: false,
+                    general_entity: false,
+                    moved: false,
+                    position: [3.0, 64.0, 5.0],
+                    view_distance: 2,
+                    chunks: &chunks,
+                    sources: None,
+                    far: &[],
+                    attachment_sender: None,
+                    tracker,
+                    out: &mut out,
+                }];
+                level.tick(&rows, &riding, &mut viewers, None, |kind| {
+                    sync.id("minecraft:entity_type", kind)
+                });
+                game.spend_forced_meta();
+                out.iter()
+                    .map(|body| {
+                        let mut reader = Reader::new(body);
+                        Clientbound::decode(reader.varint().unwrap(), reader.rest()).unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let _ = tick_once(game, &mut level, &mut tracker);
+            let idx = game
+                .common
+                .entities
+                .projectiles
+                .iter()
+                .position(|p| p.core.id == id)
+                .unwrap();
+            game.common.entities.projectiles.update(idx, |p| {
+                p.set_thrown_item(Some(sunrise_items::items::ItemStack::new(
+                    "minecraft:ender_pearl",
+                    1,
+                )))
+            });
+            let packets = tick_once(game, &mut level, &mut tracker);
+            let reset_sent = packets.iter().any(|pkt| {
+                matches!(
+                    pkt,
+                    Clientbound::SetEntityData(data)
+                        if data.id == id as i32
+                            && data.values.contains(&(8, serializer::ITEM_STACK, Value::Item(pearl.clone())))
+                )
+            });
+            assert!(
+                reset_sent,
+                "tracked pearl must broadcast field-8 reset to default"
+            );
+        });
+    }
+
     /// Issue #6870: drive resident `PrimedTnt`s through `lan_object_states` (hitting the
     /// live `lan_projectile_states` loop), verifying exact `SetEntityData` packet sequences
     /// and field order across pairing, initial dirty update, quiet tick, ordered `[8, 9]`
@@ -2579,6 +2731,24 @@ mod tests {
         assert_eq!(kind_ptr2, kind_ptr);
         assert_eq!(meta_ptr2, meta_ptr);
         assert_eq!(meta_cap2, meta_cap);
+    }
+
+    /// `AbstractArrow.ID_FLAGS`: bit 1 is `critical` and bit 2 is `noPhysics`.
+    #[test]
+    fn a_critical_trident_reports_the_crit_flag_in_id_flags() {
+        let mut only_crit = Vec::new();
+        push_arrow_meta(&mut only_crit, true, false, 0, false);
+        assert_eq!(only_crit, [(8, serializer::BYTE, Value::Byte(1))]);
+
+        let mut both = Vec::new();
+        push_arrow_meta(&mut both, true, true, 0, true);
+        assert!(both.contains(&(8, serializer::BYTE, Value::Byte(3))));
+        assert!(both.contains(&(10, serializer::BOOLEAN, Value::Bool(true))));
+
+        // Neither flag set: no ID_FLAGS entry.
+        let mut none = Vec::new();
+        push_arrow_meta(&mut none, false, false, 0, false);
+        assert!(none.is_empty());
     }
 }
 

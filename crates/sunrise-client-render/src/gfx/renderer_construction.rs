@@ -2048,8 +2048,10 @@ impl Renderer {
         // read them, so the pack loading keeps it (`follow_arena_layout`).
         // `SUNRISE_SHADER_PACK_WITHOUT=vertex-storage` takes reads away as for a pack
         // (`pack_post::Gpu::vertex_reads`).
-        let terrain_pages = flat::pages_readable(&adapter, &device)
-            && pack_post::Gpu::of(&adapter, device.features()).vertex_reads;
+        let terrain_pages = pack_terrain_reads(|| {
+            flat::pages_readable(&adapter, &device)
+                && pack_post::Gpu::of(&adapter, device.features()).vertex_reads
+        });
         let arena_storage = arena_storage(flat_wanted, pack_starts_wide && terrain_pages);
         // With a normal stream where the pack's per-section draws read no pages
         // (`follow_arena_layout`), as for the pack's taken to fit with it.
@@ -2068,22 +2070,7 @@ impl Renderer {
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &TERRAIN_ATTRIBUTES,
             })];
-            let info = adapter.get_info();
-            // Metal's per-section path drops cutout leaves (the canopy above trunks vanishes),
-            // and cave culling can drop the listed count below MIN_SECTIONS on a normal view:
-            // so Metal draws vanilla terrain flat at any count.
-            let min_sections = if flat::is_broken_intel_vulkan(&info)
-                || flat::is_adreno_dx12(&info)
-                || info.backend == wgpu::Backend::Metal
-                || std::env::var("SUNRISE_FLAT_DRAWS").as_deref() == Ok("1")
-            {
-                0
-            } else if flat::for_vanilla(&info) {
-                flat::MIN_SECTIONS
-            } else {
-                // Only a shader pack's terrain and shadow pass draw flat here.
-                usize::MAX
-            };
+            let min_sections = flat::min_sections(&adapter.get_info());
             flat::Flat::new(
                 &device,
                 &bindings,
@@ -2220,7 +2207,7 @@ impl Renderer {
         // SUNRISE_GPU_CULL=0 turns occlusion culling off, `all` culls every
         // frame however few its draws and little it hides, `shader` tests in
         // the shader as on Metal (A/B checks).
-        let cull_env = std::env::var("SUNRISE_GPU_CULL");
+        let cull_env = cull::switch().ok_or(());
         let adapter_info = adapter.get_info();
         let cull = cull::Cull::supported(&adapter, &device)
             .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))

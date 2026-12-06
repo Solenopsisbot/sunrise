@@ -21,7 +21,10 @@ mod tests {
             .unwrap()
             .clone();
         let kind_mut = Arc::make_mut(&mut kind);
-        Arc::make_mut(&mut kind_mut.attributes).insert("minecraft:max_absorption".into(), 4.0);
+        let mut attributes = (*kind_mut.attributes).clone();
+        attributes.insert("minecraft:max_absorption".into(), 4.0);
+        let catalog = kind_mut.attribute_bounds.catalog().unwrap().clone();
+        kind_mut.take_attribute_row(Arc::new(attributes), &catalog);
         Mob::new(12, kind, Vec3::ZERO, 0.0)
     }
 

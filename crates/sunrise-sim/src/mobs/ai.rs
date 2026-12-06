@@ -1830,6 +1830,8 @@ fn ai_and_finish_tick(
     events: &mut Vec<MobEvent>,
     movement: Option<&mut Option<MobMovement>>,
 ) -> TickProgress {
+    // `AbstractFish.aiStep` runs before `LivingEntity.aiStep`, so even NoAI fish flop before travel.
+    super::aquatic::abstract_fish_ai_step(m, events);
     if super::creaking::is_creaking(m) {
         super::creaking::update(m, w, events);
     }
@@ -2606,6 +2608,12 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
             self.m.core.position.y,
             self.m.core.position.z,
         ]
+    }
+
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        let b = self.m.bounds();
+        let (lo, hi) = (b.min_position(), b.max_position());
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
     }
 
     fn delta_movement(&self) -> [f64; 3] {
@@ -5461,11 +5469,20 @@ fn check_despawn(m: &mut Mob, w: &MobWorld) -> bool {
         mod_api::Despawn::Deny => return true,
         _ => {}
     }
+    check_despawn_at(m, w.difficulty.effective == 0.0, w.nearest_player)
+}
+/// Distance, peaceful, and idle-timeout portion of `Mob.checkDespawn`.
+fn check_despawn_at(m: &mut Mob, peaceful: bool, nearest_player: Option<Vec3>) -> bool {
     // Mob.checkDespawn discards disallowed types even when persistent or NoAI.
-    if w.difficulty.effective == 0.0 && !m.kind.allowed_in_peaceful() {
+    if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
     }
-    let Some(p) = w.nearest_player else {
+    // WitherBoss.checkDespawn: outside Peaceful discard it only clears noActionTime (no distance or nextInt(800)).
+    if m.species() == Species::Wither {
+        m.ai.no_action_time = 0;
+        return true;
+    }
+    let Some(p) = nearest_player else {
         return true;
     };
     let d = m.distance_sqr(p);
@@ -5510,8 +5527,7 @@ fn feline_removed_when_far(s: Species, tamed: bool, ticks: u32) -> bool {
 }
 /// The types whose `removeWhenFarAway` is always false (`Villager`,
 /// `WanderingTrader`, `AbstractGolem`: iron, snow and copper golems and
-/// shulkers; `Allay`, `Warden`), and the wither, whose `checkDespawn` never
-/// removes it for distance.
+/// shulkers; `Allay`, `Warden`).
 fn never_removed_when_far(s: Species) -> bool {
     matches!(
         s,
@@ -5523,7 +5539,6 @@ fn never_removed_when_far(s: Species) -> bool {
             | Species::Shulker
             | Species::Allay
             | Species::Warden
-            | Species::Wither
     )
 }
 /// The ambient, hurt and death sounds of species that pick them by state
@@ -6232,25 +6247,35 @@ impl EffectPass {
         }
     }
 
+    fn detached_expiry_of(
+        m: &Mob,
+        i: usize,
+        effect: &'static str,
+        expired: bool,
+    ) -> Option<(usize, i32)> {
+        let active = m.extra.effects.get(i).filter(|e| e.id == effect)?;
+        active.registry_index.and_then(|index| {
+            if expired {
+                return Some((index, active.amplifier));
+            }
+            if active.duration != 1 {
+                return None;
+            }
+            match m.extra.effect_chains.iter().find(|e| e.id == active.id) {
+                Some(hidden) if hidden.duration == -1 || hidden.duration > 1 => None,
+                Some(hidden) => Some((index, hidden.amplifier)),
+                None => Some((index, active.amplifier)),
+            }
+        })
+    }
+
     fn suspend(mut self, m: &mut Mob, i: usize, end: usize, mut tick: EffectTick) -> Self {
-        let effects = &mut m.extra.effects;
         // Removing the active effect does not stop its in-flight tickServer.
         // Keep the expiry inputs in case there is no longer a live row to finish.
-        if let Some(active) = effects.get(i).filter(|e| e.id == tick.effect) {
-            tick.detached_expiry = active.registry_index.and_then(|index| {
-                if tick.expired {
-                    return Some((index, active.amplifier));
-                }
-                if active.duration != 1 {
-                    return None;
-                }
-                match m.extra.effect_chains.iter().find(|e| e.id == active.id) {
-                    Some(hidden) if hidden.duration == -1 || hidden.duration > 1 => None,
-                    Some(hidden) => Some((index, hidden.amplifier)),
-                    None => Some((index, active.amplifier)),
-                }
-            });
+        if tick.detached_expiry.is_none() {
+            tick.detached_expiry = Self::detached_expiry_of(m, i, tick.effect, tick.expired);
         }
+        let effects = &mut m.extra.effects;
         // A stamp belongs to the instance, not the index where the vector stores it.
         for (index, effect) in effects.iter_mut().enumerate() {
             effect.pass_slot = index + 1;
@@ -6318,7 +6343,33 @@ fn tick_effects_until_hurt(
         }
     };
     let mut i = pass.index;
+    if pass.interrupted.is_none() {
+        for (index, stored) in m.extra.effects.iter_mut().enumerate() {
+            stored.pass_slot = index + 1;
+        }
+    }
     while pass.interrupted.is_some() || (i < m.extra.effects.len() && i < first) {
+        // Track slot, revision, and len so structural edits relocate by `pass_slot` and stop the pass (#4190).
+        let mut tick_edit: Option<(usize, u64, usize)> = None;
+        let reconcile_tick_edit =
+            |m: &Mob, pass: &mut EffectPass, i: &mut usize, edit: Option<(usize, u64, usize)>| {
+                let Some((instance_slot, revision, instances)) = edit else {
+                    return;
+                };
+                let effects = &m.extra.effects;
+                let changed = m.extra.effects_revision != revision
+                    || effects.len() != instances
+                    || effects
+                        .get(*i)
+                        .is_none_or(|effect| effect.pass_slot != instance_slot);
+                if changed {
+                    pass.stop_after_current = true;
+                    *i = effects
+                        .iter()
+                        .position(|effect| effect.pass_slot == instance_slot)
+                        .unwrap_or(effects.len());
+                }
+            };
         let tick = if let Some(SuspendedEffect {
             instance,
             instances,
@@ -6356,6 +6407,13 @@ fn tick_effects_until_hurt(
                 }
                 continue;
             }
+            let detached_if_expiring = EffectPass::detached_expiry_of(m, i, effect, false);
+            let detached_if_refused = m.extra.effects[i].registry_index.map(|index| (index, amp));
+            tick_edit = Some((
+                m.extra.effects[i].pass_slot,
+                m.extra.effects_revision,
+                m.extra.effects.len(),
+            ));
             let count = if infinite {
                 m.age as i32
             } else {
@@ -6415,9 +6473,14 @@ fn tick_effects_until_hurt(
                 effect,
                 expired,
                 changes: changes.into_iter(),
-                detached_expiry: None,
+                detached_expiry: if expired {
+                    detached_if_refused
+                } else {
+                    detached_if_expiring
+                },
             };
             if pause_hurt && m.hurt_needs_owner() {
+                reconcile_tick_edit(m, &mut pass, &mut i, tick_edit);
                 return Some(pass.suspend(m, i, first, tick));
             }
             tick
@@ -6435,6 +6498,7 @@ fn tick_effects_until_hurt(
                     m.damage(level, amount, Damage::of(kind));
                     after_effect(m);
                     if pause_hurt && m.hurt_needs_owner() {
+                        reconcile_tick_edit(m, &mut pass, &mut i, tick_edit);
                         return Some(pass.suspend(
                             m,
                             i,
@@ -6450,6 +6514,8 @@ fn tick_effects_until_hurt(
                 }
             }
         }
+        // LivingEntity.tickEffects catches CME: finish current countdown by `pass_slot`, skip removal, end pass.
+        reconcile_tick_edit(m, &mut pass, &mut i, tick_edit);
         if m.extra.effects.get(i).is_some_and(|e| e.id == effect) {
             if !expired {
                 if let Some(hidden) = m.extra.effect_chains.iter_mut().find(|e| e.id == effect) {
@@ -6648,6 +6714,82 @@ mod despawn_tests {
             // A name is not persistence for anything else.
             assert!(!checked("minecraft:zombie", Some("Bubbles")));
         });
+    }
+
+    fn kind_of(species: Species, category: &str) -> std::sync::Arc<crate::mobs::MobType> {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.species = species;
+        kind.id = format!("minecraft:{species:?}").to_ascii_lowercase();
+        kind.category = category.into();
+        kind.flags = Default::default();
+        std::sync::Arc::new(kind)
+    }
+
+    #[test]
+    fn a_wither_clears_its_idle_time_without_a_despawn_roll() {
+        // (a) Wither 40 blocks from player: resets no_action_time and does not draw nextInt(800).
+        let mut m = Mob::new(
+            1,
+            kind_of(Species::Wither, "monster"),
+            Vec3::new(0.0, 64.0, 0.0),
+            0.0,
+        );
+        m.ai.no_action_time = 601;
+        let mut before = m.random.clone();
+        assert!(check_despawn_at(
+            &mut m,
+            false,
+            Some(Vec3::new(40.0, 64.0, 0.0))
+        ));
+        assert_eq!(m.ai.no_action_time, 0);
+        assert_eq!(
+            m.random.next_int(),
+            before.next_int(),
+            "no nextInt(800) draw"
+        );
+
+        // (b) Wither with no player at all still resets no_action_time.
+        m.ai.no_action_time = 601;
+        assert!(check_despawn_at(&mut m, false, None));
+        assert_eq!(m.ai.no_action_time, 0);
+
+        // (c) Wither 200 blocks away (past 128) survives.
+        m.ai.no_action_time = 0;
+        assert!(check_despawn_at(
+            &mut m,
+            false,
+            Some(Vec3::new(200.0, 64.0, 0.0))
+        ));
+
+        // Peaceful discard runs before the Wither's no_action_time reset.
+        let mut peaceful_kind = (*kind_of(Species::Wither, "monster")).clone();
+        peaceful_kind.flags.not_in_peaceful = true;
+        let mut mp = Mob::new(
+            3,
+            std::sync::Arc::new(peaceful_kind),
+            Vec3::new(0.0, 64.0, 0.0),
+            0.0,
+        );
+        mp.ai.no_action_time = 601;
+        assert!(!check_despawn_at(&mut mp, true, None));
+
+        // (d) Zombie control at 40 blocks: keeps no_action_time and draws nextInt(800) once.
+        let mut z = Mob::new(
+            2,
+            kind_of(Species::Zombie, "monster"),
+            Vec3::new(0.0, 64.0, 0.0),
+            0.0,
+        );
+        z.ai.no_action_time = 601;
+        let mut expected = z.random.clone();
+        let _ = expected.next_int_bound(800);
+        let _ = check_despawn_at(&mut z, false, Some(Vec3::new(40.0, 64.0, 0.0)));
+        assert_eq!(z.ai.no_action_time, 601);
+        assert_eq!(
+            z.random.next_int(),
+            expected.next_int(),
+            "the generic path draws once"
+        );
     }
 }
 
@@ -11079,6 +11221,239 @@ mod hidden_speed_causal_tests {
             assert_eq!(cancel.0.get(), 1);
             assert!(m.extra.effects.is_empty() && m.extra.effect_chains.is_empty());
         }
+    }
+}
+
+/// #4190: `LivingEntity.tickEffects` stops the pass after a structural edit while finishing the current instance.
+#[cfg(test)]
+mod effect_pass_structural_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A pig with no prepared data, so the tests run anywhere.
+    fn mob() -> Mob {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.id = "minecraft:pig".into();
+        kind.species = Species::Pig;
+        Mob::new(4190, Arc::new(kind), Vec3::ZERO, 0.0)
+    }
+
+    /// Runs the production server pass (`pause_hurt = true`) with `after` mutating the mob's effects.
+    fn run_pass(m: &mut Mob, after: &mut dyn FnMut(&mut Mob)) {
+        let mut level = crate::health::TestLevel::new(0);
+        let pass = EffectPass::new(m);
+        let _ = tick_effects_until_hurt(
+            m,
+            crate::test_resources::server_loop_context(),
+            &mut level.level(),
+            None,
+            after,
+            true,
+            pass,
+        );
+    }
+
+    fn durations(m: &Mob) -> Vec<(&'static str, i32, i32)> {
+        m.extra
+            .effects
+            .iter()
+            .map(|e| (e.id, e.duration, e.amplifier))
+            .collect()
+    }
+
+    #[test]
+    fn an_effect_tick_that_adds_an_effect_ends_the_pass() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 10, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        run_pass(&mut m, &mut |m| {
+            m.add_effect("minecraft:regeneration", 100, 0);
+        });
+        assert_eq!(
+            durations(&m),
+            [
+                ("minecraft:speed", 9, 0),
+                ("minecraft:slowness", 10, 0),
+                ("minecraft:regeneration", 100, 0),
+            ],
+            "speed counts down; slowness is not advanced"
+        );
+    }
+
+    #[test]
+    fn an_effect_tick_that_removes_an_effect_ends_the_pass() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 10, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        m.add_effect("minecraft:weakness", 10, 0);
+        run_pass(&mut m, &mut |m| {
+            m.retain_effects(|e| e.id != "minecraft:weakness");
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:speed", 9, 0), ("minecraft:slowness", 10, 0)],
+            "weakness goes; slowness behind it stays"
+        );
+    }
+
+    #[test]
+    fn an_effect_tick_that_clears_and_adds_ends_the_pass() {
+        let mut m = mob();
+        m.add_effect("minecraft:slowness", 10, 0);
+        m.add_effect("minecraft:weakness", 10, 0);
+        run_pass(&mut m, &mut |m| {
+            m.retain_effects(|_| false);
+            m.add_effect("minecraft:regeneration", 900, 0);
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:regeneration", 900, 0)],
+            "the new effect waits; the old ones are gone"
+        );
+    }
+
+    #[test]
+    fn an_expiring_effect_whose_tick_edits_the_list_is_not_removed() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 1, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        run_pass(&mut m, &mut |m| {
+            m.add_effect("minecraft:regeneration", 100, 0);
+        });
+        assert_eq!(
+            durations(&m),
+            [
+                ("minecraft:speed", 0, 0),
+                ("minecraft:slowness", 10, 0),
+                ("minecraft:regeneration", 100, 0),
+            ],
+            "speed counts to 0 but stays; slowness is not advanced"
+        );
+    }
+
+    #[test]
+    fn an_expiring_mod_effect_that_edits_the_list_is_not_removed() {
+        struct Refuser;
+        impl crate::mobs::ModEffectTicks for Refuser {
+            fn effect_expired(&self, _: u32, _: usize, _: i32, _: &mut bool) {}
+            fn tick_mod_effect(
+                &self,
+                _: usize,
+                _: &Mob,
+                _: i32,
+                _: i32,
+            ) -> crate::mobs::ModEffectTick {
+                crate::mobs::ModEffectTick {
+                    keep: false,
+                    actions: Vec::new(),
+                }
+            }
+        }
+        let mut m = mob();
+        m.add_effect("h4190:refuse", 7, 0);
+        m.extra.effects[0].registry_index = Some(0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        let mods = Refuser;
+        let mut level = crate::health::TestLevel::new(0);
+        let pass = EffectPass::new(&m);
+        let _ = tick_effects_until_hurt(
+            &mut m,
+            crate::test_resources::server_loop_context(),
+            &mut level.level(),
+            Some(&mods),
+            &mut |m| {
+                m.add_effect("minecraft:regeneration", 100, 0);
+            },
+            true,
+            pass,
+        );
+        assert_eq!(
+            durations(&m),
+            [
+                ("h4190:refuse", 7, 0),
+                ("minecraft:slowness", 10, 0),
+                ("minecraft:regeneration", 100, 0),
+            ],
+            "the refused instance stays at its duration"
+        );
+    }
+
+    #[test]
+    fn an_in_place_effect_update_does_not_end_the_pass() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 10, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        let mut updated = false;
+        run_pass(&mut m, &mut |m| {
+            if !updated {
+                updated = true;
+                // Same key: `MobEffectInstance.update`, not a new map entry.
+                m.add_effect("minecraft:speed", 10, 1);
+            }
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:speed", 9, 1), ("minecraft:slowness", 9, 0)],
+            "the in-place update invalidates nothing"
+        );
+    }
+
+    #[test]
+    fn rolling_back_an_in_place_effect_update_does_not_end_the_pass() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 10, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        let mut rolled_back = false;
+        run_pass(&mut m, &mut |m| {
+            if !rolled_back {
+                rolled_back = true;
+                let snapshot = m.extra.effects.clone();
+                m.add_effect("minecraft:speed", 10, 1);
+                m.restore_effects_snapshot(snapshot);
+            }
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:speed", 9, 0), ("minecraft:slowness", 9, 0)],
+            "restoring an aborted in-place refresh does not invalidate the pass"
+        );
+    }
+
+    #[test]
+    fn removing_an_earlier_effect_still_counts_down_the_ticking_instance() {
+        let mut m = mob();
+        m.add_effect("minecraft:speed", 10, 0);
+        m.add_effect("minecraft:wither", 40, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        let mut step = 0;
+        run_pass(&mut m, &mut |m| {
+            step += 1;
+            if step == 2 {
+                // During wither's tick, remove the already-ticked speed at index 0.
+                m.retain_effects(|e| e.id != "minecraft:speed");
+            }
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:wither", 39, 0), ("minecraft:slowness", 10, 0)],
+            "wither relocates and counts down 40 -> 39; slowness behind it does not tick"
+        );
+    }
+
+    #[test]
+    fn clearing_and_re_adding_same_effect_does_not_tick_down_the_replacement() {
+        let mut m = mob();
+        m.add_effect("minecraft:regeneration", 10, 0);
+        m.add_effect("minecraft:slowness", 10, 0);
+        run_pass(&mut m, &mut |m| {
+            m.retain_effects(|_| false);
+            m.add_effect("minecraft:regeneration", 900, 1);
+        });
+        assert_eq!(
+            durations(&m),
+            [("minecraft:regeneration", 900, 1)],
+            "the replacement keeps its full 900 ticks and ends the pass"
+        );
     }
 }
 

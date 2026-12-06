@@ -20,6 +20,7 @@ struct Ledger {
     last_index: Option<(usize, bool)>,
 }
 
+/// Track classified writes to one join list on the current thread.
 pub struct WriteObserver {
     previous: Option<Ledger>,
     previous_list: u64,

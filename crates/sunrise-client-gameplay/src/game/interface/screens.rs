@@ -217,6 +217,12 @@ fn pause_icon_focus_ids(friends: bool) -> Vec<u8> {
 /// The pause menu's first id for the pages crates registered there: id `ADDED_PAGES + i` opens
 /// registered page `i`.
 const ADDED_PAGES: u8 = 40;
+/// Whether registered page `i` at `place` gets a pause-menu row: an added page is an extra, as in Options.
+fn listed_on_pause(place: sunrise_hooks::pages::Place, i: usize) -> bool {
+    sunrise_client::options_ui::sunrise_extras()
+        && place == sunrise_hooks::pages::Place::Pause
+        && i < usize::from(u8::MAX - ADDED_PAGES)
+}
 fn pause_icons(
     w: f32,
     h: f32,
@@ -536,10 +542,7 @@ impl crate::game::ClientGame<'_> {
         sunrise_hooks::pages::engine::all()
             .iter()
             .enumerate()
-            .filter(|(i, page)| {
-                page.place() == sunrise_hooks::pages::Place::Pause
-                    && *i < usize::from(u8::MAX - ADDED_PAGES)
-            })
+            .filter(|(i, page)| listed_on_pause(page.place(), *i))
             .map(|(i, page)| (page.title(), ADDED_PAGES + i as u8))
     }
     pub fn pause_click(&mut self) -> Result<bool> {
@@ -1180,9 +1183,20 @@ impl crate::game::ClientGame<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ADDED_PAGES, Screen, ScreenClientExt as _, death_buttons, pause_buttons,
+        ADDED_PAGES, Screen, ScreenClientExt as _, death_buttons, listed_on_pause, pause_buttons,
         pause_icon_focus_ids, pause_icons,
     };
+
+    #[test]
+    fn pause_rows_list_added_pages_only_with_extras() {
+        let extras = sunrise_client::options_ui::sunrise_extras();
+        assert_eq!(
+            listed_on_pause(sunrise_hooks::pages::Place::Pause, 0),
+            extras
+        );
+        let last = usize::from(u8::MAX - ADDED_PAGES);
+        assert!(!listed_on_pause(sunrise_hooks::pages::Place::Pause, last));
+    }
 
     #[test]
     fn death_buttons_sit_on_whole_gui_pixels() {

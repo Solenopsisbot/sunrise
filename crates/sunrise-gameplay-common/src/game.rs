@@ -139,6 +139,11 @@ macro_rules! game_side {
             facts: $s.res.facts(),
             tables: $crate::game::native_block_tables::BlockTables::new(&$s.res, &$s.pack),
             biomes: $crate::world_biomes!($s),
+            biome_zoom: $crate::game::Side::streaming_state({
+                use $crate::game::SideGame as _;
+                ($s).side_state()
+            })
+            .biome_zoom,
             behaviours: $s.res.behaviours(),
             features: $crate::game::side_ops::tables::SideOps::side_level_features(
                 {
@@ -187,10 +192,20 @@ macro_rules! game_side {
                 )
             } else {
                 session_lock.then(|| $s.res.items())
-            }
+            },
+            $crate::game::Side::streaming_state($crate::game::SideGame::side_state($s)).biome_zoom
         )
     }};
-    ($s:expr, $meta:expr, $features:expr, $tags:expr) => {{
+    ($s:expr, $meta:expr, $features:expr, $tags:expr) => {
+        $crate::game_side!(
+            $s,
+            $meta,
+            $features,
+            $tags,
+            sunrise_core::biome::BiomeZoom::new(0)
+        )
+    };
+    ($s:expr, $meta:expr, $features:expr, $tags:expr, $biome_zoom:expr) => {{
         let (player_uuid, level, _session_lock): (Option<u128>, Option<mod_api::LevelRef>, bool) =
             $meta;
         $crate::game::native_surface::GameSide {
@@ -199,6 +214,7 @@ macro_rules! game_side {
             facts: $s.res.facts(),
             tables: $crate::game::native_block_tables::BlockTables::new(&$s.res, &$s.pack),
             biomes: $crate::world_biomes!($s),
+            biome_zoom: $biome_zoom,
             behaviours: $s.res.behaviours(),
             features: $features,
             items: $s.res.items(),
@@ -948,7 +964,7 @@ pub struct GameLevel<'w> {
             >,
         >,
     >,
-    pub attachment_query_scopes: &'w sunrise_mod_runtime::attachments::AttachmentQueryScopes,
+    pub transactions: &'w mut transactions::OpenTransactions,
     pub attachment_decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
     pub positions: piston_carry_common::PositionState<'w>,
     pub border: &'w sunrise_core::geometry::border::BorderGeometry,
@@ -1373,6 +1389,7 @@ pub struct WorldTables {
 
 pub struct PreparedParts {
     block_states: Arc<api_values::block_state::Index>,
+    block_tags: Option<Arc<native_worldgen_parts::BlockTagTables>>,
     parts: Option<mod_api::Parts>,
     cauldrons: Arc<cauldron_interactions::Table>,
 }
@@ -1653,7 +1670,6 @@ pub struct CommonGame<'a> {
     pub mode: sunrise_command::args::GameMode,
     /// Minecraft.pause: a single-player screen that pauses the game is open.
     pub pause: bool,
-    pub previous: Instant,
     pub ticks: u64,
     /// What ends the game with an error; kept as it is, so main can tell a debug crash.
     pub error: Option<Box<dyn std::error::Error>>,
@@ -1703,9 +1719,6 @@ pub struct CommonGame<'a> {
     /// The arm swing (`LivingEntity.SwingState`) and how many swings started.
     pub swing: sunrise_sim::first_person_sim::SwingState,
     pub swings_started: u32,
-    /// `Minecraft`'s attack handling, attack clicks since the last tick and
-    /// the attack strength tickers the hand reads.
-    pub clicks: sunrise_sim::first_person_sim::Clicks<Option<ItemStack>>,
     pub flash: u32,
     /// The head of the bed while sleeping; the visual timer also survives waking.
     pub sleeping: Option<[i32; 3]>,
@@ -3429,7 +3442,6 @@ impl<const NO_SLOT: bool> ConstructInit<NO_SLOT> {
                 sunrise_command::args::GameMode::Survival
             },
             pause: false,
-            previous: wp.now,
             ticks: 0,
             error: None,
             level: wp.level,
@@ -3453,7 +3465,6 @@ impl<const NO_SLOT: bool> ConstructInit<NO_SLOT> {
             player_score: 0,
             swing: Default::default(),
             swings_started: 0,
-            clicks: Default::default(),
             flash: 0,
             sleeping: None,
             sleep_timer: 0,
@@ -4025,6 +4036,7 @@ use self::item_abilities::ItemAbilitiesGameExt1 as _;
 use self::transactions::entities::EntityRemovalGameExt as _;
 
 pub trait GameGameExt3<'__sg>: crate::game::SideGame<'__sg> {
+    /// Whether a known-present resident row in `dimension` is not hidden by a removal mark or pending removal.
     fn resident_source_target_visible(
         &self,
         dimension: mod_api::DimensionKey,

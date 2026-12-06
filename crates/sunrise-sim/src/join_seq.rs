@@ -41,6 +41,7 @@ pub struct ListStamp {
 }
 
 impl ListStamp {
+    /// Count intervening writes when both stamps refer to the same list and are in order.
     pub fn writes_since(self, earlier: Self) -> Option<u64> {
         if self.list != earlier.list {
             return None;
@@ -56,6 +57,7 @@ impl ListStamp {
     }
 }
 
+/// A write grant or retain operation recorded for a join list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListWrite<'a> {
     Indexed(&'a [usize]),
@@ -727,6 +729,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             write_observer::record_slow(self.2, write);
         }
     }
+    /// Record the writes of a retain that keeps every row without visiting the rows.
     pub fn retain_all(&mut self) {
         self.record_write(ListWrite::AllKeptRetain);
     }

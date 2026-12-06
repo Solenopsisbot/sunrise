@@ -14,6 +14,7 @@ use {
     crate::game::server_side::native_entity_refs::tests::with_client_game,
     sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases,
     sunrise_gameplay::game::native_entity_refs::tests::with_game,
+    sunrise_gameplay::game::native_entity_refs::tests::with_game_at,
 };
 
 const JUNK: &str = "minecraft:gameplay/fishing/junk";
@@ -111,6 +112,16 @@ fn cast(game: &mut sunrise_gameplay::game::ServerGame<'_>, ticks: usize) -> u32 
     }
     id
 }
+/// Catch with the bobber `times` times.
+fn reel_in(game: &mut sunrise_gameplay::game::ServerGame<'_>, times: usize) {
+    let rod = ItemStack::new("minecraft:fishing_rod", 1);
+    let mut hook = game.hook.extract().unwrap();
+    for _ in 0..times {
+        hook.nibble = 1;
+        game.retrieve_hook_extracted(&rod, &mut hook);
+    }
+    game.hook.put_back(hook);
+}
 fn bobber_y(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> f64 {
     game.hook.as_mut().expect("the bobber stays out").position.y
 }
@@ -143,7 +154,8 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
     // vanilla wait for the float check; a bite deliberately plunges the bobber below the surface.
     medium.lock().unwrap().lure_ticks = None;
     mod_platform::testing::with_mods(mods(&[("medium", &medium)]), || {
-        with_game(|game| {
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        with_game_at(root, |game| {
             let scratch = tempfile::tempdir().unwrap();
             game.server.world_root = scratch.path().into();
             caster(game);
@@ -174,14 +186,8 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
             assert!(told.unwrap().2.is_some(), "the caster is a player handle");
 
             // Its catch rolls the junk table, which has no fish (vanilla's mostly does).
-            let rod = ItemStack::new("minecraft:fishing_rod", 1);
-            let mut hook = game.hook.extract().unwrap();
             let before = game.entities.dropped.len();
-            for _ in 0..6 {
-                hook.nibble = 1;
-                game.retrieve_hook_extracted(&rod, &mut hook);
-            }
-            game.hook.put_back(hook);
+            reel_in(game, 6);
             let caught: Vec<String> = game.entities.dropped[before..]
                 .iter()
                 .map(|item| item.stack.item.to_string())
@@ -212,7 +218,9 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
                 medium.lock().unwrap().table = Some(Some(id.into()));
                 cast(game, 100);
                 assert_eq!(game.hook_status().unwrap()["state"], "Bobbing", "{id}");
-                assert!(game.hook_status().unwrap()["loot_table"].is_null(), "{id}");
+                let before = game.entities.dropped.len();
+                reel_in(game, 2);
+                assert_eq!(game.entities.dropped.len(), before + 2, "{id}");
                 let warned = WARNED_TABLES.lock().unwrap();
                 assert_eq!(
                     warned
@@ -223,6 +231,69 @@ fn a_mods_medium_floats_the_bobber_and_its_catch_rolls_the_checked_table() {
                     "{id}"
                 );
                 drop(warned);
+                game.hook.discard();
+            }
+        });
+    });
+}
+
+/// Replace the server's loot tables, as a reload does, with the root's and `files`.
+fn reload_loot(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    files: &[(String, Vec<Vec<u8>>)],
+) {
+    let loot = sunrise_world::loot::LootData::load(
+        &game.options.resources,
+        &sunrise_world::loot::PackOverlay::new(files),
+        game.res.item_defaults(),
+    )
+    .unwrap();
+    game.server.server_loot.0.set(Some(Arc::new(loot)));
+}
+
+/// The catch rolls the tables loaded when the bobber is reeled in, not those it floated with.
+#[test]
+#[ignore = "daily"]
+fn a_reload_removes_or_adds_the_mediums_table_under_a_floating_bobber() {
+    if run_fresh_cases(
+        "cut_layout::game::server_side::fishing::fishing_medium_tests::a_reload_removes_or_adds_the_mediums_table_under_a_floating_bobber",
+        "SUNRISE_FISHING_MEDIUM_RELOAD_CASE",
+        &["reload"],
+    ) {
+        return;
+    }
+    let medium = probe(Some(Some("medium:pool")));
+    medium.lock().unwrap().lure_ticks = None;
+    mod_platform::testing::with_mods(mods(&[("medium", &medium)]), || {
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        with_game_at(root, |game| {
+            let scratch = tempfile::tempdir().unwrap();
+            game.server.world_root = scratch.path().into();
+            caster(game);
+            let pool = [(
+                "loot_table/medium:pool".to_owned(),
+                vec![
+                    br#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:bedrock"}]}]}"#
+                        .to_vec(),
+                ],
+            )];
+            for added in [false, true] {
+                let (floats, caught_with): (&[_], &[_]) =
+                    if added { (&[], &pool) } else { (&pool, &[]) };
+                reload_loot(game, floats);
+                cast(game, 90);
+                assert_eq!(game.hook_status().unwrap()["state"], "Bobbing");
+                reload_loot(game, caught_with);
+                // The medium is asked again before the rod is used.
+                game.tick_fishing();
+                let before = game.entities.dropped.len();
+                reel_in(game, 1);
+                let caught: Vec<String> = game.entities.dropped[before..]
+                    .iter()
+                    .map(|item| item.stack.item.to_string())
+                    .collect();
+                assert_eq!(caught.len(), 1, "added {added}: {caught:?}");
+                assert_eq!(caught[0] == "minecraft:bedrock", added, "{caught:?}");
                 game.hook.discard();
             }
         });

@@ -228,4 +228,127 @@ fn a_guest_put_in_spectator_mid_tick_no_longer_blocks() {
     assert_eq!(cached, fresh);
 }
 
+/// Host placement outside a guest turn is blocked by a dead guest through death tick 19 and allowed at 20.
+#[test]
+#[ignore = "daily"]
+fn a_host_placement_is_refused_at_a_dead_guests_body_until_it_is_removed() {
+    use sunrise_gameplay_common::game::Hit;
+    use sunrise_items::items::ItemStack;
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let (floor, cell) = ([8, 99, 8], [8, 100, 8]);
+    game.player.as_mut().unwrap().position = Vec3::new(10.5, 100.0, 8.5);
+    let air = game.world.block(cell[0], cell[1], cell[2]);
+    let hit = Hit {
+        pos: floor,
+        face: [0, 1, 0],
+        point: [8.5, 100.0, 8.5],
+        inside: false,
+    };
+    for death_time in [0, 19, 20] {
+        game.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |mover| {
+                mover.position = [8.5, 100.0, 8.5];
+                mover.health = 0.0;
+                mover.dead = true;
+                mover.death_time = death_time;
+            });
+        game.common.using = None;
+        game.common.cooldowns = Default::default();
+        *game.held_mut() = Some(ItemStack::new("minecraft:stone", 1));
+        game.server.use_failed = false;
+        game.use_hand(Some(&hit)).unwrap();
+        let placed = game.world.block(cell[0], cell[1], cell[2]) != air;
+        assert_eq!(placed, death_time >= 20, "death tick {death_time}");
+    }
+}
+
+/// A corpse cannot newly trigger an unpowered plate, but keeps a pressed plate down through death tick 19.
+#[test]
+#[ignore = "daily"]
+fn a_dead_guests_body_keeps_a_pressure_plate_pressed_until_it_is_removed() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let mut chunk = game
+                .world
+                .chunks
+                .get(&(cx, cz))
+                .map(|existing| (**existing).clone())
+                .unwrap_or_else(|| Chunk::empty(cx, cz));
+            chunk.lit = true;
+            game.world.chunks.insert((cx, cz), Arc::new(chunk));
+        }
+    }
+    assert!(game.run_command("forceload add 0 0"));
+    game.update_chunk_tickets();
+    let plate = [8, 100, 8];
+    let is_powered = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+        let state = game.world.block(plate[0], plate[1], plate[2]);
+        game.prop(state, "powered").as_deref() == Some("true")
+    };
+    assert!(game.run_command("setblock 8 100 8 minecraft:stone_pressure_plate"));
+    game.server
+        .lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .guests
+        .update(0, |mover| {
+            mover.position = [8.5, 100.0, 8.5];
+            mover.health = 0.0;
+            mover.dead = true;
+            mover.death_time = 0;
+        });
+    game.tick_blocks().unwrap();
+    assert!(
+        !is_powered(&game),
+        "a dead guest alone cannot trigger an unpowered plate"
+    );
+
+    // Living guest powers the plate, then dies; scheduled re-checks keep it pressed through tick 19.
+    game.server
+        .lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .guests
+        .update(0, |mover| {
+            mover.health = 20.0;
+            mover.dead = false;
+            mover.death_time = 0;
+        });
+    game.tick_blocks().unwrap();
+    assert!(is_powered(&game), "living guest powers the plate");
+
+    for death_time in [0, 19, 20] {
+        game.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(0, |mover| {
+                mover.health = 0.0;
+                mover.dead = true;
+                mover.death_time = death_time;
+            });
+        for _ in 0..20 {
+            game.world.game_time += 1;
+            game.tick_blocks().unwrap();
+        }
+        assert_eq!(
+            is_powered(&game),
+            death_time < 20,
+            "death tick {death_time}"
+        );
+    }
+}
+
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

@@ -226,6 +226,10 @@ impl UnspawnedMobWrite for BorrowedUnspawnedMobMut<'_> {
         write_mob_set_no_ai(self.lent()?, on)
     }
 
+    fn set_invulnerable(&mut self, invulnerable: bool) -> Result<(), UnspawnedMobError> {
+        write_mob_set_invulnerable(self.lent()?, invulnerable)
+    }
+
     fn set_silent(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
         write_mob_set_silent(self.lent()?, on)
     }
@@ -458,6 +462,16 @@ pub(super) fn write_mob_set_custom_name(
 #[inline]
 pub(super) fn write_mob_set_no_ai(mob: &mut Mob, on: bool) -> Result<(), UnspawnedMobError> {
     mob.no_ai = on;
+    Ok(())
+}
+
+/// `Entity.setInvulnerable`: the permanent `Invulnerable` flag, saved as `Invulnerable`.
+#[inline]
+pub(super) fn write_mob_set_invulnerable(
+    mob: &mut Mob,
+    invulnerable: bool,
+) -> Result<(), UnspawnedMobError> {
+    mob.invulnerable_flag = invulnerable;
     Ok(())
 }
 
@@ -900,13 +914,13 @@ pub mod tests {
         )
     }
 
-    /// The flag and value writes land on the mob as `Mob.setNoAi`, `Entity.setSilent`,
-    /// `Mob.setBaby`, `LivingEntity.setHealth` and `Entity.setRemainingFireTicks` leave it.
+    /// Writes match `Mob.setNoAi`, `Entity.setPermanentlyInvulnerable`, `setSilent`, `setBaby`, `setHealth`, `setRemainingFireTicks`.
     #[cfg(test)]
     #[test]
     fn flag_and_value_writes_land_on_the_unspawned_mob() {
         let mut mob = cow();
         assert_eq!(write_mob_set_no_ai(&mut mob, true), Ok(()));
+        assert_eq!(write_mob_set_invulnerable(&mut mob, true), Ok(()));
         assert_eq!(write_mob_set_silent(&mut mob, true), Ok(()));
         assert_eq!(
             write_mob_set_baby(&mut mob, true, UnspawnedMobError::Unsupported),
@@ -914,10 +928,12 @@ pub mod tests {
         );
         assert_eq!(write_mob_set_health(&mut mob, 4.5), Ok(()));
         assert_eq!(write_mob_set_fire_ticks(&mut mob, 160), Ok(()));
-        assert!(mob.no_ai && mob.silent && mob.is_baby());
+        assert!(mob.no_ai && mob.invulnerable_flag && mob.silent && mob.is_baby());
         assert_eq!(mob.health, 4.5);
         assert_eq!(mob.fire_ticks, 160);
         assert!(mob.is_on_fire());
+        assert_eq!(write_mob_set_invulnerable(&mut mob, false), Ok(()));
+        assert!(!mob.invulnerable_flag);
         assert_eq!(
             write_mob_set_baby(&mut mob, false, UnspawnedMobError::Unsupported),
             Ok(())

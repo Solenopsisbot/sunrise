@@ -93,6 +93,23 @@ pub struct NativeRecipeResult {
     pub chance: Option<f32>,
 }
 
+/// What an extra well of a recipe (`native_panel_recipes`) shows inside its slot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NativeWellIcon {
+    Item(mod_api::Stack),
+    Fluid(FluidStack),
+    Sprite { name: String, tint: u32 },
+}
+
+/// One extra well of a recipe (`native_panel_recipes`), beside item slots and fluid wells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeRecipeWell {
+    pub icon: NativeWellIcon,
+    pub amount: i64,
+    pub unit: String,
+    pub tooltip: Vec<mod_api::Text>,
+}
+
 /// A recipe the panel shows (`native_panel_recipes`). Each slot, and each
 /// result, cycles through its stacks, one a second; an empty slot shows
 /// nothing. A crafting recipe has one result and no chance.
@@ -113,6 +130,9 @@ pub struct NativeRecipeView {
     /// the fluid has none.
     pub fluid_inputs: Vec<FluidStack>,
     pub fluid_outputs: Vec<FluidStack>,
+    /// Extra wells taken in and given out (chemicals, pigments, slurries or other mod resources), at most eight each.
+    pub extra_inputs: Vec<NativeRecipeWell>,
+    pub extra_outputs: Vec<NativeRecipeWell>,
     /// A short line under the recipe (a cooking time), or "".
     pub note: String,
     /// The action button beside it: none, enabled, or shown greyed.

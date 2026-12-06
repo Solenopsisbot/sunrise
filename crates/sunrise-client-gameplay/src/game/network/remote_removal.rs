@@ -1,7 +1,9 @@
 //! Removing entities a server dropped (`RemoveEntities`), out of remote.rs,
 //! which may not grow.
 use crate::game::ClientGame;
+use sunrise_gameplay_common::game::entity_sections::EntitySectionsGameExt1 as _;
 use sunrise_gameplay_common::game::native_hooks::entity_leave_level::GameHooks as _;
+use sunrise_gameplay_common::game::remote::passengers::PassengerSeat;
 
 impl ClientGame<'_> {
     pub fn remove_entity(&mut self, id: i32) {
@@ -64,9 +66,32 @@ impl ClientGame<'_> {
         self.detach_camera_if_matching(|cam_id| removed.contains(&(cam_id as u32)));
         let notify_leave = mod_api::__private::listened(mod_api::HookId::EntityLeaveLevel);
         let mut left: Vec<(u32, String)> = Vec::new();
+        let mut affected_parents: Vec<u32> = Vec::new();
+        let mut removed_holders: Vec<u32> = Vec::new();
+        let mut removed_knots: Vec<[i32; 3]> = Vec::new();
         // Snapshot before removing passenger keys: a removed passenger can
         // precede its vehicle, whose other seat state still needs clearing.
         for &id in ids {
+            self.entity_section_forget(id as u32);
+            if let Some(&block) = self.client.remote_knots.get(&(id as u32)) {
+                removed_knots.push(block);
+            }
+            let was_present = self.client.remote.as_ref().is_some_and(|r| {
+                r.entities.contains_key(&id) || r.level_entity_uuids.contains_key(&id)
+            }) || self
+                .common
+                .mob_index
+                .find_ref(&self.common.entities.mobs, id as u32)
+                .is_some()
+                || self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .any(|b| b.core.id == id as u32);
+            if was_present {
+                removed_holders.push(id as u32);
+            }
             self.detach_remote_tracking_entity(id);
             self.client.audio.0.remove_sound_entity(id as u32);
             // Entity.setRemoved detaches every passenger, even when no empty
@@ -95,7 +120,12 @@ impl ClientGame<'_> {
                     left.push((id as u32, tracked.kind));
                 }
                 r.synced_attributes.remove(&id);
-                r.passenger_vehicles.remove(&(id as u32));
+                if let Some(seat) = r.passenger_vehicles.remove(&(id as u32))
+                    && !removed.contains(&seat.vehicle)
+                    && !affected_parents.contains(&seat.vehicle)
+                {
+                    affected_parents.push(seat.vehicle);
+                }
                 r.lerps.remove(&id);
                 r.cart_lerps.remove(&id);
                 r.stepped.remove(&id);
@@ -117,6 +147,52 @@ impl ClientGame<'_> {
         self.common.entities.tnts.retain(|t| keep(t.core.id));
         if let Some(r) = self.client.remote.as_mut() {
             r.passenger_vehicles.retain(|_, seat| keep(seat.vehicle));
+        }
+        for parent in affected_parents {
+            if let Some(remote) = self.client.remote.as_mut() {
+                let mut siblings: Vec<_> = remote.passenger_seats(parent).collect();
+                siblings.sort_unstable_by_key(|&(_, index)| index);
+                let remaining: Vec<_> = siblings
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (passenger_id, _))| {
+                        remote.passenger_vehicles.insert(
+                            passenger_id,
+                            PassengerSeat {
+                                vehicle: parent,
+                                index,
+                            },
+                        );
+                        passenger_id as i32
+                    })
+                    .collect();
+                self.apply_remote_passengers(parent as i32, &remaining);
+            }
+        }
+        if !removed_holders.is_empty() || !removed_knots.is_empty() {
+            use sunrise_sim::mobs::leash::Holder;
+            let active_knots = &self.client.remote_knots;
+            let evicted = |holder: &Holder| match holder {
+                Holder::Mob(id) | Holder::Boat(id) => removed_holders.contains(id),
+                Holder::Knot(block) => {
+                    removed_knots.contains(block) && !active_knots.values().any(|b| b == block)
+                }
+                Holder::Player => false,
+            };
+            for mob in self.common.entities.mobs.iter_mut() {
+                if mob.extra.leash.as_ref().is_some_and(evicted) {
+                    mob.extra.leash = None;
+                }
+            }
+            for i in 0..self.common.entities.boats.len() {
+                if self.common.entities.boats[i]
+                    .leash
+                    .as_ref()
+                    .is_some_and(evicted)
+                {
+                    self.common.entities.boats.update(i, |b| b.leash = None);
+                }
+            }
         }
         if !left.is_empty()
             && let Some(dimension) = self

@@ -6,6 +6,8 @@ vanilla 1.21.1 servers and kept every saved start. Its `base_pieces` are the no-
 located structure (villages, outposts, trial chambers, shipwrecks, ruined portals, desert pyramids): the
 vanilla layout. Its results live outside the repository; put them (or link them) under
 `.local/structure-oracle/<profile>/seed-<seed>.json.gz`, or point SUNRISE_STRUCTURE_ORACLE at that folder.
+Without them, or without a profile's mod jars, the harness fails, so it runs only when named (named_only in
+tools/parity_hosts.json), as does test_structure_blocks_parity.py.
 
 Sunrise side: the structure_pieces probe generates the same seed and lists the starts each chunk owns.
 Jigsaw pieces must match exactly: element (template location), rotation, position, ground level delta and
@@ -277,15 +279,15 @@ def main():
     args = parser.parse_args()
     results = sorted((ORACLE / args.profile).glob('seed-*.json.gz'))
     if not results:
-        print(f'SKIP: no oracle results in {ORACLE / args.profile} (see this file\'s docstring)')
-        return 0
+        print(f'FAIL: no oracle results in {ORACLE / args.profile} (see this file\'s docstring)')
+        return 1
     profile = PROFILES[args.profile]
-    missing = [jar for jar in profile['mods'].values() if not jar_path(jar).exists()]
+    missing = [str(jar_path(jar)) for jar in profile['mods'].values() if not jar_path(jar).exists()]
     missing += [str(ORACLE / 'profiles' / f'{name}.json') for name in profile.get('packs', {}).values()
                 if not (ORACLE / 'profiles' / f'{name}.json').exists()]
     if missing:
-        print(f'SKIP: not found: {", ".join(missing)}')
-        return 0
+        print(f'FAIL: not found: {", ".join(missing)}')
+        return 1
     resources = lab.RESOURCES
     if profile['carry']:
         data = carry(args.profile, profile['mods'], profile['carry'], profile.get('packs'))

@@ -344,17 +344,21 @@ impl crate::game::ClientGame<'_> {
         if rain <= 0.2 {
             return Some(false);
         }
-        Some(sunrise_gameplay_common::game::native_rain_read::rain_at(
-            world,
-            self.common.res.facts(),
-            self.common
-                .world_biomes
-                .as_deref()
-                .unwrap_or_else(|| self.common.res.biomes()),
-            self.common.res.behaviours(),
-            Dim::from_id(level.dimension_id()),
-            BlockPos::new(pos[0], pos[1], pos[2]),
-        ))
+        Some(
+            sunrise_gameplay_common::game::native_rain_read::rain_at_with_fallback(
+                world,
+                self.common.res.facts(),
+                self.common
+                    .world_biomes
+                    .as_deref()
+                    .unwrap_or_else(|| self.common.res.biomes()),
+                self.client.streaming.biome_zoom,
+                self.common.res.behaviours(),
+                Dim::from_id(level.dimension_id()),
+                BlockPos::new(pos[0], pos[1], pos[2]),
+                true,
+            ),
+        )
     }
 
     pub(in crate::game) fn level_is_raining_at(

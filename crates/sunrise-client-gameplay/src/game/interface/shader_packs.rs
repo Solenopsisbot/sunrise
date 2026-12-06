@@ -294,9 +294,12 @@ pub(in crate::game::client_side) fn write_shader_options(options: &ShaderOptions
 /// (`active_pack`).
 pub(in crate::game::client_side) fn dev_pack() -> Option<&'static str> {
     static DEV_PACK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DEV_PACK
-        .get_or_init(|| std::env::var("SUNRISE_SHADER_PACK").ok())
-        .as_deref()
+    DEV_PACK.get_or_init(env_pack).as_deref()
+}
+
+/// `SUNRISE_SHADER_PACK`, in a game built with `sunrise-extras`.
+fn env_pack() -> Option<String> {
+    sunrise_client::options_ui::extras_env("SUNRISE_SHADER_PACK")
 }
 
 pub(in crate::game::client_side) fn picked_pack(
@@ -498,7 +501,9 @@ fn serve_hdr(hdr: Option<Tonemap>, macros: &mut Macros, inputs: &mut sunrise_sha
 /// vanilla name against the bound one, so a rebind never becomes another mapping's default.
 impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn shader_pack_key_press(&mut self, name: &str) -> bool {
+        // A game built without `sunrise-extras` has no shader packs, so no key toggles one.
         if self.client.screen != Screen::Playing
+            || !sunrise_client::options_ui::sunrise_extras()
             || name == "key.keyboard.unknown"
             || self.client.settings.extras.shader_pack_key != name
         {
@@ -707,7 +712,7 @@ pub(in crate::game::client_side) fn active_pack<'a>(picked: &'a str, mods: &ModL
 
 /// A selected pack may read resource-pack material maps.
 pub fn picks_material_pack(settings: &sunrise_client::settings::Settings) -> bool {
-    let dev = std::env::var("SUNRISE_SHADER_PACK").ok();
+    let dev = env_pack();
     let picked = active_pack(
         dev.as_deref().unwrap_or(&settings.sunrise.shader_pack),
         &settings.mods,
@@ -2458,6 +2463,12 @@ pub(in crate::game) mod native_pack_tests {
         path
     }
 
+    /// Settles the fixture's identity scan before the first HDR read can cache a provisional answer.
+    fn settle_identity_scan(path: &std::path::Path) {
+        let name = path.to_string_lossy();
+        let _ = super::identity(IrisCompat::Auto, path, &name, true);
+    }
+
     fn hdr_settings() -> sunrise_client::settings::Settings {
         let mut settings = sunrise_client::settings::Settings::default();
         settings.sunrise.hdr = sunrise_client_render::graphics::HdrMode::On;
@@ -2493,6 +2504,7 @@ pub(in crate::game) mod native_pack_tests {
         let unknown = hdr_pack(&root, "unknown", "sunrise.hdr = on\n");
         let mut settings = hdr_settings();
         let mut state = PickHdr::default();
+        settle_identity_scan(&asks);
         let mut shape = |path: &std::path::Path, switch: bool| {
             shape_of(&mut settings, &mut state, path, switch)
         };
@@ -2505,6 +2517,7 @@ pub(in crate::game) mod native_pack_tests {
         assert_eq!(shape(&plain, false), (false, None));
         std::fs::write(asks.join("shaders/shaders.properties"), "x=1\n").unwrap();
         assert_eq!(shape(&asks, true), (true, Some(Tonemap::Pack)));
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2628,6 +2641,7 @@ pub(in crate::game) mod native_pack_tests {
             .set_iris_compat(&name(&asks), IrisCompat::Off);
         assert_eq!(hdr(&settings, &mut kept), None, "kept, switched off");
         // Replaced under its name, the pack keeps Off.
+        super::await_identity_scans();
         std::fs::remove_dir_all(&asks).unwrap();
         let asks = hdr_pack(&root, "asks", guarded);
         program(
@@ -2656,6 +2670,7 @@ pub(in crate::game) mod native_pack_tests {
         );
         assert_eq!(read(&settings, &behind), off, "files changed");
         std::fs::remove_file(chosen).unwrap();
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2878,6 +2893,7 @@ pub(in crate::game) mod native_pack_tests {
         let plain = hdr_pack(&root, "plain", "separateAo=true\n");
         let mut settings = hdr_settings();
         let mut state = PickHdr::default();
+        settle_identity_scan(&asks);
         let mut shape = |state: &mut PickHdr, path: &std::path::Path| {
             shape_of(&mut settings, state, path, true)
         };
@@ -2931,6 +2947,7 @@ pub(in crate::game) mod native_pack_tests {
             "//#define HDR_OUTPUT\n#ifdef HDR_OUTPUT\n#endif\n",
         )
         .unwrap();
+        settle_identity_scan(&option);
         assert_eq!(shape(&mut state, &option), (false, None));
         let chosen = root.join("option.txt");
         std::fs::write(&chosen, "HDR_OUTPUT=true\n").unwrap();
@@ -2940,6 +2957,7 @@ pub(in crate::game) mod native_pack_tests {
         std::fs::write(&chosen, "HDR_OUTPUT=false\n").unwrap();
         state.forget();
         assert_eq!(shape(&mut state, &option), (false, None));
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3024,6 +3042,7 @@ pub(in crate::game) mod native_pack_tests {
         };
 
         // The frame is made for the standard macros' answer: the pack's curve.
+        settle_identity_scan(&renderer_curve);
         let frame = shape_of(&mut settings, &mut state, &renderer_curve, true).1;
         assert_eq!(frame, Some(Tonemap::Pack));
         let warned = load(&mut state, &renderer_curve, true, frame);
@@ -3094,6 +3113,7 @@ pub(in crate::game) mod native_pack_tests {
             shape_of(&mut settings, &mut state, &renderer_curve, true),
             (false, None)
         );
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 

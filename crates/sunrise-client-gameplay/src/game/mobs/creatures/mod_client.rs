@@ -771,16 +771,13 @@ impl crate::game::ClientGame<'_> {
                 }
                 continue;
             }
-            if self.thrown_item_geometry(a, alpha, at, camera, c, packed, out) {
-                continue;
-            }
-            // `Entity.displayFireAnimation`: a thrown item that flew through a
-            // fire block burns (`ThrowableProjectile.tick`'s
-            // `applyEffectsFromBlocks`), and ThrownItemRenderer draws the flame
-            // over its box as any other entity renderer does.
+            // `Entity.displayFireAnimation`: draw flames before item geometry so burning custom throwables keep them.
             if a.on_fire() {
                 let size = a.kind.size() as f32;
                 flame_geometry(atlas, c, size, size, self.common.yaw, light, out);
+            }
+            if self.thrown_item_geometry(a, alpha, at, camera, c, packed, out) {
+                continue;
             }
             // `ThrownItemRenderer` for a fireball: the item `Fireball.getItem`
             // returns (a fire charge until `setItem` gave it another), its model

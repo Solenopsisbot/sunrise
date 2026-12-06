@@ -296,11 +296,15 @@ impl crate::game::ClientGame<'_> {
         for (i, t) in tabs.iter().enumerate() {
             if i != selected && self.client.creative_screen.0.on_page(t) {
                 let (tx, ty) = Creative::tab_position(t);
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     &self.client.gui.atlas,
                     &tab_sprite(t, false),
                     ox + tx,
                     oy + ty,
+                    26.0,
+                    32.0,
+                    u32::MAX,
                 );
                 let mouse = (self.client.cursor.0 - ox, self.client.cursor.1 - oy);
                 if Creative::tab_wants_hand(t, false, mouse) {
@@ -317,17 +321,23 @@ impl crate::game::ClientGame<'_> {
         } else {
             "gui/container/creative_inventory/tab_items"
         };
-        if let Some(mut r) = self.client.gui.atlas.sprites.get(background).copied() {
-            r.u1 = r.u0 + (r.u1 - r.u0) * Creative::WIDTH / r.w as f32;
-            r.v1 = r.v0 + (r.v1 - r.v0) * Creative::HEIGHT / r.h as f32;
-            batch.rect_uv(ox, oy, Creative::WIDTH, Creative::HEIGHT, r, u32::MAX);
-        }
+        batch.sprite_region(
+            &self.client.gui.atlas,
+            background,
+            [ox, oy, Creative::WIDTH, Creative::HEIGHT],
+            256.0,
+            256.0,
+        );
         let (tx, ty) = Creative::tab_position(tab);
-        batch.sprite(
+        sunrise_client::ui::nine_slice(
+            batch,
             &self.client.gui.atlas,
             &tab_sprite(tab, true),
             ox + tx,
             oy + ty,
+            26.0,
+            32.0,
+            u32::MAX,
         );
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
         for t in tabs
@@ -461,11 +471,15 @@ impl crate::game::ClientGame<'_> {
             } else {
                 "container/creative_inventory/scroller_disabled"
             };
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 &self.client.gui.atlas,
                 scroller,
                 ox + Creative::SCROLL_X,
                 oy + Creative::SCROLL_Y + self.client.creative_screen.0.scroller_offset(),
+                12.0,
+                15.0,
+                u32::MAX,
             );
         }
         let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);

@@ -66,7 +66,7 @@ impl<'de> serde::Deserialize<'de> for RawTables {
 /// A legacy table could not be loaded or decoded. The cause can be shared by
 /// every upgrade that encounters the same cached error.
 #[derive(Clone, Debug)]
-pub(super) struct Error(Arc<io::Error>);
+pub(crate) struct Error(Arc<io::Error>);
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
@@ -74,7 +74,7 @@ impl From<io::Error> for Error {
     }
 }
 
-pub(super) type Result<T = ()> = std::result::Result<T, Error>;
+pub(crate) type Result<T = ()> = std::result::Result<T, Error>;
 
 // Keep one cache per table so a malformed row fails only lookups of its own table.
 macro_rules! legacy_tables {

@@ -521,6 +521,21 @@ fn remove_block_entity_tags(cx: &mut Cx) {
             remove(e, "TileEntityData");
         }
     });
+    cx.each(Ty::Structure, |s| {
+        remove_template_block_entities(s, dropped_block_entity)
+    });
+}
+
+/// `RemoveBlockEntityTagFix.createStructureBlockEntityRemover`: a template block's `nbt` goes.
+pub(super) fn remove_template_block_entities(
+    template: &mut Tag,
+    dropped: impl Fn(Option<&Tag>) -> bool,
+) {
+    if let Some(Tag::List(blocks)) = template.get_mut("blocks") {
+        for block in blocks.iter_mut().filter(|b| dropped(b.get("nbt"))) {
+            remove(block, "nbt");
+        }
+    }
 }
 
 fn spawn_eggs(cx: &mut Cx) {

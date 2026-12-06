@@ -437,10 +437,18 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
             _ => "Mod parts refused".to_owned(),
         })?;
         let block_states = api_values::prepare_block_states(registry)?;
+        let block_tags = (self.is_logical_server()
+            && items.tags_loaded(sunrise_items::items::TagRegistry::Block))
+        .then(|| {
+            Arc::new(native_worldgen_parts::BlockTagTables::from_map(
+                &items.block_tags,
+            ))
+        });
         let cauldrons = self.prepare_cauldron_interactions(items)?;
         Ok(PreparedParts {
             cauldrons,
             block_states,
+            block_tags,
             parts,
         })
     }
@@ -472,6 +480,7 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
                 prepared.parts.as_ref(),
                 &prepared.block_states,
                 self.pack.assets.registry,
+                prepared.block_tags,
             );
         }
         api_values::install_block_states(&self.tick, prepared.block_states);
@@ -600,8 +609,16 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
 
     fn biome_name_at(&self, p: sunrise_core::geometry::Vec3) -> Option<String> {
         let (x, y, z) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
-        let c = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        Some(world_biomes!(self).name(c.biome(x, y, z)).to_owned())
+        self.world
+            .biome_name_at_loaded_or(
+                self.side_state().streaming_state().biome_zoom,
+                world_biomes!(self),
+                x,
+                y,
+                z,
+                !self.is_logical_server(),
+            )
+            .map(str::to_owned)
     }
 
     fn enchantments_compatible(&self, a: &str, b: &str) -> bool {

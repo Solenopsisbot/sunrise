@@ -172,6 +172,11 @@ fn arena_storage(flat: bool, pages: bool) -> bool {
     flat || pages
 }
 
+/// Whether a pack's terrain can read the arena's pages (`readable`), asked only where a pack can load: with `sunrise-extras`.
+fn pack_terrain_reads(readable: impl FnOnce() -> bool) -> bool {
+    crate::options_ui::sunrise_extras() && readable()
+}
+
 /// Whether translucent quads have an arena of their own: with Translucent Batching
 /// (`batching`), unless a shader pack's frames can draw terrain flat (as for `flat_frame`),
 /// which reads them in the section arena through its tables: where flat draws exist and

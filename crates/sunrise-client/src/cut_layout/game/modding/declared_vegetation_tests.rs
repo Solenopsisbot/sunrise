@@ -151,6 +151,7 @@ fn declared_vegetation_places_and_breaks_independently_of_its_template() {
                                 yaw: 0.0,
                                 pitch: 0.0,
                                 sneaking: false,
+                                rotation: None,
                             },
                             item: plant.into(),
                             can_use_game_master_blocks: false,

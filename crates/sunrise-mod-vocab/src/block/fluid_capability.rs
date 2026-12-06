@@ -343,16 +343,22 @@ impl ResourceHandler<FluidResource> for GameFluids {
 /// [`FluidKey::bucket`] names an item, and turning into it.
 pub const ITEM_FLUIDS: ItemCapabilityKey<dyn ResourceHandler<FluidResource>> = ItemCapabilityKey {
     name: "sunrise:item_fluids",
-    default: Some(ItemCapabilityDefault::Item(|host, place, item| {
-        let empty = host.item_key(&BUCKET_IDS[0])?;
-        if item != empty && item.bucket_fluid(&host.block_states()).is_none() {
-            return None;
-        }
-        Some(Box::new(GameBucket {
-            place: place.clone(),
-            empty,
-        }))
-    })),
+    default: Some(ItemCapabilityDefault::Item {
+        covers: |host, item| {
+            crate::content::registry_keys::item_id(item).is_some_and(builtin_bucket)
+                || item.bucket_fluid(&host.block_states()).is_some()
+        },
+        provide: |host, place, item| {
+            let empty = host.item_key(&BUCKET_IDS[0])?;
+            if item != empty && item.bucket_fluid(&host.block_states()).is_none() {
+                return None;
+            }
+            Some(Box::new(GameBucket {
+                place: place.clone(),
+                empty,
+            }))
+        },
+    }),
     handler: PhantomData,
 };
 
@@ -366,9 +372,12 @@ static BUCKET_IDS: std::sync::LazyLock<[crate::Identifier; 3]> = std::sync::Lazy
     .map(|id| crate::Identifier::parse_namespaced(id).expect("vanilla identifier"))
 });
 
-/// Type-only coverage uses the very identifiers resolved by the default bucket provider.
+/// Type-only coverage checks canonical vanilla bucket names directly without warming `BUCKET_IDS`.
 pub(crate) fn builtin_bucket(item: &str) -> bool {
-    crate::Identifier::parse_namespaced(item).is_some_and(|item| BUCKET_IDS.contains(&item))
+    matches!(
+        item,
+        "minecraft:bucket" | "minecraft:water_bucket" | "minecraft:lava_bucket"
+    )
 }
 
 /// A bucket holds this much, all or nothing.

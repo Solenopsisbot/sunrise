@@ -1656,6 +1656,109 @@ fn a_lecterns_page_loads_within_its_book() {
         &Default::default(),
     );
     assert_eq!(number(saved.get("Page")), Some(1));
+    // Saved from the disk tag it loaded, the clamped page is what reaches the chunk, then reloads.
+    let disk = format!(
+        r#"{{id:"minecraft:lectern",x:1,y:64,z:2,Page:7,Book:{{{}}}}}"#,
+        book(r#""one","two""#)
+    );
+    let disk = sunrise_core::nbt::parse_snbt(&disk).unwrap().0;
+    let save = |original: &Tag| {
+        let (pos, entity) = decode_block_entity(original).expect("lectern");
+        let current =
+            block_entity_encode::encode(pos, &entity, "minecraft:lectern", &Default::default());
+        overlay_block_entity_source(
+            original,
+            &entity,
+            "minecraft:lectern",
+            &current,
+            &Default::default(),
+        )
+    };
+    let saved = save(&disk);
+    assert_eq!(saved.get("Page"), Some(&Tag::Int(1)));
+    assert_eq!(save(&saved).get("Page"), Some(&Tag::Int(1)));
+}
+/// `BeaconBlockEntity.loadAdditional` skips `Levels`: 0 until `updateBase`, and after a restart.
+#[test]
+fn a_beacons_levels_are_never_loaded() {
+    use crate::containers::BlockEntity;
+    let save = |original: &Tag, entity: &BlockEntity| {
+        let items = Default::default();
+        let current = block_entity_encode::encode((1, 64, 2), entity, "minecraft:beacon", &items);
+        overlay_block_entity_source(original, entity, "minecraft:beacon", &current, &items)
+    };
+    let load = |tag: &Tag| match decode_block_entity(tag).expect("beacon") {
+        (_, BlockEntity::Beacon(beacon)) => beacon,
+        _ => panic!("not a beacon"),
+    };
+    let disk = sunrise_core::nbt::parse_snbt(
+        r#"{id:"minecraft:beacon",x:1,y:64,z:2,Levels:4,primary_effect:"minecraft:speed"}"#,
+    )
+    .unwrap()
+    .0;
+    let mut beacon = load(&disk);
+    assert_eq!(beacon.levels, 0);
+    // Saved before its first `updateBase`, it holds vanilla's 0, not the 4 on disk.
+    let before = save(&disk, &BlockEntity::Beacon(beacon.clone()));
+    assert_eq!(before.get("Levels"), Some(&Tag::Int(0)));
+    assert_eq!(before.get("primary_effect"), disk.get("primary_effect"));
+    beacon.levels = 4;
+    let recomputed = save(&disk, &BlockEntity::Beacon(beacon));
+    assert_eq!(recomputed.get("Levels"), Some(&Tag::Int(4)));
+    let restarted = load(&recomputed);
+    assert_eq!(restarted.levels, 0);
+    let saved = save(&recomputed, &BlockEntity::Beacon(restarted));
+    assert_eq!(saved.get("Levels"), Some(&Tag::Int(0)));
+}
+/// `LecternBlockEntity.setBook` sets page 0, saved as it is; only a load clamps it into the book.
+#[test]
+fn a_blank_book_put_on_a_lectern_saves_page_0_until_it_reloads() {
+    let (_, biomes) = loot_tests::fixture();
+    let registry = BlockRegistry::from_nbt(&Tag::compound([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "states",
+            Tag::List(vec![
+                Tag::compound([("id", string("minecraft:air"))]),
+                Tag::compound([("id", string("minecraft:lectern"))]),
+            ]),
+        ),
+        (
+            "defaults",
+            Tag::compound([
+                ("minecraft:air", Tag::Int(0)),
+                ("minecraft:lectern", Tag::Int(1)),
+            ]),
+        ),
+    ]))
+    .unwrap();
+    let pos = (1, 64, 2);
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.set(pos.0, pos.1, pos.2, 1);
+    let book = Some(crate::items::ItemStack::new("minecraft:writable_book", 1));
+    let lectern = crate::containers::Lectern { book, page: 0 };
+    let lectern = crate::containers::BlockEntity::Lectern(lectern);
+    chunk.block_entities.push((pos, lectern));
+    let lectern_of = |saved: &Tag| match saved.get("block_entities") {
+        Some(Tag::List(entities)) => entities[0].clone(),
+        _ => panic!("no block entities"),
+    };
+    let saved = encode(&chunk, &registry, &biomes, &Default::default());
+    let first = lectern_of(&saved.tag);
+    assert!(first.get("Book").is_some());
+    assert_eq!(
+        first.get("Page"),
+        Some(&Tag::Int(0)),
+        "the page `setBook` set"
+    );
+    let reloaded = decode(&saved, &registry, &biomes).unwrap();
+    let again = lectern_of(&encode(&reloaded, &registry, &biomes, &Default::default()).tag);
+    assert!(again.get("Book").is_some());
+    assert_eq!(
+        again.get("Page"),
+        Some(&Tag::Int(-1)),
+        "a book with no pages loads as -1"
+    );
 }
 #[test]
 fn a_chest_loot_table_takes_precedence_over_saved_items() {
@@ -2421,6 +2524,32 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
             r#"[{Slot:0b,id:"minecraft:stone",count:3},{Slot:1b,id:"minecraft:dirt",count:7}]"#
         ))
     );
+}
+
+/// Vanilla starts both totals at 0 and only loads 400/20 when omitted.
+#[test]
+fn a_new_brewing_stand_saves_zero_totals() {
+    use crate::containers::BlockEntity;
+    let fresh = BlockEntity::for_block("minecraft:brewing_stand").expect("a stand");
+    let tag = block_entity_encode::encode(
+        (1, 2, 3),
+        &fresh,
+        "minecraft:brewing_stand",
+        &Default::default(),
+    );
+    assert_eq!(tag.get("total_brew_time"), Some(&Tag::Int(0)));
+    assert_eq!(tag.get("total_fuel"), Some(&Tag::Int(0)));
+    let totals = |tag: &Tag| match decode_block_entity(tag).expect("stand").1 {
+        BlockEntity::Brewing(b) => (b.total_brew_time, b.total_fuel),
+        _ => panic!("not a stand"),
+    };
+    assert_eq!(totals(&tag), (0, 0));
+    let Tag::Compound(mut old) = tag else {
+        panic!("not a compound");
+    };
+    old.remove(&"total_brew_time".into());
+    old.remove(&"total_fuel".into());
+    assert_eq!(totals(&Tag::Compound(old)), (400, 20));
 }
 
 /// `CopperGolemStatueBlockEntity.createStatue`: the golem's styled custom
@@ -5101,4 +5230,71 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
 /// `world_gen_unstable` over the view of the packs the world selects.
 fn unstable(world: &Path) -> bool {
     world_gen_unstable(world, &world_data_packs(world))
+}
+
+#[test]
+fn sunrise_generated_structures_migrate_without_overwriting_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let level = |brand: &str| {
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("ServerBrands", Tag::List(vec![string(brand)])),
+            ]),
+        )])
+    };
+    let legacy_nested = world.join("generated/test/structures/sub/house.nbt");
+    let legacy_collision = world.join("generated/test/structures/shared.nbt");
+    let canonical_collision = world.join("generated/test/structure/shared.nbt");
+    let legacy_note = world.join("generated/test/structures/readme.txt");
+    let legacy_empty_ns = world.join("generated/clean/structures/only.nbt");
+    for file in [
+        &legacy_nested,
+        &legacy_collision,
+        &canonical_collision,
+        &legacy_note,
+        &legacy_empty_ns,
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    fs::write(&legacy_nested, b"nested").unwrap();
+    fs::write(&legacy_collision, b"old-shared").unwrap();
+    fs::write(&canonical_collision, b"canonical-shared").unwrap();
+    fs::write(&legacy_note, b"keep-me").unwrap();
+    fs::write(&legacy_empty_ns, b"only").unwrap();
+
+    // A non-Sunrise world is left untouched.
+    write_dat(&world.join("level.dat"), level("vanilla")).unwrap();
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert!(legacy_nested.is_file());
+    assert!(legacy_empty_ns.is_file());
+
+    // A Sunrise world moves `.nbt` files into `structure/`, keeps collisions, and leaves non-`.nbt` files alone.
+    write_dat(&world.join("level.dat"), level("sunrise")).unwrap();
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert!(!legacy_nested.exists());
+    assert_eq!(
+        fs::read(world.join("generated/test/structure/sub/house.nbt")).unwrap(),
+        b"nested"
+    );
+    assert!(!legacy_empty_ns.exists());
+    assert!(!world.join("generated/clean/structures").exists());
+    assert_eq!(
+        fs::read(world.join("generated/clean/structure/only.nbt")).unwrap(),
+        b"only"
+    );
+    assert_eq!(fs::read(&canonical_collision).unwrap(), b"canonical-shared");
+    assert_eq!(fs::read(&legacy_collision).unwrap(), b"old-shared");
+    assert_eq!(fs::read(&legacy_note).unwrap(), b"keep-me");
+
+    // Re-running is idempotent.
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert_eq!(
+        fs::read(world.join("generated/test/structure/sub/house.nbt")).unwrap(),
+        b"nested"
+    );
+    assert_eq!(fs::read(&canonical_collision).unwrap(), b"canonical-shared");
+    assert_eq!(fs::read(&legacy_collision).unwrap(), b"old-shared");
 }

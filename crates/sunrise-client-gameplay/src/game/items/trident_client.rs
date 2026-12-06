@@ -232,15 +232,12 @@ impl ClientGame<'_> {
     }
 }
 
-/// `ThrownTrident.tick` on a server's client: it flies on by itself
-/// between the server's updates (`AbstractArrow.tick`: gravity and drag,
-/// a block holds it), and Loyalty pulls it back to its owner; only the
-/// server decides what it hits.
+/// `ThrownTrident.tick` on a client; returns `(origin, movement)` when a flying critical trident emits crit streaks.
 pub(in crate::game) fn remote_tick(
     t: &mut ThrownTrident,
     w: &impl ProjectileWorld,
     owner_eye: Option<Vec3>,
-) {
+) -> Option<(Vec3, Vec3)> {
     t.previous = t.core.position;
     t.previous_yaw = t.yaw;
     t.previous_pitch = t.pitch;
@@ -260,10 +257,11 @@ pub(in crate::game) fn remote_tick(
     // clients release from the non-SELF move after a piston push.
     if t.in_ground && !t.no_physics {
         t.in_ground_time += 1;
-        return;
+        return None;
     }
     t.in_ground_time = 0;
     let m = t.core.velocity;
+    let crit = t.critical.then_some((t.core.position, m));
     let (x, z) = if t.no_physics {
         (-m.x, -m.z)
     } else {
@@ -282,7 +280,9 @@ pub(in crate::game) fn remote_tick(
         t.core.velocity = Vec3::ZERO;
         t.in_ground = true;
         t.shake = 7;
-        return;
+        // AbstractArrow.onHitBlock: setCritArrow(false).
+        t.critical = false;
+        return crit;
     }
     t.core.position = to;
     // A trident's water inertia (0.99) equals the air drag.
@@ -290,6 +290,7 @@ pub(in crate::game) fn remote_tick(
     if !t.no_physics && !t.no_gravity {
         t.core.velocity.y -= 0.05;
     }
+    crit
 }
 
 use sunrise_gameplay_common::game::weather::WeatherGameExt as _;

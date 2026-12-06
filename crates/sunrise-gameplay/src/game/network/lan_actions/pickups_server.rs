@@ -193,9 +193,10 @@ impl crate::game::ServerGame<'_> {
                 return false;
             }
         }
-        // A callback may have committed a discard: the row stays until removals flush.
+        // Callbacks can discard (mark) or kill (remove row), so check both slot and marks.
         let live = |game: &Self| {
             !game.server.held_out.contains(&orb_id)
+                && game.common.entities.orbs.locate(join).is_some()
                 && game.resident_source_target_visible(
                     game.common.dim.key(),
                     crate::game::commands::Target::Orb(orb_id),
@@ -220,6 +221,9 @@ impl crate::game::ServerGame<'_> {
             host.play.entry(conn).or_default().xp_delay = 2;
         }
         self.native_player_exp_cooldown_change(player, name, 2);
+        if !live(self) {
+            return false;
+        }
         if let Some(host) = self.server.lan.as_ref() {
             host.hub.take_item(orb_id as i32, id, 1, at);
         }

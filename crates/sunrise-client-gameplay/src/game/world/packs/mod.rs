@@ -17,7 +17,10 @@ use sunrise_assets::resource_source::ResourceRoot;
 #[cfg(feature = "client")]
 use sunrise_client::gfx::PreparedTextures;
 #[cfg(feature = "client")]
-use sunrise_client::{hud::HudAtlas, level_loading::OverlayFade};
+use sunrise_client::{
+    hud::HudAtlas,
+    level_loading::{OVERLAY_FADE_IN, OverlayFade},
+};
 use sunrise_client::{
     pack_screen::{self, Compat, PackInfo, Source as PackSource},
     packs::{self, Pack, Position},
@@ -505,9 +508,9 @@ impl crate::game::ClientGame<'_> {
     ) -> Option<(f32, OverlayFade)> {
         let overlay = self.client.reload_overlay.as_mut()?;
         let now = Instant::now();
-        let since = |at: Instant| now.duration_since(at).as_millis() as u64;
-        let fade_in = since(*overlay.fade_in.get_or_insert(now));
-        let Some(fade) = OverlayFade::at(fade_in, overlay.fade_out.map(since)) else {
+        let since = |at: Instant| now.duration_since(at);
+        let fade_in = *overlay.fade_in.get_or_insert(now);
+        let Some(fade) = OverlayFade::at(since(fade_in), overlay.fade_out_at().map(since)) else {
             self.client.reload_overlay = None;
             return None;
         };
@@ -517,20 +520,23 @@ impl crate::game::ClientGame<'_> {
             .0
             .as_ref()
             .map_or(1.0, |reload| reload.progress.fraction());
-        overlay.bar = sunrise_client::level_loading::ease_overlay(overlay.bar, actual);
-        Some((overlay.bar, fade))
+        Some((overlay.bar.ease(actual, now), fade))
     }
     /// `LoadingOverlay.tick` once the reload is done: the staged pack is
     /// applied on the render thread, and its outcome goes to whoever asked
     /// (`reloadResourcePacks`' callback, or `PackReloadConfig.Callbacks`).
     pub fn drive_pack_reload(&mut self) {
-        let Some((kind, staged)) = self
-            .client
-            .pack_reload
-            .0
-            .as_mut()
-            .and_then(PackReload::finished)
-        else {
+        let Some(reload) = self.client.pack_reload.0.as_mut() else {
+            return;
+        };
+        // A server's reload keeps Sunrise's worker-relative hold in `PackReload`.
+        if reload.kind() == ReloadKind::Selection
+            && let Some(overlay) = &self.client.reload_overlay
+            && !overlay.fade_in_done(Instant::now(), reload.started.elapsed())
+        {
+            return;
+        }
+        let Some((kind, staged)) = reload.finished() else {
             return;
         };
         self.client.pack_reload.0 = None;
@@ -717,6 +723,7 @@ impl crate::game::ClientGame<'_> {
                     &game.client.gui.atlas.sprites,
                     &game.client.gui.atlas.translucent,
                 );
+                game.client.pickups.0.clear();
             }
             // Villager hats come from the pack's texture metadata (shared data, swapped in place).
             *game
@@ -1029,14 +1036,12 @@ pub struct PackReload {
     pub progress: super::Progress,
     pub(in crate::game) kind: ReloadKind,
     pub handle: Option<std::thread::JoinHandle<StageResult>>,
-    /// When the overlay went up. `LoadingOverlay.fadeInStart`, set on the
-    /// first frame it draws.
+    /// When the worker was spawned; `hold` counts from here.
     pub(in crate::game) started: Instant,
-    /// How long the overlay stays up before the reload may be applied.
+    /// How long after `started` the reload may be applied.
     pub hold: Duration,
 }
-/// `LoadingOverlay` over a pack reload, from its first frame until it has
-/// faded out (`Minecraft.setOverlay(null)`), two seconds after the reload.
+/// `LoadingOverlay` over a pack reload, until it has faded out (`Minecraft.setOverlay(null)`).
 #[derive(Default)]
 #[cfg(feature = "client")]
 pub struct ReloadOverlay {
@@ -1045,12 +1050,32 @@ pub struct ReloadOverlay {
     /// `fadeOutStart`: when the reload was applied.
     pub(in crate::game) fade_out: Option<Instant>,
     /// `currentProgress`: the bar as drawn.
-    pub(in crate::game) bar: f32,
+    pub(in crate::game) bar: sunrise_client::level_loading::OverlayBar,
 }
-/// `LoadingOverlay.isReadyToFadeOut`: a reload started from inside the game
-/// (`fadeIn`) is not ready while `Util.getMillis() - fadeInStart < 1000L`, so
-/// a pack that stages in a few frames still shows its overlay for a second
-/// instead of flashing.
+#[cfg(feature = "client")]
+impl ReloadOverlay {
+    /// No earlier than the fade-in's end, so a reload applied early still fades in first.
+    pub(in crate::game) fn fade_out_at(&self) -> Option<Instant> {
+        let fade_out = self.fade_out?;
+        Some(match self.fade_in {
+            Some(fade_in) => fade_out.max(fade_in + OVERLAY_FADE_IN),
+            None => fade_out,
+        })
+    }
+    /// Whether the fade-in was drawn or `waited` reached the deadline (a hidden window may never draw).
+    pub(in crate::game) fn fade_in_done(&self, now: Instant, waited: Duration) -> bool {
+        if waited >= OVERLAY_FADE_IN_DEADLINE {
+            return true;
+        }
+        match self.fade_in {
+            Some(at) => now.saturating_duration_since(at) >= OVERLAY_FADE_IN,
+            None => false,
+        }
+    }
+}
+/// The longest a player's reload waits for its overlay's fade-in to be drawn.
+pub const OVERLAY_FADE_IN_DEADLINE: Duration = Duration::from_millis(1000);
+/// Worker-relative minimum hold kept for server reloads.
 pub const OVERLAY_HOLD: Duration = Duration::from_millis(1000);
 #[cfg(feature = "client")]
 impl PackReload {
@@ -1059,7 +1084,11 @@ impl PackReload {
         kind: ReloadKind,
         stage: impl FnOnce(&super::Progress) -> StageResult + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::spawn_holding(kind, OVERLAY_HOLD, stage)
+        let hold = match kind {
+            ReloadKind::Selection => Duration::ZERO,
+            ReloadKind::Server => OVERLAY_HOLD,
+        };
+        Self::spawn_holding(kind, hold, stage)
     }
     /// `spawn` with the overlay's hold spelled out, so a test need not wait it.
     pub fn spawn_holding(
@@ -1084,8 +1113,7 @@ impl PackReload {
     pub(in crate::game::client_side) fn kind(&self) -> ReloadKind {
         self.kind
     }
-    /// The staged pack once the worker is done and the overlay has had its
-    /// second (taken once); none while either is outstanding.
+    /// The staged pack once the worker is done and `hold` has passed.
     pub fn finished(&mut self) -> Option<(ReloadKind, StageResult)> {
         if self.started.elapsed() < self.hold || !self.handle.as_ref()?.is_finished() {
             return None;
@@ -1115,3 +1143,45 @@ mod pack_generation_rebuild_tests;
 
 #[cfg(all(test, feature = "client"))]
 mod retained_mod_gpu_tests;
+
+#[cfg(all(test, feature = "client"))]
+mod overlay_gate_tests {
+    use super::*;
+
+    #[test]
+    fn a_players_reload_waits_for_the_overlays_fade_in() {
+        let now = Instant::now();
+        let mut overlay = ReloadOverlay::default();
+        let soon = Duration::from_millis(10);
+        assert!(!overlay.fade_in_done(now, soon), "no frame drawn yet");
+        overlay.fade_in = Some(now);
+        assert!(!overlay.fade_in_done(now + OVERLAY_FADE_IN - Duration::from_millis(1), soon));
+        assert!(overlay.fade_in_done(now + OVERLAY_FADE_IN, soon));
+    }
+
+    #[test]
+    fn a_reload_stops_waiting_for_a_frame_that_never_comes() {
+        let overlay = ReloadOverlay::default();
+        let now = Instant::now();
+        assert!(!overlay.fade_in_done(now, OVERLAY_FADE_IN_DEADLINE - Duration::from_millis(1)));
+        assert!(overlay.fade_in_done(now, OVERLAY_FADE_IN_DEADLINE));
+    }
+
+    #[test]
+    fn a_reload_applied_before_the_first_frame_fades_in_first() {
+        let now = Instant::now();
+        let mut overlay = ReloadOverlay {
+            fade_out: Some(now + Duration::from_secs(1)),
+            ..Default::default()
+        };
+        assert_eq!(overlay.fade_out_at(), Some(now + Duration::from_secs(1)));
+        overlay.fade_in = Some(now + Duration::from_millis(1500));
+        assert_eq!(
+            overlay.fade_out_at(),
+            Some(now + Duration::from_millis(1500) + OVERLAY_FADE_IN)
+        );
+    }
+}
+
+#[cfg(all(test, feature = "client"))]
+mod reload_overlay_deadline_tests;

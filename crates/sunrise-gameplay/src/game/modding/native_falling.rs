@@ -139,31 +139,6 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    #[cfg(any())]
-    fn falling_client_tick_commits_state_without_detaching_its_owner() {
-        bound_falling_client(|game, _| {
-            game.remote_projectile_data(
-                71,
-                &[(
-                    8,
-                    10,
-                    sunrise_protocol::entity_data::Value::Pos([8, 90, -4]),
-                )],
-            );
-            assert_eq!(game.entities.falling[0].start_pos, BlockPos::new(8, 90, -4));
-            for age in 1..=3 {
-                let previous = game.entities.falling[0].position;
-                game.tick_remote_projectiles(|_, at| at);
-                assert_eq!(game.entities.falling[0].age, age);
-                assert_eq!(game.entities.falling[0].previous, previous);
-                assert!(game.entities.falling[0].position.y < previous.y);
-                assert!(game.entities.falling[0].velocity.y < 0.0);
-            }
-        });
-    }
-
-    #[test]
-    #[ignore = "daily"]
     fn falling_parked_swap_preserves_state_and_owner_until_discard() {
         bound_falling_server(|game, index| {
             let home = game.dim;
@@ -184,72 +159,6 @@ mod tests {
             assert_eq!(game.entities.falling[0].core.id, 71);
             assert_eq!(game.entities.falling[0].age, 1);
             assert_eq!(game.entities.falling[0].core.position, position);
-        });
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    #[cfg(any())]
-    fn falling_lifecycle_commands_unload_park_and_remote() {
-        use crate::game::{
-            commands::Target,
-            server_side::entity_server::taken_pass_tests::{
-                LifecycleFixture, RemoteLifecycle, SlotIdentities,
-            },
-        };
-        let mut identities = SlotIdentities::default();
-        LifecycleFixture {
-            seed: |game, entries| {
-                game.entities.falling.clear();
-                let state = game
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:sand")
-                    .unwrap();
-                for &(id, at) in entries {
-                    let pos = Vec3::new(at[0], at[1], at[2]);
-                    game.entities.falling.push(FallingBlock {
-                        size_answer: None,
-                        ground: Default::default(),
-                        fire_ticks: 0,
-                        sync_velocity: false,
-                        attachment_lifetime: Default::default(),
-                        rotation: [0.0; 2],
-                        core: sunrise_sim::entity_core::EntityCore::new(id, pos, Vec3::ZERO),
-                        state,
-                        blocks_building: true,
-                        start_pos: BlockPos::new(
-                            at[0].floor() as i32,
-                            at[1].floor() as i32,
-                            at[2].floor() as i32,
-                        ),
-                        previous: pos,
-                        age: 0,
-                        no_gravity: false,
-                        portal: Default::default(),
-                        drop_item: false,
-                        fall_distance: 0.0,
-                        stuck: Vec3::ZERO,
-                        damage: Default::default(),
-                        saved: None,
-                    });
-                }
-            },
-            ids: |game| game.entities.falling.iter().map(|f| f.id).collect(),
-            target: Target::Falling,
-            unloads_with_chunk: true,
-            remote: Some(RemoteLifecycle {
-                prepare: |game| game.clear_remote_projectiles(),
-                apply: |game, remove, _| game.remove_remote_projectile(remove),
-            }),
-        }
-        .run_with(|game| {
-            identities.observe(
-                &mut game.entities.falling,
-                game.native_lifecycle.epoch().unwrap(),
-                |f| f.id,
-            );
         });
     }
 
@@ -317,18 +226,6 @@ mod tests {
         assert!(game.entities.falling.is_empty());
         assert!(index.lock().unwrap().snapshot(&key).is_empty());
         assert_eq!(before[0].entry.read(&VALUE), Ok(&10));
-    }
-
-    #[cfg(any())]
-    fn bound_falling_client(
-        exercise: impl FnOnce(
-            &mut crate::game::ClientGame<'_>,
-            &Arc<Mutex<AttachmentIndex<mod_api::EntityRef>>>,
-        ),
-    ) {
-        super::super::native_entity_refs::tests::with_client_game(|game| {
-            run_bound_falling(game, exercise, |game| game.clear_remote_projectiles());
-        });
     }
 
     fn bound_falling_server(

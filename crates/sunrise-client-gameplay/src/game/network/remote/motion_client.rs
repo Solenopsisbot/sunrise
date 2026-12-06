@@ -333,8 +333,7 @@ impl crate::game::ClientGame<'_> {
                             );
                         }
                         if let Some((yaw, pitch)) = rotation {
-                            m.yaw += wrap_degrees(yaw - m.yaw);
-                            m.head_pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+                            set_mob_rotation(m, yaw, pitch);
                         }
                         let _ = m.update_retained_ground(
                             &self.common.world,

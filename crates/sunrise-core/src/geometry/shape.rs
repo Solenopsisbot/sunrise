@@ -7,7 +7,9 @@ use std::sync::{Arc, OnceLock};
 mod create;
 mod face;
 mod join;
+mod rotate;
 pub use join::ShapeOp;
+pub use rotate::ShapeRotation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShapeError {
@@ -134,7 +136,7 @@ impl VoxelShape {
             c.is_empty()
                 || c.len() > 1_048_577
                 || c.iter().any(|v| v.is_nan())
-                || c.windows(2).any(|p| p[0] >= p[1])
+                || c.windows(2).any(|p| p[0] > p[1])
         }) {
             return Err(ShapeError::InvalidCoordinates);
         }

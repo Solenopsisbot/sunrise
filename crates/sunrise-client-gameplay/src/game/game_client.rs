@@ -1763,6 +1763,16 @@ impl crate::game::ClientGame<'_> {
                     if self.context_menu_mouse(mouse_source, button, pressed) {
                         return Ok(());
                     }
+                    // Vanilla `MouseHandler.onButton`: take mouse-bound screenshot before screens when no overlay is active.
+                    if !synthetic
+                        && pressed
+                        && self.client.reload_overlay.is_none()
+                        && sunrise_client::keybinds::mouse_name(button)
+                            == self.client.settings.keys.get("key.screenshot")
+                        && self.screenshot_action()
+                    {
+                        return Ok(());
+                    }
                     let owned_release = std::mem::take(&mut self.client.container_owned_up);
                     let had_screen = self.mod_mappings_screen_open() || self.remote_loading();
                     let receiver = (!synthetic).then(|| self.observed_input_screen()).flatten();
@@ -1976,10 +1986,10 @@ impl crate::game::ClientGame<'_> {
                         sunrise_level::spans::thread_cpu()
                     };
                     sunrise_threads::work::tick_start();
-                    let previous = self.common.previous;
+                    let previous = self.client.previous;
                     let elapsed = now.duration_since(previous);
                     self.client.frame_ticks = elapsed.as_secs_f32() * 20.0;
-                    self.common.previous = now;
+                    self.client.previous = now;
                     let booked = self.client.profile.unbooked.take();
                     let started = self
                         .client
@@ -3082,9 +3092,7 @@ impl crate::game::ClientGame<'_> {
             }
             return true;
         }
-        // A screenshot is a window shortcut too: vanilla takes it before a
-        // screen or a text box consumes the key (`handleGlobalKeyPress`), so
-        // it works with chat, a sign or a book open.
+        // Vanilla `KeyboardHandler.keyPress`: take screenshot before debug keys and screens.
         if let WindowEvent::KeyboardInput { event, .. } = event
             && event.state == ElementState::Pressed
             && let PhysicalKey::Code(key) = event.physical_key

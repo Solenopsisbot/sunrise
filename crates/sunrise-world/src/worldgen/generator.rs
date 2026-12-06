@@ -3073,6 +3073,45 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_biome_tag_pack_layer_is_skipped() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(
+            scratch.path().join("biome_tags.json"),
+            r#"{"test:hill":"{\"values\":[\"test:a\"]}"}"#,
+        )
+        .unwrap();
+        let mut ov = WorldgenOverrides::default();
+        for (id, pack, json) in [
+            ("test:hill", "file/bad", r#"{"values":["#),
+            (
+                "test:hill",
+                "file/wrong",
+                r#"{"replace":true,"values":["test:c", 5]}"#,
+            ),
+            ("test:hill", "file/good", r#"{"values":["test:b"]}"#),
+            ("test:other", "file/good", r#"{"values":["test:c"]}"#),
+        ] {
+            ov.add_tag("biome_tags", id, pack, json.to_owned());
+        }
+        for required in [false, true] {
+            let mut warnings = Vec::new();
+            let tags =
+                data::load_biome_tags(scratch.path(), &ov, required, &mut warnings, |_| true)
+                    .expect("a malformed pack layer must not stop worldgen loading");
+            assert_eq!(tags["test:hill"], ["test:a", "test:b"]);
+            assert_eq!(tags["test:other"], ["test:c"]);
+            for pack in ["file/bad", "file/wrong"] {
+                assert!(
+                    warnings
+                        .iter()
+                        .any(|w| w.starts_with(&format!("{pack}: tag test:hill: "))),
+                    "{warnings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn prepared_fluid_tags_with_missing_entries_still_fail() {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path();

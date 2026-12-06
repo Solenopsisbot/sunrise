@@ -996,22 +996,28 @@ pub(in crate::game) fn content_overlay_with_refusals(
         {
             return Err(e.into());
         }
-        let known = match &mut known {
-            Some(types) => types,
-            None => match mod_content::known_components(root) {
-                Ok(types) => known.insert(types),
-                Err(e) => {
-                    log::warn!("Sunrise: content mods not loaded: {e}");
-                    return Err(e);
+        let empty_known = std::collections::BTreeSet::new();
+        let known_ref: &std::collections::BTreeSet<String> =
+            if mod_content::needs_known_components(&content) {
+                match &mut known {
+                    Some(types) => types,
+                    None => match mod_content::known_components(root) {
+                        Ok(types) => known.insert(types),
+                        Err(e) => {
+                            log::warn!("Sunrise: content mods not loaded: {e}");
+                            return Err(e);
+                        }
+                    },
                 }
-            },
-        };
+            } else {
+                &empty_known
+            };
         let candidate = ContentMod {
             id: m.id.clone(),
             content,
             jars: m.jar.clone(),
         };
-        match mod_content::accept_mod(&mut mods, candidate, known) {
+        match mod_content::accept_mod(&mut mods, candidate, known_ref) {
             Ok(_) => {}
             Err(e) if m.served_by.is_some() => {
                 return Err(Box::new(ServedContentLoadError {
@@ -1853,11 +1859,11 @@ pub fn live_switch_of(
     }
 }
 
-/// Installed native mods not compiled into this executable get an explanatory row.
+/// Builds rows for enabled `.smod` native mods missing from this executable (off wins).
 pub fn not_built(
     dir: &std::path::Path,
     built: &[mod_api::__private::native::BuiltMod],
-    rows: &[Installed],
+    list: &mod_list::ModList,
 ) -> Vec<Installed> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.path()).collect())
@@ -1875,8 +1881,9 @@ pub fn not_built(
             continue;
         }
         let m = package.manifest;
-        let listed = rows.iter().chain(&out).any(|row| row.id == m.id);
-        if !listed && !built.iter().any(|b| b.id == m.id) {
+        let wanted = list.enabled.contains(&m.id) && !list.disabled.contains(&m.id);
+        let listed = list.installed.iter().chain(&out).any(|row| row.id == m.id);
+        if wanted && !listed && !built.iter().any(|b| b.id == m.id) {
             out.push(Installed {
                 title: format!("{} {}", m.id, m.version),
                 id: m.id,
@@ -2123,7 +2130,7 @@ pub trait ModGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let unbuilt = not_built(
             &native_dir,
             built,
-            &crate::game::Side::mods_list(self.side_state()).installed,
+            crate::game::Side::mods_list(self.side_state()),
         );
         crate::game::Side::mods_list_mut(self.side_state_mut())
             .installed

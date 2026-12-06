@@ -1002,7 +1002,28 @@ impl Renderer {
             frame.weather_time,
         );
         let live_hooks = !frame.title && hooks.is_some();
-        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
+        // Choose the world target before packing Globals so world passes get its size (#7199).
+        let pack_post = !frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
+        #[cfg(feature = "test-support")]
+        let failed = self.test_hooks.fail_scaled_target(&mut self.world_post);
+        #[cfg(not(feature = "test-support"))]
+        let failed = false;
+        let scaled = if failed {
+            None
+        } else {
+            self.world_post.prepare(
+                &self.device,
+                [self.config.width, self.config.height],
+                pack_post || fg,
+            )
+        };
+        // `Globals.ScreenSize` for the world's passes: the world target's size, scaled or not.
+        let world_size = self
+            .world_post
+            .size()
+            .filter(|_| scaled.is_some())
+            .unwrap_or(size);
+        let pack = self.pack_blocks(frame, world_size, fog, globals.fog_ends);
         // Vanilla's four blocks as the pack's world text and GPU particles read them (the block
         // outline's layout), made once a frame and only when one of them asks.
         let vanilla_blocks = std::cell::OnceCell::new();
@@ -1055,8 +1076,7 @@ impl Renderer {
                 core.upload(&mut self.uploads, &mut encoder, &data);
             }
         }
-        // A pack's core/sky and core/stars: the disc with the sky colour, the stars with their
-        // brightness, both turned with the camera only (SkyRenderer's model view).
+        // A pack's core/sky and core/stars use SkyRenderer's camera-relative model views.
         if let Some(core) = &self.core_sky
             && !frame.title
         {
@@ -1066,27 +1086,38 @@ impl Renderer {
             let fov = (2.0 * view.tan_half_fov.atan()).to_degrees();
             let projection = jitter * world_projection(fov, view.aspect, 2048.0) * pose;
             let [r, g, b, ..] = frame.sky.sky_color;
-            let sky =
-                core_sky::uniforms(block, projection, view.view, [r, g, b, 1.0], fog_color, fog);
-            let stars = frame.stars.map(|(rotation, brightness)| {
-                let b = brightness.clamp(0.0, 1.0);
-                core_sky::uniforms(
-                    block,
-                    projection,
-                    view.view * rotation,
-                    [b; 4],
-                    fog_color,
-                    fog,
-                )
+            let sky = core.draws_disc().then(|| {
+                core_sky::uniforms(block, projection, view.view, [r, g, b, 1.0], fog_color, fog)
             });
-            core.prepare(&mut self.uploads, &mut encoder, &sky, stars.as_deref());
+            let dark = (core.draws_disc() && frame.dark_disc).then(|| {
+                core_sky::dark_disc_uniforms(block, projection, view.view, fog_color, fog)
+            });
+            let stars = frame
+                .stars
+                .filter(|_| core.draws_stars())
+                .map(|(rotation, brightness)| {
+                    let b = brightness.clamp(0.0, 1.0);
+                    core_sky::uniforms(
+                        block,
+                        projection,
+                        view.view * rotation,
+                        [b; 4],
+                        fog_color,
+                        fog,
+                    )
+                });
+            core.prepare(
+                &mut self.uploads,
+                &mut encoder,
+                sky.as_deref(),
+                dark.as_deref(),
+                stars.as_deref(),
+            );
         }
         let view_target = target_texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.output.frame.format),
             ..Default::default()
         });
-        // The world's targets: the screen, or the scaled target of `post`.
-        let pack_post = !frame.title && self.pack_post.as_ref().is_some_and(|p| p.1.is_some());
         let pack_draws_sky = pack_post
             && self
                 .pack_post
@@ -1107,19 +1138,6 @@ impl Renderer {
             .and_then(|p| p.1.as_ref())
             .map(|p| p.sky_switches())
             .unwrap_or_default();
-        #[cfg(feature = "test-support")]
-        let failed = self.test_hooks.fail_scaled_target(&mut self.world_post);
-        #[cfg(not(feature = "test-support"))]
-        let failed = false;
-        let scaled = if failed {
-            None
-        } else {
-            self.world_post.prepare(
-                &self.device,
-                [self.config.width, self.config.height],
-                pack_post || fg,
-            )
-        };
         let pack_world_runs = pack_post && scaled.is_some();
         let after_pack_features = live_hooks
             && pack_world_runs
@@ -1284,6 +1302,8 @@ impl Renderer {
                 .map_or(frame.world_primitives, |hooks| hooks.prepared_primitives());
             let mod_blocks = (!batch.pipelines.runs.is_empty()
                 || !batch.pipelines.draws.is_empty()
+                || !batch.pipelines.oit_runs.is_empty()
+                || !batch.pipelines.oit_draws.is_empty()
                 || frame_graph.is_some())
             .then(vanilla_blocks);
             // Mods' queued storage buffer writes land in call order before anything draws.

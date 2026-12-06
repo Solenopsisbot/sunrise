@@ -962,8 +962,11 @@ class DailyWorkflowTests(unittest.TestCase):
         # The SDK is two calls named `sdk`: the Linux legs, which fn-replace-check needs alone, and the others.
         self.assertEqual(jobs["sdk"]["with"]["legs"], "linux")
         # Only this call runs the C-source test on Windows and macOS; a Dev SDK build never does.
-        self.assertEqual(jobs["sdk-windows-macos"]["with"], {"commit": "${{ needs.resolve.outputs.commit }}",
-                                                             "legs": "windows-macos", "c_source_test": "true"})
+        self.assertEqual(jobs["sdk-windows-macos"]["with"], {
+            "commit": "${{ needs.resolve.outputs.commit }}",
+            "legs": "${{ vars.DECOUPLE_MACOS == 'on' && 'windows' || 'windows-macos' }}",
+            "c_source_test": "true",
+        })
         self.assertEqual(jobs["sdk-windows-macos"]["name"], "sdk")
         self.assertEqual(summary.PART_OF, {"sdk-windows-macos": "sdk"})
         self.assertEqual(jobs["fn-replace-check"]["needs"], ["resolve", "sdk"])
@@ -984,7 +987,11 @@ class DailyWorkflowTests(unittest.TestCase):
                             f"{name} reports nothing from a run cancelled by hand")
         # The one publish step, signed only on main through the called workflow's `release` environment.
         self.assertEqual(publish["uses"], "./.github/workflows/sdk-publish.yml")
-        self.assertEqual(publish["with"], {"commit": "${{ needs.resolve.outputs.commit }}", "publish": "true"})
+        self.assertEqual(publish["with"], {
+            "commit": "${{ needs.resolve.outputs.commit }}",
+            "publish": "true",
+            "without_macos": "${{ vars.DECOUPLE_MACOS == 'on' }}",
+        })
         # The nightly waits for the SDK through `green`, which needs it published (or already out).
         self.assertIn("sdk-publish", jobs["green"]["needs"])
         self.assertIn("green", jobs["nightly"]["needs"])

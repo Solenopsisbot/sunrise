@@ -70,6 +70,12 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for SurvivalReadLevel<'_, 'g, G
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         LevelHost::block_entity_part_snapshot(&self.read, entity, namespace, name)
     }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        LevelHost::block_entity_part_holder(&self.read, entity)
+    }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         LevelHost::block_entity_data(&self.read, entity)
     }
@@ -130,6 +136,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for SurvivalReadLevel<'_, 'g, G
     }
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         LevelHost::dimension(&self.read)
+    }
+    fn game_time(&self) -> Option<i64> {
+        LevelHost::game_time(&self.read)
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         LevelHost::enabled_features(&self.read)
@@ -422,7 +431,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
     }
     fn fence_gate_in_wall(&self, state: BlockStateId) -> Option<bool> {
         let mut answer = None;
-        if mod_api::__private::listened(mod_api::HookId::FenceGateInWall)
+        // Check Part subscriptions beside global listeners, matching live placement (#7463).
+        if (mod_api::__private::listened(mod_api::HookId::FenceGateInWall)
+            || mod_api::__private::has_part_hook(mod_api::HookId::FenceGateInWall))
             && let Ok(api_state) = state.try_into_api()
         {
             let side = if self.client_side() {

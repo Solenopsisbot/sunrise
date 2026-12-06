@@ -52,13 +52,13 @@ pub(in crate::game::client_side) fn rot_lerp(alpha: f32, from: f32, to: f32) -> 
     from + alpha * d
 }
 
-/// One `LinearInterpolationHandler` step of a yaw with `steps` ticks left:
-/// a `1 / steps` share of the way to `target`, so the last step lands on it.
+/// One `LinearInterpolationHandler` yaw step, retaining `yaw` when `target` is non-finite.
 pub(in crate::game) fn lerp_yaw_step(yaw: f32, target: f32, steps: u32) -> f32 {
-    if steps == 0 {
+    if steps == 0 || !target.is_finite() {
         yaw
     } else {
-        rot_lerp(1.0 / steps as f32, yaw, target)
+        let next = rot_lerp(1.0 / steps as f32, yaw, target);
+        if next.is_finite() { next } else { yaw }
     }
 }
 
@@ -125,7 +125,7 @@ impl ClientGame<'_> {
                 id,
                 Arc::from(wood),
                 at,
-                yaw,
+                if yaw.is_finite() { yaw } else { 0.0 },
             );
             if chest {
                 b = b.with_chest();
@@ -144,7 +144,7 @@ impl ClientGame<'_> {
             stand.previous_pitch = clamped;
             self.common.entities.armor_stands.push(stand);
         } else if kind == "minecraft:item_frame" || kind == "minecraft:glow_item_frame" {
-            self.common.entities.item_frames.push(ItemFrame {
+            let frame = ItemFrame {
                 attachment_lifetime: Default::default(),
                 join: Default::default(),
                 id,
@@ -160,7 +160,10 @@ impl ClientGame<'_> {
                 ticks: 0,
                 custom_name: None,
                 random: sunrise_level::random_source::entity(),
-            });
+            };
+            let [yaw, pitch] = frame.entity_rotation();
+            self.common.entities.item_frames.push(frame);
+            self.face_hanging(id, yaw, Some(pitch));
         } else if kind == "minecraft:cushion" {
             // BlockAttachedEntity.pos: `BlockPos.containing` of the spawn.
             self.common.entities.cushions.push(Cushion {
@@ -204,10 +207,27 @@ impl ClientGame<'_> {
                 check_interval: 0,
                 ticks: 0,
             });
+            self.face_hanging(id, f32::from(facing) * 90.0, None);
         } else {
             return false;
         }
         true
+    }
+
+    /// Writes `HangingEntity.setDirection` (and `ItemFrame`'s pitch) into the tracked entity pose.
+    fn face_hanging(&mut self, id: u32, yaw: f32, pitch: Option<f32>) {
+        let Some(t) = self
+            .client
+            .remote
+            .as_mut()
+            .and_then(|r| r.entities.get_mut(&(id as i32)))
+        else {
+            return;
+        };
+        (t.yaw, t.previous_yaw) = (yaw, yaw);
+        if let Some(pitch) = pitch {
+            (t.pitch, t.previous_pitch) = (pitch, pitch);
+        }
     }
 
     /// A `painting_variant` by its network id, preferring the synced registry entry over local resources.
@@ -282,14 +302,22 @@ impl ClientGame<'_> {
                 else {
                     continue;
                 };
+                let mut faced = None;
                 match (index, value) {
                     (0, Value::Byte(flags)) => f.invisible = (*flags as u8 & 0x20) != 0,
-                    (8, Value::Id(d)) => f.facing = (*d).clamp(0, 5) as u8,
+                    (8, Value::Id(d)) => {
+                        f.facing = (*d).clamp(0, 5) as u8;
+                        faced = Some(f.entity_rotation());
+                    }
                     (10, Value::Int(r)) => f.rotation = r.rem_euclid(8) as i8,
                     _ => {}
                 }
                 if let Some(item) = item {
                     f.item = item;
+                }
+                // `HangingEntity.onSyncedDataUpdated` runs `setDirection` again.
+                if let Some([yaw, pitch]) = faced {
+                    self.face_hanging(id, yaw, Some(pitch));
                 }
             } else if let Some(p) = self
                 .common
@@ -303,6 +331,7 @@ impl ClientGame<'_> {
                     (8, Value::Id(direction)) => {
                         if let Some(facing) = painting_facing(*direction) {
                             p.facing = facing;
+                            self.face_hanging(id, f32::from(facing) * 90.0, None);
                         }
                     }
                     // Painting.DATA_PAINTING_VARIANT_ID: the packet decoder resolved the holder.
@@ -586,9 +615,11 @@ impl ClientGame<'_> {
                 let from = b.core.position;
                 b.previous = b.core.position;
                 b.previous_yaw = b.yaw;
-                // `LinearInterpolationHandler.interpolate`: the rotation moves a
-                // step toward the server's with the position.
-                b.yaw = turn(b.core.id, b.yaw);
+                // `LinearInterpolationHandler.interpolate` retains the last valid yaw when non-finite.
+                let next_yaw = turn(b.core.id, b.yaw);
+                if next_yaw.is_finite() {
+                    b.yaw = next_yaw;
+                }
                 b.core.position = step(b.core.id, b.core.position);
                 (b.core.id, from, b.core.position)
             });

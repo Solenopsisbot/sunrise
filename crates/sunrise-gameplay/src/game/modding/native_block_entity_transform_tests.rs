@@ -226,7 +226,7 @@ fn template(resources: &StructureResources, block: &str, data: &Compound) -> Str
         ("size", Tag::List(vec![Tag::Int(1); 3])),
         (
             "palette",
-            Tag::List(vec![Tag::compound([("Name", Tag::String(block.into()))])]),
+            Tag::List(vec![Tag::compound([("id", Tag::String(block.into()))])]),
         ),
         (
             "blocks",

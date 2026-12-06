@@ -1,5 +1,7 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
+#[cfg(test)]
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_sim::mobs::Mob;
 #[cfg(test)]
 pub(crate) mod off_level_tests {
@@ -48,7 +50,7 @@ pub(crate) mod off_level_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "tests/villager_witness_tests.rs"]
 pub(crate) mod witness_tests;
 
@@ -252,6 +254,8 @@ pub(crate) mod birth_tests {
         });
     }
 }
+#[cfg(test)]
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
+#[cfg(test)]
 use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;

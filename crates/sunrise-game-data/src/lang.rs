@@ -651,6 +651,20 @@ pub fn read_lang_file(bytes: &[u8], map: &mut HashMap<String, String>) {
     }
 }
 
+/// Merges `lang/<code>.json` layers lowest-first via [`read_lang_file`]: unparseable files add nothing, and a non-primitive keeps earlier entries.
+pub fn merge_lang_file(layers: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut strings = HashMap::new();
+    for layer in layers {
+        read_lang_file(layer, &mut strings);
+    }
+    serde_json::to_vec(&serde_json::Map::from_iter(
+        strings
+            .into_iter()
+            .map(|(key, value)| (key, serde_json::Value::String(value))),
+    ))
+    .ok()
+}
+
 fn lang_entries(bytes: &[u8]) -> Option<Vec<(Vec<u16>, sunrise_world::datafix::json::Json)>> {
     use sunrise_world::datafix::json::{Json, parse_lenient};
     let text = String::from_utf8_lossy(bytes);
@@ -807,6 +821,11 @@ impl Language {
     pub fn load(sources: &[&dyn ResourceSource], code: &str) -> Self {
         let crate_files = CRATE_FILES.get().copied().unwrap_or_default();
         Self::load_with(sources, code, crate_files)
+    }
+
+    /// Loads the English string map from `sources` using [`Language::load`]'s pack-order and lenient rules.
+    pub fn english(sources: &[&dyn ResourceSource]) -> HashMap<String, String> {
+        Self::load(sources, DEFAULT).map
     }
 
     /// [`Language::load`] with these crates' lang files.

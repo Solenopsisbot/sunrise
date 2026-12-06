@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use sunrise_game_data::Result;
 
 #[cfg(test)]
-mod interrupted_turn_tests;
+pub(in crate::game) mod interrupted_turn_tests;
 
 pub(in crate::game) use sunrise_gameplay::crash_save::CrashSave;
 

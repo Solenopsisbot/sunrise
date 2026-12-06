@@ -44,7 +44,7 @@ pub(crate) mod tests {
             assert!(game.run_command("forceload add 0 0"));
             game.server.chunk_ticking.tickets.update(None);
 
-            game.server.ordered.announced = JoinSeq::upcoming();
+            game.server.ordered.late_from = JoinSeq::upcoming();
             assert!(
                 game.run_command(
                     "summon tnt 8.25 70.5 8.5 {fuse:80,Motion:[0d,0d,0d],NoGravity:1b}"
@@ -79,7 +79,7 @@ pub(crate) mod tests {
             // Three blocks from the centre, unobstructed: (1 - 3 / 6) due east.
             assert_eq!(game.entities.tnts[0].core.velocity.x, 0.5);
 
-            game.server.ordered.announced = JoinSeq::upcoming();
+            game.server.ordered.late_from = JoinSeq::upcoming();
             game.begin_ordered_ticks();
             game.run_ordered_ticks(charge.join_seq(), false).unwrap();
             assert_eq!(game.entities.tnts[0].fuse, 78);

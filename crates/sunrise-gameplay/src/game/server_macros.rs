@@ -49,7 +49,8 @@ macro_rules! server_game_side {
             (player_uuid, level, session_lock),
             $s.common.level.enabled_features.as_arc(),
             (session_lock && !$s.common.options.execution_role.is_client())
-                .then(|| $s.common.res.items())
+                .then(|| $s.common.res.items()),
+            $s.server.streaming.biome_zoom
         )
     }};
 }

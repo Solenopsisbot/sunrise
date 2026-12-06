@@ -29,7 +29,22 @@ impl crate::game::ServerGame<'_> {
         // dismount hooks run. store_back transfers the resident owner's
         // attachment lifetime to the replacement; removing that owner later
         // also preserves any changes made by the hooks.
-        if let Some(i) = self
+        if self.hurt_broke(c) {
+            // A hurt-broken cart still explodes (`MinecartTNT.tick`); no hook reaches its row.
+            if let Some(i) = self
+                .common
+                .entities
+                .carts
+                .iter()
+                .position(|x| x.core.id == c.core.id && x.core.join == c.core.join)
+            {
+                // The row takes the cart as the tick left it, for `retain_removed_vehicle`.
+                let mut live = c.clone();
+                self.common.entities.carts.update(i, |stored| {
+                    crate::game::entity_server::trade_with_row(stored, &mut live);
+                });
+            }
+        } else if let Some(i) = self
             .common
             .entities
             .carts

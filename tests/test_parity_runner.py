@@ -190,7 +190,7 @@ class ParityRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp)):
             source = Path(temp, "a.rs")
             source.write_text("one")
-            state = {"harnesses": {"x": {"status": "pass", "dependencies": ["a.rs"]}}, "hashes": {}}
+            state = {"harnesses": {"x": {"record_version": parity.RECORD_VERSION, "status": "pass", "dependencies": ["a.rs"]}}, "hashes": {}}
             hasher = parity.Hasher(state["hashes"])
             state["harnesses"]["x"]["key"] = parity.key(state["harnesses"]["x"], hasher, "env")
             self.assertFalse(parity.stale("x", state, hasher, "env"))
@@ -221,8 +221,8 @@ class ParityRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp)), \
                 mock.patch.object(parity, "SHARED", Path(temp, "shared")):
             found = {name: Path(temp, "tools", f"test_{name}_parity.py") for name in ("food", "light", "new")}
-            records = {"food": {"dependencies": ["crates/a.rs", "tools/lab.py"]},
-                       "light": {"dependencies": ["crates/lib.rs#keep:light"]}}
+            records = {"food": {"record_version": parity.RECORD_VERSION, "dependencies": ["crates/a.rs", "tools/lab.py"]},
+                       "light": {"record_version": parity.RECORD_VERSION, "dependencies": ["crates/lib.rs#keep:light"]}}
             self.assertEqual(parity.affected_harnesses(found, records, {"crates/a.rs"}), {"food", "new"})
             self.assertEqual(parity.affected_harnesses(found, records, {"crates/lib.rs"}), {"light", "new"})
             self.assertEqual(parity.affected_harnesses(found, records, {"tools/test_light_parity.py"}), {"light", "new"})
@@ -378,7 +378,7 @@ class ParityRunnerTests(unittest.TestCase):
                 (root / "x.rs").write_text("same")
             with mock.patch.object(parity, "SHARED", shared):
                 with mock.patch.object(parity, "ROOT", elsewhere):
-                    record = {"status": "pass", "dependencies": ["x.rs"], "artifacts": []}
+                    record = {"record_version": parity.RECORD_VERSION, "status": "pass", "dependencies": ["x.rs"], "artifacts": []}
                     record["key"] = parity.key(record, parity.Hasher({}), "env")
                     parity.publish("x", record)
                 with mock.patch.object(parity, "ROOT", here):
@@ -439,14 +439,123 @@ class DependencyPathTests(unittest.TestCase):
             trace = {"modules": [str(source)], "read": [], "commands": []}
             self.assertEqual(parity.dependencies(trace), (["crates/w/src/lib.rs"], []))
 
+    def test_a_rust_edit_selects_a_harness_that_ran_lib_tests(self):
+        # Cargo runs a `cargo test` binary itself, out of the trace's sight, and a crate's dep-info names only that
+        # crate's own files. An edit of the tested crate, or of a crate below it, must still select the harness, with
+        # narrowing on, also when the harness builds a probe that can't reach the test file.
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp).resolve()), \
+                mock.patch.object(parity, "TARGET", Path(temp).resolve() / "target-dir"), \
+                mock.patch.object(parity, "SHARED", Path(temp).resolve() / "shared"), \
+                mock.patch.object(parity, "STATE_DIR", Path(temp).resolve() / "state"):
+            root = Path(temp).resolve()
+            files = {
+                "crates/sunrise-sim/Cargo.toml": '[package]\nname = "sunrise-sim"\n[dependencies]\n'
+                                                 'sunrise-core = { path = "../sunrise-core" }\n',
+                "crates/sunrise-sim/src/lib.rs": "mod mobs;\n#[cfg(test)]\nmod mobs_tests;\n",
+                "crates/sunrise-sim/src/mobs.rs": "pub fn turn() {}\n",
+                "crates/sunrise-sim/src/mobs_tests.rs": "#[test]\nfn it_turns() { crate::mobs::turn(); }\n",
+                "crates/sunrise-core/Cargo.toml": '[package]\nname = "sunrise-core"\n',
+                "crates/sunrise-core/src/lib.rs": "pub fn core() {}\n",
+                "crates/probes/Cargo.toml": '[package]\nname = "probes"\n',
+                "crates/probes/src/lib.rs": "pub fn probe() {}\n",
+                "crates/probes/examples/probe_x.rs": "fn main() { probes::probe(); }\n",
+                "crates/other/Cargo.toml": '[package]\nname = "other"\n',
+                "crates/other/src/lib.rs": "pub fn other() {}\n",
+                "crates/sunrise-client-lib/Cargo.toml": '[package]\nname = "sunrise-client-lib"\n[lib]\n'
+                                                        'path = "../sunrise-client/src/client_lib.rs"\n',
+                "crates/sunrise-client/Cargo.toml": '[package]\nname = "sunrise-client"\n[dependencies]\n'
+                                                    'sunrise-core = { path = "../sunrise-core" }\n',
+                "crates/sunrise-client/src/client_lib.rs": "mod net;\n",
+                "crates/sunrise-client/src/net.rs": "pub fn login() {}\n",
+                "crates/sunrise-client/src/cases.rs": 'pub const CASES: &str =\n'
+                                                      '    include_str!("../tests/fixtures/cases.json");\n',
+                "crates/sunrise-client/tests/fixtures/cases.json": "[]\n",
+                "tools/test_libtest_parity.py": "", "tools/test_mixed_parity.py": "", "tools/test_clientlib_parity.py": "",
+            }
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            deps = parity.TARGET / "debug" / "deps"
+            deps.mkdir(parents=True)
+            # Use a workspace-relative fixture path and run outcome() from outside root to verify ROOT anchoring.
+            sim = [root / "crates/sunrise-sim/src" / name for name in ("lib.rs", "mobs.rs", "mobs_tests.rs")] + [
+                "crates/sunrise-client/tests/fixtures/cases.json"]
+            (deps / "sunrise_sim-0123abcd.d").write_text(f"{deps}/sunrise_sim-0123abcd: {' '.join(map(str, sim))}\n")
+            examples = parity.TARGET / "debug" / "examples"
+            examples.mkdir(parents=True)
+            # The probe also links a source of the data file's crate that names the file but isn't reached.
+            probe = [root / "crates/probes/examples/probe_x.rs", root / "crates/probes/src/lib.rs",
+                     root / "crates/sunrise-client/src/cases.rs"]
+            (examples / "probe_x.d").write_text(f"{examples}/probe_x: {' '.join(map(str, probe))}\n")
+            libtest = ["cargo", "test", "--locked", "-p", "sunrise-sim", "--lib", "--", "mobs_tests::it_turns", "--exact"]
+            traces = {"libtest": [libtest],
+                      "mixed": [["cargo", "build", "-p", "probes", "--example", "probe_x"],
+                                [str(examples / "probe_x")], libtest],
+                      # A library whose sources sit in another package's folder, and no dep-info of its own yet.
+                      "clientlib": [["cargo", "test", "-p", "sunrise-client-lib", "--lib", "--", "net::tests::x"]]}
+            crates = {"libtest": ["sunrise-core", "sunrise-sim"], "mixed": ["sunrise-core", "sunrise-sim"],
+                      "clientlib": ["sunrise-client", "sunrise-client-lib", "sunrise-core"]}
+            found, records = {}, {}
+            with tempfile.TemporaryDirectory() as outside:
+                saved_cwd = os.getcwd()
+                os.chdir(outside)
+                try:
+                    for name, commands in traces.items():
+                        found[name] = root / f"tools/test_{name}_parity.py"
+                        trace = root / f"{name}.trace.json"
+                        trace.write_text(json.dumps({"modules": [], "read": [], "commands": commands}))
+                        warnings = io.StringIO()
+                        with contextlib.redirect_stderr(warnings):
+                            records[name] = parity.outcome(name, found[name], False, 1.0, trace)
+                        self.assertEqual(records[name]["libtest_crates"], crates[name])
+                        self.assertIn("libtest_inputs", records[name])
+                        self.assertIn("crates/sunrise-core/src/lib.rs", records[name]["dependencies"])
+                        said = warnings.getvalue().count("no dep-info for sunrise-client-lib")
+                        self.assertEqual(said, 1 if name == "clientlib" else 0)
+                finally:
+                    os.chdir(saved_cwd)
+            self.assertEqual(records["mixed"]["libtest_inputs"], ["crates/sunrise-client/tests/fixtures/cases.json"])
+            self.assertEqual(records["clientlib"]["libtest_inputs"], [])
+            for changed, selected in (("crates/sunrise-sim/src/mobs_tests.rs", {"libtest", "mixed"}),
+                                      ("crates/sunrise-core/src/lib.rs", {"libtest", "mixed", "clientlib"}),
+                                      ("crates/sunrise-client/src/net.rs", {"clientlib"}),
+                                      ("crates/sunrise-client/tests/fixtures/cases.json", {"libtest", "mixed", "clientlib"}),
+                                      ("crates/other/src/lib.rs", set())):
+                with self.subTest(changed):
+                    self.assertEqual(parity.affected_harnesses(found, records, {changed}), selected)
+            # Legacy v2 lib-test records omitting libtest_inputs still keep non-Rust dependency hits.
+            legacy = {name: {k: v for k, v in rec.items() if k != "libtest_inputs"} for name, rec in records.items()}
+            self.assertEqual(
+                parity.affected_harnesses(found, legacy, {"crates/sunrise-client/tests/fixtures/cases.json"}),
+                {"libtest", "mixed", "clientlib"},
+            )
+
+    def test_a_record_of_another_version_is_no_pass_and_selects_its_harness(self):
+        # A pass recorded before lib-test harnesses listed their crates must run again once, not stay current.
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp).resolve()), \
+                mock.patch.object(parity, "SHARED", Path(temp).resolve() / "shared"):
+            root = Path(temp).resolve()
+            (root / "a.rs").write_text("")
+            for version, stale in ((None, True), (parity.RECORD_VERSION - 1, True), (parity.RECORD_VERSION, False)):
+                with self.subTest(version):
+                    record = {"status": "pass", "dependencies": ["a.rs"], "artifacts": []}
+                    if version is not None:
+                        record["record_version"] = version
+                    hasher = parity.Hasher({})
+                    record["key"] = parity.key(record, hasher, "env")
+                    state = {"harnesses": {"x": record}, "hashes": {}}
+                    self.assertEqual(parity.stale("x", state, hasher, "env"), stale)
+                    self.assertEqual(parity.affected_harnesses({"x": root / "tools/test_x_parity.py"}, {"x": record},
+                                                               {"unrelated.txt"}, reach=False), {"x"} if stale else set())
+
     def test_legacy_local_and_shared_paths_select_without_rewriting_records(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp)), \
                 mock.patch.object(parity, "SHARED", Path(temp, "shared")):
             root = Path(temp)
             found = {name: root / "tools" / f"test_{name}_parity.py" for name in ("local", "shared", "empty")}
-            record = {"dependencies": [r"crates\w\src\lib.rs#keep:used"], "key": "recorded-content-key"}
+            record = {"record_version": parity.RECORD_VERSION, "dependencies": [r"crates\w\src\lib.rs#keep:used"], "key": "recorded-content-key"}
             local = root / "state.json"
-            local.write_text(json.dumps({"local": record, "empty": {"dependencies": []}}), encoding="utf-8")
+            local.write_text(json.dumps({"local": record, "empty": {"record_version": parity.RECORD_VERSION, "dependencies": []}}), encoding="utf-8")
             shared = parity.SHARED / "dependencies/shared.json"
             shared.parent.mkdir(parents=True)
             shared.write_text(json.dumps(record), encoding="utf-8")
@@ -455,13 +564,16 @@ class DependencyPathTests(unittest.TestCase):
             self.assertEqual(parity.affected_harnesses(found, records, {"crates/w/src/lib.rs"}, reach=False),
                              {"local", "shared"})
             self.assertEqual(parity.affected_harnesses(found, records, {"crates/w/src/other.rs"}, reach=False), set())
-            self.assertEqual(records, {"local": record, "empty": {"dependencies": []}})
+            self.assertEqual(records, {"local": record, "empty": {"record_version": parity.RECORD_VERSION, "dependencies": []}})
             self.assertEqual((local.read_bytes(), shared.read_bytes()), before)
 
     def test_fixture_fallback_selects_and_runs_past_old_and_incomplete_passes(self):
+        # Two variants of the fixtures program, each with its own owners: the client one, and a second one with
+        # fewer, as a variant the mapping may name.
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(parity, "ROOT", Path(temp)), \
                 mock.patch.object(parity, "SHARED", Path(temp, "shared")), \
-                mock.patch.object(parity, "STATE_DIR", Path(temp, "state")):
+                mock.patch.object(parity, "STATE_DIR", Path(temp, "state")), \
+                mock.patch.dict(parity.FIXTURE_VARIANTS, {f"{parity.FIXTURE_BINARY}-no-default-features": "lean"}):
             root = Path(temp)
             marker = root / "crates/sunrise-mod-api-gen/source-layout"
             marker.parent.mkdir(parents=True)
@@ -486,7 +598,7 @@ class DependencyPathTests(unittest.TestCase):
             records = {}
             for variant, suffix, selector in (("lean", "no-default-features", "legacy::serve"),
                                               ("client", "client", "legacy::render")):
-                record = {"status": "pass", "fixture_record_version": parity.FIXTURE_RECORD_VERSION,
+                record = {"record_version": parity.RECORD_VERSION, "status": "pass", "fixture_record_version": parity.FIXTURE_RECORD_VERSION,
                           "fixture_ownership": True, "fixture_runs": parity.fixture_runs([
                               [f"sunrise-parity-fixtures-{suffix}", selector, "--exact"],
                           ]), "dependencies": [], "artifacts": []}
@@ -503,7 +615,7 @@ class DependencyPathTests(unittest.TestCase):
             for variant in found:
                 self.assertTrue(parity.stale(variant, {"harnesses": records}, hasher, "fixture"))
 
-            old = {"status": "pass", "dependencies": [paths["fixture-common"]], "artifacts": []}
+            old = {"record_version": parity.RECORD_VERSION, "status": "pass", "dependencies": [paths["fixture-common"]], "artifacts": []}
             old["key"] = parity.key(old, hasher, "fixture")
             parity.publish("lean", old)
             self.assertTrue(parity.stale("lean", {"harnesses": {}}, hasher, "fixture"))
@@ -544,7 +656,7 @@ class DependencyPathTests(unittest.TestCase):
                 target.write_text(text, encoding="utf-8")
             dependencies = [path.replace("/", "\\") for path in files]
             dependencies[1] += "#keep:used"
-            record = {"dependencies": dependencies, "artifacts": [["example", "probe", "release"]]}
+            record = {"record_version": parity.RECORD_VERSION, "dependencies": dependencies, "artifacts": [["example", "probe", "release"]]}
             found = {"probe": root / "tools/test_probe_parity.py"}
             for path, expected in (("crates/sunrise-world/src/used.rs", {"probe"}),
                                    ("crates/sunrise-world/src/unused.rs", set())):

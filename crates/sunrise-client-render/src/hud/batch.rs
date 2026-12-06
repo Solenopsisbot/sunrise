@@ -591,13 +591,6 @@ impl HudBatch {
             color,
         );
     }
-    pub fn sprite(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32) {
-        if let Some(r) = atlas.gui_draw_rect(name).copied() {
-            let start = self.vertices.len();
-            self.rect_uv(x, y, r.w as f32, r.h as f32, r, u32::MAX);
-            self.bind_gui_atlas(start, atlas, name);
-        }
-    }
     pub fn sprite_scaled(
         &mut self,
         atlas: &HudAtlas,
@@ -614,15 +607,16 @@ impl HudBatch {
             self.bind_gui_atlas(start, atlas, name);
         }
     }
-    /// Draw part of a sprite, `fraction` of its width from the left.
-    pub fn sprite_part(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32, fraction: f32) {
-        if let Some(mut r) = atlas.gui_draw_rect(name).copied() {
-            let w = r.w as f32 * fraction;
-            r.u1 = r.u0 + (r.u1 - r.u0) * fraction;
-            let start = self.vertices.len();
-            self.rect_uv(x, y, w, r.h as f32, r, u32::MAX);
-            self.bind_gui_atlas(start, atlas, name);
-        }
+    /// Sub-rectangle `[u, v, w, h]` of a GUI sprite with logical size `[tw, th]`, drawn at `[x, y]`.
+    pub fn sprite_sub(
+        &mut self,
+        atlas: &HudAtlas,
+        name: &str,
+        size: [f32; 2],
+        sub: [f32; 4],
+        at: [f32; 2],
+    ) {
+        crate::ui::sprite_sub(self, atlas, name, size, sub, at, u32::MAX);
     }
     /// Scale the vertices pushed since `start` about `(cx, cy)` (a GUI pose
     /// matrix of translate, scale, translate back).
@@ -854,13 +848,28 @@ impl HudBatch {
         &mut self,
         atlas: &HudAtlas,
         name: &str,
+        rect: [f32; 4],
+        tw: f32,
+        th: f32,
+    ) {
+        self.sprite_region_uv(atlas, name, rect, [0.0, 0.0], tw, th);
+    }
+    /// `blit` of `[u, v, w, h]` in a `tw x th` texture drawn at `[x, y, w, h]`.
+    pub fn sprite_region_uv(
+        &mut self,
+        atlas: &HudAtlas,
+        name: &str,
         [x, y, w, h]: [f32; 4],
+        [u, v]: [f32; 2],
         tw: f32,
         th: f32,
     ) {
         if let Some(mut r) = atlas.sprites.get(name).copied() {
-            r.u1 = r.u0 + (r.u1 - r.u0) * w / tw;
-            r.v1 = r.v0 + (r.v1 - r.v0) * h / th;
+            let (du, dv) = ((r.u1 - r.u0) / tw, (r.v1 - r.v0) / th);
+            r.u0 += u * du;
+            r.v0 += v * dv;
+            r.u1 = r.u0 + w * du;
+            r.v1 = r.v0 + h * dv;
             self.rect_uv(x, y, w, h, r, u32::MAX);
         }
     }

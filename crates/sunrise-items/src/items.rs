@@ -1791,8 +1791,12 @@ impl Items {
         ] {
             let exported = self.component_registry.ids(reg_key);
             let fallback = builtin.get(kind);
+            // A pack's own entries, which the export doesn't list; the world's bind decides later.
+            let packed: HashSet<&str> = overlay.kind(kind).map(|(id, _)| id).collect();
             let tags = tag_layers::load(root, kind, overlay, |id| {
-                if !exported.is_empty() {
+                if packed.contains(id) {
+                    true
+                } else if !exported.is_empty() {
                     exported
                         .binary_search_by(|known| known.as_str().cmp(id))
                         .is_ok()
@@ -4670,6 +4674,76 @@ mod tests {
                 "minecraft:binding_curse".to_owned(),
                 "enderio:soulbound".to_owned(),
             ])
+        );
+    }
+
+    /// A pack's biomes and structures, absent from the export, bind in its tags and vanilla's.
+    #[test]
+    fn a_packs_own_biomes_and_structures_bind_in_its_tags() {
+        let root =
+            std::env::temp_dir().join(format!("sunrise-pack-entries-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("items.json"), "{}").unwrap();
+        let export = json!({
+            "by_registry": {
+                "minecraft:worldgen/biome": {"ids": ["minecraft:river"]},
+                "minecraft:worldgen/structure": {"ids": ["minecraft:village_plains"]},
+            },
+        });
+        fs::write(root.join("command-registries.json"), export.to_string()).unwrap();
+        let file = |value: serde_json::Value| vec![value.to_string().into_bytes()];
+        let tag = |values: &[&str]| file(json!({ "values": values }));
+        let files = vec![
+            (
+                "worldgen/biome/terra:warm_river".to_owned(),
+                file(json!({"temperature": 0.9})),
+            ),
+            (
+                "worldgen/structure/terra:mage_tower".to_owned(),
+                file(json!({"type": "minecraft:jigsaw"})),
+            ),
+            (
+                "tags/minecraft:worldgen/biome/is_river".to_owned(),
+                tag(&["minecraft:river", "terra:warm_river"]),
+            ),
+            (
+                "tags/terra:worldgen/biome/rivers".to_owned(),
+                tag(&["terra:warm_river"]),
+            ),
+            (
+                "tags/terra:worldgen/structure/mage_towers".to_owned(),
+                tag(&["terra:mage_tower"]),
+            ),
+            (
+                "tags/minecraft:worldgen/structure/on_plains_village_maps".to_owned(),
+                tag(&["minecraft:village_plains", "terra:mage_tower"]),
+            ),
+        ];
+        let overlay = PackOverlay {
+            files: &files,
+            ..PackOverlay::default()
+        };
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let items = Items::tags_only(&root, &overlay, &defaults).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let members = |registry, tag| items.tag_members(registry, tag).map(<[String]>::to_vec);
+        let ids = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            members(TagRegistry::Biome, "minecraft:is_river"),
+            ids(&["minecraft:river", "terra:warm_river"])
+        );
+        assert_eq!(
+            members(TagRegistry::Biome, "terra:rivers"),
+            ids(&["terra:warm_river"])
+        );
+        assert_eq!(
+            members(TagRegistry::Structure, "terra:mage_towers"),
+            ids(&["terra:mage_tower"])
+        );
+        assert_eq!(
+            members(TagRegistry::Structure, "minecraft:on_plains_village_maps"),
+            ids(&["minecraft:village_plains", "terra:mage_tower"])
         );
     }
 

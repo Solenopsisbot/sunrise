@@ -69,12 +69,6 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         Some(entity.fields().position)
     }
 
-    /// The block entity's level.
-    fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
-        self.native_block_entity_target(entity)?;
-        Some(entity.fields().level)
-    }
-
     /// The data saved without identity or position metadata
     /// (`BlockEntity.saveWithoutMetadata`).
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
@@ -175,6 +169,25 @@ pub fn mod_item_slots(
     Ok(slots)
 }
 
+/// Validates `entity` against `level` and live block-entity generation without snapshotting attachments.
+pub(in crate::game) fn part_holder(
+    world: &World,
+    level: Option<LevelRef>,
+    entity: BlockEntityRef,
+) -> Result<mod_api::Holder, mod_api::PartStateError> {
+    let fields = entity.fields();
+    if level != Some(fields.level) {
+        return Err(mod_api::PartStateError::OtherLevel);
+    }
+    let key = (fields.position[0], fields.position[1], fields.position[2]);
+    if !world.is_loaded_at(key.0, key.1, key.2)
+        || world.block_entities.generation(&key) != Some(fields.generation)
+    {
+        return Err(mod_api::PartStateError::Stale);
+    }
+    Ok(mod_api::Holder::BlockEntity(fields.position))
+}
+
 pub(in crate::game) fn part_snapshot(
     world: &World,
     level: Option<LevelRef>,
@@ -193,16 +206,7 @@ pub(in crate::game) fn part_snapshot(
 ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
     use sunrise_mod_runtime::attachments::AttachmentBatch;
 
-    let fields = entity.fields();
-    if level != Some(fields.level) {
-        return Err(mod_api::PartStateError::OtherLevel);
-    }
-    let key = (fields.position[0], fields.position[1], fields.position[2]);
-    if !world.is_loaded_at(key.0, key.1, key.2)
-        || world.block_entities.generation(&key) != Some(fields.generation)
-    {
-        return Err(mod_api::PartStateError::Stale);
-    }
+    part_holder(world, level, entity)?;
     mod_api::__private::validate_attachment_use(namespace, name, false).map_err(|error| {
         mod_api::PartStateError::Attachment {
             namespace: "",
@@ -273,3 +277,175 @@ pub fn loaded_block_entity(world: &World, [x, y, z]: [i32; 3]) -> Option<&BlockE
 }
 
 use crate::game::native_level_refs_common::NativeLevelRefsCommonGameExt1 as _;
+
+#[cfg(test)]
+mod part_holder_tests {
+    use super::*;
+    use mod_api::{DimensionKey, Holder, PartStateError, WorldEpoch};
+    use std::sync::Arc;
+    use sunrise_level::{chunk::Chunk, containers::ModBlockEntity};
+    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentType, CodecContext};
+    use sunrise_world::registry::BlockStateId;
+
+    #[test]
+    fn part_holder_checks_full_level_identity_and_temporarily_loaned_entities() {
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let pos = (1, 64, 1);
+        world.block_entities.insert(
+            pos,
+            BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                "test:press".into(),
+                Default::default(),
+            ))),
+        );
+        let level = LevelRef::with_generation(WorldEpoch::new(10), DimensionKey::OVERWORLD, 1);
+        let entity = world_block_entity(&world, level, [1, 64, 1]).unwrap();
+
+        assert_eq!(
+            part_holder(&world, Some(level), entity),
+            Ok(Holder::BlockEntity([1, 64, 1]))
+        );
+
+        // Stale handles from a prior open of the same dimension report `OtherLevel` on both occupied and empty cells.
+        let prior_epoch = LevelRef::with_generation(WorldEpoch::new(9), DimensionKey::OVERWORLD, 1);
+        let prior_open = LevelRef::with_generation(WorldEpoch::new(10), DimensionKey::OVERWORLD, 0);
+        for old_level in [prior_epoch, prior_open] {
+            let occupied = block_entity_ref(old_level, [1, 64, 1], entity.fields().generation);
+            let empty = block_entity_ref(old_level, [2, 64, 1], entity.fields().generation);
+            assert_eq!(
+                part_holder(&world, Some(level), occupied),
+                Err(PartStateError::OtherLevel)
+            );
+            assert_eq!(
+                part_holder(&world, Some(level), empty),
+                Err(PartStateError::OtherLevel)
+            );
+        }
+
+        // A temporarily loaned live block entity is absent from `world_block_entity` yet keeps its live identity and attachments.
+        let (lease, taken) = world.block_entities.take(&pos).unwrap();
+        assert_eq!(world_block_entity(&world, level, [1, 64, 1]), None);
+        assert_eq!(
+            part_holder(&world, Some(level), entity),
+            Ok(Holder::BlockEntity([1, 64, 1]))
+        );
+        assert!(world.block_entities.attachments_mut(pos).is_some());
+        assert!(world.block_entities.put(lease, taken));
+
+        // A replaced entity at the same cell is rejected as `Stale`.
+        world.block_entities.remove(&pos);
+        world.block_entities.insert(
+            pos,
+            BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                "test:press".into(),
+                Default::default(),
+            ))),
+        );
+        assert_eq!(
+            part_holder(&world, Some(level), entity),
+            Err(PartStateError::Stale)
+        );
+    }
+
+    #[test]
+    fn journal_world_attachments_captures_value_and_chunk_mark_for_rollback() {
+        const CODEC: AttachmentCodec<i32> = AttachmentCodec {
+            encode: |value, _| Ok(Some([("v".into(), Tag::Int(*value))].into())),
+            decode: |saved, _| match saved.get(&"v".into()) {
+                Some(Tag::Int(value)) => Ok(*value),
+                _ => Err(mod_api::AttachmentError::Decode),
+            },
+        };
+        static VALUE: AttachmentType<i32> = AttachmentType {
+            namespace: "test",
+            name: "value",
+            default: || 0,
+            codec: Some(CODEC),
+            copy_on_death: false,
+            sync_codec: None,
+        };
+
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let pos = (1, 64, 1);
+        world.block_entities.insert(
+            pos,
+            BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                "test:press".into(),
+                Default::default(),
+            ))),
+        );
+        VALUE
+            .set(
+                world.block_entities.attachments_mut(pos).unwrap(),
+                Holder::BlockEntity([1, 64, 1]),
+                7,
+            )
+            .unwrap();
+        world.modified.clear();
+        assert!(!world.modified.contains(&(0, 0)));
+
+        let mut transactions = crate::game::transactions::OpenTransactions::default();
+        let mut frame = Box::new(crate::game::transactions::Level::default());
+        frame.dimension = Some(crate::game::Dim::Overworld);
+        transactions.levels.push(frame);
+        let hoppers = std::collections::HashMap::new();
+
+        transactions.journal_world_attachments(
+            crate::game::Dim::Overworld,
+            &world,
+            &hoppers,
+            Holder::BlockEntity([1, 64, 1]),
+        );
+        VALUE
+            .set(
+                crate::game::mod_api_host::world_attachments(
+                    &mut world,
+                    Holder::BlockEntity([1, 64, 1]),
+                )
+                .unwrap(),
+                Holder::BlockEntity([1, 64, 1]),
+                15,
+            )
+            .unwrap();
+        crate::game::mod_api_host::world_attachment_changed(
+            &mut world,
+            Holder::BlockEntity([1, 64, 1]),
+            true,
+            false,
+        );
+        assert!(world.modified.contains(&(0, 0)));
+
+        let frame = transactions.levels.pop().unwrap();
+        assert!(frame.save_gate.is_some());
+        let kept = frame.block_entities.get(&pos).unwrap();
+        world
+            .block_entities
+            .put_back_attachments(pos, kept.generation, kept.attachments.clone());
+        for (chunk, mark) in frame.chunk_marks {
+            world.modified.restore(chunk, mark);
+        }
+
+        let restored = VALUE
+            .get_existing(
+                world.block_entities.attachments_mut(pos).unwrap(),
+                Holder::BlockEntity([1, 64, 1]),
+            )
+            .unwrap();
+        assert_eq!(restored, Some(7));
+        assert!(
+            !world.modified.contains(&(0, 0)),
+            "rollback must clear the chunk dirty mark too"
+        );
+        assert!(
+            !world
+                .block_entities
+                .attachments(pos)
+                .unwrap()
+                .try_to_nbt(CodecContext::empty())
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

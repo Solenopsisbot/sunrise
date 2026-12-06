@@ -1097,12 +1097,7 @@ pub struct DataStore {
     /// Functions that failed to parse (id, message), for logging.
     pub errors: Vec<(String, String)>,
 }
-/// `<kind-dir>/<ns>:<path>` for a pack file the content tables read:
-/// `recipe/`, `recipe_filter/`, `loot_table/`, `advancement/`, `trade_set/`,
-/// `villager_trade/`, `dialog/`, `damage_type/`, `dimension_type/`, `chat_type/`, `data_maps/`,
-/// `test_environment/`, `test_instance/`, enchantments, enchantment providers, songs,
-/// instruments, painting variants, banner patterns, predicates, item modifiers, `world_clock/`,
-/// `worldgen/biome/` or `tags/<sub>/`, where the id keeps the subpath for nested tag kinds.
+/// Maps a data pack path under `data/<ns>/` to its content-store key (`<kind-dir>/<ns>:<path>`).
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
     let (ns, rest) = rest.split_once('/')?;
@@ -1146,8 +1141,9 @@ fn content_id(file: &str) -> Option<String> {
         | "slot_source"
         | "world_clock" => kind,
         "worldgen" => {
-            return resource_id(file, "worldgen/biome", ".json")
-                .map(|id| format!("worldgen/biome/{id}"));
+            return ["worldgen/biome", "worldgen/structure"]
+                .into_iter()
+                .find_map(|dir| Some(format!("{dir}/{}", resource_id(file, dir, ".json")?)));
         }
         // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
         // test:sub/mytag`), the whole path after the namespace, so nested
@@ -1309,6 +1305,7 @@ impl DataStore {
             "wolf_variant",
             "world_clock",
             "worldgen/biome",
+            "worldgen/structure",
             "zombie_nautilus_variant",
         ]
         .into_iter()
@@ -2432,6 +2429,83 @@ mod tests {
             Some("data_maps/mymod:item/fuel")
         );
         assert_eq!(content_id("data/mymod/data_maps/item/fuel.txt"), None);
+    }
+
+    /// A pack's own structures and biomes, read from its folder, bind in its tags and vanilla's.
+    #[test]
+    fn a_packs_structures_and_biomes_bind_in_items_first_tag_pass() {
+        let folder = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = folder.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "data/terra/worldgen/structure/mage_tower.json",
+            r#"{"type":"minecraft:jigsaw"}"#,
+        );
+        write(
+            "data/terra/worldgen/structure_set/mage_towers.json",
+            r#"{"structures":[]}"#,
+        );
+        write(
+            "data/terra/worldgen/biome/warm_river.json",
+            r#"{"temperature":0.9}"#,
+        );
+        write(
+            "data/terra/tags/worldgen/structure/mage_towers.json",
+            r#"{"values":["terra:mage_tower"]}"#,
+        );
+        write(
+            "data/minecraft/tags/worldgen/structure/on_plains_village_maps.json",
+            r#"{"values":["minecraft:village_plains","terra:mage_tower"]}"#,
+        );
+        write(
+            "data/minecraft/tags/worldgen/biome/is_river.json",
+            r#"{"values":["minecraft:river","terra:warm_river"]}"#,
+        );
+        let pack = DataPack::from_source(
+            "file/terra".into(),
+            ResourceSource::directory(folder.path().to_owned()),
+        );
+        let store = DataStore::load(&DataPacks::new(&[&pack]));
+        assert!(
+            store
+                .files
+                .contains_key("worldgen/structure/terra:mage_tower")
+        );
+        assert!(store.files.contains_key("worldgen/biome/terra:warm_river"));
+        assert!(!store.files.keys().any(|key| key.contains("structure_set")));
+        let files: Vec<_> = store.files.into_iter().collect();
+        let overlay = sunrise_world::loot::PackOverlay::new(&files);
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("items.json"), "{}").unwrap();
+        fs::write(
+            root.path().join("command-registries.json"),
+            r#"{"by_registry":{
+                "minecraft:worldgen/biome":{"ids":["minecraft:river"]},
+                "minecraft:worldgen/structure":{"ids":["minecraft:village_plains"]}
+            }}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+        let items =
+            sunrise_items::items::Items::tags_only(root.path(), &overlay, &defaults).unwrap();
+        use sunrise_items::items::TagRegistry;
+        let members = |registry, tag| items.tag_members(registry, tag).map(<[String]>::to_vec);
+        let ids = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            members(TagRegistry::Structure, "terra:mage_towers"),
+            ids(&["terra:mage_tower"])
+        );
+        assert_eq!(
+            members(TagRegistry::Structure, "minecraft:on_plains_village_maps"),
+            ids(&["minecraft:village_plains", "terra:mage_tower"])
+        );
+        assert_eq!(
+            members(TagRegistry::Biome, "minecraft:is_river"),
+            ids(&["minecraft:river", "terra:warm_river"])
+        );
     }
 
     #[test]
