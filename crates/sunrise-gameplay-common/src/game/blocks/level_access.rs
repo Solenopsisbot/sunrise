@@ -1140,22 +1140,14 @@ impl LevelAccess for GameLevel<'_> {
         }
         let key = (pos.x, pos.y, pos.z);
         let generation = self.world.block_entities.generation(&key);
-        // `ContainerOpenersCounter` lives on the block entity: a replacement at
-        // the position owns a fresh one, so the entity it replaced starts the
-        // recount at zero (no close of the replacement) and its stale count
-        // never becomes the replacement's `previous`.
+        // Drop any stale or unowned count when another block entity owns this position.
         if let Some(generation) = generation
-            && self
-                .lid_opener_entities
-                .get(&key)
-                .is_some_and(|known| *known != generation)
+            && self.lid_opener_entities.get(&key) != Some(&generation)
         {
             self.lid_openers.remove(&key);
             self.lid_opener_entities.remove(&key);
         }
-        // `open_containers` holds only menus whose block entity is still the
-        // one they opened (the old entity's menus were dropped from it), so the
-        // recount of the live entity ignores them.
+        // `open_containers` contains only menus whose recorded block-entity generation still matches.
         let (previous, count) = sunrise_gameplay_common::container_openers::recheck_opener_count(
             self.lid_openers,
             self.open_containers,

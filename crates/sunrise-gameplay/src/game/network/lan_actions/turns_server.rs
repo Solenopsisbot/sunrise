@@ -309,6 +309,7 @@ impl crate::game::ServerGame<'_> {
             std::mem::take(&mut play.craft_grid),
         );
         let container = self.common.container.take();
+        let open_container_slots = self.server.open_container_slots.take();
         let mining = std::mem::replace(&mut self.common.mining, play.mining.take());
         let destroy_delay = std::mem::replace(&mut self.server.destroy_delay, play.destroy_delay);
         let using = std::mem::replace(&mut self.common.using, play.using.take());
@@ -612,6 +613,7 @@ impl crate::game::ServerGame<'_> {
 
         // What the action opened: handed to the guest instead of the host.
         let opened = self.common.container.take();
+        let _ = self.server.open_container_slots.take();
         let guest_table = std::mem::replace(&mut self.server.craft_table, craft_table);
         let opened_table = (std::mem::replace(&mut self.common.craft_size, craft_size) == 3)
             .then_some(guest_table)
@@ -639,6 +641,7 @@ impl crate::game::ServerGame<'_> {
         std::mem::swap(&mut self.common.mount, &mut play.mount);
         std::mem::swap(&mut self.common.portal_player, &mut play.portal);
         self.common.container = container;
+        self.server.open_container_slots = open_container_slots;
         let crate::game::server_side::acting_state::ServerPendingGuestUi {
             sign_editor: guest_sign,
             lectern: guest_lectern,

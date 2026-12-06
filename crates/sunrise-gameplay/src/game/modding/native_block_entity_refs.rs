@@ -867,13 +867,20 @@ impl ServerGame<'_> {
                 player_ref(mod_api::EntityRef::new(epoch, id), g.uuid)
             })
             .collect();
+        let host_holds = match self.server.open_container_slots {
+            Some((open, _, openers)) if self.common.container == Some(open) => openers
+                .into_iter()
+                .flatten()
+                .any(|pair| pair == (key, fields.generation)),
+            _ => self
+                .common
+                .container
+                .is_some_and(|open| open == key || self.common.chest_other_half(open) == Some(key)),
+        };
         if self.level_in_place(level)
             && !self.server.lan_acting_fake
             && !self.common.spectator()
-            && self
-                .common
-                .container
-                .is_some_and(|open| open == key || self.common.chest_other_half(open) == Some(key))
+            && host_holds
             && let Some(player) = self.native_acting_player()
             && !viewers.contains(&player)
         {

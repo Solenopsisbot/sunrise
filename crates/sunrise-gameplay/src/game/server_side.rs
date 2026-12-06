@@ -999,11 +999,7 @@ pub struct ServerState {
     pub(in crate::game::server_side) data_map_registries: Vec<String>,
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     pub craft_table: Option<[i32; 3]>,
-    /// The open container, the slots it had when it opened and the block entities
-    /// it belonged to (their positions and generations): `Container.stillValid` holds only while
-    /// every block entity the menu took is still the one it opened, so a half
-    /// of a double chest (or the container) going away, or a replacement at
-    /// either half's position (`Container.stillValidBlockEntity`), closes it.
+    /// Open host container key, initial slot count, and opened block-entity generations (`Container.stillValidBlockEntity`).
     pub open_container_slots:
         Option<((i32, i32, i32), usize, sunrise_sim::lan::menu::BlockOpeners)>,
     pub destroy_delay: u32,
@@ -1235,9 +1231,11 @@ pub struct ServerState {
     /// `ContainerOpenersCounter`: how many players (the host and the guests)
     /// have each chest open.
     pub lid_openers: HashMap<(i32, i32, i32), i32>,
-    /// The block entity each `lid_openers` count belongs to: a replacement at
-    /// the same position starts a new `ContainerOpenersCounter`.
+    /// Block-entity generation owning each `lid_openers` entry (chests, barrels, ender chests).
     pub(in crate::game::server_side) lid_opener_entities: HashMap<(i32, i32, i32), u64>,
+    /// Block-entity generation owning each `be_anims.level.shulkers` entry.
+    pub(in crate::game::server_side) shulker_opener_entities:
+        sunrise_level::fast_hash::FxHashMap<[i32; 3], u64>,
     pub lan_acting: Option<u32>,
     /// The abilities of the server player whose turn it is (`as_guest`): their record's
     /// copy, which the turn reads and writes and the put-back at the end of `guest_turn` stores. None outside a turn.
@@ -1528,6 +1526,7 @@ impl ServerState {
             lan_global_events: Vec::new(),
             lid_openers: HashMap::new(),
             lid_opener_entities: HashMap::new(),
+            shulker_opener_entities: sunrise_level::fast_hash::FxHashMap::default(),
             lan_acting: None,
             acting_abilities: None,
             save_after_guest_turn: false,

@@ -74,32 +74,20 @@ impl ServerGame<'_> {
                 self.barrel_openers_changed(key, open)
             }
             Some(Ticker::Shulker { .. }) => {
-                // `ShulkerBoxBlockEntity.openCount` lives on the block entity: a replacement
-                // at the same position starts from zero instead of inheriting the replaced
-                // shulker's opener count.
+                // Track shulker opener ownership separately so replacing across container families cannot detach lid counters.
                 let generation = self.common.world.block_entities.generation(&key);
-                let replaced = generation.is_some_and(|generation| {
-                    self.server
-                        .lid_opener_entities
-                        .get(&key)
-                        .is_some_and(|known| *known != generation)
-                });
                 let shulker = self.server.be_anims.level.shulkers.entry(pos).or_default();
-                if replaced {
-                    shulker.open_count = 0;
+                if let Some(generation) = generation
+                    && self.server.shulker_opener_entities.get(&pos) != Some(&generation)
+                {
+                    *shulker = Shulker::default();
+                    self.server.shulker_opener_entities.insert(pos, generation);
                 }
                 let (count, edge) = if open {
                     shulker.start_open()
                 } else {
                     shulker.stop_open()
                 };
-                if let Some(generation) = generation {
-                    if count <= 0 {
-                        self.server.lid_opener_entities.remove(&key);
-                    } else {
-                        self.server.lid_opener_entities.insert(key, generation);
-                    }
-                }
                 self.block_entity_event(pos, 1, count);
                 self.lan_block_event(pos, 1, count);
                 edge
@@ -161,16 +149,9 @@ impl ServerGame<'_> {
         key: (i32, i32, i32),
         open: bool,
     ) -> (i32, i32) {
-        // `ContainerOpenersCounter` lives on the block entity: a replacement at
-        // the same position opens from zero instead of inheriting the count
-        // (and the first-open sound) of the entity it replaced.
+        // Reset any stale or unowned count when another block entity owns this position.
         if let Some(generation) = self.common.world.block_entities.generation(&key) {
-            if self
-                .server
-                .lid_opener_entities
-                .get(&key)
-                .is_some_and(|known| *known != generation)
-            {
+            if self.server.lid_opener_entities.get(&key) != Some(&generation) {
                 self.server.lid_openers.remove(&key);
             }
             self.server.lid_opener_entities.insert(key, generation);
@@ -311,13 +292,26 @@ impl ServerGame<'_> {
         let Some(Ticker::Shulker { facing }) = self.server.be_anims.ticker(state) else {
             return true;
         };
-        let closed = self
-            .server
-            .be_anims
-            .level
-            .shulkers
-            .get(&pos)
-            .is_none_or(|s| s.status == ShulkerStatus::Closed);
+        let key = (pos[0], pos[1], pos[2]);
+        let same_entity = self
+            .common
+            .world
+            .block_entities
+            .generation(&key)
+            .is_none_or(|generation| {
+                self.server
+                    .shulker_opener_entities
+                    .get(&pos)
+                    .is_none_or(|&known| known == generation)
+            });
+        let closed = !same_entity
+            || self
+                .server
+                .be_anims
+                .level
+                .shulkers
+                .get(&pos)
+                .is_none_or(|s| s.status == ShulkerStatus::Closed);
         if !closed {
             return true;
         }
@@ -760,7 +754,14 @@ impl ServerGame<'_> {
         }
         match self.server.be_anims.ticker(state) {
             Some(Ticker::Shulker { .. }) => {
+                let key = (pos[0], pos[1], pos[2]);
                 let shulker = self.server.be_anims.level.shulkers.entry(pos).or_default();
+                if let Some(generation) = self.common.world.block_entities.generation(&key)
+                    && self.server.shulker_opener_entities.get(&pos) != Some(&generation)
+                {
+                    *shulker = Shulker::default();
+                    self.server.shulker_opener_entities.insert(pos, generation);
+                }
                 if shulker.trigger_event(a, b) {
                     // Publish shulker lid status change to the collision snapshot immediately.
                     self.common.world.shulkers.insert(pos, shulker.clone());

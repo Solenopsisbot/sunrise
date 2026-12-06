@@ -342,6 +342,7 @@ about = "menus, inventories, crafting, the recipe book, workstations"
 paths = [
   "crates/sunrise-sim/src/menu.rs", "crates/sunrise-client/src/container_screen.rs", "crates/sunrise-client/src/creative.rs",
   "crates/sunrise-items/src/creative_catalog.rs",
+  "crates/sunrise-gameplay-common/src/container_openers.rs", "crates/sunrise-gameplay/src/game/world/storage_server.rs",
   "crates/sunrise-sim/src/crafting.rs", "crates/sunrise-sim/src/crafting/*",
   "crates/sunrise-client/src/recipe_book*", "crates/sunrise-sim/src/recipe_book.rs",
   "crates/sunrise-sim/src/stations.rs", "crates/sunrise-sim/src/stations/recipe_load_tests.rs",
@@ -352,6 +353,8 @@ paths = [
 cargo = [
   { package = "sunrise-sim", target = "lib", filter = "menu::" },
   { package = "sunrise-sim", target = "lib", filter = "crafting::" },
+  { package = "sunrise-gameplay-common", target = "lib", filter = "container_openers::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::mod_container_openers_tests::" },
   { package = "sunrise-sim", target = "lib", filter = "stations::recipe_load_tests::" },
   { package = "sunrise-sim", target = "lib", filter = "recipe_book::tests::custom_display_matches_base_but_shows_another_item" },
   { package = "sunrise-sim", target = "lib", filter = "recipe_book::tests::recipe_book_and_placement_use_component_ingredient_item_lists" },
@@ -431,6 +434,7 @@ paths = [
 ]
 cargo = [
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::gui_layer_tests::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::mod_container_openers_tests::" },
   { package = "sunrise-client", target = "lib", filter = "game::client_side::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::block_particle_effects_tests::break_event_uses_the_destroyed_state_and_keeps_its_sound" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::block_particle_effects_tests::hit_effect_replaces_the_crumb_but_not_the_sound_or_level_random" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::book_screen::lifecycle_tests_shared::open_native_screen_set_data_accepts_full_signed_and_mod_data_ranges" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::customize_boss_event_progress::customize_boss_event_progress_tests::an_unconvertible_boss_bar_keeps_vanilla_draws_without_dispatch" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::a_client_mod_counts_and_clears_particles" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::a_model_callback_clear_discards_particle_geometry_already_extracted" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::late_gui_clear_prevents_same_frame_particle_geometry_without_a_tick" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_icon_tests::empty_slot_draws_icon_but_a_filled_slot_does_not" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_icon_tests::unknown_slot_icon_opens_screen_and_draws_missing_sprite" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_tooltip_tests::filled_slot_tooltip_replaces_lines_but_keeps_item_image_and_visibility" },
   { package = "sunrise-client", target = "lib", filter = "game::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_" }, { package = "sunrise-gameplay", target = "lib", filter = "game::native_" }, { package = "sunrise-gameplay-common", target = "lib", filter = "game::native_" },
   { package = "sunrise-client", target = "lib", filter = "game::server_side::native_" }, { package = "sunrise-gameplay", target = "lib", filter = "game::native_hooks::enchanted_block_loot::tests::a_listener_sets_the_level_a_block_table_reads" }, { package = "sunrise-gameplay", target = "lib", filter = "game::native_hooks::item_fall_on_tests::a_dropped_item_lands_on_a_fall_on_part" }, { package = "sunrise-gameplay", target = "lib", filter = "game::native_hooks::item_fall_on_tests::item_fall_on_returns_progressed_level_loan_after_part_panic" }, { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::native_" }, { package = "sunrise-gameplay-common", target = "lib", filter = "game::server_side::native_" },

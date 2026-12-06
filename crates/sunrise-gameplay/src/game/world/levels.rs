@@ -203,6 +203,7 @@ pub struct Parked {
     lectern_pulses: Vec<((i32, i32, i32), i32)>,
     lid_openers: HashMap<(i32, i32, i32), i32>,
     lid_opener_entities: HashMap<(i32, i32, i32), u64>,
+    shulker_opener_entities: sunrise_level::fast_hash::FxHashMap<[i32; 3], u64>,
     lan_events: Vec<super::QueuedLevelEvent>,
     lan_queues: LanEventLevelState,
     /// The hub's tracked entities of this level (`LanHost::states`), as its last tick described
@@ -1101,6 +1102,7 @@ fn box_parked(
         lectern_pulses: Vec::new(),
         lid_openers: HashMap::new(),
         lid_opener_entities: HashMap::new(),
+        shulker_opener_entities: sunrise_level::fast_hash::FxHashMap::default(),
         lan_events: Vec::new(),
         lan_queues: Default::default(),
         lan_states: Default::default(),
@@ -1399,6 +1401,10 @@ impl crate::game::ServerGame<'_> {
         swap(
             &mut self.server.lid_opener_entities,
             &mut p.lid_opener_entities,
+        );
+        swap(
+            &mut self.server.shulker_opener_entities,
+            &mut p.shulker_opener_entities,
         );
         swap(&mut self.server.lan_events, &mut p.lan_events);
         swap(&mut self.server.lan_queues, &mut p.lan_queues);

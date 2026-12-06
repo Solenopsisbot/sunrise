@@ -19,8 +19,7 @@ impl ServerGame<'_> {
             self.server.ender_items = std::mem::replace(items, vec![None; 27]);
         }
     }
-    /// Snapshot the current block-entity generations backing the open host container at `key`
-    /// (both halves for a double chest, matching `sunrise_sim::lan::menu::Slots::block_openers`).
+    /// Snapshot block-entity generations backing the open container at `key` (both halves for a double chest).
     pub fn open_container_block_openers(
         &self,
         key: (i32, i32, i32),
@@ -42,16 +41,42 @@ impl ServerGame<'_> {
         }
         out
     }
+    /// Record `key` as the active container together with its slot count and block-entity generations.
+    pub(in crate::game) fn record_open_container(
+        &mut self,
+        key: (i32, i32, i32),
+    ) -> sunrise_sim::lan::menu::BlockOpeners {
+        self.common.container = Some(key);
+        let slots = self.common.open_container_size();
+        let openers = self.open_container_block_openers(key);
+        self.server.open_container_slots = Some((key, slots, openers));
+        openers
+    }
+    /// Whether the active host container menu still holds the block entity `(pos, generation)`.
+    pub(in crate::game) fn host_container_holds(
+        &self,
+        pos: (i32, i32, i32),
+        generation: u64,
+    ) -> bool {
+        self.common.container.is_some_and(|key| {
+            self.server
+                .open_container_slots
+                .is_some_and(|(open, _, openers)| {
+                    open == key
+                        && openers
+                            .into_iter()
+                            .flatten()
+                            .any(|pair| pair == (pos, generation))
+                })
+        })
+    }
     /// Opening an ender chest shows the player's ender inventory in its place.
     pub fn open_ender_chest(&mut self, key: (i32, i32, i32)) {
         self.common
             .world
             .block_entities
             .insert(key, BlockEntity::Chest(self.server.ender_items.clone()));
-        self.common.container = Some(key);
-        let slots = self.common.open_container_size();
-        let openers = self.open_container_block_openers(key);
-        self.server.open_container_slots = Some((key, slots, openers));
+        self.record_open_container(key);
         self.server.ender_open = Some(key);
     }
     /// `ServerPlayerGameMode.useItemOn` for a spectator: the block's menu
@@ -118,10 +143,7 @@ impl ServerGame<'_> {
             .world
             .block_entities
             .get_or_insert_with(key, || entity);
-        self.common.container = Some(key);
-        let slots = self.common.open_container_size();
-        let openers = self.open_container_block_openers(key);
-        self.server.open_container_slots = Some((key, slots, openers));
+        self.record_open_container(key);
         self.server_set_acting_use(false);
     }
     /// `Container.stillValidBlockEntity`: the open block container closes once
@@ -141,12 +163,7 @@ impl ServerGame<'_> {
         {
             return;
         }
-        // `Container.stillValidBlockEntity`: the menu holds a block entity per
-        // part, and a part that went away (`getBlockEntity(pos) != this`) ends
-        // it. A double chest whose other half broke or was replaced would
-        // otherwise keep pointing at the wrong entity. The check runs only
-        // while the menu is the one this record opened, so a guest's turn
-        // cannot close the host's container.
+        // Close once any opened block entity is removed, shortened, or replaced (`Container.stillValidBlockEntity`).
         if self
             .server
             .open_container_slots

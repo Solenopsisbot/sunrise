@@ -489,6 +489,17 @@ impl ServerGame<'_> {
                 gone.push(pos);
                 continue;
             };
+            if let Some(&known) = self.server.shulker_opener_entities.get(&pos)
+                && self
+                    .common
+                    .world
+                    .block_entities
+                    .generation(&(pos[0], pos[1], pos[2]))
+                    != Some(known)
+            {
+                gone.push(pos);
+                continue;
+            }
             if !ticking(pos[0], pos[2])
                 || !self
                     .common
@@ -521,6 +532,7 @@ impl ServerGame<'_> {
         }
         for pos in gone {
             self.server.be_anims.level.shulkers.remove(&pos);
+            self.server.shulker_opener_entities.remove(&pos);
         }
         pushes
     }

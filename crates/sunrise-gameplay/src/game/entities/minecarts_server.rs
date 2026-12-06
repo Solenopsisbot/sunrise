@@ -1094,6 +1094,7 @@ impl crate::game::ServerGame<'_> {
                 .insert(key, BlockEntity::Chest(c.items.clone()));
         }
         self.common.container = Some(key);
+        self.server.open_container_slots = None;
         self.server_set_acting_use(false);
         if c.kind == CartKind::Chest {
             // `MinecartChest.interact` (which overrides

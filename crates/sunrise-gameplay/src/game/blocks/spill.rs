@@ -335,12 +335,21 @@ impl crate::game::ServerGame<'_> {
         self.publish_block_spawns(spill.spawns, spill.orbs);
         for (pos, entity) in spill.removed {
             let key = (pos[0], pos[1], pos[2]);
+            let generation = self.common.world.block_entities.generation(&key);
+            if self.server.lid_opener_entities.get(&key) != generation.as_ref() {
+                self.server.lid_openers.remove(&key);
+                self.server.lid_opener_entities.remove(&key);
+            }
+            if self.server.shulker_opener_entities.get(&pos) != generation.as_ref() {
+                self.server.be_anims.level.shulkers.remove(&pos);
+                self.common.world.shulkers.remove(&pos);
+                self.server.shulker_opener_entities.remove(&pos);
+            }
             if matches!(entity, BlockEntity::Jukebox(_)) {
                 self.jukebox_removed(pos);
             }
             if self.common.container == Some(key) {
-                self.container_opener_event(key, false);
-                self.common.container = None;
+                self.close_container_server();
             }
         }
     }

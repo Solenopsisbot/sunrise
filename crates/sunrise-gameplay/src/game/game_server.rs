@@ -436,14 +436,18 @@ impl crate::game::ServerGame<'_> {
         let opened = self.server.open_container_slots.take();
         if let Some(key) = self.common.container.take() {
             if self.server.lan_acting.is_none() {
-                self.mod_container_player_opener(key, false);
+                match opened {
+                    Some((open, _, openers)) if open == key => {
+                        for (part, generation) in openers.into_iter().flatten() {
+                            self.mod_container_player_opener_for(part, false, Some(generation));
+                        }
+                    }
+                    _ => self.mod_container_player_opener(key, false),
+                }
             }
             // A cart's or chest boat's items go back to it.
             self.close_cart_container(key);
-            // Only decrement openers on block entities that are still the ones this
-            // container menu opened (matching `guest_container_closed` / `ContainerOpenersCounter`):
-            // retiring a stale host menu must never decrement a replacement's opener count
-            // or play a close sound/event on the replacement.
+            // Only decrement openers whose recorded block-entity generation still matches.
             let live_openers = match opened {
                 Some((open, _, openers)) if open == key => {
                     let mut live =
@@ -462,9 +466,11 @@ impl crate::game::ServerGame<'_> {
                 }
                 _ => Some((key, self.common.chest_other_half(key))),
             };
-            let last = live_openers.is_some_and(|(first, second)| {
-                !self.common.spectator() && self.container_openers_changed_for(first, second, false)
-            });
+            let last = self.server.lan_acting.is_none()
+                && live_openers.is_some_and(|(first, second)| {
+                    !self.common.spectator()
+                        && self.container_openers_changed_for(first, second, false)
+                });
             if last && let Some((first, _)) = live_openers {
                 self.post_block_game_event(
                     "minecraft:container_close",
@@ -657,6 +663,10 @@ impl crate::game::ServerGame<'_> {
         self.restore_effects();
         self.common.mining = None;
         self.common.container = None;
+        self.server.open_container_slots = None;
+        self.server.lid_openers.clear();
+        self.server.lid_opener_entities.clear();
+        self.server.shulker_opener_entities.clear();
         self.server.be_anims.level =
             sunrise_level::block_entity_ticks::BlockEntityLevelTicks::default();
         self.common.carried = None;
@@ -879,10 +889,7 @@ impl crate::game::ServerGame<'_> {
             sunrise_level::spans::time("open_maps", || {
                 self.resolve_container_maps(key, centre);
             });
-            self.common.container = Some(key);
-            let slots = self.common.open_container_size();
-            let openers = self.open_container_block_openers(key);
-            self.server.open_container_slots = Some((key, slots, openers));
+            self.record_open_container(key);
             // ChestMenu and ShulkerBoxMenu start the opener in their constructors.
             // For a guest, open_block_menu does that after the turn's handoff.
             let first = self.server.lan_acting.is_none() && self.container_opener_event(key, true);
@@ -916,9 +923,10 @@ impl crate::game::ServerGame<'_> {
             }
         } else if self.common.open_mod_menu(key) {
             // A mod block's container (`native_block_entity_container`).
-            self.common.container = Some(key);
+            let openers = self.record_open_container(key);
             if self.server.lan_acting.is_none() {
-                self.mod_container_player_opener(key, true);
+                let bound = openers[0].map(|(_, generation)| generation);
+                self.mod_container_player_opener_for(key, true, bound);
             }
         } else if self.open_station(pos, &name) {
             // Workstation menus: game/blocks/stations.rs.
@@ -2479,11 +2487,9 @@ impl crate::game::ServerGame<'_> {
             // whose menu still holds a container of the block at a position. A
             // double chest answers for both halves (`ChestBlockEntity$1` takes a
             // `CompoundContainer`), and a spectator's menu counts for nothing.
-            // The host's own container counts while the same block entity still
-            // backs it (`Container.stillValidBlockEntity`): a replacement at the
-            // position is not the entity the menu opened.
             let world = &self.common.world;
             let mut open_containers: Vec<(i32, i32, i32)> = Vec::new();
+            // Count the host container only for halves whose block-entity generation still matches.
             if !spectator
                 && let Some(key) = self.common.container
                 && let Some((open, _, openers)) = self.server.open_container_slots
@@ -2495,9 +2501,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
             }
-            // Each guest menu, for the block entities it still holds: a stale
-            // menu pointing at a replaced entity is not the replacement's
-            // opener (`live_opener_positions` skips a changed generation).
+            // Count each guest menu only for halves whose block-entity generation still matches.
             open_containers.extend(
                 self.server
                     .lan

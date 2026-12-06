@@ -237,6 +237,7 @@ impl ServerGame<'_> {
         let mob_id = m.core.id;
         self.common.station = None;
         self.common.container = None;
+        self.server.open_container_slots = None;
         self.common.craft_size = 2;
         self.server.acting_input.use_item = false;
         self.server.pending_guest_ui.mount = Some(mob_id);

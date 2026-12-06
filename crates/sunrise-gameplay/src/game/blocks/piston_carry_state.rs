@@ -22,6 +22,7 @@ impl ServerGame<'_> {
                         self.common.world.chest_openers.remove(&at);
                         self.server.lid_openers.remove(&at);
                         self.server.lid_opener_entities.remove(&at);
+                        self.server.shulker_opener_entities.remove(&p);
                     }
                     self.server
                         .mod_container_viewers
