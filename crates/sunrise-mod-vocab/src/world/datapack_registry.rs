@@ -145,13 +145,7 @@ pub enum DatapackFieldKind {
         /// The registry whose entries the holder set names (`minecraft:block`).
         registry: String,
     },
-    /// A text component (`ComponentSerialization.CODEC`): a plain string, a non-empty list of
-    /// components, or an object with one content (`text`, `translate`, `keybind`, `score`,
-    /// `selector`, `nbt`, `object`) plus its style and `extra`. Decodes to
-    /// [`DatapackValue::Vanilla`] ([`DatapackVanillaValue::TextComponent`]), read with
-    /// [`DatapackValue::as_text_component`]. The component arrives decoded, so a value that does
-    /// not decode fails the entry as [`DatapackDecodeError::InvalidVanillaValue`]; a synced
-    /// snapshot carries it whole and no client re-decodes it.
+    /// A text component (`ComponentSerialization.CODEC`) decoded into [`DatapackVanillaValue::TextComponent`], read with [`DatapackValue::as_text_component`].
     TextComponent,
 }
 
@@ -351,8 +345,7 @@ pub trait VanillaValueDecoder {
     fn decode_block_predicate(&mut self, json: &str) -> Result<BlockPredicateValue, String>;
     /// Decode `RegistryCodecs.homogeneousList(registry)` (`minecraft:block`).
     fn decode_holder_set(&mut self, registry: &str, json: &str) -> Result<HolderSetValue, String>;
-    /// Decode `ComponentSerialization.CODEC`'s JSON into the API's [`Text`]. `json` is the field's
-    /// canonical JSON text: a string, a non-empty array of components, or a component object.
+    /// Decode `ComponentSerialization.CODEC`'s canonical JSON into the API's [`Text`].
     fn decode_text_component(&mut self, json: &str) -> Result<Text, String>;
 }
 
@@ -524,16 +517,11 @@ pub enum DatapackValue {
         /// The variant's fields.
         fields: Vec<(String, DatapackValue)>,
     },
-    /// A vanilla codec value ([`DatapackFieldKind::IntProvider`],
-    /// [`DatapackFieldKind::BlockStateProvider`], [`DatapackFieldKind::BlockPredicate`],
-    /// [`DatapackFieldKind::HolderSet`] or [`DatapackFieldKind::TextComponent`]), boxed so
-    /// recursive `DatapackValue` trees keep a small stack frame.
+    /// A boxed vanilla codec value (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
     Vanilla(Box<DatapackVanillaValue>),
 }
 
-/// Payload of [`DatapackValue::Vanilla`]: an engine object carries its canonical JSON text
-/// (synced over snapshots and re-decoded on clients) beside its per-load handle, and a text
-/// component carries the decoded component itself.
+/// Payload of [`DatapackValue::Vanilla`]: engine objects carry canonical JSON beside a per-load handle; text components carry the boxed decoded [`Text`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
@@ -568,11 +556,10 @@ pub enum DatapackVanillaValue {
         /// The handle into this load's decoded table.
         value: HolderSetValue,
     },
-    /// A [`DatapackFieldKind::TextComponent`]: the component itself, decoded by the engine's
-    /// `ComponentSerialization.CODEC` walk when the entry loads.
+    /// A [`DatapackFieldKind::TextComponent`], boxed so the other variants keep a compact enum layout.
     TextComponent {
         /// The decoded component.
-        text: Text,
+        text: Box<Text>,
     },
 }
 
@@ -614,10 +601,11 @@ impl DatapackValue {
         }))
     }
 
-    /// A [`DatapackFieldKind::TextComponent`]: a schema default, or a value a mod builds and
-    /// compares a read entry against.
+    /// A [`DatapackFieldKind::TextComponent`] value, for schema defaults or comparing read entries.
     pub fn text_component(text: Text) -> Self {
-        Self::Vanilla(Box::new(DatapackVanillaValue::TextComponent { text }))
+        Self::Vanilla(Box::new(DatapackVanillaValue::TextComponent {
+            text: Box::new(text),
+        }))
     }
 
     /// The handle of a [`DatapackFieldKind::IntProvider`].
@@ -985,8 +973,7 @@ pub enum DatapackDecodeError {
         /// The id it names, normalised.
         id: String,
     },
-    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet`
-    /// or `TextComponent`) whose JSON the engine's vanilla codec refused.
+    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`) whose JSON the engine codec refused.
     InvalidVanillaValue {
         /// The offending value's path (`behavior.blocks_to_grow`).
         field: String,
@@ -1163,9 +1150,10 @@ impl DatapackFieldKind {
                     ..
                 } if value_registry == registry && serde_json::from_str::<Value>(json).is_ok()
             ),
-            (Self::TextComponent, DatapackValue::Vanilla(vanilla)) => {
-                matches!(vanilla.as_ref(), DatapackVanillaValue::TextComponent { .. })
-            }
+            (Self::TextComponent, DatapackValue::Vanilla(vanilla)) => matches!(
+                vanilla.as_ref(),
+                DatapackVanillaValue::TextComponent { text } if text.validate().is_ok()
+            ),
             _ => false,
         }
     }
@@ -1665,6 +1653,14 @@ fn preflight_value(
                     .bytes(registry.len().saturating_add(json.len()) as u64)
                     .map_err(too_large),
                 DatapackVanillaValue::TextComponent { text } => {
+                    // `Box<Text>` takes one more Wire envelope on top of `Box<DatapackVanillaValue>` and the enum.
+                    if next_depth + 3 > max_depth {
+                        return Err(DispatchVariantResolveError::SchemaTooDeep {
+                            max_depth,
+                            chain: chain.to_vec(),
+                        });
+                    }
+                    budget.charge::<Text>(1).map_err(too_large)?;
                     budget.bytes(text.heap_bytes() as u64).map_err(too_large)
                 }
             }
@@ -2466,7 +2462,9 @@ fn decode_value(
                     reason,
                 })?;
             Ok(DatapackValue::Vanilla(Box::new(
-                DatapackVanillaValue::TextComponent { text },
+                DatapackVanillaValue::TextComponent {
+                    text: Box::new(text),
+                },
             )))
         }
     }
@@ -4377,11 +4375,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Mekanism's upgrade registry (#7676): a display name and a description are components. A
-    /// component field decodes through the engine's walker like the other vanilla kinds, and the
-    /// value carries the decoded component itself, so nothing about it is load-bound: the Wire
-    /// round trip is the component's own. A component the walker refuses fails the entry at its
-    /// path.
+    /// Mekanism's upgrade registry (#7676): a `TextComponent` field decodes through the engine walker, carries the decoded `Text` over Wire, and refuses bad values at their path.
     #[test]
     fn a_text_component_field_carries_the_decoded_component() {
         use crate::wire::{Reader, Wire, Writer};
@@ -4408,15 +4402,10 @@ pub(crate) mod tests {
             &mut StubDecoder::new(7),
         )
         .unwrap();
-        // The stub walker answers with the field's canonical JSON; the default stands in for the
-        // absent description without asking it.
+        // The stub walker answers with canonical JSON; the absent description takes its schema default.
         assert_eq!(
-            entry
-                .get("name")
-                .and_then(DatapackValue::as_text_component),
-            Some(&Text::literal(
-                r#"{"translate":"upgrade.example.energy"}"#
-            ))
+            entry.get("name").and_then(DatapackValue::as_text_component),
+            Some(&Text::literal(r#"{"translate":"upgrade.example.energy"}"#))
         );
         assert_eq!(
             entry
@@ -4442,6 +4431,68 @@ pub(crate) mod tests {
                 field: "name".into(),
                 reason: "refused not a component".into(),
             }
+        );
+    }
+
+    #[test]
+    fn invalid_text_component_defaults_are_refused_at_schema_registration() {
+        use super::super::datapack_snapshot::DatapackSnapshot;
+        use crate::text::{TextContent, TextObject, TextProfile};
+
+        let mut bad_meta = Text::literal("bad");
+        bad_meta.metadata = crate::Tag::Int(0);
+        let mut bad_style_meta = Text::literal("bad");
+        bad_style_meta.style.metadata = crate::Tag::Byte(1);
+        let bad_profile = Text::new(TextContent::Object(TextObject::Player {
+            profile: TextProfile {
+                name: Some("seventeen-chars!!!".into()),
+                ..Default::default()
+            },
+            hat: true,
+            fallback: None,
+        }));
+
+        for invalid in [bad_meta, bad_style_meta, bad_profile] {
+            let fields = vec![DatapackField::with_default(
+                "name",
+                DatapackFieldKind::TextComponent,
+                DatapackValue::text_component(invalid.clone()),
+            )];
+            assert_eq!(
+                check_schema(&fields),
+                Err(DatapackRegistrationError::InvalidDefault)
+            );
+            let nested = vec![DatapackField::with_default(
+                "lines",
+                DatapackFieldKind::List {
+                    of: Box::new(DatapackFieldKind::TextComponent),
+                    min_len: 0,
+                    max_len: None,
+                },
+                DatapackValue::List(vec![DatapackValue::text_component(invalid)]),
+            )];
+            assert_eq!(
+                check_schema(&nested),
+                Err(DatapackRegistrationError::InvalidDefault)
+            );
+        }
+
+        let valid = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:upgrade".into(),
+            fields: vec![DatapackField::with_default(
+                "name",
+                DatapackFieldKind::TextComponent,
+                DatapackValue::text_component(Text::translate("upgrade.example.name", Vec::new())),
+            )],
+            sync: DatapackRegistrySync::Required,
+        };
+        assert_eq!(check_schema(&valid.fields), Ok(()));
+        let encoded = DatapackSnapshot::encode_offer(std::slice::from_ref(&valid))
+            .expect("valid text default encodes in offer");
+        assert_eq!(
+            DatapackSnapshot::decode_offer(&encoded).unwrap(),
+            vec![valid]
         );
     }
 

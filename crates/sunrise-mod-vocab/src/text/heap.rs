@@ -1,5 +1,4 @@
-//! The heap a component tree retains beyond its own inline size, for the budgets that hold a
-//! decoded value in memory (a connection's synchronized registries, for one).
+//! Heap bytes retained by a component tree beyond its inline size, for memory budgets.
 use super::{
     Text, TextClick, TextContent, TextHover, TextNbtSource, TextObject, TextProfile,
     TextProfileProperty, TextStyle,
@@ -7,8 +6,7 @@ use super::{
 use crate::Tag;
 
 impl Text {
-    /// The heap this tree retains beyond `size_of::<Text>()`: every node's strings, the vectors
-    /// that hold its children and arguments, and its metadata compounds.
+    /// Heap bytes this tree retains beyond `size_of::<Text>()`, including boxed child nodes.
     pub(crate) fn heap_bytes(&self) -> usize {
         content_heap_bytes(&self.content)
             .saturating_add(style_heap_bytes(&self.style))
@@ -33,7 +31,7 @@ fn content_heap_bytes(content: &TextContent) -> usize {
             separator,
         } => pattern
             .capacity()
-            .saturating_add(text_opt_heap_bytes(separator.as_deref())),
+            .saturating_add(boxed_text_opt_heap_bytes(separator.as_deref())),
         TextContent::Score { name, objective } => name.capacity().saturating_add(objective.capacity()),
         TextContent::Nbt {
             path,
@@ -47,16 +45,17 @@ fn content_heap_bytes(content: &TextContent) -> usize {
                 | TextNbtSource::Entity(text)
                 | TextNbtSource::Storage(text) => text.capacity(),
             })
-            .saturating_add(text_opt_heap_bytes(separator.as_deref())),
+            .saturating_add(boxed_text_opt_heap_bytes(separator.as_deref())),
         TextContent::Object(object) => object_heap_bytes(object),
     }
 }
 
 fn object_heap_bytes(object: &TextObject) -> usize {
     match object {
-        TextObject::Player { profile, fallback, .. } => {
-            profile_heap_bytes(profile).saturating_add(text_opt_heap_bytes(fallback.as_deref()))
-        }
+        TextObject::Player {
+            profile, fallback, ..
+        } => profile_heap_bytes(profile)
+            .saturating_add(boxed_text_opt_heap_bytes(fallback.as_deref())),
         TextObject::Atlas {
             atlas,
             sprite,
@@ -64,7 +63,7 @@ fn object_heap_bytes(object: &TextObject) -> usize {
         } => atlas
             .capacity()
             .saturating_add(sprite.capacity())
-            .saturating_add(text_opt_heap_bytes(fallback.as_deref())),
+            .saturating_add(boxed_text_opt_heap_bytes(fallback.as_deref())),
     }
 }
 
@@ -112,14 +111,13 @@ fn click_heap_bytes(click: Option<&TextClick>) -> usize {
 
 fn hover_heap_bytes(hover: Option<&TextHover>) -> usize {
     match hover {
-        Some(TextHover::Text(text)) => text.heap_bytes(),
+        Some(TextHover::Text(text)) => boxed_text_heap_bytes(text),
         Some(TextHover::Item { id, components, .. }) => id
             .capacity()
             .saturating_add(components.as_ref().map_or(0, tag_heap_bytes)),
-        Some(TextHover::Entity { kind, name, .. }) => {
-            kind.capacity()
-                .saturating_add(name.as_deref().map_or(0, Text::heap_bytes))
-        }
+        Some(TextHover::Entity { kind, name, .. }) => kind
+            .capacity()
+            .saturating_add(boxed_text_opt_heap_bytes(name.as_deref())),
         None => 0,
     }
 }
@@ -133,8 +131,12 @@ fn text_list_heap_bytes(texts: &Vec<Text>) -> usize {
         }))
 }
 
-fn text_opt_heap_bytes(text: Option<&Text>) -> usize {
-    text.map_or(0, Text::heap_bytes)
+fn boxed_text_heap_bytes(text: &Text) -> usize {
+    size_of::<Text>().saturating_add(text.heap_bytes())
+}
+
+fn boxed_text_opt_heap_bytes(text: Option<&Text>) -> usize {
+    text.map_or(0, boxed_text_heap_bytes)
 }
 
 fn string_heap_bytes(text: Option<&String>) -> usize {
@@ -166,5 +168,97 @@ fn tag_heap_bytes(tag: &Tag) -> usize {
         | Tag::Long(_)
         | Tag::Float(_)
         | Tag::Double(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxed_child_text_allocations_include_inline_text_size() {
+        let child = Text::literal("leaf");
+        let child_total = size_of::<Text>() + child.heap_bytes();
+
+        let hover_text = Text::literal("root").with_style(TextStyle {
+            hover: Some(TextHover::Text(Box::new(child.clone()))),
+            ..Default::default()
+        });
+        assert_eq!(
+            hover_text.heap_bytes(),
+            Text::literal("root").heap_bytes() + child_total
+        );
+
+        let hover_entity = Text::literal("root").with_style(TextStyle {
+            hover: Some(TextHover::Entity {
+                kind: "minecraft:pig".into(),
+                id: [1, 2],
+                name: Some(Box::new(child.clone())),
+            }),
+            ..Default::default()
+        });
+        let hover_entity_unnamed = Text::literal("root").with_style(TextStyle {
+            hover: Some(TextHover::Entity {
+                kind: "minecraft:pig".into(),
+                id: [1, 2],
+                name: None,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            hover_entity.heap_bytes(),
+            hover_entity_unnamed.heap_bytes() + child_total
+        );
+
+        let selector = Text::new(TextContent::Selector {
+            pattern: "@a".into(),
+            separator: Some(Box::new(child.clone())),
+        });
+        let selector_plain = Text::new(TextContent::Selector {
+            pattern: "@a".into(),
+            separator: None,
+        });
+        assert_eq!(
+            selector.heap_bytes(),
+            selector_plain.heap_bytes() + child_total
+        );
+
+        let nbt = Text::new(TextContent::Nbt {
+            path: "a.b".into(),
+            interpret: false,
+            source: TextNbtSource::Storage("test:s".into()),
+            separator: Some(Box::new(child.clone())),
+        });
+        let nbt_plain = Text::new(TextContent::Nbt {
+            path: "a.b".into(),
+            interpret: false,
+            source: TextNbtSource::Storage("test:s".into()),
+            separator: None,
+        });
+        assert_eq!(nbt.heap_bytes(), nbt_plain.heap_bytes() + child_total);
+
+        let player = Text::new(TextContent::Object(TextObject::Player {
+            profile: TextProfile::default(),
+            hat: true,
+            fallback: Some(Box::new(child.clone())),
+        }));
+        let player_plain = Text::new(TextContent::Object(TextObject::Player {
+            profile: TextProfile::default(),
+            hat: true,
+            fallback: None,
+        }));
+        assert_eq!(player.heap_bytes(), player_plain.heap_bytes() + child_total);
+
+        let atlas = Text::new(TextContent::Object(TextObject::Atlas {
+            atlas: "minecraft:blocks".into(),
+            sprite: "minecraft:stone".into(),
+            fallback: Some(Box::new(child)),
+        }));
+        let atlas_plain = Text::new(TextContent::Object(TextObject::Atlas {
+            atlas: "minecraft:blocks".into(),
+            sprite: "minecraft:stone".into(),
+            fallback: None,
+        }));
+        assert_eq!(atlas.heap_bytes(), atlas_plain.heap_bytes() + child_total);
     }
 }

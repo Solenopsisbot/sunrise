@@ -387,9 +387,7 @@ impl VanillaValueDecoder for VanillaValueTableBuilder<'_> {
     }
 }
 
-/// A `TextComponent` field's JSON as the mod API's text, read the way `/tellraw` reads one
-/// (`ComponentSerialization.CODEC`): a string, a non-empty list of components, or a component
-/// object. A value that is not a component is refused, as the codec refuses it.
+/// Decodes a `TextComponent` field's JSON via `/tellraw`'s `ComponentSerialization.CODEC` walk.
 fn text_component_value(
     json: &str,
     registries: &sunrise_command::Registries,
@@ -998,11 +996,10 @@ mod tests {
         }
     }
 
-    /// #7676: a registry's component field reads as the mod API's text through the same walk
-    /// `/tellraw` uses, and a JSON value the codec does not decode as a component fails the entry.
+    /// #7676: a `TextComponent` field decodes through `/tellraw`'s codec walk and refuses invalid components and item-hover patches.
     #[test]
     fn a_component_field_reads_through_the_codec_walk() {
-        use mod_api::text::TextContent;
+        use mod_api::text::{TextContent, TextHover};
         let registries = sunrise_command::Registries::default();
         let named = text_component_value(r#"{"translate": "upgrade.example.energy"}"#, &registries)
             .unwrap();
@@ -1027,14 +1024,133 @@ mod tests {
         .unwrap();
         assert_eq!(styled.style.color.as_deref(), Some("gold"));
         assert_eq!(styled.children.len(), 1);
-        // Not components: an empty object, an empty list, a content key of the wrong kind.
-        for refused in ["{}", "[]", r#"{"text": 5}"#] {
+        let hovered = text_component_value(
+            r#"{"text": "Sword", "hover_event": {"action": "show_item", "id": "minecraft:stone", "components": {"minecraft:custom_name": {"text": "Blade", "bold": true}, "minecraft:damage": 5, "!minecraft:unbreakable": {}}}}"#,
+            &registries,
+        )
+        .unwrap();
+        assert!(matches!(
+            &hovered.style.hover,
+            Some(TextHover::Item {
+                id,
+                count: 1,
+                components: Some(_),
+            }) if id == "minecraft:stone"
+        ));
+        // Not components: empty object/list, wrong content type, or invalid DataComponentPatch.CODEC item-hover patches.
+        for refused in [
+            "{}",
+            "[]",
+            r#"{"text": 5}"#,
+            r#"{"text": "bad", "hover_event": {"action": "show_item", "id": "minecraft:stone", "components": {"minecraft:custom_name": {}}}}"#,
+            r#"{"text": "bad", "hover_event": {"action": "show_item", "id": "minecraft:stone", "components": {"minecraft:damage": "x"}}}"#,
+            r#"{"text": "bad", "hover_event": {"action": "show_item", "id": "minecraft:stone", "components": {"damage": 1, "minecraft:damage": 2}}}"#,
+            r#"{"text": "bad", "hover_event": {"action": "show_item", "id": "minecraft:stone", "components": {"minecraft:creative_slot_lock": {}}}}"#,
+        ] {
             assert_eq!(
                 text_component_value(refused, &registries).unwrap_err(),
                 "not a text component",
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn text_component_list_translation_and_style_roundtrip_through_entry_and_snapshot() {
+        use mod_api::text::{Text, TextContent};
+        use mod_api::{
+            DatapackCandidate, DatapackField, DatapackFieldKind, DatapackRegistryDeclaration,
+            DatapackRegistrySet, DatapackRegistrySync, DatapackSnapshot, DatapackValue,
+        };
+
+        struct TextOnlyDecoder<'a>(&'a sunrise_command::Registries);
+        impl VanillaValueDecoder for TextOnlyDecoder<'_> {
+            fn decode_int_provider(
+                &mut self,
+                _: &str,
+                _: i32,
+                _: i32,
+            ) -> Result<IntProviderValue, String> {
+                Err("unused".into())
+            }
+            fn decode_block_state_provider(
+                &mut self,
+                _: &str,
+            ) -> Result<BlockStateProviderValue, String> {
+                Err("unused".into())
+            }
+            fn decode_block_predicate(&mut self, _: &str) -> Result<BlockPredicateValue, String> {
+                Err("unused".into())
+            }
+            fn decode_holder_set(&mut self, _: &str, _: &str) -> Result<HolderSetValue, String> {
+                Err("unused".into())
+            }
+            fn decode_text_component(&mut self, json: &str) -> Result<Text, String> {
+                text_component_value(json, self.0)
+            }
+        }
+
+        let registries = sunrise_command::Registries::default();
+        let default_desc = Text::translate("upgrade.example.desc", Vec::new());
+        let schema = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:upgrade".into(),
+            fields: vec![
+                DatapackField::required("display_name", DatapackFieldKind::TextComponent),
+                DatapackField::with_default(
+                    "description",
+                    DatapackFieldKind::TextComponent,
+                    DatapackValue::text_component(default_desc.clone()),
+                ),
+            ],
+            sync: DatapackRegistrySync::Required,
+        };
+        let declarations = std::slice::from_ref(&schema);
+        let files = vec![(
+            "data/example/example/upgrade/energy.json".to_owned(),
+            vec![(
+                "pack".to_owned(),
+                br#"{"display_name":[{"translate":"upgrade.example.energy","color":"gold","bold":true,"with":["+50%"]},{"text":" active","italic":true}]}"#.to_vec(),
+            )],
+        )];
+
+        let candidate =
+            DatapackCandidate::build(declarations, &files, &mut TextOnlyDecoder(&registries))
+                .unwrap();
+        let server_set = DatapackRegistrySet::from_candidate(candidate);
+        let snapshot = server_set.snapshot_for(declarations, declarations).unwrap();
+        let decoded = DatapackSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+        let client_set = DatapackRegistrySet::received(decoded.candidate(declarations).unwrap());
+
+        let entry = client_set
+            .get("example:upgrade", "example:energy")
+            .expect("synced entry");
+        let display = entry
+            .get("display_name")
+            .and_then(DatapackValue::as_text_component)
+            .expect("decoded display_name");
+        assert_eq!(
+            display.content,
+            TextContent::Translatable {
+                key: "upgrade.example.energy".into(),
+                fallback: None,
+                arguments: vec![Text::literal("+50%")],
+            }
+        );
+        assert_eq!(display.style.color.as_deref(), Some("gold"));
+        assert_eq!(display.style.bold, Some(true));
+        assert_eq!(display.children.len(), 1);
+        assert_eq!(
+            display.children[0].content,
+            TextContent::Literal(" active".into())
+        );
+        assert_eq!(display.children[0].style.italic, Some(true));
+        assert_eq!(
+            entry
+                .get("description")
+                .and_then(DatapackValue::as_text_component),
+            Some(&default_desc)
+        );
     }
 
     #[test]

@@ -485,7 +485,9 @@ fn datapack_value_heap_bytes(value: &DatapackValue) -> usize {
                 DatapackVanillaValue::HolderSet { registry, json, .. } => {
                     registry.capacity().saturating_add(json.capacity())
                 }
-                DatapackVanillaValue::TextComponent { text } => text.heap_bytes(),
+                DatapackVanillaValue::TextComponent { text } => {
+                    size_of::<crate::Text>().saturating_add(text.heap_bytes())
+                }
             };
             size_of::<DatapackVanillaValue>().saturating_add(inner)
         }
@@ -505,8 +507,7 @@ fn pairs_heap_bytes(pairs: &Vec<(String, DatapackValue)>) -> usize {
     )
 }
 
-/// Whether any declared registry schema contains a vanilla value kind (`IntProvider`,
-/// `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
+/// Whether any declared registry schema contains a vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
 pub fn declarations_use_vanilla_values(declarations: &[DatapackRegistryDeclaration]) -> bool {
     declarations
         .iter()
@@ -1011,6 +1012,29 @@ mod tests {
         );
         assert_eq!(chapter_pages(&second, "example:tome", 0), Some(8));
         assert_eq!(chapter_pages(&second, "example:tome", 1), Some(9));
+    }
+
+    #[test]
+    fn text_component_is_boxed_and_accounts_for_root_and_boxed_child_sizes() {
+        use super::super::datapack_registry::DatapackVanillaValue;
+        use crate::text::{Text, TextHover, TextStyle};
+
+        assert!(size_of::<DatapackVanillaValue>() < size_of::<Text>());
+
+        let tip = Text::literal("tooltip");
+        let root = Text::literal("label").with_style(TextStyle {
+            hover: Some(TextHover::Text(Box::new(tip.clone()))),
+            ..Default::default()
+        });
+        let value = DatapackValue::text_component(root.clone());
+        assert_eq!(
+            datapack_value_heap_bytes(&value),
+            size_of::<DatapackVanillaValue>() + size_of::<Text>() + root.heap_bytes()
+        );
+        assert!(
+            datapack_value_heap_bytes(&value)
+                >= size_of::<DatapackVanillaValue>() + 2 * size_of::<Text>()
+        );
     }
 }
 

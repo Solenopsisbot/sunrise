@@ -2325,12 +2325,6 @@ mod tests {
         "body/component/invalid_key_chars",
         "body/component/not_transient_only",
         "body/component/bad_nested_text",
-        "text_show_item/unknown_key",
-        "text_show_item/wrong_type",
-        "text_show_item/removal_number",
-        "text_show_item/duplicate_after_namespace",
-        "text_show_item/in_button_label",
-        "text_show_item/in_body",
     ];
 
     const DIALOG_FIXTURE: &str =

@@ -945,6 +945,22 @@ pub fn normalize_template_patch(
     super::template_patch_tag(&patch, super::Projection::Codec)
 }
 
+/// Decode a `DataComponentPatch` (`DataComponentPatch.CODEC`) against the caller's registries.
+pub(crate) fn decode_template_patch_with(
+    tag: &Tag,
+    is_native: &dyn Fn(&str) -> bool,
+    has_item: &dyn Fn(&str) -> bool,
+) -> Result<Patch> {
+    template_patch(
+        tag,
+        Source {
+            has_item: Some(has_item),
+            is_native,
+            ..Source::SAVED
+        },
+    )
+}
+
 fn template_patch(tag: &Tag, source: Source<'_>) -> Result<Patch> {
     let Tag::Compound(components) = tag else {
         return Err("template components are not a map".into());

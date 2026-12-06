@@ -1251,8 +1251,9 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
   fields are the entry's. A dispatch over a registry is required: it has no default (the variants it
   could default to are unknown when the schema is validated), so declare the field
   `DatapackField::optional` to let an entry leave it out;
-- Five vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries),
-  read from the entry `level.datapack_read` hands your callback:
+- Five vanilla codec kinds, decoded by the engine at load (the first four re-decode on clients for synced
+  registries, while `TextComponent` crosses the snapshot decoded), read from the entry `level.datapack_read` hands
+  your callback:
   - `IntProvider { min, max }` (`IntProviders.codec(min, max)`): `as_int_provider()` gives an `IntProviderValue`,
     evaluated with `value.sample(host, random)`;
   - `BlockStateProvider` (`BlockStateProvider.CODEC`): `as_block_state_provider()` gives a
