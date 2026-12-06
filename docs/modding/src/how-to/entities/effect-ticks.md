@@ -34,7 +34,7 @@ Implement the Part with `#[mod_api::sunrise_part]`. Its methods are:
   and `living_damage_post`, before the next change runs. Clear `event.keep` to end the
   effect after its accepted changes, before its duration counts down, and skip later Parts.
 
-The tick methods are version 5 and `on_effect_added` is version 2; all are scoped to `effect` and keyed by `effect`; there are no
+`should_apply_effect_tick_this_tick` is version 4, `apply_effect_tick` is version 5, and `on_effect_added` is version 2; all are scoped to `effect` and keyed by `effect`; there are no
 corresponding global `Hooks` methods. Each Part has its own `apply`, starting false,
 so one package's cadence never drives another package's action. The owning package's
 Parts (the declaring package's, or the serving native host's for an effect declared by a

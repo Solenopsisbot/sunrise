@@ -174,8 +174,7 @@ pub struct BodyPotions {
 #[derive(Default)]
 pub struct PotionState {
     pub effects: PlayerEffects,
-    /// Reused holder snapshot for the effect tick event: the holder's live
-    /// active-effect keys, lent to the tick's Parts while it dispatches.
+    /// Reused holder snapshot of active-effect keys lent to effect-tick Parts during dispatch.
     pub tick_keys: Vec<mod_api::EffectKey>,
     pub thrown: Vec<ThrownPotion>,
     /// Armor the protection table was computed for.

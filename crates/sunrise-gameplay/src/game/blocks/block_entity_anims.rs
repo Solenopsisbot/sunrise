@@ -512,10 +512,7 @@ impl ServerGame<'_> {
             if d >= range * range || !(in_water || g.in_rain(at, top)) {
                 return;
             }
-            let power = EffectInstance {
-                ambient: true,
-                ..EffectInstance::new("conduit_power", 260, 0)
-            };
+            let power = EffectInstance::new("conduit_power", 260, 0).with_flags(true, true);
             g.add_player_effect(power);
         });
     }

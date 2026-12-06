@@ -1638,9 +1638,7 @@ impl crate::game::ServerGame<'_> {
                                         }
                                     }
                                     Pause::ModEffect(pause) => {
-                                        // The mob is back in the game: its Parts tick with
-                                        // this game as their writable host, and their
-                                        // `keep` and queued writes resume the effect pass.
+                                        // Dispatch the mob's effect Parts with a writable host and file their answer to resume the pass.
                                         let (keep, actions) =
                                             game.answer_mob_mod_effect(id, pause.request());
                                         pause.answered(keep, actions);

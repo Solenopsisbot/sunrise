@@ -233,6 +233,15 @@ impl<'b, 'ast, F: FnMut(&syn::Path, usize, &[&UseTree]) -> bool> Calls<'b, 'ast,
         {
             return argument == 0;
         }
+        // `HostTransaction::transaction` invokes its closure through the generated `ServerHost::with_transaction_scope`.
+        if path_is(path, "crate::HostTransaction::transaction")
+            || path_is(
+                path,
+                "crate::item::transaction::HostTransaction::transaction",
+            )
+        {
+            return argument == 1;
+        }
         if let Some(helper) = self.local_function(path) {
             return parameter_called(self.build, helper, argument, |_, _, _| false);
         }

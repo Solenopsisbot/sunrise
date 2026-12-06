@@ -324,6 +324,7 @@ cargo = [
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::use_hand::adventure_use_on_tests::" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::fishing::fishing_medium_tests::" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::hand_part_tests::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::potions_server::host_write_effect_tests::" },
 ]
 harnesses = [
   "item_*", "*_item", "extra_items", "entity_attribute", "use_*", "inventory_*", "consum*", "consume_effect", "stored_*", "active_effect*",

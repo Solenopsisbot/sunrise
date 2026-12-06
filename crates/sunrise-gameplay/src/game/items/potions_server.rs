@@ -447,14 +447,7 @@ impl crate::game::ServerGame<'_> {
             if cancel {
                 index += 1;
             } else {
-                removed.push(
-                    self.common
-                        .potions
-                        .effects
-                        .list
-                        .remove(index)
-                        .registry_index,
-                );
+                removed.push(self.common.potions.effects.remove(index).registry_index);
             }
         }
         if !removed.is_empty() {
@@ -463,12 +456,7 @@ impl crate::game::ServerGame<'_> {
         }
         !removed.is_empty()
     }
-    /// `MobEffectInstance.tickServer` for a content mod's effect: its
-    /// `shouldApplyEffectTickThisTick`, then its `applyEffectTick`, which
-    /// may end it and writes the world and the holder through `host` as
-    /// vanilla's `MobEffect.applyEffectTick` does. `keys` is the holder's
-    /// live active-effect snapshot, built from the holder by the caller
-    /// because the hook is lent it. Whether it stays, and what it queued.
+    /// `MobEffectInstance.tickServer` for a content mod's effect using a writable host and caller-built `keys` snapshot.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn mod_effect_tick(
         &mut self,
@@ -1115,17 +1103,7 @@ impl crate::game::ServerGame<'_> {
         };
         // `MobEffectInstance.withScaledDuration` copies the details, not a
         // suppressed effect chain or client blend state.
-        let scaled = |effect: &EffectInstance, id| EffectInstance {
-            id,
-            registry_index: effect.registry_index,
-            duration: sunrise_level::effects::scaled_duration(effect.duration, duration_scale),
-            amplifier: effect.amplifier,
-            ambient: effect.ambient,
-            visible: effect.visible,
-            show_icon: effect.show_icon,
-            hidden: None,
-            client_blend: (false, false),
-        };
+        let scaled = |effect: &EffectInstance, id| effect.with_scaled_duration(id, duration_scale);
         match victim {
             Victim::Player(who) => self.as_fight_player(who, |g| {
                 let mut attack = g.potion_attack(
@@ -2455,20 +2433,19 @@ impl EffectTickHost for ServerGame<'_> {
         let Some(player) = self.effect_living_ref(None) else {
             return false;
         };
-        let index = effect.registry_index.expect("active effect registry index");
+        let Some(key) = effect
+            .registry_index
+            .and_then(mod_api::__private::effect_key_by_index)
+        else {
+            return false;
+        };
         let mut cancel = false;
-        self.native_mob_effect_expired(
-            player,
-            mod_api::__private::effect_key_by_index(index).expect("effects resolved at load"),
-            effect.amplifier,
-            &mut cancel,
-        );
+        self.native_mob_effect_expired(player, key, effect.amplifier, &mut cancel);
         cancel
     }
 }
 
-/// Whether this specific resolved effect has a `MobEffectPart` subscribed to
-/// `should_apply_effect_tick_this_tick`.
+/// Whether this resolved effect has a `MobEffectPart` subscribed to `should_apply_effect_tick_this_tick`.
 fn effect_index_listens_tick(effect: usize) -> bool {
     mod_api::__private::has_part_hook(mod_api::HookId::ShouldApplyEffectTickThisTick)
         && mod_api::__private::effect_key_by_index(effect).is_some_and(|key| {
@@ -2479,13 +2456,10 @@ fn effect_index_listens_tick(effect: usize) -> bool {
         })
 }
 
-/// A mob's content mod effects tick in its own tick (`ai::tick_effects_until_hurt`),
-/// which pauses only for effects that have a tick Part so [`ServerGame::answer_mob_mod_effect`]
-/// can dispatch their Parts with the mob handed back and a writable host.
+/// Content mod effects pause `ai::tick_effects_until_hurt` only for subscribed effects so `answer_mob_mod_effect` has a writable host.
 impl sunrise_sim::mobs::ModEffectTicks for ServerGame<'_> {
     fn tick_mod_effect(&self, effect: usize, _: &Mob, _: i32, _: i32) -> ModEffectAnswer {
-        // Hot path: with no Part asking for this specific effect's cadence the effect
-        // keeps ticking and the mob's tick never pauses for it.
+        // Hot path: unsubscribed effects keep ticking without pausing the mob pass.
         if !effect_index_listens_tick(effect) || self.common.native_lifecycle.epoch().is_none() {
             return ModEffectAnswer::Answered(ModEffectTick {
                 keep: true,
@@ -2504,11 +2478,7 @@ impl sunrise_sim::mobs::ModEffectTicks for ServerGame<'_> {
 }
 
 impl crate::game::ServerGame<'_> {
-    /// Answer mob `id`'s paused content mod effect tick (`Pause::ModEffect`): the
-    /// effect's Parts run with this game as their writable host, so a mod's
-    /// `applyEffectTick` writes the world and the mob as vanilla's does. The mob's
-    /// state is read here, after the game took the mobs back, so the writes an
-    /// earlier effect or an earlier Part made are the ones this tick sees.
+    /// Answer mob `id`'s paused content mod effect tick with this game as its writable host.
     pub(in crate::game) fn answer_mob_mod_effect(
         &mut self,
         id: u32,
@@ -2521,10 +2491,9 @@ impl crate::game::ServerGame<'_> {
         let mut keys = std::mem::take(&mut self.common.potions.tick_keys);
         let Some((health, max_health)) = self
             .common
-            .entities
-            .mobs
-            .iter()
-            .find(|mob| mob.core.id == id && !mob.removed)
+            .mob_index
+            .get(&self.common.entities.mobs, id)
+            .filter(|mob| !mob.removed)
             .map(|mob| {
                 keys.clear();
                 keys.extend(

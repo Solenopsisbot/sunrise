@@ -332,8 +332,7 @@ mod tests {
             enchant_row.contains("| — |"),
             "expected event-only hook get_enchantment_level to document `—` for Host, got: {enchant_row}"
         );
-        // MobEffectPart::apply_effect_tick uses the declaration-only effect target and takes
-        // &mut dyn ServerHost, as vanilla's applyEffectTick writes its level and holder.
+        // MobEffectPart::apply_effect_tick uses the declaration-only effect target and takes &mut dyn ServerHost.
         let effect_section = page
             .split("### `MobEffectPart`")
             .nth(1)

@@ -3260,9 +3260,7 @@ pub struct ModEffectTick {
 pub enum ModEffectAnswer {
     /// The game answered without the mob: keep the effect and apply these writes.
     Answered(ModEffectTick),
-    /// The effect's Parts dispatch with a writable host, so the pass pauses here and
-    /// the owning game answers (see [`ai::ModEffectPause`]). A pass that cannot pause
-    /// keeps the effect untouched.
+    /// Pause the pass so the owning game dispatches Parts with a writable host (`ai::ModEffectPause`).
     NeedsHost,
 }
 
@@ -3273,12 +3271,7 @@ pub enum MobEffectAction {
     Hurt(DamageKind, f32),
 }
 
-/// `MobEffectInstance.tickServer` for a content mod's effect: its
-/// `shouldApplyEffectTickThisTick` and `applyEffectTick`, which the game's
-/// native mods answer. A mob's Parts tick with the mob handed back to the
-/// game, so [`ModEffectAnswer::NeedsHost`] pauses the effect pass; a pass
-/// without an owner (a mob ticked outside the game) only takes
-/// [`ModEffectAnswer::Answered`].
+/// Content mod effect tick hooks (`NeedsHost` pauses for a writable host; hostless passes use `Answered`).
 pub trait ModEffectTicks {
     fn tick_mod_effect(
         &self,
@@ -4882,17 +4875,16 @@ impl Mob {
     /// One of `extra.effects` as vanilla's `MobEffectInstance` (`getActiveEffects`): its ambient
     /// and particle flags, without the hidden instances behind it.
     pub fn active_effect(&self, stored: &StoredEffect) -> crate::effects::EffectInstance {
-        crate::effects::EffectInstance {
-            id: stored.id,
-            registry_index: stored.registry_index,
-            duration: stored.duration,
-            amplifier: stored.amplifier,
-            ambient: self.extra.ambient_effects.contains(&stored.id),
-            visible: !self.extra.hidden_effects.contains(&stored.id),
-            show_icon: stored.show_icon,
-            client_blend: (false, false),
-            hidden: None,
-        }
+        let mut effect = crate::effects::EffectInstance::from_resolved(
+            stored.id,
+            stored.registry_index,
+            stored.duration,
+            stored.amplifier,
+        );
+        effect.ambient = self.extra.ambient_effects.contains(&stored.id);
+        effect.visible = !self.extra.hidden_effects.contains(&stored.id);
+        effect.show_icon = stored.show_icon;
+        effect
     }
 
     /// Apply an already resolved effect instance through the same update path as content input.

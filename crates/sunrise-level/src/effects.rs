@@ -7,7 +7,7 @@ use sunrise_game_data::potions;
 use sunrise_protocol::entity_data::Value;
 use sunrise_world::attributes::Operation;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct EffectInstance {
     /// Effect id: vanilla's without namespace (`speed`, `poison`, ...), a
     /// content mod's `<ns>:<path>`.
@@ -25,6 +25,21 @@ pub struct EffectInstance {
     /// Previous and current client blend factors for effects with no blend
     /// duration. Darkness and nausea use their existing longer fades instead.
     pub client_blend: (bool, bool),
+    // Stamped per `PlayerEffects::tick_on` pass; zero belongs to a newly inserted instance.
+    pass_slot: usize,
+}
+impl PartialEq for EffectInstance {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.registry_index == other.registry_index
+            && self.duration == other.duration
+            && self.amplifier == other.amplifier
+            && self.ambient == other.ambient
+            && self.visible == other.visible
+            && self.show_icon == other.show_icon
+            && self.hidden == other.hidden
+            && self.client_blend == other.client_blend
+    }
 }
 impl EffectInstance {
     pub fn new(id: &'static str, duration: i32, amplifier: i32) -> Self {
@@ -39,7 +54,8 @@ impl EffectInstance {
     pub fn from_def(def: &potions::EffectDef, duration: i32, amplifier: i32) -> Self {
         Self::resolved(def.id, Some(def.index), duration, amplifier)
     }
-    fn resolved(
+    /// Construct from already resolved metadata while preserving the exact amplifier value.
+    pub fn from_resolved(
         id: &'static str,
         registry_index: Option<usize>,
         duration: i32,
@@ -49,13 +65,37 @@ impl EffectInstance {
             id,
             registry_index,
             duration,
-            amplifier: amplifier.clamp(0, 255),
+            amplifier,
             ambient: false,
             visible: true,
             show_icon: true,
             hidden: None,
             client_blend: (false, false),
+            pass_slot: 0,
         }
+    }
+    /// Copy display details with a scaled duration, dropping any hidden chain or client blend.
+    pub fn with_scaled_duration(&self, id: &'static str, scale: f32) -> Self {
+        Self {
+            id,
+            registry_index: self.registry_index,
+            duration: scaled_duration(self.duration, scale),
+            amplifier: self.amplifier,
+            ambient: self.ambient,
+            visible: self.visible,
+            show_icon: self.show_icon,
+            hidden: None,
+            client_blend: (false, false),
+            pass_slot: 0,
+        }
+    }
+    fn resolved(
+        id: &'static str,
+        registry_index: Option<usize>,
+        duration: i32,
+        amplifier: i32,
+    ) -> Self {
+        Self::from_resolved(id, registry_index, duration, amplifier.clamp(0, 255))
     }
     /// `MobEffectInstance.CODEC`, shared by active effects and potion contents.
     pub fn from_nbt(tag: &sunrise_core::nbt::Tag) -> Option<Self> {
@@ -442,6 +482,8 @@ pub struct PlayerEffects {
     /// How many times `add` added or updated an effect: each is one
     /// `onEffectAdded` or `onEffectUpdated` (`EffectsChangedTrigger`).
     pub changes: u32,
+    // Structural edit counter matching Java `HashMap.modCount` for `tick_on`.
+    revision: u64,
 }
 /// Copyable metadata of the active effect currently being ticked, so the pass
 /// never clones `EffectInstance` (or its boxed hidden-effect chain) while
@@ -487,11 +529,20 @@ pub trait EffectTickHost {
     fn keep_expired(&self, effect: TickingEffect) -> bool;
 }
 
-fn locate_effect(list: &[EffectInstance], hint: usize, id: &'static str) -> Option<usize> {
-    if hint < list.len() && list[hint].id == id {
-        Some(hint)
-    } else {
-        list.iter().position(|cur| cur.id == id)
+fn detached_expiry_of(cur: &EffectInstance) -> Option<TickingEffect> {
+    if cur.duration != 1 {
+        return None;
+    }
+    match cur.hidden.as_deref() {
+        Some(hidden) if hidden.infinite() || hidden.duration > 1 => None,
+        Some(hidden) => Some(TickingEffect {
+            duration: 0,
+            ..TickingEffect::from_instance(hidden)
+        }),
+        None => Some(TickingEffect {
+            duration: 0,
+            ..TickingEffect::from_instance(cur)
+        }),
     }
 }
 
@@ -510,11 +561,13 @@ impl PlayerEffects {
         self.get(id).map(|e| e.amplifier)
     }
     /// `LivingEntity.addEffect`; returns whether anything changed.
-    pub fn add(&mut self, effect: EffectInstance) -> bool {
+    pub fn add(&mut self, mut effect: EffectInstance) -> bool {
         let changed = match self.list.iter_mut().find(|e| e.id == effect.id) {
             Some(existing) => existing.update(&effect),
             None => {
+                effect.pass_slot = 0;
                 self.list.push(effect);
+                self.revision = self.revision.wrapping_add(1);
                 true
             }
         };
@@ -523,8 +576,26 @@ impl PlayerEffects {
         }
         changed
     }
+    /// Remove the effect at `index` and record a structural list edit.
+    pub fn remove(&mut self, index: usize) -> EffectInstance {
+        self.revision = self.revision.wrapping_add(1);
+        self.list.remove(index)
+    }
+    /// Retain matching effects and record a structural edit when any entry is removed.
+    pub fn retain(&mut self, keep: impl FnMut(&EffectInstance) -> bool) -> bool {
+        let before = self.list.len();
+        self.list.retain(keep);
+        let changed = self.list.len() != before;
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        changed
+    }
     pub fn clear(&mut self) {
-        self.list.clear();
+        if !self.list.is_empty() {
+            self.list.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
     /// The effects of a saved player (`Player.active_effects`), each with
     /// the instances it hides.
@@ -556,23 +627,38 @@ impl PlayerEffects {
     /// Omen stays (not counted down) and the effects after it are not
     /// ticked; the next tick refreshes Raid Omen and drops Bad Omen.
     pub fn tick_on<H: EffectTickHost>(host: &mut H) {
-        let tick_count = {
+        let (tick_count, mut first) = {
             let fx = host.effects_mut();
             fx.tick_count = fx.tick_count.wrapping_add(1);
-            fx.tick_count
+            for (index, stored) in fx.list.iter_mut().enumerate() {
+                stored.pass_slot = index + 1;
+            }
+            (fx.tick_count, fx.list.len())
         };
         let mut i = 0;
-        while i < host.effects().list.len() {
-            let eff = TickingEffect::from_instance(&host.effects().list[i]);
+        while i < host.effects().list.len() && i < first {
+            let (eff, slot, detached_expiry) = {
+                let cur = &host.effects().list[i];
+                (
+                    TickingEffect::from_instance(cur),
+                    cur.pass_slot,
+                    detached_expiry_of(cur),
+                )
+            };
             if !(eff.infinite() || eff.duration > 0) {
                 if host.keep_expired(eff) {
                     i += 1;
                 } else {
                     let removed = host.effects_mut().list.remove(i);
                     host.on_removed(removed.id, removed.registry_index);
+                    first -= 1;
                 }
                 continue;
             }
+            let (revision, instances) = {
+                let fx = host.effects();
+                (fx.revision, fx.list.len())
+            };
             let t = if eff.infinite() {
                 tick_count
             } else {
@@ -587,62 +673,92 @@ impl PlayerEffects {
                 id if potions::is_mod_effect(id) => host.tick_special(eff, t),
                 _ => OmenTick::Continue,
             };
+            let reconcile = |fx: &PlayerEffects, expected_i: usize| {
+                let mutated = fx.revision != revision
+                    || fx.list.len() != instances
+                    || fx
+                        .list
+                        .get(expected_i)
+                        .is_none_or(|cur| cur.pass_slot != slot)
+                    || fx.list.iter().any(|cur| cur.pass_slot == 0);
+                let pos = if !mutated {
+                    Some(expected_i)
+                } else {
+                    fx.list.iter().position(|cur| cur.pass_slot == slot)
+                };
+                (pos, mutated)
+            };
+            let (pos, mutated) = reconcile(host.effects(), i);
             match answer {
                 OmenTick::Continue => {}
                 OmenTick::Remove => {
-                    if let Some(pos) = locate_effect(&host.effects().list, i, eff.id) {
-                        let removed = host.effects_mut().list.remove(pos);
-                        host.on_removed(removed.id, removed.registry_index);
-                        if pos < i {
-                            i -= 1;
+                    let current_eff = pos.map_or(eff, |pos| {
+                        TickingEffect::from_instance(&host.effects().list[pos])
+                    });
+                    if !mutated && let Some(pos) = pos {
+                        if host.keep_expired(current_eff) {
+                            i = pos + 1;
+                        } else {
+                            let removed = host.effects_mut().list.remove(pos);
+                            host.on_removed(removed.id, removed.registry_index);
+                            first -= 1;
                         }
+                        continue;
                     }
-                    continue;
+                    // Structural edit invalidated the iterator: notify expiry for the finished instance and end this pass.
+                    let _ = host.keep_expired(current_eff);
+                    break;
                 }
                 OmenTick::Add(effect) => {
-                    // `LivingEntity.tickEffects` + `BadOmenMobEffect.applyEffectTick`:
-                    // inserting a new entry structurally modifies `activeEffects`, so
-                    // `iterator.remove()` throws `ConcurrentModificationException`,
-                    // leaving `bad_omen` for the next tick and ending this pass.
-                    // Updating an existing entry (or a denied add) does not structurally
-                    // modify the map, so `bad_omen` is removed and the pass continues.
+                    // Adding a new entry structurally edits activeEffects so iterator.remove() throws CME and ends this pass.
                     if host.add_effect(effect) {
                         break;
                     }
-                    if let Some(pos) = locate_effect(&host.effects().list, i, eff.id) {
+                    let (pos, mutated) = reconcile(host.effects(), i);
+                    if mutated {
+                        break;
+                    }
+                    if let Some(pos) = pos {
                         let removed = host.effects_mut().list.remove(pos);
                         host.on_removed(removed.id, removed.registry_index);
-                        if pos < i {
-                            i -= 1;
-                        }
+                        first -= 1;
                     }
                     continue;
                 }
             }
-            let Some(pos) = locate_effect(&host.effects().list, i, eff.id) else {
-                continue;
-            };
-            let (promoted, expired) = {
-                let cur = &mut host.effects_mut().list[pos];
-                cur.tick_down();
-                let promoted =
-                    cur.downgrade()
-                        .then_some((cur.id, cur.registry_index, cur.amplifier));
-                let expired = (!(cur.infinite() || cur.duration > 0))
-                    .then(|| TickingEffect::from_instance(cur));
-                (promoted, expired)
-            };
-            if let Some((id, registry_index, amplifier)) = promoted {
-                host.on_promoted(id, registry_index, amplifier);
-            }
-            if let Some(expired_eff) = expired
-                && !host.keep_expired(expired_eff)
-            {
-                let removed = host.effects_mut().list.remove(pos);
-                host.on_removed(removed.id, removed.registry_index);
-                i = pos;
-            } else {
+            if let Some(pos) = pos {
+                let (promoted, expired) = {
+                    let cur = &mut host.effects_mut().list[pos];
+                    cur.tick_down();
+                    let promoted =
+                        cur.downgrade()
+                            .then_some((cur.id, cur.registry_index, cur.amplifier));
+                    let expired = (!(cur.infinite() || cur.duration > 0))
+                        .then(|| TickingEffect::from_instance(cur));
+                    (promoted, expired)
+                };
+                if let Some((id, registry_index, amplifier)) = promoted {
+                    host.on_promoted(id, registry_index, amplifier);
+                }
+                if let Some(expired_eff) = expired
+                    && !host.keep_expired(expired_eff)
+                    && !mutated
+                {
+                    let removed = host.effects_mut().list.remove(pos);
+                    host.on_removed(removed.id, removed.registry_index);
+                    first -= 1;
+                    continue;
+                }
+                if mutated {
+                    break;
+                }
                 i = pos + 1;
+            } else {
+                // The ticking instance was removed or replaced; notify detached expiry if it was on its last tick and stop.
+                if let Some(detached) = detached_expiry {
+                    let _ = host.keep_expired(detached);
+                }
+                break;
             }
         }
     }
@@ -1216,5 +1332,176 @@ mod tests {
                 Operation::AddValue,
             )]
         );
+    }
+
+    struct LiveEditTickHost<'a, F> {
+        fx: &'a mut PlayerEffects,
+        special: F,
+        expired: std::cell::RefCell<Vec<(&'static str, i32)>>,
+        removed: Vec<&'static str>,
+    }
+
+    impl<F> EffectTickHost for LiveEditTickHost<'_, F>
+    where
+        F: FnMut(&mut PlayerEffects, TickingEffect, i32) -> OmenTick,
+    {
+        fn effects(&self) -> &PlayerEffects {
+            self.fx
+        }
+        fn effects_mut(&mut self) -> &mut PlayerEffects {
+            self.fx
+        }
+        fn apply_action(&mut self, _: EffectAction) {}
+        fn tick_special(&mut self, effect: TickingEffect, tick_count: i32) -> OmenTick {
+            (self.special)(self.fx, effect, tick_count)
+        }
+        fn add_effect(&mut self, effect: EffectInstance) -> bool {
+            let had = self.fx.get(effect.id).is_some();
+            self.fx.add(effect);
+            !had
+        }
+        fn on_promoted(&mut self, _: &'static str, _: Option<usize>, _: i32) {}
+        fn on_removed(&mut self, id: &'static str, _: Option<usize>) {
+            self.removed.push(id);
+        }
+        fn keep_expired(&self, effect: TickingEffect) -> bool {
+            self.expired
+                .borrow_mut()
+                .push((effect.id, effect.amplifier));
+            false
+        }
+    }
+
+    #[test]
+    fn appending_third_effect_during_tick_ends_pass_without_ticking_pending_or_new() {
+        let mut fx = PlayerEffects::default();
+        fx.add(EffectInstance::new("ruby:first", 10, 0));
+        fx.add(EffectInstance::new("speed", 10, 0));
+        let mut host = LiveEditTickHost {
+            fx: &mut fx,
+            special: |fx: &mut PlayerEffects, eff: TickingEffect, _| {
+                if eff.id == "ruby:first" {
+                    fx.add(EffectInstance::new("regeneration", 100, 0));
+                }
+                OmenTick::Continue
+            },
+            expired: std::cell::RefCell::new(Vec::new()),
+            removed: Vec::new(),
+        };
+        PlayerEffects::tick_on(&mut host);
+        assert_eq!(fx.get("ruby:first").unwrap().duration, 9);
+        assert_eq!(fx.get("speed").unwrap().duration, 10);
+        assert_eq!(fx.get("regeneration").unwrap().duration, 100);
+    }
+
+    #[test]
+    fn in_place_update_during_tick_keeps_pass_advancing() {
+        let mut fx = PlayerEffects::default();
+        fx.add(EffectInstance::new("ruby:first", 10, 0));
+        fx.add(EffectInstance::new("speed", 10, 0));
+        let mut host = LiveEditTickHost {
+            fx: &mut fx,
+            special: |fx: &mut PlayerEffects, eff: TickingEffect, _| {
+                if eff.id == "ruby:first" {
+                    fx.add(EffectInstance::new("ruby:first", 20, 1));
+                }
+                OmenTick::Continue
+            },
+            expired: std::cell::RefCell::new(Vec::new()),
+            removed: Vec::new(),
+        };
+        PlayerEffects::tick_on(&mut host);
+        let first = fx.get("ruby:first").unwrap();
+        assert_eq!((first.duration, first.amplifier), (19, 1));
+        assert_eq!(fx.get("speed").unwrap().duration, 9);
+    }
+
+    #[test]
+    fn replacing_current_effect_under_own_key_preserves_replacement_for_keep_true_and_false() {
+        for (keep, expected_expired) in [(true, vec![]), (false, vec![("ruby:first", 0)])] {
+            let mut fx = PlayerEffects::default();
+            fx.add(EffectInstance::new("ruby:first", 10, 0));
+            fx.add(EffectInstance::new("speed", 10, 0));
+            let mut host = LiveEditTickHost {
+                fx: &mut fx,
+                special: |fx: &mut PlayerEffects, eff: TickingEffect, _| {
+                    if eff.id == "ruby:first" {
+                        fx.retain(|e| e.id != "ruby:first");
+                        fx.add(EffectInstance::new("ruby:first", 900, 2));
+                        if keep {
+                            OmenTick::Continue
+                        } else {
+                            OmenTick::Remove
+                        }
+                    } else {
+                        OmenTick::Continue
+                    }
+                },
+                expired: std::cell::RefCell::new(Vec::new()),
+                removed: Vec::new(),
+            };
+            PlayerEffects::tick_on(&mut host);
+            assert_eq!(
+                *host.expired.borrow(),
+                expected_expired,
+                "keep={keep} expiry notification"
+            );
+            assert!(
+                host.removed.is_empty(),
+                "keep={keep} must not remove replacement"
+            );
+            let replacement = fx.get("ruby:first").expect("replacement preserved");
+            assert_eq!((replacement.duration, replacement.amplifier), (900, 2));
+            assert_eq!(fx.get("speed").unwrap().duration, 10);
+        }
+    }
+
+    #[test]
+    fn removing_earlier_effect_still_counts_down_ticking_instance_and_stops_pass() {
+        let mut fx = PlayerEffects::default();
+        fx.add(EffectInstance::new("speed", 10, 0));
+        fx.add(EffectInstance::new("ruby:second", 40, 0));
+        fx.add(EffectInstance::new("slowness", 10, 0));
+        let mut host = LiveEditTickHost {
+            fx: &mut fx,
+            special: |fx: &mut PlayerEffects, eff: TickingEffect, _| {
+                if eff.id == "ruby:second" {
+                    fx.retain(|e| e.id != "speed");
+                }
+                OmenTick::Continue
+            },
+            expired: std::cell::RefCell::new(Vec::new()),
+            removed: Vec::new(),
+        };
+        PlayerEffects::tick_on(&mut host);
+        assert!(fx.get("speed").is_none());
+        assert_eq!(fx.get("ruby:second").unwrap().duration, 39);
+        assert_eq!(fx.get("slowness").unwrap().duration, 10);
+    }
+
+    #[test]
+    fn refused_effect_that_appends_another_stays_untouched_and_ends_pass() {
+        let mut fx = PlayerEffects::default();
+        fx.add(EffectInstance::new("ruby:refuse", 7, 1));
+        fx.add(EffectInstance::new("slowness", 10, 0));
+        let mut host = LiveEditTickHost {
+            fx: &mut fx,
+            special: |fx: &mut PlayerEffects, eff: TickingEffect, _| {
+                if eff.id == "ruby:refuse" {
+                    fx.add(EffectInstance::new("regeneration", 100, 0));
+                    OmenTick::Remove
+                } else {
+                    OmenTick::Continue
+                }
+            },
+            expired: std::cell::RefCell::new(Vec::new()),
+            removed: Vec::new(),
+        };
+        PlayerEffects::tick_on(&mut host);
+        assert_eq!(*host.expired.borrow(), vec![("ruby:refuse", 1)]);
+        assert!(host.removed.is_empty());
+        assert_eq!(fx.get("ruby:refuse").unwrap().duration, 7);
+        assert_eq!(fx.get("slowness").unwrap().duration, 10);
+        assert_eq!(fx.get("regeneration").unwrap().duration, 100);
     }
 }

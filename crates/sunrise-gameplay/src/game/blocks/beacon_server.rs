@@ -124,10 +124,7 @@ impl ServerGame<'_> {
         let secondary = b.secondary.as_deref().and_then(effect_id);
         let amplifier = i32::from(b.levels >= 4 && secondary == Some(primary));
         let duration = (9 + b.levels * 2) * 20;
-        let ambient = |id, amp| EffectInstance {
-            ambient: true,
-            ..EffectInstance::new(id, duration, amp)
-        };
+        let ambient = |id, amp| EffectInstance::new(id, duration, amp).with_flags(true, true);
         self.add_player_effect(ambient(primary, amplifier));
         if let Some(s) = secondary.filter(|&s| b.levels >= 4 && s != primary) {
             self.add_player_effect(ambient(s, 0));

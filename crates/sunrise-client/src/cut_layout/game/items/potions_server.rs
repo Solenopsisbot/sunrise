@@ -878,14 +878,12 @@ pub(crate) mod tests {
     }
 }
 
-/// `MobEffectPart::apply_effect_tick` ticks with a writable server host (#7563): a mod's
-/// `applyEffectTick` writes its level and its holder through the host, for a player and
-/// for a mob, and the effect pass survives the holder going or its effects changing.
+/// `MobEffectPart::apply_effect_tick` ticks with a writable server host for players and mobs (#7563).
 #[cfg(test)]
 pub(crate) mod host_write_effect_tests {
     use super::*;
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering::Relaxed},
     };
     use sunrise_core::geometry::Vec3;
@@ -898,14 +896,59 @@ pub(crate) mod host_write_effect_tests {
     const END_EFFECT: i32 = 0;
     const CLEAR_EFFECTS: i32 = 1;
     const KILL_HOLDER: i32 = 2;
+    const APPEND_EFFECT: i32 = 3;
+    const REPLACE_KEEP: i32 = 4;
+    const REPLACE_END: i32 = 5;
+    const PANIC_ROLLBACK: i32 = 6;
 
     /// The block the tick writes: four above the holder, inside the loaded origin chunk.
     const WRITE: [i32; 3] = [0, 68, 0];
+    /// The block a healthy sibling Part writes during the panic rollback case.
+    const WRITE_HEALTHY: [i32; 3] = [0, 69, 0];
 
     #[derive(Clone)]
     struct HostWriter {
         cadence: Arc<AtomicUsize>,
         applied: Arc<AtomicUsize>,
+        expired: Arc<Mutex<Vec<(mod_api::EffectKey, i32)>>>,
+        attach_healthy_sibling: bool,
+    }
+
+    #[derive(Clone)]
+    struct HealthySibling {
+        applied: Arc<AtomicUsize>,
+    }
+
+    #[mod_api::sunrise_part]
+    impl mod_api::MobEffectPart for HealthySibling {
+        fn should_apply_effect_tick_this_tick(
+            &self,
+            _: &dyn mod_api::Host,
+            event: &mut mod_api::ShouldApplyEffectTickThisTickEvent,
+        ) {
+            event.apply = true;
+        }
+
+        fn apply_effect_tick(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::ApplyEffectTickEvent<'_>,
+        ) {
+            self.applied.fetch_add(1, Relaxed);
+            let level = host.level(event.dimension).expect("the tick's level");
+            let dirt = host.block_state_id("minecraft:dirt").expect("dirt");
+            assert_eq!(
+                level.set_block(
+                    host,
+                    WRITE_HEALTHY,
+                    dirt,
+                    mod_api::BlockUpdateFlags::NEIGHBORS
+                ),
+                Ok(true),
+                "healthy Part commits its own block write"
+            );
+            event.heal(1.0);
+        }
     }
 
     #[derive(Clone)]
@@ -924,10 +967,32 @@ pub(crate) mod host_write_effect_tests {
     #[mod_api::__subscriptions]
     impl mod_api::Hooks for HostWriter {
         fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            let _ = r.effect_key("minecraft:regeneration");
             let key = r.effect_key("test:host-write");
+            if self.attach_healthy_sibling {
+                r.mob_effect_part(
+                    &key,
+                    HealthySibling {
+                        applied: self.applied.clone(),
+                    },
+                )
+                .unwrap();
+            }
             r.mob_effect_part(&key, self.clone()).unwrap();
             let added_only = r.effect_key("test:added-only");
             r.mob_effect_part(&added_only, AddedOnly).unwrap();
+        }
+
+        fn mob_effect_expired(
+            &self,
+            _: &dyn mod_api::Host,
+            event: &mut mod_api::MobEffectExpiredEvent,
+        ) -> mod_api::Flow {
+            self.expired
+                .lock()
+                .unwrap()
+                .push((event.effect, event.amplifier));
+            mod_api::Flow::Continue
         }
     }
 
@@ -981,14 +1046,39 @@ pub(crate) mod host_write_effect_tests {
                     Some(true),
                     "the holder takes the tick's damage"
                 ),
+                APPEND_EFFECT => {
+                    let regen = mod_api::__private::effect_key("minecraft:regeneration")
+                        .expect("regeneration key");
+                    assert!(holder.add_effect(
+                        host,
+                        &mod_api::ActiveEffect::new(regen, 100, 0, false, true, true),
+                    ));
+                }
+                REPLACE_KEEP => {
+                    assert!(holder.remove_effect(host, event.effect));
+                    assert!(holder.add_effect(
+                        host,
+                        &mod_api::ActiveEffect::new(event.effect, 500, 2, false, true, true),
+                    ));
+                }
+                REPLACE_END => {
+                    assert!(holder.remove_effect(host, event.effect));
+                    assert!(holder.add_effect(
+                        host,
+                        &mod_api::ActiveEffect::new(event.effect, 500, 2, false, true, true),
+                    ));
+                    event.keep = false;
+                }
+                PANIC_ROLLBACK => {
+                    event.keep = false;
+                    panic!("intentional effect tick panic for rollback test");
+                }
                 other => panic!("unexpected amplifier {other}"),
             }
         }
     }
 
-    /// Register a subscribed tick effect (`test:host-write`), an unrelated unsubscribed
-    /// content effect (`test:unsubscribed`), and a content effect with only an
-    /// `on_effect_added` Part (`test:added-only`) for this process.
+    /// Register subscribed, unsubscribed, and `on_effect_added`-only content effects for this process.
     fn install() {
         assert!(brewing::register_mod_effects([
             brewing::ModEffect::new(
@@ -1012,11 +1102,22 @@ pub(crate) mod host_write_effect_tests {
         ]));
     }
 
-    fn with_host_writer(cadence: Arc<AtomicUsize>, applied: Arc<AtomicUsize>, run: impl FnOnce()) {
+    fn with_host_writer(
+        cadence: Arc<AtomicUsize>,
+        applied: Arc<AtomicUsize>,
+        expired: Arc<Mutex<Vec<(mod_api::EffectKey, i32)>>>,
+        attach_healthy_sibling: bool,
+        run: impl FnOnce(),
+    ) {
         mod_platform::testing::with_mods(
             Arc::from([mod_api::ModEntry::new(
                 "host-write",
-                Box::new(HostWriter { cadence, applied }),
+                Box::new(HostWriter {
+                    cadence,
+                    applied,
+                    expired,
+                    attach_healthy_sibling,
+                }),
             )]),
             run,
         );
@@ -1027,6 +1128,10 @@ pub(crate) mod host_write_effect_tests {
             "end" => END_EFFECT,
             "clear" => CLEAR_EFFECTS,
             "kill" => KILL_HOLDER,
+            "append" => APPEND_EFFECT,
+            "replace_keep" => REPLACE_KEEP,
+            "replace_end" => REPLACE_END,
+            "panic_rollback" => PANIC_ROLLBACK,
             other => panic!("unexpected case {other}"),
         }
     }
@@ -1038,109 +1143,229 @@ pub(crate) mod host_write_effect_tests {
         if tests::run_fresh_cases(
             "cut_layout::game::server_side::potions_server::host_write_effect_tests::a_player_effect_tick_writes_the_world_through_the_host",
             CASE,
-            &["end", "clear", "kill"],
+            &[
+                "end",
+                "clear",
+                "kill",
+                "append",
+                "replace_keep",
+                "replace_end",
+                "panic_rollback",
+            ],
         ) {
             return;
         }
         let amplifier = case(CASE);
         let cadence = Arc::new(AtomicUsize::new(0));
         let applied = Arc::new(AtomicUsize::new(0));
-        with_host_writer(cadence.clone(), applied.clone(), || {
-            install();
-            tests::with_game(|game| {
-                game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
-                // The tick's holder handle resolves against the game's entity table.
-                tests::bind_local_player(game, 20, 123);
-                game.world
-                    .chunks
-                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let unsubscribed_id = brewing::effect("test:unsubscribed").unwrap().id;
-                let id = brewing::effect("test:host-write").unwrap().id;
-                let added_only_id = brewing::effect("test:added-only").unwrap().id;
-                game.potions
-                    .effects
-                    .add(EffectInstance::new(unsubscribed_id, 40, 0));
-                game.potions
-                    .effects
-                    .add(EffectInstance::new(id, 40, amplifier));
-                game.potions
-                    .effects
-                    .add(EffectInstance::new(added_only_id, 40, 0));
-                game.tick_mob_effects();
+        let expired = Arc::new(Mutex::new(Vec::new()));
+        let panic_case = amplifier == PANIC_ROLLBACK;
+        with_host_writer(
+            cadence.clone(),
+            applied.clone(),
+            expired.clone(),
+            panic_case,
+            || {
+                install();
+                tests::with_game(|game| {
+                    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
+                    // The tick's holder handle resolves against the game's entity table.
+                    tests::bind_local_player(game, 20, 123);
+                    game.world
+                        .chunks
+                        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                    let unsubscribed_id = brewing::effect("test:unsubscribed").unwrap().id;
+                    let id = brewing::effect("test:host-write").unwrap().id;
+                    let added_only_id = brewing::effect("test:added-only").unwrap().id;
+                    game.potions
+                        .effects
+                        .add(EffectInstance::new(unsubscribed_id, 40, 0));
+                    game.potions
+                        .effects
+                        .add(EffectInstance::new(id, 40, amplifier));
+                    game.potions
+                        .effects
+                        .add(EffectInstance::new(added_only_id, 40, 0));
+                    game.tick_mob_effects();
 
-                assert_eq!(
-                    cadence.load(Relaxed),
-                    1,
-                    "only the subscribed effect asked cadence"
-                );
-                assert_eq!(applied.load(Relaxed), 1, "the effect ticked once");
-                let stone = game
-                    .common
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:stone")
-                    .expect("stone");
-                assert_eq!(
-                    game.world.block(WRITE[0], WRITE[1], WRITE[2]),
-                    stone,
-                    "the tick's block write outlives the pass"
-                );
-                match amplifier {
-                    // `keep = false` ends only the subscribed effect; unsubscribed content
-                    // effects stay on the fast path and count down normally.
-                    END_EFFECT => {
-                        assert!(
-                            game.potions.effects.get(id).is_none(),
-                            "the tick ended its own effect"
+                    assert_eq!(
+                        cadence.load(Relaxed),
+                        1,
+                        "only the subscribed effect asked cadence"
+                    );
+                    assert_eq!(
+                        applied.load(Relaxed),
+                        if panic_case { 2 } else { 1 },
+                        "expected effect tick invocation count"
+                    );
+                    let air = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:air")
+                        .expect("air");
+                    let stone = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .expect("stone");
+                    let dirt = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:dirt")
+                        .expect("dirt");
+                    if panic_case {
+                        assert_eq!(
+                            game.world.block(WRITE[0], WRITE[1], WRITE[2]),
+                            air,
+                            "panicking tick's block write must roll back"
                         );
                         assert_eq!(
-                            game.potions
-                                .effects
-                                .get(unsubscribed_id)
-                                .map(|effect| effect.duration),
-                            Some(39),
-                            "the unsubscribed content effect counted down on the fast path"
+                            game.world
+                                .block(WRITE_HEALTHY[0], WRITE_HEALTHY[1], WRITE_HEALTHY[2]),
+                            dirt,
+                            "healthy sibling Part's block write must commit"
                         );
+                    } else {
                         assert_eq!(
-                            game.potions
+                            game.world.block(WRITE[0], WRITE[1], WRITE[2]),
+                            stone,
+                            "the tick's block write outlives the pass"
+                        );
+                    }
+                    let key = mod_api::__private::effect_key("test:host-write").unwrap();
+                    match amplifier {
+                        // `keep = false` ends only the subscribed effect; unsubscribed effects stay on the fast path.
+                        END_EFFECT => {
+                            assert!(
+                                game.potions.effects.get(id).is_none(),
+                                "the tick ended its own effect"
+                            );
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(unsubscribed_id)
+                                    .map(|effect| effect.duration),
+                                Some(39),
+                                "the unsubscribed content effect counted down on the fast path"
+                            );
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(added_only_id)
+                                    .map(|effect| effect.duration),
+                                Some(39),
+                                "the added-only content effect counted down on the fast path"
+                            );
+                            assert!(!game.player.as_ref().unwrap().health.dead_or_dying());
+                        }
+                        CLEAR_EFFECTS => {
+                            assert!(
+                                game.potions.effects.list.is_empty(),
+                                "the tick cleared all player effects"
+                            );
+                            assert!(!game.player.as_ref().unwrap().health.dead_or_dying());
+                        }
+                        KILL_HOLDER => {
+                            assert!(
+                                game.player.as_ref().unwrap().health.dead_or_dying(),
+                                "the tick killed its holder through the host"
+                            );
+                            // Sunrise clears a dead player's effects on the next tick_mob_effects pass.
+                            game.tick_mob_effects();
+                            assert!(
+                                game.potions.effects.list.is_empty(),
+                                "the dead holder's effects left on the next pass"
+                            );
+                        }
+                        APPEND_EFFECT => {
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(unsubscribed_id)
+                                    .map(|effect| effect.duration),
+                                Some(39)
+                            );
+                            assert_eq!(
+                                game.potions.effects.get(id).map(|effect| effect.duration),
+                                Some(39)
+                            );
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(added_only_id)
+                                    .map(|effect| effect.duration),
+                                Some(40),
+                                "pending trailing effect must not tick after structural append"
+                            );
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get("regeneration")
+                                    .map(|effect| effect.duration),
+                                Some(100),
+                                "newly appended effect must not tick in the same pass"
+                            );
+                        }
+                        REPLACE_KEEP => {
+                            let replacement = game
+                                .potions
                                 .effects
-                                .get(added_only_id)
-                                .map(|effect| effect.duration),
-                            Some(39),
-                            "the added-only content effect counted down on the fast path"
-                        );
-                        assert!(!game.player.as_ref().unwrap().health.dead_or_dying());
+                                .get(id)
+                                .expect("replacement effect preserved");
+                            assert_eq!((replacement.duration, replacement.amplifier), (500, 2));
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(added_only_id)
+                                    .map(|effect| effect.duration),
+                                Some(40)
+                            );
+                            assert!(expired.lock().unwrap().is_empty());
+                        }
+                        REPLACE_END => {
+                            let replacement = game
+                                .potions
+                                .effects
+                                .get(id)
+                                .expect("replacement effect preserved when keep = false");
+                            assert_eq!((replacement.duration, replacement.amplifier), (500, 2));
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(added_only_id)
+                                    .map(|effect| effect.duration),
+                                Some(40)
+                            );
+                            assert_eq!(*expired.lock().unwrap(), vec![(key, REPLACE_END)]);
+                        }
+                        PANIC_ROLLBACK => {
+                            assert_eq!(
+                                game.potions.effects.get(id).map(|effect| effect.duration),
+                                Some(39),
+                                "effect continuation must proceed after panicking Part rolls back"
+                            );
+                            assert_eq!(
+                                game.potions
+                                    .effects
+                                    .get(added_only_id)
+                                    .map(|effect| effect.duration),
+                                Some(39)
+                            );
+                        }
+                        other => panic!("unexpected amplifier {other}"),
                     }
-                    CLEAR_EFFECTS => {
-                        assert!(
-                            game.potions.effects.list.is_empty(),
-                            "the tick cleared all player effects"
-                        );
-                        assert!(!game.player.as_ref().unwrap().health.dead_or_dying());
-                    }
-                    KILL_HOLDER => {
-                        assert!(
-                            game.player.as_ref().unwrap().health.dead_or_dying(),
-                            "the tick killed its holder through the host"
-                        );
-                        // A dead player's effects go on the next tick's death pass, as in vanilla.
-                        game.tick_mob_effects();
-                        assert!(
-                            game.potions.effects.list.is_empty(),
-                            "the dead holder's effects left on the next pass"
-                        );
-                    }
-                    other => panic!("unexpected amplifier {other}"),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 
-    /// A mob's pass pauses only at content effects whose own Parts subscribe to the tick
-    /// cadence so they run with the game as their writable host: unrelated content effects
-    /// stay on the fast path without pausing, the write lands, and removing or killing the
-    /// mob mid-tick leaves the pass and the mob's own tick consistent.
+    /// A mob's pass pauses only at subscribed tick effects so they run with a writable host while others stay fast.
     #[test]
     #[ignore = "daily"]
     fn a_mob_effect_tick_writes_the_world_and_survives_its_holder_going() {
@@ -1148,160 +1373,184 @@ pub(crate) mod host_write_effect_tests {
         if tests::run_fresh_cases(
             "cut_layout::game::server_side::potions_server::host_write_effect_tests::a_mob_effect_tick_writes_the_world_and_survives_its_holder_going",
             CASE,
-            &["end", "clear", "kill"],
+            &["end", "clear", "kill", "replace_end"],
         ) {
             return;
         }
         let amplifier = case(CASE);
         let cadence = Arc::new(AtomicUsize::new(0));
         let applied = Arc::new(AtomicUsize::new(0));
-        with_host_writer(cadence.clone(), applied.clone(), || {
-            install();
-            tests::with_game(|game| {
-                game.world
-                    .chunks
-                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-                let unsubscribed = brewing::effect("test:unsubscribed").unwrap();
-                let subscribed = brewing::effect("test:host-write").unwrap();
-                let added_only = brewing::effect("test:added-only").unwrap();
+        let expired = Arc::new(Mutex::new(Vec::new()));
+        with_host_writer(
+            cadence.clone(),
+            applied.clone(),
+            expired.clone(),
+            false,
+            || {
+                install();
+                tests::with_game(|game| {
+                    game.world
+                        .chunks
+                        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                    let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+                    let unsubscribed = brewing::effect("test:unsubscribed").unwrap();
+                    let subscribed = brewing::effect("test:host-write").unwrap();
+                    let added_only = brewing::effect("test:added-only").unwrap();
 
-                // Verify the per-effect fast path directly: only the subscribed effect
-                // requests a host pause; unrelated content effects (with no Part, or with
-                // only an `on_effect_added` Part) answer immediately without suspending.
-                let mut probe = Mob::new(6, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
-                probe.add_effect(unsubscribed.id, 40, 0);
-                probe.add_effect(added_only.id, 40, 0);
-                assert!(
-                    probe
-                        .extra
-                        .effects
-                        .iter()
-                        .all(|effect| effect.registry_index.is_some()),
-                    "both unsubscribed content effects carry resolved registry indices"
-                );
-                assert!(
-                    matches!(
-                        sunrise_sim::mobs::ModEffectTicks::tick_mod_effect(
-                            &*game,
-                            subscribed.index,
-                            &probe,
-                            40,
-                            amplifier,
+                    // Verify per-effect fast path: only subscribed effects pause while unrelated effects answer immediately.
+                    let mut probe = Mob::new(6, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
+                    probe.add_effect(unsubscribed.id, 40, 0);
+                    probe.add_effect(added_only.id, 40, 0);
+                    assert!(
+                        probe
+                            .extra
+                            .effects
+                            .iter()
+                            .all(|effect| effect.registry_index.is_some()),
+                        "both unsubscribed content effects carry resolved registry indices"
+                    );
+                    assert!(
+                        matches!(
+                            sunrise_sim::mobs::ModEffectTicks::tick_mod_effect(
+                                &*game,
+                                subscribed.index,
+                                &probe,
+                                40,
+                                amplifier,
+                            ),
+                            sunrise_sim::mobs::ModEffectAnswer::NeedsHost
                         ),
-                        sunrise_sim::mobs::ModEffectAnswer::NeedsHost
-                    ),
-                    "a subscribed effect pauses for a writable host"
-                );
-                for (name, index) in [
-                    ("test:unsubscribed", unsubscribed.index),
-                    ("test:added-only", added_only.index),
-                ] {
-                    match sunrise_sim::mobs::ModEffectTicks::tick_mod_effect(
-                        &*game, index, &probe, 40, 0,
-                    ) {
-                        sunrise_sim::mobs::ModEffectAnswer::Answered(tick) => {
+                        "a subscribed effect pauses for a writable host"
+                    );
+                    for (name, index) in [
+                        ("test:unsubscribed", unsubscribed.index),
+                        ("test:added-only", added_only.index),
+                    ] {
+                        match sunrise_sim::mobs::ModEffectTicks::tick_mod_effect(
+                            &*game, index, &probe, 40, 0,
+                        ) {
+                            sunrise_sim::mobs::ModEffectAnswer::Answered(tick) => {
+                                assert!(
+                                    tick.keep && tick.actions.is_empty(),
+                                    "{name}: fast-path no-op"
+                                );
+                            }
+                            sunrise_sim::mobs::ModEffectAnswer::NeedsHost => {
+                                panic!("{name} must not suspend the mob tick");
+                            }
+                        }
+                    }
+                    // Non-pausing `ai::tick_effects` debug-asserts against `NeedsHost`, confirming neither unsubscribed effect pauses.
+                    let mut probe_level = sunrise_sim::health::TestLevel::new(0);
+                    sunrise_sim::mobs::ai::tick_effects(
+                        &mut probe,
+                        sunrise_sim::test_resources::server_loop_context(),
+                        &mut probe_level.level(),
+                        Some(&*game),
+                    );
+                    assert_eq!(
+                        probe
+                            .extra
+                            .effects
+                            .iter()
+                            .map(|effect| (effect.id, effect.duration))
+                            .collect::<Vec<_>>(),
+                        vec![(unsubscribed.id, 39), (added_only.id, 39)],
+                        "unsubscribed content effects ticked without pausing"
+                    );
+                    assert_eq!(cadence.load(Relaxed), 0);
+                    assert_eq!(applied.load(Relaxed), 0);
+
+                    // Tick unsubscribed content effects around the subscribed effect alongside a vanilla effect.
+                    let mut mob = Mob::new(7, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                    mob.no_ai = true;
+                    mob.add_effect(unsubscribed.id, 40, 0);
+                    mob.add_effect(subscribed.id, 40, amplifier);
+                    mob.add_effect(added_only.id, 40, 0);
+                    mob.add_effect("minecraft:speed", 40, 0);
+                    game.entities.mobs.push(mob);
+                    game.tick_creature_entities().unwrap();
+
+                    assert_eq!(
+                        cadence.load(Relaxed),
+                        1,
+                        "only the subscribed effect asked cadence"
+                    );
+                    assert_eq!(
+                        applied.load(Relaxed),
+                        1,
+                        "the subscribed effect ticked once"
+                    );
+                    let stone = game
+                        .common
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .expect("stone");
+                    assert_eq!(
+                        game.world.block(WRITE[0], WRITE[1], WRITE[2]),
+                        stone,
+                        "the tick's block write outlives the pass"
+                    );
+                    let mob = &game.entities.mobs[0];
+                    let key = mod_api::__private::effect_key("test:host-write").unwrap();
+                    match amplifier {
+                        // The subscribed effect ended; unsubscribed content effects and vanilla speed stayed fast and counted down.
+                        END_EFFECT => {
                             assert!(
-                                tick.keep && tick.actions.is_empty(),
-                                "{name}: fast-path no-op"
+                                !mob.has_effect(subscribed.id),
+                                "the tick ended its own effect"
                             );
+                            for (effect_id, label) in [
+                                (unsubscribed.id, "unsubscribed content effect before"),
+                                (added_only.id, "added-only content effect after"),
+                                ("minecraft:speed", "vanilla speed after"),
+                            ] {
+                                assert_eq!(
+                                    mob.extra
+                                        .effects
+                                        .iter()
+                                        .find(|effect| effect.id == effect_id)
+                                        .map(|effect| effect.duration),
+                                    Some(39),
+                                    "{label} counted down"
+                                );
+                            }
                         }
-                        sunrise_sim::mobs::ModEffectAnswer::NeedsHost => {
-                            panic!("{name} must not suspend the mob tick");
+                        // The write cleared the effect list under the pass: vanilla's iterator stops.
+                        CLEAR_EFFECTS => {
+                            assert!(mob.extra.effects.is_empty(), "the tick cleared its effects");
                         }
-                    }
-                }
-                // Non-pausing `ai::tick_effects` asserts against `NeedsHost` in debug builds:
-                // ticking both unsubscribed content effects proves neither requests a pause.
-                let mut probe_level = sunrise_sim::health::TestLevel::new(0);
-                sunrise_sim::mobs::ai::tick_effects(
-                    &mut probe,
-                    sunrise_sim::test_resources::server_loop_context(),
-                    &mut probe_level.level(),
-                    Some(&*game),
-                );
-                assert_eq!(
-                    probe
-                        .extra
-                        .effects
-                        .iter()
-                        .map(|effect| (effect.id, effect.duration))
-                        .collect::<Vec<_>>(),
-                    vec![(unsubscribed.id, 39), (added_only.id, 39)],
-                    "unsubscribed content effects ticked without pausing"
-                );
-                assert_eq!(cadence.load(Relaxed), 0);
-                assert_eq!(applied.load(Relaxed), 0);
-
-                // Same mob tick with unsubscribed content effects before and after the
-                // subscribed effect, plus a vanilla effect.
-                let mut mob = Mob::new(7, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
-                mob.no_ai = true;
-                mob.add_effect(unsubscribed.id, 40, 0);
-                mob.add_effect(subscribed.id, 40, amplifier);
-                mob.add_effect(added_only.id, 40, 0);
-                mob.add_effect("minecraft:speed", 40, 0);
-                game.entities.mobs.push(mob);
-                game.tick_creature_entities().unwrap();
-
-                assert_eq!(
-                    cadence.load(Relaxed),
-                    1,
-                    "only the subscribed effect asked cadence"
-                );
-                assert_eq!(
-                    applied.load(Relaxed),
-                    1,
-                    "the subscribed effect ticked once"
-                );
-                let stone = game
-                    .common
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:stone")
-                    .expect("stone");
-                assert_eq!(
-                    game.world.block(WRITE[0], WRITE[1], WRITE[2]),
-                    stone,
-                    "the tick's block write outlives the pass"
-                );
-                let mob = &game.entities.mobs[0];
-                match amplifier {
-                    // The subscribed effect ended; both unsubscribed content effects and
-                    // vanilla speed stayed on the fast path and counted down.
-                    END_EFFECT => {
-                        assert!(
-                            !mob.has_effect(subscribed.id),
-                            "the tick ended its own effect"
-                        );
-                        for (effect_id, label) in [
-                            (unsubscribed.id, "unsubscribed content effect before"),
-                            (added_only.id, "added-only content effect after"),
-                            ("minecraft:speed", "vanilla speed after"),
-                        ] {
-                            assert_eq!(
-                                mob.extra
-                                    .effects
-                                    .iter()
-                                    .find(|effect| effect.id == effect_id)
-                                    .map(|effect| effect.duration),
-                                Some(39),
-                                "{label} counted down"
-                            );
+                        KILL_HOLDER => {
+                            assert!(!mob.alive(), "the tick killed its holder through the host");
                         }
+                        REPLACE_END => {
+                            let replacement = mob
+                                .extra
+                                .effects
+                                .iter()
+                                .find(|effect| effect.id == subscribed.id)
+                                .expect("replacement effect preserved on mob");
+                            assert_eq!((replacement.duration, replacement.amplifier), (500, 2));
+                            assert_eq!(*expired.lock().unwrap(), vec![(key, REPLACE_END)]);
+                            for effect_id in [added_only.id, "minecraft:speed"] {
+                                assert_eq!(
+                                    mob.extra
+                                        .effects
+                                        .iter()
+                                        .find(|effect| effect.id == effect_id)
+                                        .map(|effect| effect.duration),
+                                    Some(40),
+                                    "trailing {effect_id} must not tick after structural replacement"
+                                );
+                            }
+                        }
+                        other => panic!("unexpected amplifier {other}"),
                     }
-                    // The write cleared the effect list under the pass: vanilla's iterator stops.
-                    CLEAR_EFFECTS => {
-                        assert!(mob.extra.effects.is_empty(), "the tick cleared its effects");
-                    }
-                    KILL_HOLDER => {
-                        assert!(!mob.alive(), "the tick killed its holder through the host");
-                    }
-                    other => panic!("unexpected amplifier {other}"),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 }
 

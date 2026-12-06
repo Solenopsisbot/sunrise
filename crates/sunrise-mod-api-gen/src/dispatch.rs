@@ -172,8 +172,7 @@ pub(super) fn is_render(hook: &Hook) -> bool {
 
 fn receiver_mut(hook: &Hook) -> Option<bool> {
     if hook.target == EFFECT_TICK_TARGET {
-        // The effect's action writes the world and its holder through a server
-        // host; its cadence only reads.
+        // The effect action takes a writable server host while its cadence only reads.
         Some(hook.name == "apply_effect_tick")
     } else if hook.target.starts_with("sunrise_client::game::")
         || hook

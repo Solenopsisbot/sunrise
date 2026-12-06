@@ -229,11 +229,7 @@ pub fn effect_key_listens(hook: HookId, key: crate::EffectKey) -> bool {
     }
 }
 
-/// Run each effect Part's cadence and action as one pair, sharing the holder snapshots.
-/// Queued writes remain deferred until this entire dispatch returns.
-///
-/// `host` is the tick's writable server host: a Part's `apply_effect_tick` writes the
-/// world and the holder through it as vanilla's `MobEffect.applyEffectTick` does.
+/// Run each effect Part's cadence and action in one pass with a journaled writable server host per Part.
 pub fn dispatch_mob_effect_tick(
     host: &mut dyn crate::ServerHost,
     tick_count: i32,
@@ -290,30 +286,47 @@ pub fn dispatch_mob_effect_tick(
             continue;
         }
         let changes_len = changes.len();
+        // Open the host transaction inside invoke so any unwind rolls back host writes before the panic fence.
         match crate::runtime::invoke(HookId::ApplyEffectTick, "apply_effect_tick", mod_id, || {
-            let mut event = crate::ApplyEffectTickEvent {
-                effect,
-                dimension,
-                entity,
-                amplifier,
-                holder,
-                health,
-                max_health,
-                food,
-                active_effects,
-                changes: &mut *changes,
-                keep: *keep,
-            };
-            part.apply_effect_tick(host, &mut event);
-            event.keep
+            match crate::HostTransaction::transaction(
+                &mut *host,
+                |host, _| -> Result<bool, core::convert::Infallible> {
+                    let mut event = crate::ApplyEffectTickEvent {
+                        effect,
+                        dimension,
+                        entity,
+                        amplifier,
+                        holder,
+                        health,
+                        max_health,
+                        food,
+                        active_effects,
+                        changes: &mut *changes,
+                        keep: *keep,
+                    };
+                    part.apply_effect_tick(host, &mut event);
+                    Ok(event.keep)
+                },
+            ) {
+                Ok(answered) => Some(answered),
+                Err(crate::TransactionError::Aborted(never)) => match never {},
+                Err(
+                    error @ (crate::TransactionError::InvalidContext
+                    | crate::TransactionError::Unavailable
+                    | crate::TransactionError::CommitRefused),
+                ) => {
+                    log::warn!("mod {mod_id}: apply_effect_tick callback refused: {error:?}");
+                    None
+                }
+            }
         }) {
-            Some(answered) => {
+            Some(Some(answered)) => {
                 *keep = answered;
                 if !*keep {
                     break;
                 }
             }
-            None => {
+            Some(None) | None => {
                 changes.truncate(changes_len);
             }
         }

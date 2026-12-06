@@ -252,12 +252,6 @@ fn registration_refuses_malformed_effect_key_distinctly_from_duplicate() {
     );
 }
 
-struct World;
-impl Host for World {}
-crate::impl_host_areas!(World);
-impl ServerHost for World {}
-crate::impl_server_host_areas!(World);
-
 fn install(mods: &[ModEntry]) -> EffectKey {
     install_parts(mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
     mod_vocab::__private::resolve_effects(["owner:comfort"], |_| Some(0), |_| true).unwrap();
@@ -349,7 +343,7 @@ fn effect_owner_runs_first_even_when_the_dependent_dispatches_first() {
                     trace.lock().unwrap().clear();
                     let mut changes = Vec::new();
                     let mut keep = true;
-                    let mut world = World;
+                    let mut world = crate::testing::FakeHost::new();
                     mod_vocab::__private::dispatch_mob_effect_tick(
                         &mut world,
                         ticks,
@@ -617,4 +611,234 @@ fn effect_key_listens_is_scoped_to_each_effect_and_hook() {
             ));
         });
     });
+}
+
+#[test]
+fn panicking_apply_effect_tick_rolls_back_block_writes_and_keeps_healthy_parts_running() {
+    use mod_vocab::__private::game::{BackendMutRefOf, BackendRefOf};
+    use std::collections::HashMap;
+
+    const BAD_POS: [i32; 3] = [1, 64, 1];
+    const GOOD_POS: [i32; 3] = [2, 64, 2];
+
+    struct JournaledBlockHost {
+        level: LevelRef,
+        blocks: HashMap<[i32; 3], BlockState>,
+        journal: crate::testing::FakeJournal<HashMap<[i32; 3], BlockState>>,
+    }
+
+    impl JournaledBlockHost {
+        fn new() -> Self {
+            Self {
+                level: LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD),
+                blocks: HashMap::new(),
+                journal: crate::testing::FakeJournal::default(),
+            }
+        }
+    }
+
+    impl Host for JournaledBlockHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(BackendRef::of(self))
+        }
+    }
+    crate::impl_host_areas!(JournaledBlockHost, except(entities));
+    impl crate::prelude::EntitiesHost for JournaledBlockHost {
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            (dimension == "minecraft:overworld").then_some(self.level)
+        }
+    }
+    impl ServerHost for JournaledBlockHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(BackendMutRef::of(self))
+        }
+        fn with_transaction_scope(
+            &mut self,
+            callback: &mut dyn for<'loan> FnMut(
+                &'loan mut dyn ServerHost,
+                &'loan TransactionContext,
+            ) -> bool,
+        ) -> Result<bool, TransactionScopeError> {
+            crate::testing::FakeJournal::with_scope(
+                self,
+                |host| &mut host.journal,
+                |host| host.blocks.clone(),
+                |host, kept| host.blocks = kept,
+                callback,
+            )
+        }
+        fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
+            self.journal.matches(tx)
+        }
+    }
+    crate::impl_server_host_areas!(JournaledBlockHost);
+    impl Backend for JournaledBlockHost {}
+    crate::impl_backend_areas!(JournaledBlockHost, except(level_blocks));
+    impl crate::prelude::LevelBlocksBackend for JournaledBlockHost {
+        fn level_block_state(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockState> {
+            (level == self.level)
+                .then(|| self.blocks.get(&pos).copied())
+                .flatten()
+        }
+    }
+    impl BackendMut for JournaledBlockHost {}
+    crate::impl_backend_mut_areas!(JournaledBlockHost, except(level_blocks));
+    impl crate::prelude::LevelBlocksBackendMut for JournaledBlockHost {
+        fn level_set_block(
+            &mut self,
+            level: LevelRef,
+            pos: [i32; 3],
+            state: BlockState,
+            _: BlockUpdateFlags,
+        ) -> Result<bool, LevelWriteError> {
+            if level != self.level {
+                return Err(LevelWriteError::Stale);
+            }
+            self.blocks.insert(pos, state);
+            Ok(true)
+        }
+    }
+
+    #[derive(Clone)]
+    struct PanickingPart(Arc<Mutex<Option<BlockKey>>>);
+    #[mod_api::sunrise_part]
+    impl MobEffectPart for PanickingPart {
+        fn should_apply_effect_tick_this_tick(
+            &self,
+            _: &dyn Host,
+            event: &mut ShouldApplyEffectTickThisTickEvent,
+        ) {
+            event.apply = true;
+        }
+        fn apply_effect_tick(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut ApplyEffectTickEvent<'_>,
+        ) {
+            let state =
+                mod_vocab::__private::block_state_from_ordinal(self.0.lock().unwrap().unwrap(), 0);
+            let level = host.level(event.dimension).unwrap();
+            assert_eq!(
+                level.set_block(host, BAD_POS, state, BlockUpdateFlags::NEIGHBORS),
+                Ok(true)
+            );
+            assert_eq!(level.block_state(host, BAD_POS), Some(state));
+            event.heal(9.0);
+            event.keep = false;
+            panic!("intentional effect tick failure");
+        }
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for PanickingPart {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            *self.0.lock().unwrap() = Some(r.block_key("minecraft:stone"));
+            let effect = r.effect_key("owner:comfort");
+            r.mob_effect_part(&effect, self.clone()).unwrap();
+        }
+    }
+
+    #[derive(Clone)]
+    struct HealthyPart {
+        stone: Arc<Mutex<Option<BlockKey>>>,
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[mod_api::sunrise_part]
+    impl MobEffectPart for HealthyPart {
+        fn should_apply_effect_tick_this_tick(
+            &self,
+            _: &dyn Host,
+            event: &mut ShouldApplyEffectTickThisTickEvent,
+        ) {
+            event.apply = true;
+        }
+        fn apply_effect_tick(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut ApplyEffectTickEvent<'_>,
+        ) {
+            self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let state = mod_vocab::__private::block_state_from_ordinal(
+                self.stone.lock().unwrap().unwrap(),
+                0,
+            );
+            let level = host.level(event.dimension).unwrap();
+            assert_eq!(
+                level.block_state(host, BAD_POS),
+                None,
+                "panicking Part's block write must roll back before healthy Parts run"
+            );
+            assert_eq!(
+                level.set_block(host, GOOD_POS, state, BlockUpdateFlags::NEIGHBORS),
+                Ok(true)
+            );
+            event.heal(2.0);
+        }
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for HealthyPart {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let effect = r.effect_key("owner:comfort");
+            r.mob_effect_part(&effect, self.clone()).unwrap();
+        }
+    }
+
+    let stone_key = Arc::new(Mutex::new(None));
+    let healthy_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mods: Mods = vec![
+        ModEntry::new("owner", Box::new(PanickingPart(stone_key.clone()))),
+        ModEntry::new(
+            "behaviour",
+            Box::new(HealthyPart {
+                stone: stone_key.clone(),
+                runs: healthy_runs.clone(),
+            }),
+        ),
+    ]
+    .into();
+    crate::load_state::with_test_package_inventory(
+        vec![
+            package("owner", None),
+            package("behaviour", Some(DependencyKind::Required)),
+        ],
+        || {
+            crate::testing::with_mods(mods.clone(), || {
+                let effect = install(&mods);
+                let stone = mod_vocab::__private::block_state_from_ordinal(
+                    stone_key.lock().unwrap().unwrap(),
+                    0,
+                );
+                let active_effects = [effect];
+                mod_vocab::__private::validate_effect_part_owners(|_| Some("owner"), |_| true)
+                    .unwrap();
+                let mut host = JournaledBlockHost::new();
+                let mut changes = Vec::new();
+                let mut keep = true;
+                mod_vocab::__private::dispatch_mob_effect_tick(
+                    &mut host,
+                    1,
+                    mod_vocab::__private::ApplyEffectTickCall {
+                        effect,
+                        dimension: "minecraft:overworld",
+                        entity: Some(7),
+                        amplifier: 0,
+                        holder: LivingRef::new(EntityRef::new(WorldEpoch::new(1), 7)),
+                        health: 10.0,
+                        max_health: 20.0,
+                        food: None,
+                        active_effects: &active_effects,
+                        changes: &mut changes,
+                        keep: &mut keep,
+                    },
+                );
+                assert_eq!(host.blocks.get(&BAD_POS), None);
+                assert_eq!(host.blocks.get(&GOOD_POS), Some(&stone));
+                assert_eq!(changes, vec![EffectTickChange::Heal(2.0)]);
+                assert!(
+                    keep,
+                    "panicking Part's keep = false must not cancel continuation"
+                );
+                assert_eq!(healthy_runs.load(std::sync::atomic::Ordering::Relaxed), 1);
+            });
+        },
+    );
 }
