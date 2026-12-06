@@ -430,6 +430,8 @@ paths = [
 ]
 cargo = [
   { package = "sunrise-assets", target = "lib", filter = "" },
+  { package = "sunrise-shaders", target = "lib", filter = "" },
+  { package = "sunrise-shaders", target = "test:it", filter = "" },
   { package = "sunrise-client-render", target = "lib", filter = "hud" },
   { package = "sunrise-client-render", target = "lib", filter = "extras" },
   { package = "sunrise-client-render", target = "test:vanilla_settings", filter = "" },

@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::config::{self, Config};
 use crate::custom::Custom;
 use crate::{
-    ComputeProgram, eval_condition, preprocess, translate_composite, translate_gbuffers,
-    translate_shadow,
+    ComputeProgram, dh_program, eval_condition, preprocess, translate_composite,
+    translate_dh_gbuffers, translate_dh_shadow, translate_gbuffers, translate_shadow,
 };
 use crate::{GbuffersInputs, Macros, Pack, Preprocessed, Program, Properties, Target};
 
@@ -1393,7 +1393,11 @@ fn load_post_inner(
                 }
             }
             loader.load(name.to_string(), group, |v, f| {
-                translate_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                if dh_program(name) {
+                    translate_dh_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                } else {
+                    translate_gbuffers(v, f, Target::Buffers, &inputs, limits)
+                }
             })
         })
     };
@@ -1903,7 +1907,11 @@ fn load_shadow(
             mod_inputs.alpha_test = test;
             loader
                 .load(name.clone(), Group::Shadow, |v, f| {
-                    translate_shadow(v, f, &mod_inputs, limits)
+                    if dh_program(name) {
+                        translate_dh_shadow(v, f, &mod_inputs, limits)
+                    } else {
+                        translate_shadow(v, f, &mod_inputs, limits)
+                    }
                 })
                 .map(|mut p| {
                     p.blend = blend(properties, &p.name).unwrap_or(req.default_blend);
