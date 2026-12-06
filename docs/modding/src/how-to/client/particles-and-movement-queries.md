@@ -186,26 +186,35 @@ let crumb = registrar.register_particle_type(
             Ok(Compound::from([("item".into(), Tag::String(id.into()))]))
         },
     ),
-    ParticleStreamCodec::wire(),
+    ParticleStreamCodec::item_stack(),
 );
 
 // In Hooks::register_particle_providers:
 event.providers.register_special_item(crumb);
 ```
 
-Each spawn draws one small tumbling crumb of the stack the options carry, exactly as vanilla's
-`minecraft:item` particle draws one: the client resolves the stack's ground model when the
-particle spawns, so resource packs and the stack's component overrides choose the sprites, and
-no `assets/<namespace>/particles/<path>.json` is needed or read. It gets no `create_particle`
-callback of its own and the crumbs are untinted; a tinted crumb is an explicit sprite list
+Use `ParticleStreamCodec::item_stack()` (not `ParticleStreamCodec::wire()`) so multiplayer sends
+encode the stack by canonical item identifier, count, damage and component patch rather than local
+`ItemKey` slot indices that can differ across peers.
+
+Each spawn draws one small tumbling crumb of the stack the options carry, reusing Sunrise's
+existing `minecraft:item` (`BreakingItemParticle`) path for crumb shape, motion, reload and
+missing-sprite behavior: the client resolves the stack's ground model when the particle spawns, so
+resource packs and the stack's component overrides choose the sprites. The item-fragment provider
+does not need or use an `assets/<namespace>/particles/<path>.json` sprite set (pack loading still
+scans any `particles/*.json` files present in resource packs). It gets no `create_particle`
+callback of its own, keeps its registered custom key through `client_particle_add` and Polytone
+matching (so `minecraft:item` listeners and overrides do not catch it), and draws its crumbs
+untinted; a tinted crumb is an explicit sprite list
 ([tinting an item crumb](#tinting-an-item-crumb)).
 
 Spawn it with `ty.options(stack)` from a client hook, or send it from a server half with
 `LevelWriteHost::send_particles`; `ParticleOptions::item_stack(ty.key(), stack)` builds the same
 request whichever side you are on. The stack travels through the type's own stream codec, so the
-type must be side `both`. A key with no registered type is refused rather than sent without its
-stack. A scene draws no item fragment: its requests convert without the item tables and are
-refused as `SceneError::BadParticle`.
+type must be side `both`. Unregistered keys, keys registered with a non-`ItemStack` options type,
+and invalid or oversized stacks are refused and return `false`. A GUI scene draws no item
+fragment: both `ty.options(stack)` and `ParticleOptions::item_stack(ty.key(), stack)` convert
+without item tables and are refused as `SceneError::BadParticle`.
 
 A type takes one provider: registering a sprite set or the item-fragment provider for the same
 type later replaces the earlier binding, and a refused listener binds none.

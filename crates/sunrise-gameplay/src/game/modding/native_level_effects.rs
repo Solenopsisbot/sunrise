@@ -258,7 +258,15 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         let registry = self.common.pack.assets.registry;
         let state_ok = |id| registry.state(id).is_some();
-        if !mod_particles_ok(options, state, state_ok, positions, spread, speed) {
+        if !mod_particles_ok(
+            options,
+            state,
+            state_ok,
+            self.items(),
+            positions,
+            spread,
+            speed,
+        ) {
             return false;
         }
         let Some(particle) =

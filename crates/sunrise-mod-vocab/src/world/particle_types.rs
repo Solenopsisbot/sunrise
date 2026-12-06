@@ -150,6 +150,41 @@ impl<T: 'static> ParticleStreamCodec<T> {
         }
     }
 }
+impl ParticleStreamCodec<crate::ItemStack> {
+    /// Encode a stack by canonical item identifier, count, damage and component patch.
+    pub fn item_stack() -> Self {
+        Self::mapped::<(Identifier, u32, Option<u32>, Option<crate::Components>)>(
+            |(id, count, damage, components), registries| {
+                let item = registries
+                    .item(&id)
+                    .ok_or_else(|| format!("unknown item {id}"))?;
+                let mut stack = crate::ItemStack::new(item, count)
+                    .ok_or_else(|| "empty item stack".to_owned())?;
+                if let Some(damage) = damage {
+                    stack.set_damage(damage);
+                }
+                if let Some(components) = components {
+                    stack
+                        .set_components(components.into_nbt())
+                        .map_err(|_| "invalid item components".to_owned())?;
+                }
+                Ok(stack)
+            },
+            |stack, registries| {
+                let id = registries
+                    .item_id(stack.item())
+                    .and_then(Identifier::parse_namespaced)
+                    .ok_or_else(|| "unknown item".to_owned())?;
+                Ok((
+                    id,
+                    stack.count(),
+                    stack.damage_component(),
+                    stack.components().cloned(),
+                ))
+            },
+        )
+    }
+}
 
 fn encode_value(value: &impl Wire, limit: usize) -> Result<Vec<u8>, String> {
     let mut writer = Writer::new();
@@ -214,6 +249,7 @@ impl fmt::Debug for TypedParticleOptions {
 // hidden: the registration table stores each type's erased codecs.
 #[doc(hidden)]
 pub trait ParticleCodec: Send + Sync {
+    fn value_type_id(&self) -> std::any::TypeId;
     fn decode_map(
         &self,
         key: ParticleKey,
@@ -283,6 +319,10 @@ pub fn own_particle_codec(
 }
 
 impl ParticleCodec for OwnedParticleCodec {
+    fn value_type_id(&self) -> std::any::TypeId {
+        self.codec.value_type_id()
+    }
+
     fn decode_map(
         &self,
         key: ParticleKey,
@@ -330,6 +370,9 @@ impl ParticleCodec for OwnedParticleCodec {
 
 pub(crate) struct TypedCodec<T>(pub ParticleMapCodec<T>, pub ParticleStreamCodec<T>);
 impl<T: PartialEq + Send + Sync + 'static> ParticleCodec for TypedCodec<T> {
+    fn value_type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<T>()
+    }
     fn decode_map(
         &self,
         key: ParticleKey,
@@ -364,5 +407,78 @@ impl<T: PartialEq + Send + Sync + 'static> ParticleCodec for TypedCodec<T> {
             view,
             limit,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ItemStack, Tag};
+
+    fn item_view(names: &Names) -> ParticleRegistryView<'_> {
+        ParticleRegistryView {
+            particles: None,
+            items: Some(names),
+            fluids: None,
+        }
+    }
+
+    #[test]
+    fn item_stack_stream_codec_round_trips_across_differing_local_item_slots() {
+        let mut server_items = Names::default();
+        let server_apple = ItemKey(server_items.request("server", "minecraft:apple").unwrap());
+        let server_stick = ItemKey(server_items.request("server", "minecraft:stick").unwrap());
+        let unknown_on_client = ItemKey(
+            server_items
+                .request("server", "example:server_only")
+                .unwrap(),
+        );
+
+        let mut client_items = Names::default();
+        // A client-only mod reserves slot 0 and shifts every shared item key.
+        let _client_only = client_items.request("client_only", "client:extra").unwrap();
+        let client_apple = ItemKey(client_items.request("client", "minecraft:apple").unwrap());
+        let client_stick = ItemKey(client_items.request("client", "minecraft:stick").unwrap());
+        assert_ne!(server_apple, client_apple);
+        assert_ne!(server_stick, client_stick);
+
+        let codec = ParticleStreamCodec::item_stack();
+        let server_view = item_view(&server_items);
+        let client_view = item_view(&client_items);
+
+        let mut stack = ItemStack::new(server_apple, 5).unwrap();
+        stack.set_damage(7);
+        stack
+            .set_components(Compound::from([(
+                "minecraft:item_model".into(),
+                Tag::String("minecraft:stick".into()),
+            )]))
+            .unwrap();
+        let bytes = (codec.encode)(&stack, &server_view, 4096).unwrap();
+        let decoded = (codec.decode)(&bytes, &client_view).unwrap();
+        assert_eq!(decoded.item(), client_apple);
+        assert_eq!(decoded.count(), 5);
+        assert_eq!(decoded.damage_component(), Some(7));
+        assert_eq!(decoded.components(), stack.components());
+
+        let mut explicit_zero = ItemStack::of(server_stick);
+        explicit_zero.set_damage(0);
+        let bytes = (codec.encode)(&explicit_zero, &server_view, 4096).unwrap();
+        let decoded = (codec.decode)(&bytes, &client_view).unwrap();
+        assert_eq!(decoded.item(), client_stick);
+        assert_eq!(decoded.damage_component(), Some(0));
+
+        let mut removed_damage = ItemStack::of(server_stick);
+        removed_damage.clear_damage();
+        let bytes = (codec.encode)(&removed_damage, &server_view, 4096).unwrap();
+        let decoded = (codec.decode)(&bytes, &client_view).unwrap();
+        assert_eq!(decoded.item(), client_stick);
+        assert_eq!(decoded.damage_component(), None);
+        assert_eq!(decoded.components(), removed_damage.components());
+
+        // An unknown item identifier on either peer is refused.
+        let bytes = (codec.encode)(&ItemStack::of(unknown_on_client), &server_view, 4096).unwrap();
+        assert!((codec.decode)(&bytes, &client_view).is_err());
+        assert!((codec.encode)(&ItemStack::of(ItemKey(999)), &server_view, 4096).is_err());
     }
 }

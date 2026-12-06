@@ -564,13 +564,12 @@ pub fn mod_particles_ok(
     options: &ParticleOptions,
     state: Option<BlockStateId>,
     state_ok: impl Fn(BlockStateId) -> bool,
+    items: &sunrise_items::items::Items,
     positions: &[[f64; 3]],
     spread: [f64; 3],
     speed: f64,
 ) -> bool {
     use ParticleType as T;
-    // A native mod's own type: the name has to be namespaced, and a client
-    // draws it only when its pack has the sprite set.
     if let Some(name) = &options.mod_particle {
         let namespaced = name
             .split_once(':')
@@ -578,6 +577,12 @@ pub fn mod_particles_ok(
         if !namespaced {
             return false;
         }
+    }
+    if let Some(value) = &options.typed_particle
+        && let Some(stack) = mod_api::__private::item_stack_of(value)
+        && stack.try_into_engine(items).is_err()
+    {
+        return false;
     }
     let supported = match options.ty {
         T::Block | T::BlockMarker | T::FallingDust | T::DustPillar | T::BlockCrumble => {

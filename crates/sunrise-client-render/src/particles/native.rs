@@ -42,8 +42,7 @@ impl<T: ParticleController> Controller for T {
     }
 }
 
-/// The mods' particle provider table by registered key: set once before the first resource load,
-/// and read by every engine built after.
+/// Mods' particle provider table by registered key, set once before the first resource load.
 static REGISTERED: OnceLock<mod_api::ParticleProviderTable> = OnceLock::new();
 
 /// Sets the mods' particle providers (`register_particle_providers`), once, before

@@ -8,12 +8,7 @@ impl ClientGame<'_> {
         Some(self.item_particle(stack))
     }
 
-    /// The options this client draws for a request: a type bound to vanilla's item-fragment
-    /// provider (`ParticleProviders::register_special_item`) becomes vanilla's item crumb options
-    /// for the stack its value carries, the stack's ground model resolved through this client's
-    /// packs and the stack's components. `None` when such a request's stack cannot be drawn here.
-    /// Every other request, a vanilla crumb already resolved to its sprites included, passes
-    /// through as it came.
+    /// Attach resolved item-fragment sprites while keeping a registered type's identity intact.
     pub(in crate::game) fn resolved_particle_options<'a>(
         &self,
         options: &'a ParticleOptions,
@@ -28,9 +23,11 @@ impl ClientGame<'_> {
         }
         let stack = mod_api::__private::item_stack_of(value)?;
         let stack = stack.try_into_engine(self.common.res.items()).ok()?;
+        let item = self.item_particle(&stack);
         Some(Cow::Owned(ParticleOptions {
-            override_limiter: options.override_limiter,
-            ..self.item_particle(&stack)
+            item: item.item,
+            source: item.source,
+            ..options.clone()
         }))
     }
 }

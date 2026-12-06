@@ -297,19 +297,7 @@ impl dyn ParticleProviders + '_ {
         self.add_sprite_set(ty.key(), particle_provider_factory(ty, factory));
     }
 
-    /// Bind `ty` to vanilla's item-fragment provider (`BreakingItemParticle.Provider`), the one
-    /// NeoForge registers with `registerSpecial` over `ItemParticleOption`: each spawn draws one
-    /// small tumbling crumb of the stack the type's options carry, at the size, lifetime, gravity
-    /// and spread vanilla gives `minecraft:item`.
-    ///
-    /// The type's value is the [`ItemStack`] to draw, so spawn it with `ty.options(stack)`; the
-    /// client resolves that stack's ground model when the particle spawns, with its own resource
-    /// packs and the stack's component overrides choosing the sprites (`ClientHost::item_particle_options`
-    /// resolves the same sprites ahead of time). No `particles/<path>.json` sprite set is needed or
-    /// bound. The crumbs are untinted: the stack, not a colour, is what this provider reads.
-    ///
-    /// A type takes one provider: a later `register_sprite_set` or `register_special_item` for
-    /// the same type replaces this one, and a refused listener binds none of them.
+    /// Bind `ty` to vanilla's untinted item-fragment provider (`BreakingItemParticle.Provider`), replacing any earlier provider for `ty`.
     pub fn register_special_item(&mut self, ty: ParticleType<ItemStack>) {
         self.add_special_item(ty.key());
     }
@@ -423,8 +411,7 @@ pub struct ParticleProviderRegistry {
     bindings: crate::runtime::RegistrationMap<Binding, u32>,
 }
 
-/// What one type's particles are drawn by: a listener installs at most one of these, and a later
-/// registration for the same type replaces an earlier one whichever kind it is.
+/// A particle type's single provider binding; later registrations replace earlier ones.
 enum Binding {
     /// A factory a sprite-set load binds ([`ParticleProviders::register_sprite_set`]).
     SpriteSet(Arc<ParticleProviderFactory>),
@@ -432,9 +419,7 @@ enum Binding {
     ItemFragment,
 }
 
-/// One client startup's particle table: each type's sprite-set factory, and the types vanilla's
-/// item-fragment provider draws. The game hands it to the renderer once, before its first
-/// resource load.
+/// Client startup particle provider table: sprite-set factories and item-fragment types.
 // exhaustive: built only by ParticleProviderRegistry::into_providers.
 #[derive(Default)]
 pub struct ParticleProviderTable {
@@ -453,8 +438,7 @@ impl ParticleProviderTable {
         &self.item_fragments
     }
 
-    /// Whether `key` is bound to vanilla's item-fragment provider, which draws the stack the
-    /// type's options carry as vanilla's item crumb.
+    /// Whether `key` is bound to vanilla's item-fragment provider.
     pub fn is_item_fragment(&self, key: ParticleKey) -> bool {
         self.item_fragments.contains(&key)
     }
@@ -504,8 +488,7 @@ impl ParticleProviderRegistry {
             .finish(REGISTRATION, publish, edits.0.ordered());
     }
 
-    /// The finished table: each type's sprite-set factory and the types bound to vanilla's
-    /// item-fragment provider, the last successful registration for a type winning.
+    /// Finished table of sprite-set factories and item-fragment types, last registration winning.
     pub fn into_providers(self) -> ParticleProviderTable {
         let mut table = ParticleProviderTable::default();
         for (slot, binding) in self.bindings.into_values() {
@@ -572,8 +555,7 @@ mod tests {
         assert!(table.item_fragments().is_empty());
     }
 
-    /// The item-fragment provider takes the type's only binding, whichever kind came first: the
-    /// later registration replaces the earlier one, and a refused listener replaces nothing.
+    /// Later sprite-set or item-fragment registrations replace earlier ones; refused listeners bind nothing.
     #[test]
     fn a_type_takes_either_a_sprite_set_or_the_item_fragment_provider() {
         let mut registry = ParticleProviderRegistry::default();

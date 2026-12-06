@@ -323,12 +323,12 @@ mod tests {
         )
     }
 
-    /// A mod's own item-shedding effect: a registered `ParticleType<ItemStack>` bound to vanilla's
-    /// item-fragment provider, so the type keeps its own key, codecs and limiter flag while the
-    /// client draws the stack's own crumb.
+    /// Registered `ParticleType<ItemStack>` bound to vanilla's item-fragment provider.
     #[derive(Clone, Default)]
     struct ItemFragment {
         ty: Arc<OnceLock<mod_api::ParticleType<mod_api::ItemStack>>>,
+        observed: Arc<Mutex<Vec<mod_api::ParticleKey>>>,
+        cancel_crumb: Arc<AtomicBool>,
     }
 
     #[mod_api::__subscriptions]
@@ -358,7 +358,7 @@ mod tests {
                         )]))
                     },
                 ),
-                mod_api::ParticleStreamCodec::wire(),
+                mod_api::ParticleStreamCodec::item_stack(),
             );
             assert_eq!(self.ty.get_or_init(|| ty).key(), ty.key());
         }
@@ -371,6 +371,20 @@ mod tests {
             event
                 .providers
                 .register_special_item(*self.ty.get().unwrap());
+        }
+
+        fn client_particle_add(
+            &self,
+            event: &mut mod_api::ClientParticleAddEvent<'_>,
+        ) -> mod_api::Flow {
+            let key = event.options.key();
+            self.observed.lock().unwrap().push(key);
+            if self.cancel_crumb.load(Ordering::Relaxed)
+                && self.ty.get().is_some_and(|ty| ty.key() == key)
+            {
+                return mod_api::Flow::Cancel;
+            }
+            mod_api::Flow::Continue
         }
     }
 
@@ -620,9 +634,7 @@ mod tests {
         });
     }
 
-    /// A registered item-fragment type keeps its own key, name and limiter flag, and every spawn —
-    /// `add_particle`, vanilla's item-stack option over that key, and a server's envelope — draws
-    /// vanilla's small tumbling crumb of the stack's own model, with no sprite description.
+    /// A registered item-fragment type keeps its key, limiter flag and crumb rendering across spawns.
     #[test]
     #[ignore = "daily"]
     fn a_registered_item_fragment_type_draws_the_stacks_own_crumb() {
@@ -632,6 +644,8 @@ mod tests {
             mod_platform::testing::with_mods(mods.into(), || {
                 with_client_game(|game| {
                     let ty = *fragment.ty.get().unwrap();
+                    let vanilla_item =
+                        mod_api::__private::particle_named_key("minecraft:item").unwrap();
                     let mut registrations = mod_api::ParticleProviderRegistry::default();
                     native_register_particle_providers(
                         &RegistrationContext::new(),
@@ -647,8 +661,8 @@ mod tests {
                         .particles
                         .0
                         .set_block_state_source(crate::game::particle_block_states);
-                    // The type keeps its own identity without a `particles/<path>.json` sprite set:
-                    // the stack's model, not a declared set, decides the sprite.
+                    game.sync_render_hooks();
+                    // No sprite-set JSON is needed: the stack's model chooses the sprite.
                     assert!(
                         game.pack
                             .source
@@ -691,19 +705,24 @@ mod tests {
 
                     // Minimal particles suppress an ordinary crumb at the same position.
                     game.client.particles.0.particle_level = 2;
+                    fragment.observed.lock().unwrap().clear();
                     let host: &mut dyn ClientHost = game;
                     let ordinary = host.item_particle_options(&stack).unwrap();
                     assert!(host.add_particle(&ordinary, at, [0.0; 3]));
                     game.particle_fixture_tick();
                     assert!(crumb(game).is_empty());
+                    assert_eq!(*fragment.observed.lock().unwrap(), [vanilla_item]);
 
-                    // The registered type overrides Minimal for local and packet spawns.
+                    // Local spawns override Minimal and report the custom key to client_particle_add.
+                    fragment.observed.lock().unwrap().clear();
                     let host: &mut dyn ClientHost = game;
                     assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
                     game.particle_fixture_tick();
                     assert_eq!(crumb(game), [(ParticleType::Item, "item/apple".into())]);
+                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
 
                     // Vanilla's item-stack option over the same registered key.
+                    fragment.observed.lock().unwrap().clear();
                     let host: &mut dyn ClientHost = game;
                     assert!(host.add_particle(
                         &mod_api::ParticleOptions::item_stack(ty.key(), stack.clone()),
@@ -712,16 +731,16 @@ mod tests {
                     ));
                     game.particle_fixture_tick();
                     assert_eq!(crumb(game).len(), 2);
+                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
 
-                    // A server's packet for the type: the envelope carries the stack, so each
-                    // client resolves the model with its own packs.
+                    // Packet delivery resolves the stack locally and reports the custom key.
                     let value = ty.options(stack.clone()).typed().unwrap().clone();
                     let bytes = mod_api::__private::encode_particle_stream(
                         &value,
                         sunrise_protocol::frame::MAX_UNCOMPRESSED,
                     )
                     .unwrap();
-                    game.remote_level_particles(&LevelParticles {
+                    let packet = LevelParticles {
                         particle: Particle {
                             id: MOD_PARTICLE_ID,
                             data: Some(ParticleData::Mod {
@@ -736,8 +755,11 @@ mod tests {
                         max_speed: [0.0; 3],
                         count: 1,
                         randomization: 0,
-                    });
+                    };
+                    fragment.observed.lock().unwrap().clear();
+                    game.remote_level_particles(&packet);
                     game.particle_fixture_tick();
+                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
                     assert_eq!(
                         crumb(game),
                         std::array::from_fn::<_, 3, _>(|_| (
@@ -745,6 +767,17 @@ mod tests {
                             "item/apple".to_owned()
                         ))
                     );
+
+                    // client_particle_add cancels both local and packet spawns for the custom key.
+                    fragment.cancel_crumb.store(true, Ordering::Relaxed);
+                    fragment.observed.lock().unwrap().clear();
+                    let host: &mut dyn ClientHost = game;
+                    assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
+                    game.remote_level_particles(&packet);
+                    game.particle_fixture_tick();
+                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key(), ty.key()]);
+                    assert_eq!(crumb(game).len(), 3);
+                    fragment.cancel_crumb.store(false, Ordering::Relaxed);
 
                     // A stack this client cannot draw is refused, not drawn as something else.
                     let mut too_many = stack.clone();

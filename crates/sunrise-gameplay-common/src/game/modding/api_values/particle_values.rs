@@ -15,6 +15,8 @@ pub enum ParticleValueError {
     InvalidStack,
     /// `item_stack` named a particle key with no registered type to carry the stack.
     ItemStackUnregistered,
+    /// `item_stack` named a registered particle type whose options type is not `ItemStack`.
+    ItemStackTypeMismatch,
 }
 
 fn finite(options: &ApiOptions) -> bool {
@@ -55,23 +57,34 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
     type Error = ParticleValueError;
     fn try_into_engine(&self, context: &C) -> Result<Self::Engine, Self::Error> {
         if let Some(value) = self.typed() {
+            if let Some(stack) = mod_api::__private::item_stack_of(value) {
+                let items = context
+                    .particle_items()
+                    .ok_or(ParticleValueError::InvalidStack)?;
+                stack
+                    .try_into_engine(items)
+                    .map_err(|_| ParticleValueError::InvalidStack)?;
+            }
             return EngineOptions::typed(value.clone()).ok_or(ParticleValueError::UnknownProvider);
         }
         let kind = mod_api::__private::particle_kind(self.key())
             .ok_or(ParticleValueError::UnknownProvider)?;
-        // Vanilla's item-stack option over a mod's own key: the stack is the registered type's
-        // value, so it travels through that type's codec and the client draws its crumbs.
+        // Vanilla's item-stack option over a registered custom key carries that type's ItemStack value.
         if let Some(stack) = &self.item_stack
             && kind == ParticleKind::Custom
         {
             if mod_api::__private::particle_override_limiter(self.key()).is_none() {
                 return Err(ParticleValueError::ItemStackUnregistered);
             }
-            return EngineOptions::typed(mod_api::__private::item_stack_value(
-                self.key(),
-                stack.clone(),
-            ))
-            .ok_or(ParticleValueError::UnknownProvider);
+            let value = mod_api::__private::item_stack_value(self.key(), stack.clone())
+                .ok_or(ParticleValueError::ItemStackTypeMismatch)?;
+            let items = context
+                .particle_items()
+                .ok_or(ParticleValueError::InvalidStack)?;
+            stack
+                .try_into_engine(items)
+                .map_err(|_| ParticleValueError::InvalidStack)?;
+            return EngineOptions::typed(value).ok_or(ParticleValueError::UnknownProvider);
         }
         if mod_api::__private::particle_override_limiter(self.key()).is_some() {
             return Err(ParticleValueError::UnknownProvider);
@@ -317,11 +330,18 @@ mod tests {
         );
     }
 
-    /// Vanilla's item-stack option over a mod's own key becomes that registered type's value, so
-    /// the stack travels through the type's codec; a key with no registered type is refused.
+    /// Stack-typed options validate limits and registered value types at conversion and send admission.
     #[test]
     fn an_item_stack_over_a_mod_key_is_that_registered_types_value() {
-        struct Register;
+        use crate::game::lan_particle_data::{decode_mod_particle, server_particle_from_options};
+        use crate::game::native_hooks::mod_particles_ok;
+        use std::sync::{Arc, OnceLock};
+
+        #[derive(Clone, Default)]
+        struct Register {
+            crumb: Arc<OnceLock<mod_api::ParticleType<mod_api::ItemStack>>>,
+            measured: Arc<OnceLock<mod_api::ParticleType<u32>>>,
+        }
         #[mod_api::__subscriptions]
         impl mod_api::Hooks for Register {
             fn register(
@@ -329,24 +349,63 @@ mod tests {
                 registrar: &mut dyn mod_api::Registrar,
                 _: &mod_api::RegistrationContext,
             ) {
-                registrar.register_particle_type::<mod_api::ItemStack>(
+                let crumb = registrar.register_particle_type::<mod_api::ItemStack>(
                     "crumb",
-                    false,
+                    true,
                     mod_api::ParticleMapCodec::new(
                         |_, _| Err("no structured item crumbs here".into()),
                         |_, _| Err("no structured item crumbs here".into()),
                     ),
+                    mod_api::ParticleStreamCodec::item_stack(),
+                );
+                let _ = self.crumb.set(crumb);
+                let measured = registrar.register_particle_type::<u32>(
+                    "measured",
+                    false,
+                    mod_api::ParticleMapCodec::new(
+                        |_, _| Err("unused".into()),
+                        |_, _| Err("unused".into()),
+                    ),
                     mod_api::ParticleStreamCodec::wire(),
                 );
+                let _ = self.measured.set(measured);
             }
         }
-        let entries = [mod_api::ModEntry::new("test", Box::new(Register))];
+        let register = Register::default();
+        let entries = [mod_api::ModEntry::new("test", Box::new(register.clone()))];
         mod_platform::__private::part_tests::install_parts_fixture(&entries).unwrap();
-        crate::game::api_values::resolve_stack_boundary_test_items();
+        mod_api::__private::resolve_items(["minecraft:apple", "minecraft:stick"]).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "sunrise-particle-values-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:apple":{"minecraft:max_stack_size":64},"minecraft:stick":{"minecraft:max_stack_size":64}}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let items = sunrise_items::items::Items::catalog(
+            &root,
+            &sunrise_world::loot::PackOverlay::NONE,
+            &defaults,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
         mod_api::__private::resolve_particles(
-            ["minecraft:item", "test:crumb", "test:asset"],
+            [
+                "minecraft:item",
+                "test:crumb",
+                "test:measured",
+                "test:asset",
+            ],
             |id| {
-                if id == "test:crumb" || id == "test:asset" {
+                if id.starts_with("test:") {
                     Some(ParticleKind::Custom)
                 } else {
                     ParticleType::from_name(id).map(|ty| ParticleKind::Vanilla(ty as u32))
@@ -354,14 +413,17 @@ mod tests {
             },
         )
         .unwrap();
+        let crumb_ty = *register.crumb.get().unwrap();
+        let measured_ty = *register.measured.get().unwrap();
         let stack =
-            mod_api::ItemStack::of(mod_api::__private::item_key("minecraft:stick").unwrap());
-        let key = mod_api::__private::particle_named_key("test:crumb").unwrap();
+            mod_api::ItemStack::of(mod_api::__private::item_key("minecraft:apple").unwrap());
+        let key = crumb_ty.key();
         let engine = ApiOptions::item_stack(key, stack.clone())
-            .try_into_engine(&())
+            .try_into_engine(&items)
             .unwrap();
         let value = engine
             .typed_particle
+            .clone()
             .expect("the stack is the type's value");
         assert_eq!(value.key(), key);
         assert_eq!(engine.mod_particle.as_deref(), Some("test:crumb"));
@@ -370,11 +432,71 @@ mod tests {
             mod_api::__private::item_stack_of(&value),
             Some(stack.clone())
         );
+        assert!(mod_particles_ok(
+            &engine,
+            None,
+            |_| true,
+            &items,
+            &[[0.0; 3]],
+            [0.0; 3],
+            0.0,
+        ));
+        // Packet round-trip preserves typed_particle and override_limiter.
+        let server_particle = server_particle_from_options(&engine, None).unwrap();
+        let sunrise_sim::lan::server_effects::ServerParticleData::Mod { name, options } =
+            &server_particle.data
+        else {
+            panic!("expected mod particle envelope");
+        };
+        let decoded = decode_mod_particle(name, options).unwrap();
+        assert_eq!(decoded.typed_particle, engine.typed_particle);
+        assert_eq!(decoded.override_limiter, engine.override_limiter);
+        assert!(decoded.override_limiter);
+
+        // Oversized stacks are refused at both conversion and server send admission.
+        let mut oversized = stack.clone();
+        oversized.set_count(99).unwrap();
+        assert_eq!(
+            crumb_ty.options(oversized.clone()).try_into_engine(&items),
+            Err(ParticleValueError::InvalidStack)
+        );
+        assert_eq!(
+            ApiOptions::item_stack(key, oversized.clone()).try_into_engine(&items),
+            Err(ParticleValueError::InvalidStack)
+        );
+        let direct_oversized =
+            EngineOptions::typed(crumb_ty.options(oversized).typed().unwrap().clone()).unwrap();
+        assert!(!mod_particles_ok(
+            &direct_oversized,
+            None,
+            |_| true,
+            &items,
+            &[[0.0; 3]],
+            [0.0; 3],
+            0.0,
+        ));
+
+        // Without item tables (as in GUI scenes), both forms are refused.
+        assert_eq!(
+            crumb_ty.options(stack.clone()).try_into_engine(&()),
+            Err(ParticleValueError::InvalidStack)
+        );
+        assert_eq!(
+            ApiOptions::item_stack(key, stack.clone()).try_into_engine(&()),
+            Err(ParticleValueError::InvalidStack)
+        );
+
+        // A key registered with a non-ItemStack options type is refused at conversion.
+        assert_eq!(
+            ApiOptions::item_stack(measured_ty.key(), stack.clone()).try_into_engine(&items),
+            Err(ParticleValueError::ItemStackTypeMismatch)
+        );
+
         // An asset-only type has no codec to carry a stack.
         let asset = mod_api::__private::particle_named_key("test:asset").unwrap();
         assert_eq!(
-            ApiOptions::item_stack(asset, stack.clone())
-                .try_into_engine(&())
+            ApiOptions::item_stack(asset, stack)
+                .try_into_engine(&items)
                 .map(|_| ()),
             Err(ParticleValueError::ItemStackUnregistered)
         );

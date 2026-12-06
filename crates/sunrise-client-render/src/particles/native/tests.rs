@@ -1395,3 +1395,161 @@ fn the_block_state_table_is_not_asked_while_no_provider_particle_is_ready() {
     e.tick(&level);
     assert_eq!(ASKED.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn item_fragment_preserves_custom_key_through_admission_and_polytone_matching() {
+    use std::sync::atomic::AtomicBool;
+    use sunrise_assets::resource_source::{Resource, ResourceSource};
+
+    static OBSERVED: Mutex<Vec<(Option<mod_api::ParticleKey>, Option<String>, bool)>> =
+        Mutex::new(Vec::new());
+    static CANCEL: AtomicBool = AtomicBool::new(false);
+
+    fn particle_add_probe(
+        options: &ParticleOptions,
+        _: &mut [f64; 3],
+        _: &mut [f64; 3],
+        override_limiter: bool,
+        _: bool,
+    ) -> bool {
+        OBSERVED.lock().unwrap().push((
+            options.typed_particle.as_ref().map(|v| v.key()),
+            options.mod_particle.as_deref().map(str::to_owned),
+            override_limiter,
+        ));
+        !CANCEL.load(Ordering::Relaxed)
+    }
+
+    struct Register(Arc<std::sync::OnceLock<mod_api::ParticleType<mod_api::ItemStack>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Register {
+        fn register(
+            &self,
+            registrar: &mut dyn mod_api::Registrar,
+            _: &mod_api::RegistrationContext,
+        ) {
+            let ty = registrar.register_particle_type::<mod_api::ItemStack>(
+                "crumb",
+                true,
+                mod_api::ParticleMapCodec::new(
+                    |_, _| Err("unused".into()),
+                    |_, _| Err("unused".into()),
+                ),
+                mod_api::ParticleStreamCodec::item_stack(),
+            );
+            let _ = self.0.set(ty);
+        }
+    }
+
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let entries = [mod_api::ModEntry::new(
+        "mymod",
+        Box::new(Register(slot.clone())),
+    )];
+    mod_platform::__private::part_tests::install_parts_fixture(&entries).unwrap();
+    mod_api::__private::resolve_items(["minecraft:apple"]).unwrap();
+    mod_api::__private::resolve_particles(["minecraft:item", "mymod:crumb"], |id| match id {
+        "mymod:crumb" => Some(mod_api::__private::ParticleKind::Custom),
+        _ => Some(mod_api::__private::ParticleKind::Vanilla(
+            crate::particles::ParticleType::Item as u32,
+        )),
+    })
+    .unwrap();
+    let ty = *slot.get().unwrap();
+    let mut registry = mod_api::ParticleProviderRegistry::default();
+    (&mut registry as &mut dyn mod_api::ParticleProviders).register_special_item(ty);
+
+    let pack = ResourceSource::indexed(
+        [
+            (
+                "assets/minecraft/polytone/particle_modifiers/item.json".into(),
+                Resource::bytes(br#"{"red":"0.25"}"#.to_vec()),
+            ),
+            (
+                "assets/mymod/polytone/particle_modifiers/crumb.json".into(),
+                Resource::bytes(br#"{"life":"77"}"#.to_vec()),
+            ),
+        ]
+        .into(),
+    );
+    let blocks: &'static BlockRegistry = Box::leak(Box::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::String("minecraft:air".into())]),
+            ),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    ));
+    let polytone = Arc::new(crate::particles::polytone::Registry::read(
+        &pack,
+        Default::default(),
+        blocks,
+    ));
+
+    let mut e = ParticleEngine::with_factories(&[], &registry.into_providers());
+    e.set_polytone(Some(polytone));
+    e.set_mod_hooks(crate::mod_hooks::ModHooks {
+        particle_add: Some(particle_add_probe),
+    });
+    let scene = Scene::new();
+    let level = scene.level();
+    let stack = mod_api::ItemStack::of(mod_api::__private::item_key("minecraft:apple").unwrap());
+    let typed = ty.options(stack).typed().unwrap().clone();
+    let mut options = ParticleOptions::typed(typed).unwrap();
+    options.item = Some(vec!["item/apple".into()]);
+    options.source = Some("minecraft:apple".into());
+
+    OBSERVED.lock().unwrap().clear();
+    CANCEL.store(false, Ordering::Relaxed);
+    assert!(e.add_with(Some(&level), &options, [1.0; 3], [0.0; 3], false, false));
+    e.tick(&level);
+    assert_eq!(
+        *OBSERVED.lock().unwrap(),
+        [(Some(ty.key()), Some("mymod:crumb".into()), true)]
+    );
+    let spawned = e.live().next().expect("admitted crumb spawned");
+    assert_eq!(spawned.ty, crate::particles::ParticleType::Item);
+    assert_eq!(spawned.rgba[0], 1.0);
+    assert_eq!(spawned.lifetime, 77);
+
+    // Packet delivery preserves both typed_particle and override_limiter through handle_level_particles.
+    let mut packet = sunrise_protocol::packets::play::LevelParticles {
+        particle: sunrise_protocol::entity_data::Particle { id: 0, data: None },
+        override_limiter: false,
+        always_show: false,
+        pos: [1.0; 3],
+        dist: [0.0; 3],
+        max_speed: [0.0; 3],
+        count: 1,
+        randomization: 0,
+    };
+    let mut random = sunrise_core::random::LegacyRandom::new(7);
+    OBSERVED.lock().unwrap().clear();
+    CANCEL.store(true, Ordering::Relaxed);
+    e.handle_level_particles(&mut random, Some(&level), &packet, &options);
+    e.tick(&level);
+    assert_eq!(
+        *OBSERVED.lock().unwrap(),
+        [(Some(ty.key()), Some("mymod:crumb".into()), true)]
+    );
+    assert_eq!(
+        e.len(),
+        1,
+        "cancelled packet spawn must not create a second crumb"
+    );
+
+    // Verify created_requests retains typed_particle and override_limiter across packet spawns.
+    CANCEL.store(false, Ordering::Relaxed);
+    e.created_requests = Some(Vec::new());
+    packet.count = 2;
+    e.handle_level_particles(&mut random, Some(&level), &packet, &options);
+    let created = e.created_requests.take().unwrap();
+    assert_eq!(created.len(), 2);
+    for (req, _, _) in created {
+        assert_eq!(req.typed_particle, options.typed_particle);
+        assert_eq!(req.override_limiter, options.override_limiter);
+    }
+}

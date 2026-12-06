@@ -62,6 +62,7 @@ impl GameLevel<'_> {
                 options,
                 state,
                 state_ok,
+                self.items,
                 std::slice::from_ref(&at),
                 spread,
                 speed,

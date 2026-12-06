@@ -42,8 +42,7 @@ pub struct ParticleOptions {
     /// model as resolved for the ground.
     pub item: Option<Vec<String>>,
     /// Stack sent by `ServerLevel.sendParticles`; clients resolve its ground model at seed 0.
-    /// Invalid, unknown or oversized stacks cause the send to return false. For a registered
-    /// type's key, the stack is that type's value: see [`ParticleOptions::item_stack()`].
+    /// Invalid, unknown, oversized or mismatched-type stacks return false; see [`ParticleOptions::item_stack()`].
     pub item_stack: Option<crate::ItemStack>,
     /// `GeyserParticleOptions.waterBlocks` and `GeyserBaseParticleOptions`'
     /// `waterBlocks` and `burstImpulseBase` (0 where the type has none).
@@ -115,9 +114,7 @@ impl ParticleOptions {
             ..Self::simple(ty)
         }
     }
-    /// `ItemParticleOption`: the stack's layer particle sprites (`BreakingItemParticle`).
-    /// This is the local rendering form, resolved by the client's own model resolver; a server
-    /// send carries [`ParticleOptions::item_stack()`] instead.
+    /// `ItemParticleOption`: local layer sprites (`BreakingItemParticle`); server sends use [`ParticleOptions::item_stack()`].
     pub fn item(ty: ParticleKey, layers: Vec<String>) -> Self {
         Self {
             item: Some(layers),

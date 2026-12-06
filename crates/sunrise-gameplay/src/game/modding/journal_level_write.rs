@@ -460,6 +460,7 @@ impl LevelWriteHost for JournalLevelWrite<'_, '_> {
             &options,
             state,
             |id| registry.state(id).is_some(),
+            GameItems::items(&*self.game),
             std::slice::from_ref(&at),
             spread,
             speed,

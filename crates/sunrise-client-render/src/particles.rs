@@ -1038,8 +1038,7 @@ pub struct ParticleEngine {
     /// The item particles' sprites (`BreakingItemParticle`'s slime ball, snowball
     /// and cobweb models, resolved for the ground), one per model layer.
     pub item_sprites: HashMap<ParticleType, Vec<String>>,
-    /// The types bound to vanilla's item-fragment provider (`ParticleProviders::register_special_item`):
-    /// the client resolves each spawn's stack and draws it as vanilla's item crumb.
+    /// Types bound to vanilla's item-fragment provider (`ParticleProviders::register_special_item`).
     item_fragments: HashSet<ParticleKey>,
 }
 /// `ElderGuardianParticle.lifetime`.
@@ -1211,9 +1210,7 @@ impl ParticleEngine {
     pub fn set_mod_hooks(&mut self, hooks: crate::mod_hooks::ModHooks) {
         self.mod_hooks = hooks;
     }
-    /// Whether `key` is bound to vanilla's item-fragment provider
-    /// (`ParticleProviders::register_special_item`). The game resolves such a spawn's stack with
-    /// its own item models and hands this engine the stack's layer sprites as vanilla's item crumb.
+    /// Whether `key` is bound to vanilla's item-fragment provider.
     pub fn is_item_fragment(&self, key: ParticleKey) -> bool {
         self.item_fragments.contains(&key)
     }
@@ -2036,6 +2033,55 @@ impl ParticleEngine {
             }
         }
         q
+    }
+
+    fn make_breaking_item(
+        &mut self,
+        ty: ParticleType,
+        layers: &[String],
+        tint: Option<[f32; 4]>,
+        p: [f64; 3],
+        v: [f64; 3],
+        r: &mut LegacyRandom,
+    ) -> Particle {
+        let sprite = if ty == ParticleType::SulfurCubeGoo {
+            self.first(ty)
+        } else if layers.is_empty() {
+            Sprite::Index(u32::MAX)
+        } else {
+            let i = self.random.next_int_bound(layers.len() as i32).unwrap_or(0);
+            Sprite::Named(layers[i as usize].clone())
+        };
+        let mut q = Particle::moving(r, ty, p, [0.0; 3]);
+        q.sprite = sprite;
+        q.gravity = 1.0;
+        q.size /= 2.0;
+        let uo = r.next_float() * 3.0;
+        let vo = r.next_float() * 3.0;
+        q.uv = [(uo + 1.0) / 4.0, vo / 4.0, uo / 4.0, (vo + 1.0) / 4.0];
+        if let Some(color) = tint {
+            for i in 0..3 {
+                q.rgba[i] *= color[i];
+            }
+        }
+        if ty == ParticleType::Item {
+            for i in 0..3 {
+                q.velocity[i] = q.velocity[i] * f64::from(0.1f32) + v[i];
+            }
+        }
+        q
+    }
+
+    pub(super) fn make_item_fragment(
+        &mut self,
+        o: &ParticleOptions,
+        p: [f64; 3],
+        v: [f64; 3],
+        seed: i64,
+    ) -> Option<Particle> {
+        let layers = o.item.as_deref()?;
+        let mut local = LegacyRandom::new(seed);
+        Some(self.make_breaking_item(ParticleType::Item, layers, None, p, v, &mut local))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3282,40 +3328,13 @@ impl ParticleEngine {
             }
             // BreakingItemParticle: a crumb of the item's sprite.
             T::Item | T::ItemSlime | T::ItemSnowball | T::ItemCobweb | T::SulfurCubeGoo => {
-                let sprite = if ty == T::SulfurCubeGoo {
-                    self.first(ty)
-                } else {
-                    // ItemStackRenderState.pickParticleMaterial.
-                    let layers = match ty {
-                        T::Item => o.item.clone().unwrap_or_default(),
-                        _ => self.item_sprites.get(&ty).cloned().unwrap_or_default(),
-                    };
-                    if layers.is_empty() {
-                        Sprite::Index(u32::MAX)
-                    } else {
-                        let i = self.random.next_int_bound(layers.len() as i32).unwrap_or(0);
-                        Sprite::Named(layers[i as usize].clone())
-                    }
+                let layers = match ty {
+                    T::SulfurCubeGoo => Vec::new(),
+                    T::Item => o.item.clone().unwrap_or_default(),
+                    _ => self.item_sprites.get(&ty).cloned().unwrap_or_default(),
                 };
-                let mut q = Particle::moving(r, ty, p, [0.0; 3]);
-                q.sprite = sprite;
-                q.gravity = 1.0;
-                q.size /= 2.0;
-                let uo = r.next_float() * 3.0;
-                let vo = r.next_float() * 3.0;
-                q.uv = [(uo + 1.0) / 4.0, vo / 4.0, uo / 4.0, (vo + 1.0) / 4.0];
-                // The spawn's colour, white unless a mod gave one (`ParticleOptions::with_color`).
-                if ty.is_item_crumb() {
-                    for i in 0..3 {
-                        q.rgba[i] *= o.color[i];
-                    }
-                }
-                if ty == T::Item {
-                    for i in 0..3 {
-                        q.velocity[i] = q.velocity[i] * f64::from(0.1f32) + v[i];
-                    }
-                }
-                q
+                let tint = ty.is_item_crumb().then_some(o.color);
+                self.make_breaking_item(ty, &layers, tint, p, v, r)
             }
             // FireworkParticles.OverlayParticle: the flash of an explosion.
             T::Flash => {
