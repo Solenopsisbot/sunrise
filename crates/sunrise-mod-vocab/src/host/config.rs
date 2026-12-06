@@ -30,12 +30,7 @@ pub trait ConfigHost {
     /// The level in place (`minecraft:overworld`), for a hook that isn't told
     /// which it runs in.
     fn dimension(&self) -> &'static str;
-    /// Side: both.
-    /// Whether the server's ticking is frozen (`TickRateManager.isFrozen`, `/tick freeze`). A
-    /// frozen server still runs the ticks `/tick step` asks for, so `server_tick_start`'s
-    /// `world_running` can be true while this is true. Always `None` on a client, which follows
-    /// its server's. A read-only send boundary that has no live level answers it from the server
-    /// clock, so a `block_entity_update_tag` listener can draw a machine at rest.
+    /// Side: both. Whether the server's ticking is frozen (`TickRateManager.isFrozen`, `/tick freeze`), `None` on clients.
     fn tick_rate_is_frozen(&self) -> Option<bool>;
     /// Side: both.
     /// Whether the server's current tick still has time before the next one is

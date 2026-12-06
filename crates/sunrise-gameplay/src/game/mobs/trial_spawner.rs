@@ -124,17 +124,15 @@ impl crate::game::ServerGame<'_> {
     /// states with `trial_spawner_state=active`, the only ones whose tag
     /// holds `next_mob_spawns_at` (`TrialSpawnerStateData.getUpdateTag`).
     pub(in crate::game::server_side) fn lan_update_tag_sources(
-        &self,
+        &mut self,
         encoder: &mut sunrise_sim::lan::chunks::ChunkEncoder,
     ) {
-        encoder.mod_update_tag = Some(|pos, entity, send| {
+        encoder.mod_update_tag = Some(|pos, entity, boundary| {
             let mut tag = None;
-            crate::game::ServerGame::api_block_entity_update_tag(pos, entity, send, &mut tag);
+            crate::game::ServerGame::api_block_entity_update_tag(pos, entity, boundary, &mut tag);
             tag
         });
-        if let Some(send) = self.encoder_send_level(self.common.dim) {
-            encoder.set_send_level(send);
-        }
+        self.sync_chunk_encoder_send_level(encoder);
         let registry = self.common.pack.assets.registry;
         encoder.trial_active = (0..registry.len() as u32)
             .filter(|&i| {

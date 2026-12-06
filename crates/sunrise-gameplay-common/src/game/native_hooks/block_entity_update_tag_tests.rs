@@ -1,21 +1,25 @@
-//! `block_entity_update_tag`: the block entity's level and the send boundary's read host.
+//! `block_entity_update_tag`: level identity and the chunk-send boundary read host.
 #![cfg(test)]
 
 #[cfg(test)]
 mod tests {
-    use crate::game::native_hooks::block_entity_update_tag::ChunkSendHost;
+    use crate::game::native_hooks::block_entity_update_tag::{ChunkSendHost, SendSettingsLookup};
+    use crate::game::native_hooks::mod_settings::SharedSettings;
     use crate::game::native_hooks::{NativeHookHost, ResidentReadBlockEntity};
     use mod_api::prelude::ItemsHost as _;
     use mod_api::{
         BlockEntityPart, BlockEntityUpdateTagEvent, DimensionKey, Hooks, ItemStack, LevelRef,
-        ModEntry, WorldEpoch,
+        ModEntry, SettingAccessError, SettingKey, SettingSpec, SettingValue, WorldEpoch,
     };
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
     use sunrise_core::nbt::{Compound, Tag};
     use sunrise_level::containers::{ModBlockEntity, ModBlockEntityFields};
     use sunrise_level::world::World;
+    use sunrise_sim::lan::chunks::{ModSendBoundary, ModSendConfig, ModSendLevel};
 
-    /// What a listener read of the level it was given.
+    /// Observations recorded by the probe listener during `block_entity_update_tag`.
     #[derive(Debug, PartialEq)]
     struct Seen {
         pos: [i32; 3],
@@ -46,7 +50,7 @@ mod tests {
                 day_time: event.level.day_time(host),
                 frozen: host.tick_rate_is_frozen(),
             });
-            // The tag a client gets carries the level it was built for.
+            // Carry the level dimension in the client tag.
             Some(Compound::from([(
                 "level".into(),
                 Tag::String(event.level.dimension_id().into()),
@@ -67,9 +71,9 @@ mod tests {
         }
     }
 
-    /// Run `run` with the probe registered as `test:probe`, the only block entity type.
+    /// Run `run` with the probe registered as `test:probe`.
     fn with_probe(seen: &Arc<Mutex<Vec<Seen>>>, run: impl FnOnce()) {
-        // The mod's namespace owns the type: bare `block_entity_type("probe")` is `test:probe`.
+        // Bare `block_entity_type("probe")` resolves under the mod namespace `test:probe`.
         let mods: mod_api::Mods = vec![ModEntry::new("test", Box::new(Probe(seen.clone())))].into();
         mod_platform::testing::with_mods(mods.clone(), || {
             mod_platform::__private::part_tests::install_parts_fixture(&mods)
@@ -89,7 +93,7 @@ mod tests {
         });
     }
 
-    /// Ask the hook once for `level` from `host`, as a chunk send does.
+    /// Dispatch `block_entity_update_tag` once for `level` from `host`.
     fn ask(host: &dyn mod_api::Host, level: LevelRef, pos: [i32; 3]) -> Option<Compound> {
         let row = ModBlockEntity::new("test:probe".into(), ModBlockEntityFields::default());
         let data = ResidentReadBlockEntity::stored(&row);
@@ -103,9 +107,7 @@ mod tests {
         tag
     }
 
-    /// The hook is asked with the level the block entity is in, and its read-only host answers
-    /// that level's own time and the server clock's freeze state: a parked dimension's block
-    /// entity is not told the owner's level.
+    /// Hook receives its own level and send-boundary read host while refusing other levels' times.
     #[test]
     fn the_update_tag_is_asked_with_its_own_level_and_its_send_boundary_host() {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -138,8 +140,7 @@ mod tests {
                 }]
             );
 
-            // The overworld's handle, from the same boundary: told as its own level, and the
-            // boundary answers nothing of this level's time for it.
+            // A different level handle refuses time reads on this boundary.
             let overworld =
                 LevelRef::with_generation(WorldEpoch::new(9), DimensionKey::OVERWORLD, 0);
             ask(&host, overworld, [0, 64, 0]);
@@ -158,8 +159,7 @@ mod tests {
         });
     }
 
-    /// The game rebuilds the boundary before every send pass, so a tick that advanced the
-    /// level's time or ran `/tick freeze` hands the hook the values that pass holds.
+    /// Rebuilding the send boundary on a later pass hands the hook refreshed times and freeze state.
     #[test]
     fn a_later_pass_hands_the_hook_the_levels_new_time_and_freeze_state() {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -195,8 +195,7 @@ mod tests {
         });
     }
 
-    /// A listener that encodes an item stack into its tag reads the load-owned item table
-    /// through the send boundary's host, as it does on any host: `to_nbt` and `id` answer.
+    /// Listeners encode item stacks via load-owned item keys through the send-boundary host.
     #[test]
     fn a_listener_encodes_an_item_stack_with_the_send_boundary_host() {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -229,10 +228,7 @@ mod tests {
         });
     }
 
-    /// `ChunkEncoder` carries only the plain `Copy` `ModSendLevel`: encoding a chunk without
-    /// a matching mod block entity never builds `ChunkSendHost`, while both chunk send and
-    /// single-block update (`change_tag`) construct it on the stack at dispatch with the
-    /// exact `LevelRef`, times, and freeze state.
+    /// `ChunkEncoder` builds `ChunkSendHost` on the stack only when a matching block entity dispatches.
     #[test]
     fn chunk_send_and_single_block_update_build_host_only_at_dispatch() {
         use std::collections::HashMap;
@@ -241,7 +237,7 @@ mod tests {
         use sunrise_level::containers::BlockEntity;
         use sunrise_protocol::registry::Builtin;
         use sunrise_sim::block_entity_types::BlockEntityTypes;
-        use sunrise_sim::lan::chunks::{ChunkEncoder, ModSendLevel};
+        use sunrise_sim::lan::chunks::ChunkEncoder;
 
         static BUILT_HOSTS: AtomicUsize = AtomicUsize::new(0);
         BUILT_HOSTS.store(0, Ordering::SeqCst);
@@ -271,15 +267,15 @@ mod tests {
                 Some(&types),
                 Default::default(),
             );
-            encoder.mod_update_tag = Some(|pos, entity, send| {
+            encoder.mod_update_tag = Some(|pos, entity, boundary| {
                 BUILT_HOSTS.fetch_add(1, Ordering::SeqCst);
                 let data = ResidentReadBlockEntity::stored(entity);
-                let host = ChunkSendHost::from_send_level(send);
+                let host = ChunkSendHost::from_send_boundary(boundary);
                 let mut tag = None;
                 NativeHookHost { host: &host }.native_block_entity_update_tag(
                     pos,
                     mod_api::BlockEntityDataView::new(&data),
-                    send.level,
+                    boundary.pass.level,
                     &mut tag,
                 );
                 tag
@@ -291,9 +287,10 @@ mod tests {
                 game_time: 500,
                 day_time: 900,
                 tick_frozen: false,
+                server_tick_deadline: None,
             });
 
-            // A chunk with no matching mod block entity never constructs the typed host.
+            // Empty chunk never constructs `ChunkSendHost`.
             let empty_chunk = Chunk::empty(0, 0);
             let empty_entities: HashMap<(i32, i32, i32), BlockEntity> = HashMap::new();
             let empty_packet = encoder.encode(&empty_chunk, &empty_entities);
@@ -301,7 +298,7 @@ mod tests {
             assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 0);
             assert!(seen.lock().unwrap().is_empty());
 
-            // Chunk send: matching mod block entity dispatches with the pass's exact level/host.
+            // Chunk send dispatches with the pass's exact level and read host.
             let mut chunk = Chunk::empty(0, 0);
             let pos = (2, MIN_Y + 4, 5);
             chunk.set(pos.0, pos.1, pos.2, 1);
@@ -318,13 +315,13 @@ mod tests {
             );
             assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 1);
 
-            // Single-block update (`change_tag`) on a later pass sees refreshed times/freeze and
-            // merges queued one-shot client update fields over the hook's tag.
+            // Single-block update sees refreshed pass state and merges one-shot fields.
             encoder.set_send_level(ModSendLevel {
                 level: nether,
                 game_time: 700,
                 day_time: 1_100,
                 tick_frozen: true,
+                server_tick_deadline: None,
             });
             entity.set_client_update_fields(Compound::from([("pulse".into(), Tag::Int(42))]));
             let changed = encoder.change_tag(pos, 1, &BlockEntity::Mod(Box::new(entity)));
@@ -358,6 +355,194 @@ mod tests {
                         frozen: Some(true),
                     },
                 ]
+            );
+        });
+    }
+
+    /// `ConfigHost` reads (`on`, `config_dir`, `server_has_time`, `instance_dir`, `setting*`) work without panicking or poisoning.
+    #[test]
+    fn config_host_reads_answer_authoritatively_without_panicking_or_poisoning() {
+        #[derive(Debug, PartialEq)]
+        struct ConfigSeen {
+            self_on: bool,
+            disabled_on: bool,
+            runtime_off_on: bool,
+            config_dir: PathBuf,
+            has_time: bool,
+            instance_dir_non_empty: bool,
+            data_version: i32,
+            setting_val: Result<SettingValue, SettingAccessError>,
+            setting_bool: Result<bool, SettingAccessError>,
+            setting_choice: Result<u32, SettingAccessError>,
+            setting_f64: Result<f64, SettingAccessError>,
+            setting_color: Result<u32, SettingAccessError>,
+            is_loaded: bool,
+            math_profile: mod_api::MathProfile,
+        }
+
+        struct GuardProbe {
+            seen: Arc<Mutex<Vec<ConfigSeen>>>,
+            key: Arc<Mutex<Option<SettingKey>>>,
+        }
+        #[mod_api::sunrise_part]
+        impl mod_api::BlockPart for GuardProbe {}
+        #[mod_api::sunrise_part]
+        impl BlockEntityPart for GuardProbe {
+            fn block_entity_update_tag(
+                &self,
+                host: &dyn mod_api::Host,
+                _event: &mut BlockEntityUpdateTagEvent<'_>,
+            ) -> Option<Compound> {
+                if !host.on("test") {
+                    return None;
+                }
+                let key = self.key.lock().unwrap().unwrap();
+                let _ = host.mods();
+                self.seen.lock().unwrap().push(ConfigSeen {
+                    self_on: host.on("test"),
+                    disabled_on: host.on("disabled_pack"),
+                    runtime_off_on: host.on("sibling"),
+                    config_dir: host.config_dir().to_path_buf(),
+                    has_time: host.server_has_time(),
+                    instance_dir_non_empty: !host.instance_dir().as_os_str().is_empty(),
+                    data_version: host.server_data_version(),
+                    setting_val: host.setting(key),
+                    setting_bool: host.setting_bool(key),
+                    setting_choice: host.setting_choice(key),
+                    setting_f64: host.setting_f64(key),
+                    setting_color: host.setting_color(key),
+                    is_loaded: host.is_loaded("test"),
+                    math_profile: host.math_profile(),
+                });
+                Some(Compound::from([("ok".into(), Tag::Byte(1))]))
+            }
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for GuardProbe {
+            fn register(
+                &self,
+                registrar: &mut dyn mod_api::Registrar,
+                _: &mod_api::RegistrationContext,
+            ) {
+                let setting = registrar
+                    .register_setting(SettingSpec::toggle("flag", "test.flag", true))
+                    .unwrap();
+                *self.key.lock().unwrap() = Some(setting);
+                let kind = registrar.block_entity_type("probe").build();
+                registrar
+                    .block_entity_part(
+                        &kind,
+                        GuardProbe {
+                            seen: self.seen.clone(),
+                            key: self.key.clone(),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        struct Sibling;
+        #[mod_api::__subscriptions]
+        impl Hooks for Sibling {}
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let key = Arc::new(Mutex::new(None));
+        let mods: mod_api::Mods = vec![
+            ModEntry::new(
+                "test",
+                Box::new(GuardProbe {
+                    seen: seen.clone(),
+                    key: key.clone(),
+                }),
+            ),
+            ModEntry::new("sibling", Box::new(Sibling)),
+        ]
+        .into();
+        mod_platform::testing::with_mods(mods.clone(), || {
+            mod_platform::__private::part_tests::install_parts_fixture(&mods)
+                .expect("guard probe installs");
+            mod_api::__private::resolve_block_entity_types(["test:probe"], |_| Some(()))
+                .expect("probe type resolves");
+            mod_api::__private::resolve_parts(
+                &Default::default(),
+                &Default::default(),
+                mod_api::__private::KnownIds {
+                    block: &|_| false,
+                    item: &|_| false,
+                },
+            )
+            .expect("probe part resolves");
+
+            assert!(mod_api::__private::set_mod_enabled("sibling", false));
+            let level = LevelRef::with_generation(WorldEpoch::new(5), DimensionKey::OVERWORLD, 0);
+            let custom_dir: Arc<std::path::Path> = PathBuf::from("/tmp/sunrise-test-config").into();
+            let shared_settings = SharedSettings::default();
+            let config = ModSendConfig {
+                dist: mod_api::Dist::DedicatedServer,
+                config_dir: custom_dir.clone(),
+                disabled_mods: vec!["disabled_pack".to_owned().into_boxed_str()].into(),
+                settings: Some(Arc::new(SendSettingsLookup(shared_settings))),
+            };
+            let pass_expired = ModSendLevel {
+                level,
+                game_time: 10,
+                day_time: 20,
+                tick_frozen: false,
+                server_tick_deadline: Some(Instant::now() - Duration::from_secs(1)),
+            };
+            let host = ChunkSendHost::from_send_boundary(ModSendBoundary {
+                pass: pass_expired,
+                config: Some(&config),
+            });
+            let first = ask(&host, level, [1, 64, 2]);
+            assert_eq!(first, Some(Compound::from([("ok".into(), Tag::Byte(1))])));
+
+            // Re-enabling sibling and dispatching standalone without config still runs without poisoning.
+            assert!(mod_api::__private::set_mod_enabled("sibling", true));
+            let standalone = ChunkSendHost::from_send_level(ModSendLevel {
+                level,
+                game_time: 11,
+                day_time: 21,
+                tick_frozen: false,
+                server_tick_deadline: Some(Instant::now() + Duration::from_secs(60)),
+            });
+            let second = ask(&standalone, level, [1, 64, 2]);
+            assert_eq!(second, Some(Compound::from([("ok".into(), Tag::Byte(1))])));
+
+            let records = seen.lock().unwrap();
+            assert_eq!(records.len(), 2);
+            assert!(records[0].self_on);
+            assert!(!records[0].disabled_on);
+            assert!(!records[0].runtime_off_on);
+            assert_eq!(
+                records[0].config_dir,
+                PathBuf::from("/tmp/sunrise-test-config")
+            );
+            assert!(!records[0].has_time);
+            assert!(records[0].instance_dir_non_empty);
+            assert_eq!(records[0].data_version, sunrise_core::version::DATA_VERSION);
+            assert_eq!(records[0].setting_val, Ok(SettingValue::Toggle(true)));
+            assert_eq!(records[0].setting_bool, Ok(true));
+            assert_eq!(
+                records[0].setting_choice,
+                Err(SettingAccessError::WrongKind)
+            );
+            assert_eq!(records[0].setting_f64, Err(SettingAccessError::WrongKind));
+            assert_eq!(records[0].setting_color, Err(SettingAccessError::WrongKind));
+            assert_eq!(records[0].math_profile, crate::game::startup_math_profile());
+
+            assert!(records[1].self_on);
+            assert!(records[1].disabled_on);
+            assert!(records[1].runtime_off_on);
+            assert_eq!(
+                records[1].config_dir,
+                mod_api::__private::RegistrationData::resolved_config_dir().to_path_buf()
+            );
+            assert!(records[1].has_time);
+            assert_eq!(records[1].setting_val, Err(SettingAccessError::Unavailable));
+            assert_eq!(
+                records[1].setting_bool,
+                Err(SettingAccessError::Unavailable)
             );
         });
     }

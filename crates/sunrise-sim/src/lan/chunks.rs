@@ -30,25 +30,42 @@ const NON_AIR: u8 = 1;
 const FLUID: u8 = 2;
 const ENTITY: u8 = 4;
 
-/// The level state a chunk-send pass carries for [`ModUpdateTag`]: its handle, the
-/// times the world holds for this pass, and whether the server clock is frozen. Kept
-/// as a plain `Copy` value so refreshing it before a send pass allocates nothing; the
-/// gameplay callback builds the typed read host (`ChunkSendHost`) on the stack only at
-/// dispatch.
+/// Plain `Copy` pass state carried by [`ChunkEncoder`] for [`ModUpdateTag`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModSendLevel {
     pub level: mod_api::LevelRef,
     pub game_time: i64,
     pub day_time: i64,
     pub tick_frozen: bool,
+    pub server_tick_deadline: Option<std::time::Instant>,
 }
 
-/// A mod block entity's update tag (`BlockEntity.getUpdateTag`), what
-/// clients get of it; none sends no tag. `send` holds the handle, times,
-/// and clock freeze state of the level whose chunks this encoder writes,
-/// from which the callback constructs `ChunkSendHost` on the stack only
-/// when a matching block entity actually dispatches the hook.
-pub type ModUpdateTag = fn([i32; 3], &ModBlockEntity, ModSendLevel) -> Option<Compound>;
+/// Live setting lookup carried across the send boundary for [`ModUpdateTag`].
+pub trait ModSettingLookup: Send + Sync {
+    fn setting(
+        &self,
+        key: mod_api::SettingKey,
+    ) -> Result<mod_api::SettingValue, mod_api::SettingAccessError>;
+}
+
+/// Shared read-only host config carried across the send boundary for [`ModUpdateTag`].
+#[derive(Clone)]
+pub struct ModSendConfig {
+    pub dist: mod_api::Dist,
+    pub config_dir: Arc<std::path::Path>,
+    pub disabled_mods: Arc<[Box<str>]>,
+    pub settings: Option<Arc<dyn ModSettingLookup>>,
+}
+
+/// Borrowed send-boundary view handed to [`ModUpdateTag`] at dispatch.
+#[derive(Clone, Copy)]
+pub struct ModSendBoundary<'a> {
+    pub pass: ModSendLevel,
+    pub config: Option<&'a ModSendConfig>,
+}
+
+/// A mod block entity's update tag (`BlockEntity.getUpdateTag`), built on the stack at dispatch.
+pub type ModUpdateTag = fn([i32; 3], &ModBlockEntity, ModSendBoundary<'_>) -> Option<Compound>;
 
 /// The vanilla block entity type of a block (BlockEntityType.validBlocks).
 pub fn block_entity_type(name: &str) -> Option<&'static str> {
@@ -125,9 +142,10 @@ pub struct ChunkEncoder {
     mod_entities: Vec<Option<Arc<str>>>,
     /// The mods' update tags (`block_entity_update_tag`).
     pub mod_update_tag: Option<ModUpdateTag>,
-    /// The level whose chunks this encoder writes, with its times and clock freeze state
-    /// for [`Self::mod_update_tag`].
+    /// Current pass level, clocks, freeze state, and tick deadline for [`Self::mod_update_tag`].
     pub mod_send_level: Option<ModSendLevel>,
+    /// Shared host config and mod-enablement view for [`Self::mod_update_tag`].
+    pub mod_send_config: Option<ModSendConfig>,
     /// The states with `trial_spawner_state=active`, whose trial spawner
     /// update tag holds `next_mob_spawns_at`.
     pub trial_active: Vec<u32>,
@@ -604,8 +622,7 @@ impl ChunkEncoder {
         )
     }
 
-    /// The encoder with explicit declared mod block-entity types instead of the
-    /// process-wide table.
+    /// Encoder constructed with explicit declared mod block-entity types.
     pub fn with_types(
         states: impl IntoIterator<Item = (Arc<str>, bool, Option<crate::blocks::SignForm>)>,
         builtin: &Builtin,
@@ -670,6 +687,7 @@ impl ChunkEncoder {
             mod_entities,
             mod_update_tag: None,
             mod_send_level: None,
+            mod_send_config: None,
             trial_active: Vec::new(),
             block_ids,
             tables: None,
@@ -803,13 +821,29 @@ impl ChunkEncoder {
         self.cached(section, |e| e.wire = Some(wire.clone()));
         wire
     }
-    /// The level this encoder writes, with its current times and clock freeze state: the
-    /// game refreshes this `Copy` value before every send pass (and when the hub is created)
-    /// when a mod listens to `block_entity_update_tag`, with no heap allocation.
-    /// [`Self::update_tag`] hands it to [`Self::mod_update_tag`], which constructs the typed
-    /// read host only at actual dispatch.
+    /// Store the `Copy` pass state for [`Self::mod_update_tag`] without allocating.
     pub fn set_send_level(&mut self, send: ModSendLevel) {
         self.mod_send_level = Some(send);
+    }
+    /// Store the shared read-only host config for [`Self::mod_update_tag`].
+    pub fn set_send_config(&mut self, config: ModSendConfig) {
+        self.mod_send_config = Some(config);
+    }
+    /// Update the shared host config only when any underlying `Arc` pointer changed.
+    pub fn sync_send_config(&mut self, config: &ModSendConfig) {
+        let unchanged = self.mod_send_config.as_ref().is_some_and(|current| {
+            current.dist == config.dist
+                && Arc::ptr_eq(&current.config_dir, &config.config_dir)
+                && Arc::ptr_eq(&current.disabled_mods, &config.disabled_mods)
+                && match (&current.settings, &config.settings) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !unchanged {
+            self.mod_send_config = Some(config.clone());
+        }
     }
     /// Encode for a level of `shape`: its chunks hold `shape.column()`, of
     /// which the level's own sections go on the wire.
@@ -852,8 +886,15 @@ impl ChunkEncoder {
         match entity {
             BlockEntity::Mod(m) => {
                 let tag = match (self.mod_update_tag, self.mod_send_level) {
-                    (Some(tag), Some(send)) => tag([pos.0, pos.1, pos.2], m, send),
-                    // No listener, or a boundary that has not set its level yet: no tag of ours.
+                    (Some(tag), Some(pass)) => tag(
+                        [pos.0, pos.1, pos.2],
+                        m,
+                        ModSendBoundary {
+                            pass,
+                            config: self.mod_send_config.as_ref(),
+                        },
+                    ),
+                    // No listener or send boundary yet: omit mod tag.
                     _ => None,
                 };
                 // The published shapes go with the block entity, in chunks and updates alike.
@@ -1005,6 +1046,7 @@ impl ChunkEncoder {
             mod_entities: self.mod_entities.clone(),
             mod_update_tag: self.mod_update_tag,
             mod_send_level: self.mod_send_level,
+            mod_send_config: self.mod_send_config.clone(),
             trial_active: self.trial_active.clone(),
             block_ids: self.block_ids.clone(),
             tables: self.tables.clone(),
@@ -1714,21 +1756,21 @@ pub(crate) mod tests {
     use sunrise_core::nbt::JavaString;
     use sunrise_protocol::packets::play;
 
-    /// The level the encoder's hooks see (`minecraft:the_nether`), distinct from the
-    /// overworld so a test can tell the encoder's level from the default one.
+    /// Non-overworld test level (`minecraft:the_nether`) for encoder send-boundary checks.
     pub(crate) fn send_level() -> mod_api::LevelRef {
         mod_api::LevelRef::new(mod_api::WorldEpoch::new(7), mod_api::DimensionKey::NETHER)
     }
-    /// The pass state a test's encoder carries for [`send_level`].
+    /// Sample pass state for [`send_level`].
     pub(crate) fn send_boundary_state() -> ModSendLevel {
         ModSendLevel {
             level: send_level(),
             game_time: 120,
             day_time: 240,
             tick_frozen: true,
+            server_tick_deadline: None,
         }
     }
-    /// The boundary a test's encoder sends: [`send_level`]'s pass state.
+    /// Configure `encoder` with [`send_boundary_state`].
     pub(crate) fn send_boundary(encoder: &mut ChunkEncoder) {
         encoder.set_send_level(send_boundary_state());
     }
@@ -1873,9 +1915,9 @@ pub(crate) mod tests {
         send_boundary(&mut encoder);
         encoder.mod_update_tag = Some(|pos, entity, send| {
             // The hook gets the level and pass state the encoder sends.
-            assert_eq!(send, send_boundary_state());
-            assert_eq!(send.level, send_level());
-            assert_eq!(send.level.dimension(), mod_api::DimensionKey::NETHER);
+            assert_eq!(send.pass, send_boundary_state());
+            assert_eq!(send.pass.level, send_level());
+            assert_eq!(send.pass.level.dimension(), mod_api::DimensionKey::NETHER);
             let mut tag = Compound::new();
             tag.insert(
                 "active".into(),

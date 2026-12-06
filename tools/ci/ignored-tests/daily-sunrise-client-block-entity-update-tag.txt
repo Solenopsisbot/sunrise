@@ -1,1 +1,3 @@
 sunrise-client cut_layout::game::server_side::native_hooks_server::block_entity_update_tag_tests::tests::subscribed_send_pass_skips_non_lan_allocates_nothing_and_dispatches_chunk_and_block_updates lib daily resources
+sunrise-client cut_layout::game::server_side::native_hooks_server::block_entity_update_tag_tests::tests::lan_broadcast_changes_refreshes_clock_after_packet_drain_and_answers_config_host lib daily resources
+sunrise-client cut_layout::game::server_side::native_hooks_server::block_entity_update_tag_tests::tests::viewed_only_incremental_broadcast_refreshes_send_level_before_encoding lib daily resources

@@ -65,11 +65,13 @@ impl crate::game::ServerGame<'_> {
             // the group it was given, before its new block entity's load can change it (#6142).
             // Whole columns wait for `view_pass_send`, after the loads, so they carry the
             // groups the loads publish.
-            if self.needs_view_pass(dim)
-                && let Some(host) = self.server.lan.as_mut()
-            {
-                host.hub
-                    .viewed_broadcast_incremental(&mut self.common.world);
+            if self.needs_view_pass(dim) {
+                // Refresh clock and mod state right at the viewed-only incremental encode boundary.
+                self.sync_encoder_send_level();
+                if let Some(host) = self.server.lan.as_mut() {
+                    host.hub
+                        .viewed_broadcast_incremental(&mut self.common.world);
+                }
             }
             // Like LevelChunk.registerAllBlockEntitiesAfterLevelLoad, attaching a loaded
             // entity publishes it even when this level has no entity ticks.
@@ -91,8 +93,7 @@ impl crate::game::ServerGame<'_> {
             .end
             .locator()
             .map_or(63, |terrain| terrain.sea_level());
-        // The encoder's update-tag send level holds this pass's level and time (see
-        // `sync_encoder_send_level`).
+        // Refresh the encoder's update-tag send boundary for the viewed-level pass.
         self.sync_encoder_send_level();
         let Some(host) = self.server.lan.as_mut() else {
             return;

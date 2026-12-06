@@ -356,13 +356,12 @@ pub trait Notes {
   `block_entity_update_tag` gives what clients get of one (`BlockEntity.getUpdateTag`, read from the block entity
   alone): it is asked when a chunk holding it is sent and when its block changes, and the client merges it into the
   copy's `nbt`. Its `event.level` is the handle of the level the block entity is in, and the hook's read-only host is
-  the chunk-send boundary's: `level.in_place(host)`, `level.game_time(host)`, `level.day_time(host)` and
-  `host.tick_rate_is_frozen()` answer for that level, and the load-owned item, block, effect and fluid keys and their
-  canonical ids answer, so `stack.to_nbt(host)` encodes an item into the tag, while reads that need the level's live
-  host refuse. The values are taken again before every send pass, so a tick that advanced the level's time or froze
-  the clock hands the hook the new ones. Each level is encoded in its own pass, so a parked
-  dimension's entities ask with that dimension's handle, not the owner's. A saved chunk sent past the view distance
-  asks it on its own thread. Read its borrowed `entity.nbt()`
+  the chunk-send boundary's: `level.in_place(host)`, `level.game_time(host)`, `level.day_time(host)`,
+  `host.tick_rate_is_frozen()`, `host.on(...)`, `host.config_dir()`, and the load-owned item, block, effect and fluid
+  keys and their canonical ids answer (so `stack.to_nbt(host)` encodes an item into the tag), while reads that need
+  the level's live host refuse. The pass state is refreshed before every send and broadcast pass, and each level is
+  encoded in its own pass, so a parked dimension's entities ask with that dimension's handle, not the owner's. Read
+  its borrowed `entity.nbt()`
   or project individual slots with `entity.copy_item_slot(slot)`; a refused stack does not suppress the tag callback. Keep it to what clients show (a machine running, its facing, a tank's level), not a menu's progress:
   menus have their own data slots. `block_entity_data_received` notices merged client data with a `Chunk` or `UpdatePacket` source; empty chunk tags and absent packet tags are silent, while empty packet compounds notify. Related `IBlockEntityExtension.onDataPacket` and `handleUpdateTag` perform loading, not this post-merge notice; they are not counterparts.
 

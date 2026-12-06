@@ -658,7 +658,7 @@ pub use block_entity_on_load::{authoritative_world_for_mods, world_for_mods};
 #[allow(unused_imports)]
 pub use block_entity_type_add_blocks::native_block_entity_type_add_blocks;
 #[allow(unused_imports)]
-pub use block_entity_update_tag::ChunkSendHost;
+pub use block_entity_update_tag::{ChunkSendHost, SendSettingsLookup};
 #[allow(unused_imports)]
 pub use can_place_item::native_can_place_item;
 #[allow(unused_imports)]
