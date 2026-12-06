@@ -80,6 +80,21 @@ impl crate::game::ServerGame<'_> {
             .and_then(|host| host.hub.guest(conn))
             .is_none_or(|g| g.dimension == self.common.dim.id())
     }
+    /// The acting player's own level, or `None` if a guest names an unknown dimension.
+    pub(in crate::game) fn acting_player_level(&self) -> Option<super::Dim> {
+        let Some(conn) = self.server.lan_acting else {
+            return Some(self.common.dim);
+        };
+        let Some(g) = self
+            .server
+            .lan
+            .as_ref()
+            .and_then(|host| host.hub.guest(conn))
+        else {
+            return Some(self.common.dim);
+        };
+        super::Dim::exists(&g.dimension).then(|| super::Dim::from_id(&g.dimension))
+    }
     /// Discard state belonging to an already removed connectionless guest.
     pub(in crate::game) fn cleanup_fake_player(
         &mut self,

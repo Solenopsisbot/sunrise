@@ -43,6 +43,7 @@ impl crate::game::ServerGame<'_> {
         }
         let Some(info) = self.items().get(&stack.item).cloned() else {
             self.common.using = None;
+            self.server.living_flags_dirty = true;
             return;
         };
         self.complete_using_item(slot, stack, &info);
@@ -55,12 +56,14 @@ impl crate::game::ServerGame<'_> {
         let hand = hand_of(Some((slot, 0))).unwrap_or(self.hand);
         // a potion is drunk (no last tick of its own: a mod's tick ran it out).
         if self.finish_drinking(slot, stack) {
+            self.server.living_flags_dirty = true;
             self.use_item_finished(stack);
             self.use_vibration(stack, "minecraft:item_interact_finish");
             self.stopped_using(stack, Some(self.own_entity_id()), hand, 0);
             return;
         }
         self.common.using = None;
+        self.server.living_flags_dirty = true;
         self.send_use_item_complete();
         self.apply_use_cooldown(stack);
         if let Some(consumable) = self.consumable(stack) {
@@ -108,6 +111,7 @@ impl crate::game::ServerGame<'_> {
             };
             let Some(stack) = game.stack_in(slot).cloned() else {
                 game.use_start.item = None;
+                game.server.living_flags_dirty = true;
                 return true;
             };
             // `releaseUsing` only for the same item; `stopUsingItem` always,
@@ -285,11 +289,7 @@ impl crate::game::ServerGame<'_> {
         self.stopped_using(&stack, entity, hand, remaining);
         true
     }
-    /// `LivingEntity.stopUsingItem` of mob `id`: the use is over with its
-    /// vibration and `on_stop_using`, without a release. Unlike
-    /// [`Self::release_mob_using_item`], a mod's `Stop` and
-    /// `Item.releaseUsing` do not run (`native_release_using` is skipped too),
-    /// as where vanilla's own `stopUsingItem` runs. False when no use runs.
+    /// Ends mob `id`'s active item use without release (`LivingEntity.stopUsingItem`), vibrating and firing `on_stop_using`.
     pub(in crate::game::server_side) fn stop_mob_using_item(&mut self, id: u32) -> bool {
         let Some(mob) = self
             .common

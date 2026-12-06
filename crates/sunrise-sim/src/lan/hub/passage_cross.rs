@@ -470,6 +470,8 @@ impl Hub {
             // flag cleared after the level change is still sent to that client.
             g.sent_shoulders = [None; 2];
             g.sent_stuck = (0, 0);
+            g.sent_living_flags = 0;
+            g.living_flags_dirty = false;
             let (cx, cz) = g.chunk();
             g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                 x: cx,

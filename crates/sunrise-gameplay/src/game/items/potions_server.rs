@@ -1394,6 +1394,7 @@ impl crate::game::ServerGame<'_> {
         }
         let eye = self.common.eye_position().unwrap_or_default();
         self.common.using = None;
+        self.server.living_flags_dirty = true;
         self.send_use_item_complete();
         let consumable = self.consumable(stack);
         if let Some(consumable) = &consumable {

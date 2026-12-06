@@ -320,6 +320,7 @@ impl crate::game::ServerGame<'_> {
         let use_delay = std::mem::replace(&mut self.common.use_delay, play.use_delay);
         let shield_cooldown =
             std::mem::replace(&mut self.server.shield_cooldown, play.shield_cooldown);
+        let living_flags_dirty = std::mem::replace(&mut self.server.living_flags_dirty, false);
         let cooldowns = std::mem::replace(
             &mut self.common.cooldowns,
             std::mem::take(&mut play.cooldowns),
@@ -631,6 +632,8 @@ impl crate::game::ServerGame<'_> {
         play.use_start = std::mem::replace(&mut self.common.use_start, use_start);
         play.use_delay = std::mem::replace(&mut self.common.use_delay, use_delay);
         play.shield_cooldown = std::mem::replace(&mut self.server.shield_cooldown, shield_cooldown);
+        let turn_living_flags_dirty =
+            std::mem::replace(&mut self.server.living_flags_dirty, living_flags_dirty);
         play.cooldowns = std::mem::replace(&mut self.common.cooldowns, cooldowns);
         play.xp_delay = std::mem::replace(&mut self.server.xp_delay, xp_delay);
         play.attack_ticks = std::mem::replace(&mut self.server.attack_ticks, attack_ticks);
@@ -786,6 +789,11 @@ impl crate::game::ServerGame<'_> {
                 let teleported_delta = m.teleported_delta;
                 m.teleported_delta = [false; 3];
                 let moved: f64 = (0..3).map(|k| (at[k] - g.position[k]).powi(2)).sum();
+                let spinning = m.auto_spin_attack_ticks > 0;
+                g.living_flags = crate::game::lan::living_flags(play.using, spinning);
+                if turn_living_flags_dirty {
+                    g.living_flags_dirty = true;
+                }
                 g.motion = Some(Box::new(m));
                 // The pearl and the bed took the rider out of its vehicle at their
                 // source (`stop_riding`), so `left_vehicle` already says so.

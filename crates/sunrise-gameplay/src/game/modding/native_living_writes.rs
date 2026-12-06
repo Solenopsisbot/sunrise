@@ -3,8 +3,7 @@
 //! the arrows and bee stingers stuck in a player or a mob (`setArrowCount`,
 //! `setStingerCount`, `removeArrowTime`, `removeStingerTime`),
 //! `Mob.setLeftHanded`, `Mob.setCanPickUpLoot`, `useItemRemaining`,
-//! `getUsedItemHand`, `startUsingItem`, `releaseUsingItem` and
-//! `stopUsingItem`, a player's
+//! `getUsedItemHand`, `startUsingItem`, `releaseUsingItem`, `stopUsingItem`, a player's
 //! Riptide spin (`startAutoSpinAttack`) and the style and colour of a
 //! waypoint (`Waypoint.Icon`). Reads return None and writes false for a stale
 //! handle, on a client, and for a kind Sunrise keeps no such state for (each
@@ -234,26 +233,35 @@ impl crate::game::ServerGame<'_> {
             _ => false,
         }
     }
-    /// `LivingEntity.stopUsingItem`: the use of the item a player, a guest or a
-    /// mob is using ends without its release, unlike
-    /// [`Self::living_release_using_item`]: no use-item Stop hook, no item's own
-    /// release and no use cooldown. The use is cleared before the stop's
-    /// listeners run, so `on_stop_using` hears it once and a listener that stops
-    /// or releases again finds no use. True when a use was stopped: false when
-    /// none runs, for armor stands and the dragon, and for a player other than
-    /// the acting one while another player acts.
+    /// Target player's own level if active or parked, or `None` when unavailable.
+    fn native_living_player_level(&self, target: Target) -> Option<super::Dim> {
+        let dim = match target {
+            Target::Player => self.acting_player_level()?,
+            Target::Guest(conn) => {
+                let g = self.command_guest(conn)?;
+                super::Dim::exists(&g.dimension).then(|| super::Dim::from_id(&g.dimension))?
+            }
+            _ => return None,
+        };
+        (dim == self.common.dim || self.server.levels.0.parked.contains_key(&dim)).then_some(dim)
+    }
+    /// Ends active item use without release (`LivingEntity.stopUsingItem`), clearing state before listeners.
     pub fn living_stop_using_item(&mut self, living: LivingRef) -> bool {
         match self.native_living_target(living) {
             Some(Target::Mob(id)) => self.stop_mob_using_item(id),
-            Some(Target::Player | Target::Guest(_)) => self
-                .native_living_as_player(living, |game| {
+            Some(target @ (Target::Player | Target::Guest(_))) => {
+                if self.native_living_player_level(target).is_none() {
+                    return false;
+                }
+                self.native_living_as_player(living, |game| {
                     if game.common.using.is_none() {
                         return false;
                     }
                     game.stop_active_item_use();
                     true
                 })
-                .unwrap_or(false),
+                .unwrap_or(false)
+            }
             _ => false,
         }
     }
@@ -702,34 +710,69 @@ pub(in crate::game) mod tests {
         });
     }
 
-    /// `LivingEntity.stopUsingItem` ends a player's use without a release: no
-    /// use-item Stop hook, no `release_using`, no arrow shot, and
-    /// `on_stop_using` hears the stop with the ticks left.
+    /// `stop_using_item` ends a drawn bow without shooting (unlike release), respecting vibration opt-out.
     #[test]
     #[ignore = "daily"]
     fn a_player_stops_using_an_item_without_releasing_it() {
+        use sunrise_core::nbt::Tag;
         with_uses(|game, uses, player| {
             game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:bow", 1));
             game.inventory[5] = Some(ItemStack::new("minecraft:arrow", 8));
             assert!(game.living_start_using_item(player, Hand::Main));
-            game.tick_using_server();
+            // Draw 5 ticks so the bow is past the 0.1 release-power firing threshold.
+            for _ in 0..5 {
+                game.tick_using_server();
+            }
+            uses.lock().unwrap().vibrations.clear();
             let arrows = game.entities.projectiles.len();
             assert!(game.living_stop_using_item(player));
             assert_eq!(game.living_used_item_hand(player), None);
             assert_eq!(game.living_item_use_remaining(player), Some(0));
-            // No arrow was shot, and a second stop finds no use.
             assert_eq!(game.entities.projectiles.len(), arrows);
             assert!(!game.living_stop_using_item(player));
-            let uses = uses.lock().unwrap();
-            assert_eq!(uses.stops.len(), 0);
-            assert_eq!(uses.releases.len(), 0);
-            // The bow's use is 72000 ticks, one of them run.
-            assert_eq!(uses.on_stops, [(Some(20), Hand::Main, 71_999)]);
+            {
+                let uses = uses.lock().unwrap();
+                assert_eq!(uses.stops.len(), 0);
+                assert_eq!(uses.releases.len(), 0);
+                assert_eq!(uses.on_stops, [(Some(20), Hand::Main, 71_995)]);
+                assert_eq!(uses.vibrations.len(), 1);
+                assert_eq!(uses.vibrations[0].1, "minecraft:item_interact_finish");
+            }
+            // Control: drawing the same 5 ticks and releasing shoots an arrow.
+            assert!(game.living_start_using_item(player, Hand::Main));
+            for _ in 0..5 {
+                game.tick_using_server();
+            }
+            assert!(game.living_release_using_item(player));
+            assert_eq!(game.entities.projectiles.len(), arrows + 1);
+            // Vibration opt-out via `interact_vibrations: 0` and `!minecraft:use_effects`.
+            for remove in [false, true] {
+                let mut quiet_bow = ItemStack::new("minecraft:bow", 1);
+                if remove {
+                    quiet_bow.data_mut().set_other(
+                        "!minecraft:use_effects",
+                        Some(Tag::Compound(Default::default())),
+                    );
+                } else {
+                    quiet_bow.data_mut().set_other(
+                        "minecraft:use_effects",
+                        Some(Tag::compound([("interact_vibrations", Tag::Byte(0))])),
+                    );
+                }
+                game.common.inventory[game.common.selected] = Some(quiet_bow);
+                uses.lock().unwrap().vibrations.clear();
+                uses.lock().unwrap().on_stops.clear();
+                assert!(game.living_start_using_item(player, Hand::Main));
+                game.tick_using_server();
+                assert!(game.living_stop_using_item(player));
+                let uses = uses.lock().unwrap();
+                assert!(uses.vibrations.is_empty());
+                assert_eq!(uses.on_stops, [(Some(20), Hand::Main, 71_999)]);
+            }
         });
     }
 
-    /// A stop heard from `on_stop_using` finds no use: the use is cleared before
-    /// the listener runs.
+    /// Re-entrant `stop_using_item` from `on_stop_using` finds no active use.
     #[test]
     #[ignore = "daily"]
     fn stopping_from_on_stop_using_finds_no_use() {
@@ -750,44 +793,75 @@ pub(in crate::game) mod tests {
         });
     }
 
-    /// `LivingEntity.stopUsingItem` ends a mob's use without a release: no
-    /// use-item Stop hook, no `release_using`, and `on_stop_using` hears it.
+    /// `stop_using_item` ends a mob's use (including charging pillagers) without release, sparing own timers.
     #[test]
     #[ignore = "daily"]
     fn a_mob_stops_using_an_item_without_releasing_it() {
-        use sunrise_items::equipment::MAINHAND;
+        use sunrise_items::equipment::{MAINHAND, OFFHAND};
         with_uses(|game, uses, _| {
             crate::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
                 game,
                 sunrise_core::position::ChunkPos::new(0, 0),
             );
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:zombie")
-                .unwrap()
-                .clone();
-            game.entities.mobs.push(Mob::new(12, kind, Vec3::ZERO, 0.0));
+            for (id, kind_id) in [
+                (12, "minecraft:zombie"),
+                (13, "minecraft:pillager"),
+                (14, "minecraft:piglin"),
+                (15, "minecraft:witch"),
+            ] {
+                let kind = game.res.mob_types().get(kind_id).unwrap().clone();
+                game.entities.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
+            }
             let zombie = game.living(game.entity(12).unwrap()).unwrap();
             game.entities.mobs[0]
                 .extra
                 .set_slot_stack(MAINHAND, Some(ItemStack::new("minecraft:bow", 1)));
             assert!(game.living_start_using_item(zombie, Hand::Main));
-            // A bow's use is its goal's counter, here five ticks in.
             game.entities.mobs[0].extra.using_item = 6;
             assert!(game.living_stop_using_item(zombie));
             assert_eq!(game.living_used_item_hand(zombie), None);
             assert_eq!(game.entities.mobs[0].extra.using_item, 0);
             assert!(!game.living_stop_using_item(zombie));
-            let uses = uses.lock().unwrap();
-            assert_eq!(uses.stops.len(), 0);
-            assert_eq!(uses.releases.len(), 0);
-            assert_eq!(uses.on_stops, [(Some(12), Hand::Main, 71_995)]);
+            {
+                let uses = uses.lock().unwrap();
+                assert_eq!(uses.stops.len(), 0);
+                assert_eq!(uses.releases.len(), 0);
+                assert_eq!(uses.on_stops, [(Some(12), Hand::Main, 71_995)]);
+            }
+            // A charging pillager on tick 0 (`using_item == 1`, `flag == true`) stops cleanly.
+            let pillager = game.living(game.entity(13).unwrap()).unwrap();
+            game.entities.mobs[1]
+                .extra
+                .set_slot_stack(MAINHAND, Some(ItemStack::new("minecraft:crossbow", 1)));
+            game.entities.mobs[1].extra.using_item = 1;
+            game.entities.mobs[1].extra.flag = true;
+            assert!(game.living_stop_using_item(pillager));
+            assert_eq!(game.entities.mobs[1].extra.using_item, 0);
+            assert!(!game.entities.mobs[1].extra.flag);
+            assert_eq!(
+                uses.lock().unwrap().on_stops.last(),
+                Some(&(Some(13), Hand::Main, 72_000))
+            );
+            // An admiring piglin and a drinking witch keep their own timers untouched.
+            let piglin = game.living(game.entity(14).unwrap()).unwrap();
+            game.entities.mobs[2]
+                .extra
+                .set_slot_stack(OFFHAND, Some(ItemStack::new("minecraft:gold_ingot", 1)));
+            game.entities.mobs[2].extra.using_item = 20;
+            assert!(!game.living_stop_using_item(piglin));
+            assert_eq!(game.entities.mobs[2].extra.using_item, 20);
+            let witch = game.living(game.entity(15).unwrap()).unwrap();
+            game.entities.mobs[3]
+                .extra
+                .set_slot_stack(MAINHAND, Some(ItemStack::new("minecraft:potion", 1)));
+            game.entities.mobs[3].extra.flag = true;
+            game.entities.mobs[3].extra.using_item = 15;
+            assert!(!game.living_stop_using_item(witch));
+            assert_eq!(game.entities.mobs[3].extra.using_item, 15);
         });
     }
 
-    /// A stop of an entity with no use does nothing: a player using nothing, a
-    /// stale handle, an armor stand or the dragon.
+    /// `stop_using_item` returns `false` for idle players, stale handles, armor stands, and the dragon.
     #[test]
     #[ignore = "daily"]
     fn a_stop_with_no_use_does_nothing() {

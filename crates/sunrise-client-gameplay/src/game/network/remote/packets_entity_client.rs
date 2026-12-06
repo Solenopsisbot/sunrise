@@ -611,6 +611,25 @@ impl crate::game::ClientGame<'_> {
                         self.common.use_start =
                             sunrise_gameplay_common::game::item_use_common::UseStart::of(stack);
                         self.side_reset_client_item_use();
+                    } else if let Some((slot, ticks)) = using
+                        && self.common.using.is_none()
+                    {
+                        let began = std::mem::take(&mut self.common.use_start)
+                            .item
+                            .or_else(|| self.common.stack_in(slot).cloned());
+                        self.side_reset_client_item_use();
+                        if let Some(stack) = began {
+                            let hand = sunrise_gameplay_common::game::item_use_common::hand_of(
+                                Some((slot, ticks)),
+                            )
+                            .unwrap_or(self.common.hand);
+                            let time_left =
+                                sunrise_gameplay_common::game::item_use_common::ticks_left(
+                                    self.common.use_duration,
+                                    ticks,
+                                );
+                            self.stopped_using(&stack, Some(self.own_entity_id()), hand, time_left);
+                        }
                     }
                 }
                 _ => {}
@@ -805,6 +824,7 @@ use sunrise_gameplay_common::game::side_ops::player::PlayerSideGameExt as _;
 use sunrise_gameplay_common::game::block_props::BlockPropsGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
+use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 
 #[cfg(all(test, feature = "client"))]
 mod inherited_data_tests {

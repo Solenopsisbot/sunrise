@@ -62,6 +62,7 @@ impl crate::game::ServerGame<'_> {
         }
     }
     pub(in crate::game) fn server_on_start_using_item(&mut self, stack: &ItemStack) {
+        self.server.living_flags_dirty = true;
         self.use_vibration(stack, "minecraft:item_interact_start");
         self.server.crossbow_sounds = [false; 2];
     }
@@ -85,6 +86,7 @@ impl crate::game::ServerGame<'_> {
         let Some(stack) = self.common.stack_in(slot).cloned() else {
             self.common.using = None;
             self.common.use_start = Default::default();
+            self.server.living_flags_dirty = true;
             return;
         };
         // The may-still-use check (`isSameItem`, then a part's `canContinueUsing`):
@@ -112,6 +114,7 @@ impl crate::game::ServerGame<'_> {
         self.trigger_using_item(&stack);
         let Some(info) = self.items().get(&stack.item).cloned() else {
             self.common.using = None;
+            self.server.living_flags_dirty = true;
             return;
         };
         let going_on = self.use_item_ticked(&stack, ticks);
@@ -203,6 +206,7 @@ impl crate::game::ServerGame<'_> {
         }
         let Some(consumable) = self.consumable(stack) else {
             self.common.using = None;
+            self.server.living_flags_dirty = true;
             return;
         };
         // ItemStack.onUseTick: Consumable.shouldEmitParticlesAndSounds with
@@ -269,6 +273,7 @@ impl crate::game::ServerGame<'_> {
             None => {
                 self.common.using = None;
                 self.common.use_start = Default::default();
+                self.server.living_flags_dirty = true;
             }
         }
     }
@@ -337,6 +342,7 @@ impl crate::game::ServerGame<'_> {
     fn end_use(&mut self, stack: &ItemStack, hand: Hand, time_left: i32) {
         self.common.using = None;
         self.common.use_start = Default::default();
+        self.server.living_flags_dirty = true;
         self.use_vibration(stack, "minecraft:item_interact_finish");
         self.stopped_using(stack, Some(self.own_entity_id()), hand, time_left);
     }
@@ -365,8 +371,13 @@ impl crate::game::ServerGame<'_> {
         let Some(p) = self.common.player.as_ref().map(|p| p.position) else {
             return;
         };
-        let ctx = self.player_context(None);
-        self.post_game_event(event, [p.x, p.y, p.z], ctx);
+        let Some(target_dim) = self.acting_player_level() else {
+            return;
+        };
+        let _ = self.with_effect_level(target_dim, |game| {
+            let ctx = game.player_context(None);
+            game.post_game_event(event, [p.x, p.y, p.z], ctx);
+        });
     }
 }
 

@@ -41,6 +41,8 @@ pub(crate) mod tests {
         /// Who to stop once more from `on_stop_using`, and what that answered.
         pub(in crate::game) stop_on_stop: Option<LivingRef>,
         pub(in crate::game) stopped_again: Vec<bool>,
+        /// Each `item_interact_start`/`item_interact_finish` game event heard (dimension, event, pos).
+        pub(in crate::game) vibrations: Vec<(String, String, [f64; 3])>,
     }
     pub(in crate::game) type Shared = Arc<Mutex<Uses>>;
     #[derive(Clone)]
@@ -174,6 +176,23 @@ pub(crate) mod tests {
             } else {
                 Flow::Continue
             }
+        }
+        fn vanilla_game_event(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::VanillaGameEventEvent<'_>,
+        ) -> Flow {
+            if matches!(
+                event.event,
+                "minecraft:item_interact_start" | "minecraft:item_interact_finish"
+            ) {
+                self.0.lock().unwrap().vibrations.push((
+                    event.dimension.to_owned(),
+                    event.event.to_owned(),
+                    event.pos,
+                ));
+            }
+            Flow::Continue
         }
     }
 }

@@ -158,6 +158,7 @@ impl ServerGame<'_> {
                 *self.common.stack_in_mut(slot) = updated;
                 if let Some(broken) = broken {
                     self.common.using = None;
+                    self.server.living_flags_dirty = true;
                     // ItemStack.hurtAndBreak: onEquippedItemBroken for the hand it was used from.
                     let hand = if slot == OFFHAND_SLOT {
                         sunrise_core::equipment_slot::EquipmentSlot::OffHand

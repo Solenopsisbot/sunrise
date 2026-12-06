@@ -501,6 +501,10 @@ pub struct Guest {
     /// The arrows and stingers (`DATA_ARROW_COUNT_ID`, `DATA_STINGER_COUNT_ID`)
     /// the player's client was last sent about itself.
     pub sent_stuck: (i32, i32),
+    /// Last `DATA_LIVING_ENTITY_FLAGS` byte sent to this player's own client.
+    pub sent_living_flags: i8,
+    /// Forces a self-sync of `DATA_LIVING_ENTITY_FLAGS` even if start and stop occurred in one tick.
+    pub living_flags_dirty: bool,
     /// Where the player last died (Player.lastDeathLocation), sent with the respawn.
     pub last_death: Option<(String, [i32; 3])>,
     /// The last action sequence to acknowledge at the next tick (-1: none).
@@ -1065,6 +1069,8 @@ impl Guest {
             sent_pose: Pose::Standing,
             sent_shoulders: [None; 2],
             sent_stuck: (0, 0),
+            sent_living_flags: 0,
+            living_flags_dirty: false,
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
             inbox: VecDeque::new(),

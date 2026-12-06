@@ -1062,6 +1062,8 @@ pub struct ServerState {
     pub(in crate::game::server_side) crossbow_sounds: [bool; 2],
     /// The shield's item cooldown after an axe disabled it (ticks).
     pub shield_cooldown: u32,
+    /// Marks `DATA_LIVING_ENTITY_FLAGS` dirty for self-sync when item use starts or ends in a turn.
+    pub(in crate::game) living_flags_dirty: bool,
     /// The source of a command run through /execute (the player otherwise).
     pub command_source: Option<commands::execute::Source>,
     pub(in crate::game::server_side) native_command_filter: bool,
@@ -1446,6 +1448,7 @@ impl ServerState {
             died: Default::default(),
             crossbow_sounds: [false; 2],
             shield_cooldown: 0,
+            living_flags_dirty: false,
             command_source: None,
             native_command_filter: false,
             chat_broadcasts: Default::default(),

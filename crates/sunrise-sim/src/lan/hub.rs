@@ -3259,6 +3259,15 @@ impl Hub {
                     values,
                 }));
             }
+            // ServerEntity.sendDirtyEntityData: active item use and Riptide spin go to self too.
+            if g.living_flags != g.sent_living_flags || g.living_flags_dirty {
+                g.sent_living_flags = g.living_flags;
+                g.living_flags_dirty = false;
+                g.send(&C::SetEntityData(play::SetEntityData {
+                    id: g.entity_id,
+                    values: vec![(8, serializer::BYTE, Value::Byte(g.living_flags))],
+                }));
+            }
             // Sent when the health or the food level changes, or the saturation
             // reaches or leaves zero; a dead player's health of 0 too.
             let health = (g.health, g.food, g.saturation == 0.0);
@@ -6131,6 +6140,44 @@ pub(super) mod tests {
             .update(0, |g| g.motion.as_mut().unwrap().ticks_frozen = 0);
         hub.sync_player_state(0);
         assert_eq!(sent_frozen(&rx), vec![0]);
+    }
+
+    fn sent_living_flags(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<i8> {
+        let mut sent = Vec::new();
+        while let Ok(out) = rx.try_recv() {
+            let crate::lan::Out::Packet(body) = out else {
+                continue;
+            };
+            let mut r = sunrise_protocol::buf::Reader::new(&body);
+            let id = r.varint().unwrap();
+            if let Ok(C::SetEntityData(p)) = C::decode(id, r.rest()) {
+                for (index, _, value) in p.values {
+                    if let (8, Value::Byte(flags)) = (index, value) {
+                        sent.push(flags);
+                    }
+                }
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn a_guests_living_flags_go_to_its_client() {
+        let (mut hub, rx) = hub_with_a_guest();
+        hub.guests.update(0, |g| g.living_flags = 3);
+        hub.sync_player_state(0);
+        assert_eq!(sent_living_flags(&rx), vec![3]);
+        hub.sync_player_state(0);
+        assert_eq!(sent_living_flags(&rx), Vec::<i8>::new());
+        hub.guests.update(0, |g| g.living_flags = 0);
+        hub.sync_player_state(0);
+        assert_eq!(sent_living_flags(&rx), vec![0]);
+        // Same-tick start+stop keeps living_flags at 0 while marking it dirty for self.
+        hub.guests.update(0, |g| g.living_flags_dirty = true);
+        hub.sync_player_state(0);
+        assert_eq!(sent_living_flags(&rx), vec![0]);
+        hub.sync_player_state(0);
+        assert_eq!(sent_living_flags(&rx), Vec::<i8>::new());
     }
 
     /// The host and port of the transfer packets the guest was sent.

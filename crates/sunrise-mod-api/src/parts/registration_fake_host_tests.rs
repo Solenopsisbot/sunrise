@@ -91,4 +91,12 @@ mod tests {
         let given: Vec<u32> = player.given.iter().map(ItemStack::count).collect();
         assert_eq!(given, [4]);
     }
+
+    #[test]
+    fn living_stop_using_item_declines_on_fake_host() {
+        let mut host = FakeHost::new();
+        let living = crate::LivingRef::new(crate::EntityRef::new(crate::WorldEpoch::new(1), 7));
+        let server: &mut dyn ServerHost = &mut host;
+        assert!(!living.stop_using_item(server));
+    }
 }

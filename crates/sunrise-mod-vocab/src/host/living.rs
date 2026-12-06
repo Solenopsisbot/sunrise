@@ -661,16 +661,8 @@ pub trait LivingBackendMut {
     /// trident has no release of its own, as in vanilla.
     fn living_release_using_item(&mut self, living: LivingRef) -> bool;
     /// Side: server.
-    /// `LivingEntity.stopUsingItem`: the use of the item a player, a guest or a
-    /// mob is using ends without its release, unlike
-    /// [`Self::living_release_using_item`]. No use-item Stop hook runs, the
-    /// item's own release does not (a player's bow or trident does not shoot,
-    /// no spyglass sound), no `release_using` runs and no use cooldown starts.
-    /// The use is cleared before the stop's listeners run, so `on_stop_using`
-    /// hears it once and a listener that stops or releases again finds no use,
-    /// as where vanilla's own `stopUsingItem` runs. True when a use was
-    /// stopped: false when none runs, for armor stands and the dragon, and for
-    /// a player other than the acting one while another player acts.
+    /// Ends active item use without release (`LivingEntity.stopUsingItem`), clearing state before `on_stop_using` and syncing living flags; returns `false` when unused or unavailable.
+    #[decline_unavailable]
     fn living_stop_using_item(&mut self, living: LivingRef) -> bool;
     /// Side: server.
     /// Sets the style of the entity's locator bar waypoint
