@@ -274,6 +274,7 @@ paths = [
   "crates/sunrise-world/src/attribute*", "crates/sunrise-world/src/player_*",
 ]
 cargo = [
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::player_destroy_item_tests::" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::use_same_item_tests::" },
   { package = "sunrise-items", target = "lib", filter = "" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::maps_server::" },

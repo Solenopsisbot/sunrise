@@ -2388,15 +2388,13 @@ impl crate::game::ServerGame<'_> {
             let Some(host) = self.server.lan.as_mut() else {
                 return;
             };
-            // An entity that left the level since the last tick (a snowball
-            // that hit) is dropped by the tracker below: its event goes out
-            // first, as `Level.broadcastEntityEvent` precedes the discard.
-            let (gone, later) = partition_lan_entity_events(
+            // Deliver departed-entity and equipment-break events before tracking updates remove entities or send `SetEquipment`.
+            let (before_tracking, later) = partition_lan_entity_events(
                 std::mem::take(&mut self.server.lan_queues.entity_events),
                 entities.iter().map(|entity| entity.id),
             );
             self.server.lan_queues.entity_events = later;
-            for (id, event) in gone {
+            for (id, event) in before_tracking {
                 host.hub.entity_event(id, event);
             }
             let spawn = self.world_spawn_position();
@@ -2900,27 +2898,24 @@ impl crate::game::ServerGame<'_> {
             self.server.lan_queues.entity_events.push((id, event));
         }
     }
-    /// `ServerPlayer.onEquippedItemBroken` for the acting player (the guest whose turn it
-    /// is, else the host): the broken statistic, then `level.broadcastEntityEvent` of the
-    /// slot's break event, which each client answers with `breakItem` (the sound and the
-    /// crumbs, `remote_equipment_break`).
+    /// `ServerPlayer.onEquippedItemBroken`: break event, location-effect teardown, then `broken` stat.
     pub fn player_equipment_broke(
         &mut self,
         slot: sunrise_core::equipment_slot::EquipmentSlot,
         stack: &sunrise_items::items::ItemStack,
     ) {
-        self.award_stat("broken", &stack.item, 1);
         let event = sunrise_sim::mobs::item_break::equipment_break_event(slot);
-        let Some(player) = self.common.player.as_ref() else {
-            return;
-        };
-        if self.server.lan_acting.is_some() {
-            self.server.guest_equipment_breaks.push(event);
-        } else {
-            let id = player.entity_id;
-            let at = [player.position.x, player.position.y, player.position.z];
-            self.deliver_entity_event(id, event, at);
+        if let Some(player) = self.common.player.as_ref() {
+            if self.server.lan_acting.is_some() {
+                self.server.guest_equipment_breaks.push(event);
+            } else {
+                let id = player.entity_id;
+                let at = [player.position.x, player.position.y, player.position.z];
+                self.deliver_entity_event(id, event, at);
+            }
+            self.stop_player_location_based_effects(slot, stack);
         }
+        self.award_stat("broken", &stack.item, 1);
     }
     /// `ServerPlayer.crit` (or `magicCrit` when `magic`): queues an animation
     /// for the attacker's client and observers once the hub is back in place.
@@ -3223,21 +3218,23 @@ pub(in crate::game) fn living_flags(using: Option<(usize, u32)>, spinning: bool)
         | if spinning { 4 } else { 0 }
 }
 
-/// Tracker updates go between the two groups. Partition preserves the
-/// enqueue order within each group.
+/// Partition entity events around tracker updates while preserving enqueue order within each group.
 pub(in crate::game::server_side) fn partition_lan_entity_events(
     events: Vec<(i32, i8)>,
     mut live_ids: impl Iterator<Item = i32>,
 ) -> (Vec<(i32, i8)>, Vec<(i32, i8)>) {
+    let before_tracking =
+        |event: i8| sunrise_sim::mobs::item_break::equipment_break_slot(event).is_some();
     match events.as_slice() {
         [] => (Vec::new(), Vec::new()),
+        [(_, event)] if before_tracking(*event) => (events, Vec::new()),
         [(id, _)] if live_ids.any(|live| live == *id) => (Vec::new(), events),
         [_] => (events, Vec::new()),
         _ => {
             let present: sunrise_core::fast_hash::FxHashSet<_> = live_ids.collect();
             events
                 .into_iter()
-                .partition(|(id, _)| !present.contains(id))
+                .partition(|&(id, event)| before_tracking(event) || !present.contains(&id))
         }
     }
 }
@@ -3246,12 +3243,26 @@ pub(in crate::game::server_side) fn partition_lan_entity_events(
 #[test]
 fn entity_event_partition_keeps_delivery_order() {
     let live = [1, 3, 5];
-    let events = [(2, 17), (1, 18), (2, 19), (5, 20), (4, 21)];
-    for batch in [events.as_slice(), &events[..1], &events[1..2], &[]] {
-        let expected = batch
-            .iter()
-            .copied()
-            .partition(|(id, _)| !live.contains(id));
+    let events = [
+        (2, 17),
+        (1, 47),
+        (1, 18),
+        (2, 19),
+        (5, 65),
+        (5, 20),
+        (4, 21),
+    ];
+    for batch in [
+        events.as_slice(),
+        &events[..1],
+        &events[1..2],
+        &events[2..3],
+        &[],
+    ] {
+        let expected = batch.iter().copied().partition(|&(id, event)| {
+            sunrise_sim::mobs::item_break::equipment_break_slot(event).is_some()
+                || !live.contains(&id)
+        });
         assert_eq!(
             partition_lan_entity_events(batch.to_vec(), live.into_iter()),
             expected

@@ -10,6 +10,7 @@ use crate::{Result, mobs::finalize::EquipmentRead};
 use std::{cell::OnceCell, collections::BTreeMap, convert::Infallible, fmt, io, sync::Arc};
 use sunrise_game_data::nbt_value::{float, string, text};
 use sunrise_items::{
+    enchant::Enchantments,
     equipment::Equipment,
     items::{ItemStack, Items},
 };
@@ -715,6 +716,38 @@ impl LivingAttributes {
         self.finish_equipment_tick(catalog, entity, items, changes, read, seed)
     }
 
+    /// Remove `stack`'s item and enchantment attribute modifiers for `slot` from the live map.
+    pub fn stop_item_modifiers(
+        &mut self,
+        slot: EquipmentSlot,
+        stack: &ItemStack,
+        items: &Items,
+        enchantments: &Enchantments,
+    ) -> Result<()> {
+        let Some(map) = self.map.get_mut() else {
+            return Ok(());
+        };
+        let slot_index = slot as usize;
+        apply_item(map, stack, slot_index, items, false)?;
+        let slot_name = sunrise_items::equipment::SLOT_NAMES[slot_index];
+        for row in enchantments.modifier_rows(stack) {
+            if modifier_applies(&row.slot, slot_name) {
+                let id = format!("{}/{slot_name}", row.id);
+                set_modifier(map, &row.attribute, &id, 0.0, &row.operation, false)?;
+            }
+        }
+        if let Some(worn) = self.worn.as_mut() {
+            let old = worn.applied[slot_index].take();
+            if old.is_some() {
+                worn.remember(slot, old);
+            }
+            if worn.applied.is_empty() && worn.before_tick.is_empty() {
+                self.worn = None;
+            }
+        }
+        Ok(())
+    }
+
     /// An immediate refresh compares against what the map already holds but
     /// does not consume the next body tick's observation.
     pub fn refresh_equipment<'a>(
@@ -1066,5 +1099,64 @@ mod tests {
         assert!(modifier_applies("saddle", "saddle"));
         assert!(!modifier_applies("armor", "body"));
         assert!(modifier_applies("any", "saddle"));
+    }
+
+    /// `stop_item_modifiers` clears broken-stack slot modifiers immediately while keeping the tick baseline.
+    #[test]
+    fn stop_item_modifiers_removes_slot_modifiers_and_keeps_tick_baseline() {
+        let bits = |v: f64| format!("{:016x}", v.to_bits());
+        let catalog = Arc::new(
+            Catalog::from_json(&serde_json::json!({
+                "data_version": sunrise_world::DATA_VERSION,
+                "attributes": [{"id": "minecraft:armor", "default": bits(0.0), "min": bits(0.0), "max": bits(30.0), "syncable": true}],
+                "entities": {"minecraft:zombie": {"minecraft:armor": bits(0.0)}},
+            }))
+            .unwrap(),
+        );
+        let items = Items::default();
+        let enchantments = Enchantments::default();
+        let mut chest = ItemStack::new("minecraft:diamond_chestplate", 1);
+        chest.data_mut().set_other(
+            "minecraft:attribute_modifiers",
+            Some(Tag::List(vec![Tag::compound([
+                ("type", string("minecraft:armor")),
+                ("id", string("minecraft:armor.chestplate")),
+                ("amount", Tag::Double(8.0f64.to_bits())),
+                ("operation", string("add_value")),
+                ("slot", string("chest")),
+            ])])),
+        );
+        let mut live = LivingAttributes::default();
+        live.refresh_equipment(
+            &catalog,
+            "minecraft:zombie",
+            &items,
+            |slot| (slot == EquipmentSlot::Chest).then(|| EquipmentRead::resident(&chest)),
+            Vec::new,
+        )
+        .unwrap();
+        assert_eq!(
+            live.read(
+                &catalog,
+                "minecraft:zombie",
+                "minecraft:armor",
+                ValueKind::Computed,
+                Vec::new
+            ),
+            Some(8.0)
+        );
+        live.stop_item_modifiers(EquipmentSlot::Chest, &chest, &items, &enchantments)
+            .unwrap();
+        assert_eq!(
+            live.read(
+                &catalog,
+                "minecraft:zombie",
+                "minecraft:armor",
+                ValueKind::Computed,
+                Vec::new
+            ),
+            Some(0.0)
+        );
+        assert_eq!(live.last_equipment(EquipmentSlot::Chest), None);
     }
 }

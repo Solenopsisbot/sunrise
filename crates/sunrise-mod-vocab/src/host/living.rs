@@ -566,27 +566,8 @@ pub trait LivingBackendMut {
         amount: i32,
     ) -> Option<ItemStack>;
     /// Side: server.
-    /// `LivingEntity.onEquippedItemBroken`, or `ServerPlayer.onEquippedItemBroken`
-    /// for a player, for a stack the caller has already broken: announce the break the
-    /// way a game-side break does, without touching a slot. `stack` is the complete
-    /// stack as it was before the break (its count, damage and components); nothing is
-    /// written anywhere, so a caller removes the stack itself. This is the
-    /// caller-driven half of a break for a mod that spent a stack's durability itself.
-    ///
-    /// For a player it is `player_equipment_broke`: the `broken` statistic
-    /// (`Stats.ITEM_BROKEN`) once, then the slot's break event
-    /// (`Level.broadcastEntityEvent` of `entityEventForEquipmentBreak`), which each
-    /// client answers by breaking the item it draws in that slot
-    /// (`remote_equipment_break`: the sound and the crumbs). It is also a game-side
-    /// break's second notice: `player_destroy_item` with the slot's hand (`Some(Main)`
-    /// for the main hand, `Some(Off)` for the off hand, else `None`) and `stack` as the
-    /// original. A mob, an armor stand or the dragon (vanilla's
-    /// `LivingEntity.onEquippedItemBroken`) only broadcasts the break event.
-    ///
-    /// The statistic, the event and the hook take effect immediately, even inside
-    /// `host.transaction`: they are notices, not journaled world writes, as a game-side
-    /// break's are. False for a stale handle, or for an entity that is not a living
-    /// entity; a client is refused.
+    /// Runs `LivingEntity.onEquippedItemBroken` (or `ServerPlayer.onEquippedItemBroken` for players) for a caller-broken `stack` in `slot` without writing the slot: immediately broadcasts the break entity event before end-of-tick `SetEquipment` (call in the same tick as or before clearing/replacing the slot), tears down `stack`'s slot attribute modifiers and location-based enchantment effects, then for players awards `broken` once and fires `player_destroy_item` (all immediate and unjournaled in transactions; Sunrise's client plays cues for tracked mobs and players on `MainHand..=Feet`, not armor stands, the dragon, or a local player's `Body`/`Saddle`; returns `false` on stale, non-living, client, or unavailable hosts).
+    #[decline_unavailable]
     fn living_broadcast_item_break(
         &mut self,
         living: LivingRef,

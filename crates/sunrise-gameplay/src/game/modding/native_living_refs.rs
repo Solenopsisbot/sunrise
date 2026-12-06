@@ -92,8 +92,7 @@ pub(in crate::game::server_side) fn alive_at(health: f32) -> bool {
     health > 0.0
 }
 
-/// The hand `slot` is, for a notice that reports one (`player_destroy_item`): the main
-/// hand, the off hand, or none for worn equipment and the body and saddle slots.
+/// Maps a hand slot to its `Hand` for `player_destroy_item`, or `None` for non-hand slots.
 pub(in crate::game::server_side) fn slot_hand(slot: EquipmentSlot) -> Option<Hand> {
     match slot {
         EquipmentSlot::MainHand => Some(Hand::Main),
@@ -994,11 +993,7 @@ impl ServerGame<'_> {
         broken
     }
 
-    /// `LivingEntity.onEquippedItemBroken`, or `ServerPlayer.onEquippedItemBroken` for a
-    /// player, for a stack a mod has already broken, behind
-    /// [`LivingRef::broadcast_item_break`](mod_api::LivingRef::broadcast_item_break): the
-    /// break notice alone, with no slot write. See that method's documentation for the
-    /// player's statistic, event and `player_destroy_item`, and the mob's event.
+    /// Runs vanilla `onEquippedItemBroken` (and `player_destroy_item` for players) for a caller-broken stack without editing the slot.
     pub fn living_broadcast_item_break(
         &mut self,
         living: LivingRef,
@@ -1017,8 +1012,14 @@ impl ServerGame<'_> {
                 })
                 .is_some(),
             Target::Mob(_) | Target::Stand(_) | Target::Dragon(_) => {
+                let Some((entity_id, at)) = self.resolve_entity_broadcast_event(living.entity())
+                else {
+                    return false;
+                };
                 let event = sunrise_sim::mobs::item_break::equipment_break_event(world_slot);
-                self.broadcast_entity_event_immediate(living.entity(), event as u8)
+                self.deliver_entity_event(entity_id, event, at);
+                self.stop_non_player_location_based_effects(target, world_slot, stack);
+                true
             }
             _ => false,
         }

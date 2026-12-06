@@ -440,9 +440,7 @@ fn run_isolated() {
             assert!(game.armor[0].is_some() && game.offhand.is_none());
             assert!(observer.0.lock().unwrap().notices.is_empty());
 
-            // A caller-broken stack asked the game to announce the break
-            // (`LivingRef::broadcast_item_break`): `player_destroy_item` reports the original
-            // stack and the slot's hand, and the broken statistic is counted once.
+            // `LivingRef::broadcast_item_break` reports the original stack and slot hand and counts `broken` once.
             assert!(game.server.lan_acting.is_none());
             for (slot, hand) in [
                 (mod_api::EquipmentSlot::MainHand, Some(Hand::Main)),

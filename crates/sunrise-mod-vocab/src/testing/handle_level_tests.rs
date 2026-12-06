@@ -99,3 +99,14 @@ fn an_undeclared_fake_entity_kind_after_resolution_is_a_setup_error() {
     assert_eq!(host.level.entity(20, "test:unused").kind, "test:declared");
     host.level.entity(22, "test:late");
 }
+
+#[test]
+fn fake_living_declines_broadcast_item_break() {
+    use crate::prelude::ItemsHost;
+    let mut host = FakeHost::new();
+    let id = crate::Identifier::parse("minecraft:diamond_pickaxe").unwrap();
+    host.registries.resolve_items([id.clone()]).unwrap();
+    let stack = crate::ItemStack::new(host.item_key(&id).unwrap(), 1).unwrap();
+    let living = crate::LivingRef::new(crate::EntityRef::new(host.level.level().epoch(), 7));
+    assert!(!living.broadcast_item_break(&mut host, crate::EquipmentSlot::MainHand, &stack));
+}

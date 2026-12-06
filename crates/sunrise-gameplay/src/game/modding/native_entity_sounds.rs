@@ -135,7 +135,10 @@ impl crate::game::ServerGame<'_> {
             },
         )
     }
-    fn resolve_entity_broadcast_event(&self, entity: EntityRef) -> Option<(i32, [f64; 3])> {
+    pub(in crate::game::server_side) fn resolve_entity_broadcast_event(
+        &self,
+        entity: EntityRef,
+    ) -> Option<(i32, [f64; 3])> {
         let target = self.native_entity_target(entity)?;
         let at = self.target_position(target)?;
         if !self.native_entity_here(entity) {

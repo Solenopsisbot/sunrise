@@ -171,24 +171,19 @@ pub(crate) mod tests {
             );
         });
     }
-    /// `LivingRef::broadcast_item_break`: a mod that has already broken a stack asks the
-    /// game to announce it. A local host player (`lan_acting == None`) and a guest each get
-    /// the `broken` statistic once and deliver the slot's `ClientboundEntityEvent` packet to
-    /// tracking observers (and the guest itself); a mob gets the event alone; a stale or
-    /// non-living handle changes nothing. The notices are not journaled, so an aborted
-    /// transaction still announced the break.
+    /// `LivingRef::broadcast_item_break` announces caller-broken stacks for hosts, guests, mobs, and stands without mutating slots.
     #[test]
     #[ignore = "daily"]
     fn broadcast_item_break_announces_a_caller_broken_stack_once() {
         use std::sync::{Arc, mpsc};
         use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
         use sunrise_protocol::packets::play::Clientbound as C;
-        use sunrise_sim::entities::ItemEntity;
+        use sunrise_sim::entities::{ArmorStand, ItemEntity};
         use sunrise_sim::lan::{Out, PlayerSender, entity::EntityState};
         use sunrise_sim::mobs::Mob as SimMob;
         use sunrise_sim::motion::PlayerMotion;
 
-        fn entity_events(rx: &mpsc::Receiver<Out>) -> Vec<(i32, i8)> {
+        fn decode_packets(rx: &mpsc::Receiver<Out>) -> Vec<C> {
             rx.try_iter()
                 .flat_map(|out| match out {
                     Out::Packet(body) => vec![body],
@@ -198,10 +193,17 @@ pub(crate) mod tests {
                 .filter_map(|body| {
                     let mut reader = sunrise_protocol::buf::Reader::new(&body);
                     let id = reader.varint().unwrap();
-                    match C::decode(id, reader.rest()).ok()? {
-                        C::EntityEvent(p) => Some((p.id, p.event)),
-                        _ => None,
-                    }
+                    C::decode(id, reader.rest()).ok()
+                })
+                .collect()
+        }
+
+        fn entity_events(rx: &mpsc::Receiver<Out>) -> Vec<(i32, i8)> {
+            decode_packets(rx)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    C::EntityEvent(p) => Some((p.id, p.event)),
+                    _ => None,
                 })
                 .collect()
         }
@@ -221,9 +223,7 @@ pub(crate) mod tests {
                 });
             }
 
-            // Place a real local host player (`lan_acting == None`) alongside observer
-            // guest 12 and guest 13, and pair both the host player and guest 13 with the
-            // observer's tracker.
+            // Place a real local host player (`lan_acting == None`) and pair host and guest 13 with observer guest 12.
             let host_at = [3.0, 64.0, 5.0];
             let mut host_body =
                 PlayerMotion::new(game.motion, Vec3::new(host_at[0], host_at[1], host_at[2]));
@@ -296,8 +296,7 @@ pub(crate) mod tests {
                 );
             }
 
-            // A parked guest runs a real guest turn: both the guest itself and the tracking
-            // observer receive the break event, and the guest's own broken statistic increments.
+            // A parked guest runs a real guest turn, delivering the break event to both self and observer.
             let guest13_living = game.living(game.entity(13).unwrap()).unwrap();
             let guest_before = game
                 .as_guest(13, |game| {
@@ -321,40 +320,7 @@ pub(crate) mod tests {
                 "guest break does not change the host player's broken statistic"
             );
 
-            // A mob broadcasts its slot's event to tracking observers, without a statistic.
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:zombie")
-                .unwrap()
-                .clone();
-            game.entities.mobs.push(SimMob::new(
-                21,
-                kind,
-                Vec3::new(host_at[0], host_at[1], host_at[2]),
-                0.0,
-            ));
-            {
-                let mut states = sunrise_sim::lan::entity::States::default();
-                game.lan_entities(&mut states, false, 0, None);
-                let hub = &mut game.server.lan.as_mut().unwrap().hub;
-                hub.note_joined(states.as_slice(), None);
-                assert!(hub.guests[0].tracker.is_tracking(21));
-            }
-            rx12.try_iter().for_each(drop);
-            let mob = game.living(game.entity(21).unwrap()).unwrap();
-            game.server.lan_queues.entity_events.clear();
-            assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
-            assert_eq!(game.server.lan_queues.entity_events, [(21, 47)]);
-            game.lan_flush_effects();
-            assert_eq!(entity_events(&rx12), [(21, 47)]);
-            assert_eq!(
-                game.stats.get("broken", "minecraft:diamond_pickaxe"),
-                base + 8
-            );
-
-            // The notices are not journaled: an aborted transaction still announced the
-            // local host player's break immediately, as the game's own break paths do.
+            // The break notices are immediate and unjournaled, so an aborted transaction still announces the break.
             rx12.try_iter().for_each(drop);
             let before = game.stats.get("broken", "minecraft:diamond_pickaxe");
             let aborted = game.storage_transaction(|game, _| {
@@ -400,10 +366,261 @@ pub(crate) mod tests {
                 game.stats.get("broken", "minecraft:diamond_pickaxe"),
                 before
             );
+
+            // A tracked mob delivers its break event before `SetEquipment` on real LAN sync, playing cues for the broken stack.
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            let mut zombie =
+                SimMob::new(21, kind, Vec3::new(host_at[0], host_at[1], host_at[2]), 0.0);
+            let shield = ItemStack::new("minecraft:shield", 1);
+            let mut helmet = ItemStack::new("minecraft:diamond_helmet", 1);
+            helmet.damage = game.items().get(&helmet.item).unwrap().max_damage - 1;
+            zombie.set_equipment_stack(
+                sunrise_core::equipment_slot::EquipmentSlot::MainHand as usize,
+                Some(shield.clone()),
+            );
+            zombie.set_equipment_stack(
+                sunrise_core::equipment_slot::EquipmentSlot::Head as usize,
+                Some(helmet.clone()),
+            );
+            game.entities.mobs.push(zombie);
+            let mob = game.living(game.entity(21).unwrap()).unwrap();
+            let assert_break_before_equipment = |packets: &[C], expected_event: i8| {
+                let event_at = packets
+                    .iter()
+                    .position(|p| {
+                        matches!(p, C::EntityEvent(e) if e.id == 21 && e.event == expected_event)
+                    })
+                    .expect("break entity event delivered");
+                let equip_at = packets
+                    .iter()
+                    .position(|p| matches!(p, C::SetEquipment(e) if e.id == 21))
+                    .expect("equipment update delivered");
+                assert!(
+                    event_at < equip_at,
+                    "EntityEvent({expected_event}) at {event_at} must precede SetEquipment at {equip_at}"
+                );
+            };
+            rx12.try_iter().for_each(drop);
+            game.tick_lan(true);
+            let spawn_packets = decode_packets(&rx12);
+            // Clearing the tracked mob's hand then broadcasting delivers `EntityEvent` before `SetEquipment`.
+            let shield_api = shield.try_into_api().unwrap();
+            assert!(
+                mob.set_equipment(game, EquipmentSlot::MainHand, None)
+                    .unwrap()
+            );
+            assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &shield_api));
+            game.tick_lan(true);
+            let clear_packets = decode_packets(&rx12);
+            assert_break_before_equipment(&clear_packets, 47);
+            // Replacing the tracked mob's hand then broadcasting delivers `EntityEvent` before the replacement `SetEquipment`.
+            let sword = ItemStack::new("minecraft:diamond_sword", 1);
+            let sword_api = sword.try_into_api().unwrap();
+            assert!(
+                mob.set_equipment(game, EquipmentSlot::MainHand, Some(shield_api.clone()))
+                    .unwrap()
+            );
+            game.tick_lan(true);
+            let rearm_packets = decode_packets(&rx12);
+            assert!(
+                mob.set_equipment(game, EquipmentSlot::MainHand, Some(sword_api))
+                    .unwrap()
+            );
+            assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &shield_api));
+            game.tick_lan(true);
+            let replace_packets = decode_packets(&rx12);
+            assert_break_before_equipment(&replace_packets, 47);
+            // Queued mob breaks (`living_hurt_and_break` -> `lan_queues.entity_events`) also precede `SetEquipment`.
+            assert!(
+                game.living_hurt_and_break(mob, EquipmentSlot::Head, 1)
+                    .is_some()
+            );
+            game.tick_lan(true);
+            let queued_packets = decode_packets(&rx12);
+            assert_break_before_equipment(&queued_packets, 49);
+            #[cfg(feature = "client")]
+            super::super::native_entity_refs::tests::with_client_game(|client| {
+                use sunrise_level::particle_options::ParticleType;
+                use sunrise_protocol::connection::Pipe;
+                let (pipe, _peer) = Pipe::pair();
+                client.connect_local(pipe, "Observer").unwrap();
+                let remote = client.client.remote.as_mut().unwrap();
+                remote.logged_in = true;
+                remote.entity_id = 12;
+                client.client.particles.0.requested = Some(Vec::new());
+                let feed_entity_packets =
+                    |client: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+                     packets: Vec<C>| {
+                        for packet in packets {
+                            if matches!(
+                                packet,
+                                C::AddEntity(_) | C::SetEquipment(_) | C::EntityEvent(_)
+                            ) {
+                                client.handle_packet(packet).unwrap();
+                            }
+                        }
+                    };
+                feed_entity_packets(client, spawn_packets);
+                assert_eq!(
+                    client
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 21)
+                        .and_then(|m| {
+                            m.item_by_slot(sunrise_core::equipment_slot::EquipmentSlot::MainHand)
+                        })
+                        .as_ref()
+                        .map(|s| &*s.item),
+                    Some("minecraft:shield")
+                );
+                client.client.audio.0.heard.clear();
+                client
+                    .client
+                    .particles
+                    .0
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .clear();
+                feed_entity_packets(client, clear_packets);
+                assert_eq!(
+                    client
+                        .client
+                        .audio
+                        .0
+                        .heard
+                        .get("minecraft:item.shield.break"),
+                    Some(&1)
+                );
+                let crumbs = client.client.particles.0.requested.as_ref().unwrap();
+                assert_eq!(crumbs.len(), 5);
+                assert!(crumbs.iter().all(|(opts, _, _)| {
+                    opts.ty == ParticleType::Item
+                        && opts.source.as_deref() == Some("minecraft:shield")
+                }));
+                assert!(
+                    client
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 21)
+                        .and_then(|m| {
+                            m.item_by_slot(sunrise_core::equipment_slot::EquipmentSlot::MainHand)
+                        })
+                        .is_none()
+                );
+                feed_entity_packets(client, rearm_packets);
+                client.client.audio.0.heard.clear();
+                client
+                    .client
+                    .particles
+                    .0
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .clear();
+                feed_entity_packets(client, replace_packets);
+                assert_eq!(
+                    client
+                        .client
+                        .audio
+                        .0
+                        .heard
+                        .get("minecraft:item.shield.break"),
+                    Some(&1)
+                );
+                assert!(
+                    !client
+                        .client
+                        .audio
+                        .0
+                        .heard
+                        .contains_key("minecraft:entity.item.break")
+                );
+                let crumbs = client.client.particles.0.requested.as_ref().unwrap();
+                assert_eq!(crumbs.len(), 5);
+                assert!(crumbs.iter().all(|(opts, _, _)| {
+                    opts.ty == ParticleType::Item
+                        && opts.source.as_deref() == Some("minecraft:shield")
+                }));
+                assert_eq!(
+                    client
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == 21)
+                        .and_then(|m| {
+                            m.item_by_slot(sunrise_core::equipment_slot::EquipmentSlot::MainHand)
+                        })
+                        .as_ref()
+                        .map(|s| &*s.item),
+                    Some("minecraft:diamond_sword")
+                );
+                client.client.audio.0.heard.clear();
+                client
+                    .client
+                    .particles
+                    .0
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .clear();
+                feed_entity_packets(client, queued_packets);
+                assert_eq!(
+                    client
+                        .client
+                        .audio
+                        .0
+                        .heard
+                        .get("minecraft:entity.item.break"),
+                    Some(&1)
+                );
+                let crumbs = client.client.particles.0.requested.as_ref().unwrap();
+                assert_eq!(crumbs.len(), 5);
+                assert!(crumbs.iter().all(|(opts, _, _)| {
+                    opts.ty == ParticleType::Item
+                        && opts.source.as_deref() == Some("minecraft:diamond_helmet")
+                }));
+            });
+            #[cfg(not(feature = "client"))]
+            let _ = (spawn_packets, rearm_packets);
+            assert_eq!(
+                game.stats.get("broken", "minecraft:diamond_pickaxe"),
+                base + 9
+            );
+
+            // Non-player `broadcast_item_break` tears down the broken stack's live slot modifiers immediately.
+            let mut stand = ArmorStand::new(22, Vec3::new(host_at[0], host_at[1], host_at[2]), 0.0);
+            let chest = ItemStack::new("minecraft:diamond_chestplate", 1);
+            stand.equipment.set(
+                sunrise_core::equipment_slot::EquipmentSlot::Chest as usize,
+                Some(chest.clone()),
+            );
+            game.entities.armor_stands.push(stand);
+            game.refresh_stand_and_dragon_equipment_attributes();
+            let stand_living = game.living(game.entity(22).unwrap()).unwrap();
+            assert_eq!(
+                stand_living.attribute_value(game, "minecraft:armor"),
+                Some(8.0)
+            );
+            let chest_api = chest.try_into_api().unwrap();
+            assert!(stand_living.broadcast_item_break(game, EquipmentSlot::Chest, &chest_api));
+            assert_eq!(
+                stand_living.attribute_value(game, "minecraft:armor"),
+                Some(0.0)
+            );
         });
 
-        // Without an open LAN hub, audio capture still records the local host player's
-        // break event on `lan_queues.entity_events`.
+        // Without an open LAN hub, audio capture records host-player and mob break events on `lan_queues.entity_events`.
         super::super::native_entity_refs::tests::with_resident_game(|game| {
             let mut body = PlayerMotion::new(game.motion, Vec3::ZERO);
             body.entity_id = 20;
@@ -411,16 +628,345 @@ pub(crate) mod tests {
             game.player = Some(body);
             game.level.player_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(123));
             game.bind_local_player_residency();
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.entities
+                .mobs
+                .push(SimMob::new(21, kind, Vec3::ZERO, 0.0));
             assert!(game.server.lan.is_none());
             assert!(game.server.lan_acting.is_none());
             game.server.audio_capture_active = true;
             game.server.lan_queues.entity_events.clear();
             let living = game.living(game.entity(20).unwrap()).unwrap();
+            let mob = game.living(game.entity(21).unwrap()).unwrap();
             let stack = ItemStack::new("minecraft:diamond_pickaxe", 1)
                 .try_into_api()
                 .unwrap();
             assert!(living.broadcast_item_break(game, EquipmentSlot::Head, &stack));
-            assert_eq!(game.server.lan_queues.entity_events, [(20, 49)]);
+            assert!(mob.broadcast_item_break(game, EquipmentSlot::MainHand, &stack));
+            assert_eq!(game.server.lan_queues.entity_events, [(20, 49), (21, 47)]);
+        });
+    }
+
+    /// `LivingRef::broadcast_item_break` broadcasts the event and stops Soul Speed and stack modifiers before awarding `broken`.
+    #[test]
+    #[ignore = "daily"]
+    fn broadcast_item_break_tears_down_soul_speed_before_stat_award() {
+        const NAME: &str = "cut_layout::game::server_side::native_living_refs::tests::broadcast_item_break_tears_down_soul_speed_before_stat_award";
+        sunrise_gameplay_common::game::in_own_process(NAME, || {
+            use mod_api::{Flow, Hooks, ModEntry, Mods, PlayerStatAwardEvent, ServerHost};
+            use std::sync::{Arc, Mutex, mpsc};
+            use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
+            use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
+            use sunrise_protocol::packets::play::Clientbound as C;
+            use sunrise_sim::lan::{Out, PlayerSender, entity::EntityState};
+            use sunrise_sim::motion::PlayerMotion;
+
+            #[derive(Default)]
+            struct Observed {
+                target: Option<LivingRef>,
+                expect_wire_event: Option<(i32, i8)>,
+                records: Vec<(
+                    String,
+                    String,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                    Vec<(i32, i8)>,
+                )>,
+            }
+
+            struct StatOrderHook {
+                rx12: Arc<Mutex<mpsc::Receiver<Out>>>,
+                observed: Arc<Mutex<Observed>>,
+            }
+
+            fn drain_entity_events(rx: &mpsc::Receiver<Out>) -> Vec<(i32, i8)> {
+                rx.try_iter()
+                    .flat_map(|out| match out {
+                        Out::Packet(body) => vec![body],
+                        Out::Packets(bodies) => bodies,
+                        _ => Vec::new(),
+                    })
+                    .filter_map(|body| {
+                        let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                        let id = reader.varint().unwrap();
+                        match C::decode(id, reader.rest()).ok()? {
+                            C::EntityEvent(p) => Some((p.id, p.event)),
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            }
+
+            #[mod_api::__subscriptions]
+            impl Hooks for StatOrderHook {
+                fn player_stat_award(
+                    &self,
+                    host: &mut dyn ServerHost,
+                    event: &mut PlayerStatAwardEvent<'_>,
+                ) -> Flow {
+                    let mut obs = self.observed.lock().unwrap();
+                    let living = obs.target;
+                    let speed =
+                        living.and_then(|l| l.attribute_value(host, "minecraft:movement_speed"));
+                    let armor = living.and_then(|l| l.attribute_value(host, "minecraft:armor"));
+                    let water = living.and_then(|l| {
+                        l.attribute_value(host, "minecraft:water_movement_efficiency")
+                    });
+                    let wire = if obs.expect_wire_event.is_some() {
+                        drain_entity_events(&self.rx12.lock().unwrap())
+                    } else {
+                        Vec::new()
+                    };
+                    obs.records.push((
+                        event.stat_type.to_string(),
+                        event.stat.to_string(),
+                        speed,
+                        armor,
+                        water,
+                        wire,
+                    ));
+                    Flow::Continue
+                }
+            }
+
+            let (tx12, rx12) = mpsc::channel();
+            let (tx13, rx13) = mpsc::channel();
+            let rx12 = Arc::new(Mutex::new(rx12));
+            let observed = Arc::new(Mutex::new(Observed::default()));
+            let mods: Mods = vec![ModEntry::new(
+                "stat-order",
+                Box::new(StatOrderHook {
+                    rx12: Arc::clone(&rx12),
+                    observed: Arc::clone(&observed),
+                }),
+            )]
+            .into();
+
+            mod_platform::testing::with_mods(mods, || {
+                super::super::native_guest_turn_tests::with_resident_guests(|game| {
+                    {
+                        let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                        hub.guests.update(0, |g| {
+                            g.sender = PlayerSender::new(tx12, Arc::default());
+                            g.sent_chunks.insert((0, 0));
+                        });
+                        hub.guests.update(1, |g| {
+                            g.sender = PlayerSender::new(tx13, Arc::default());
+                            g.sent_chunks.insert((0, 0));
+                        });
+                    }
+                    let host_at = [3.0, 64.0, 5.0];
+                    let mut host_body = PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(host_at[0], host_at[1], host_at[2]),
+                    );
+                    host_body.entity_id = 99;
+                    host_body.ground.on_ground = true;
+                    host_body.location_effects.on_soul_speed_block = true;
+                    game.server.next_entity = game.server.next_entity.max(99);
+                    game.player = Some(host_body);
+                    game.level.player_uuid = Some(sunrise_sim::lan::playerdata::uuid_ints(99));
+                    game.server.lan_acting_uuid = Some(99);
+                    game.server.lan_acting_name = Some("host".into());
+                    game.bind_local_player_residency();
+                    {
+                        let host_state = EntityState {
+                            id: 99,
+                            uuid: 99,
+                            kind: "minecraft:player".into(),
+                            position: host_at,
+                            ..EntityState::default()
+                        };
+                        let guest13_state = EntityState {
+                            id: 13,
+                            uuid: 13,
+                            kind: "minecraft:player".into(),
+                            position: host_at,
+                            ..EntityState::default()
+                        };
+                        let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                        hub.note_joined(&[host_state, guest13_state], None);
+                    }
+                    drain_entity_events(&rx12.lock().unwrap());
+                    drain_entity_events(&rx13);
+
+                    let host_living = game.living(game.entity(99).unwrap()).unwrap();
+                    let base_speed = host_living
+                        .attribute_value(game, "minecraft:movement_speed")
+                        .unwrap();
+                    let mut soul_boots = ItemStack::new("minecraft:diamond_boots", 1);
+                    soul_boots.enchant("minecraft:soul_speed", 3);
+                    soul_boots.enchant("minecraft:depth_strider", 2);
+                    game.armor[3] = Some(soul_boots.clone());
+                    game.apply_equipment();
+                    game.update_soul_speed_location();
+                    let boosted_speed = host_living
+                        .attribute_value(game, "minecraft:movement_speed")
+                        .unwrap();
+                    assert!(
+                        boosted_speed > base_speed,
+                        "Soul Speed III raises movement speed"
+                    );
+                    assert_eq!(
+                        host_living.attribute_value(game, "minecraft:armor"),
+                        Some(3.0)
+                    );
+                    assert!(
+                        host_living
+                            .attribute_value(game, "minecraft:water_movement_efficiency")
+                            .unwrap()
+                            > 0.0
+                    );
+                    assert_eq!(
+                        game.player.as_ref().unwrap().location_effects.applied_level,
+                        3
+                    );
+
+                    // Unrelated slots or unenchanted boots leave active Soul Speed intact.
+                    let pick_api = ItemStack::new("minecraft:diamond_pickaxe", 1)
+                        .try_into_api()
+                        .unwrap();
+                    let plain_boots_api = ItemStack::new("minecraft:iron_boots", 1)
+                        .try_into_api()
+                        .unwrap();
+                    assert!(host_living.broadcast_item_break(
+                        game,
+                        EquipmentSlot::MainHand,
+                        &pick_api
+                    ));
+                    assert_eq!(
+                        game.player.as_ref().unwrap().location_effects.applied_level,
+                        3
+                    );
+                    assert!(host_living.broadcast_item_break(
+                        game,
+                        EquipmentSlot::Feet,
+                        &plain_boots_api
+                    ));
+                    assert_eq!(
+                        game.player.as_ref().unwrap().location_effects.applied_level,
+                        3
+                    );
+                    assert_eq!(
+                        host_living.attribute_value(game, "minecraft:movement_speed"),
+                        Some(boosted_speed)
+                    );
+
+                    // Clear the boots slot without ticking location effects, then broadcast the broken Soul Speed boots.
+                    game.armor[3] = None;
+                    drain_entity_events(&rx12.lock().unwrap());
+                    {
+                        let mut obs = observed.lock().unwrap();
+                        obs.records.clear();
+                        obs.target = Some(host_living);
+                        obs.expect_wire_event = Some((99, 52));
+                    }
+                    let soul_boots_api = soul_boots.try_into_api().unwrap();
+                    assert!(host_living.broadcast_item_break(
+                        game,
+                        EquipmentSlot::Feet,
+                        &soul_boots_api
+                    ));
+                    let records = std::mem::take(&mut observed.lock().unwrap().records);
+                    assert_eq!(records.len(), 1);
+                    let (stat_type, stat, speed, armor, water, wire) = &records[0];
+                    assert_eq!(stat_type, "minecraft:broken");
+                    assert_eq!(stat, "minecraft:diamond_boots");
+                    assert_eq!(
+                        *wire,
+                        vec![(99, 52)],
+                        "break event arrives before PlayerStatAward"
+                    );
+                    assert!(
+                        (speed.unwrap() - base_speed).abs() < 1e-9,
+                        "Soul Speed modifier removed before PlayerStatAward"
+                    );
+                    assert_eq!(
+                        *armor,
+                        Some(0.0),
+                        "boots armor modifier removed before PlayerStatAward"
+                    );
+                    assert_eq!(
+                        *water,
+                        Some(0.0),
+                        "Depth Strider modifier removed before PlayerStatAward"
+                    );
+                    let fx = &game.player.as_ref().unwrap().location_effects;
+                    assert_eq!((fx.applied_level, fx.boots_level), (0, 0));
+
+                    // Equipping replacement Soul Speed II boots reactivates cleanly on the next location update.
+                    let mut replacement = ItemStack::new("minecraft:diamond_boots", 1);
+                    replacement.enchant("minecraft:soul_speed", 2);
+                    game.armor[3] = Some(replacement);
+                    game.update_soul_speed_location();
+                    assert_eq!(
+                        game.player.as_ref().unwrap().location_effects.applied_level,
+                        2
+                    );
+                    assert!(
+                        host_living
+                            .attribute_value(game, "minecraft:movement_speed")
+                            .unwrap()
+                            > base_speed
+                    );
+
+                    // A parked guest also tears down Soul Speed and boot modifiers before its `broken` stat award.
+                    let guest13_living = game.living(game.entity(13).unwrap()).unwrap();
+                    let guest_base_speed = game
+                        .as_guest(13, |g| {
+                            let body = g.player.as_mut().unwrap();
+                            body.ground.on_ground = true;
+                            body.location_effects.on_soul_speed_block = true;
+                            let base = body.attribute("minecraft:movement_speed").unwrap();
+                            g.armor[3] = Some(soul_boots.clone());
+                            g.apply_equipment();
+                            g.update_soul_speed_location();
+                            assert!(
+                                g.player
+                                    .as_ref()
+                                    .unwrap()
+                                    .attribute("minecraft:movement_speed")
+                                    .unwrap()
+                                    > base
+                            );
+                            g.armor[3] = None;
+                            base
+                        })
+                        .unwrap();
+                    drain_entity_events(&rx12.lock().unwrap());
+                    drain_entity_events(&rx13);
+                    {
+                        let mut obs = observed.lock().unwrap();
+                        obs.records.clear();
+                        obs.target = Some(guest13_living);
+                        obs.expect_wire_event = None;
+                    }
+                    assert!(guest13_living.broadcast_item_break(
+                        game,
+                        EquipmentSlot::Feet,
+                        &soul_boots_api
+                    ));
+                    let records = std::mem::take(&mut observed.lock().unwrap().records);
+                    assert_eq!(records.len(), 1);
+                    assert_eq!(records[0].0, "minecraft:broken");
+                    assert_eq!(records[0].1, "minecraft:diamond_boots");
+                    assert!((records[0].2.unwrap() - guest_base_speed).abs() < 1e-9);
+                    assert_eq!(records[0].3, Some(0.0));
+                    assert_eq!(drain_entity_events(&rx12.lock().unwrap()), [(13, 52)]);
+                    assert_eq!(drain_entity_events(&rx13), [(13, 52)]);
+                    game.as_guest(13, |g| {
+                        let fx = &g.player.as_ref().unwrap().location_effects;
+                        assert_eq!((fx.applied_level, fx.boots_level), (0, 0));
+                    })
+                    .unwrap();
+                });
+            });
         });
     }
     #[test]
