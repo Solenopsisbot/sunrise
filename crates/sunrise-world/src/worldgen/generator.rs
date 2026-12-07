@@ -1683,6 +1683,8 @@ enum Biomes<'a, 'b> {
         &'a mut super::biome_source::BiomeSourceResolver<'b>,
         &'a mut SamplerContext,
     ),
+    /// Pre-resolved single-block biome for detached surface queries.
+    Single(BiomeId),
 }
 // Per quart cell of a block-biome lookup: a lazy equality proof for its
 // eight corners, or (when they differ) their jitter and biomes, so the blocks
@@ -1787,6 +1789,9 @@ struct SurfaceQueries<'a, 'b, R: RandomSource> {
     uniform_biomes: Option<UniformSurfaceBiomes>,
 }
 impl<R: RandomSource> SurfaceQueries<'_, '_, R> {
+    fn set_single_biome(&mut self, id: BiomeId) {
+        self.biome = Biomes::Single(id);
+    }
     fn temperature(&mut self, name: &str) -> Result<&mut BiomeTemperature, MaterialRuleError> {
         let id = self
             .pipeline
@@ -1846,6 +1851,7 @@ impl<R: RandomSource> MaterialSurfaceQueries for SurfaceQueries<'_, '_, R> {
                     .map_err(|_| MaterialRuleError::BiomeQueryFailed)?;
                 data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)?
             }
+            Biomes::Single(id) => *id,
         };
         Ok(Some(id.0))
     }
@@ -1972,6 +1978,11 @@ trait SeededPipeline: Send + Sync {
         z: i32,
         spans: Option<&mut Vec<(i32, i32, BlockStateId)>>,
     ) -> Option<SurfaceSample>;
+    fn surface_samples(
+        &self,
+        worker: &mut WorkerState,
+        columns: &[(i32, i32)],
+    ) -> Vec<Option<SurfaceSample>>;
     fn structure_starts(
         &self,
         worker: &mut WorkerState,
@@ -2403,6 +2414,584 @@ where
             biome,
         })
     }
+    fn surface_samples(
+        &self,
+        worker: &mut WorkerState,
+        columns: &[(i32, i32)],
+    ) -> Vec<Option<SurfaceSample>> {
+        if columns.is_empty() {
+            return Vec::new();
+        }
+        // A superflat surface is uniform across every (x, z).
+        if self.flat.is_some() {
+            let sample = self.surface_sample(worker, columns[0].0, columns[0].1, None);
+            return vec![sample; columns.len()];
+        }
+        let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
+        if height <= 0 {
+            return vec![None; columns.len()];
+        }
+        let Some(air) = self.data.registry.default_state("minecraft:air") else {
+            return vec![None; columns.len()];
+        };
+        let aquifer_blocks = match &self.aquifer {
+            Some(_) => match RegistryAquiferBlockStates::new(self.data.registry) {
+                Ok(blocks) => Some(blocks),
+                Err(_) => return vec![None; columns.len()],
+            },
+            None => None,
+        };
+
+        // Deduplicate repeated coordinates within this batch while preserving caller ordering.
+        let mut unique: Vec<(i32, i32)> = Vec::with_capacity(columns.len());
+        let mut slots: Vec<usize> = Vec::with_capacity(columns.len());
+        if columns.len() == 1 {
+            unique.push(columns[0]);
+            slots.push(0);
+        } else {
+            let mut seen: HashMap<(i32, i32), usize> = HashMap::with_capacity(columns.len());
+            for &col in columns {
+                let slot = *seen.entry(col).or_insert_with(|| {
+                    let index = unique.len();
+                    unique.push(col);
+                    index
+                });
+                slots.push(slot);
+            }
+        }
+        let mut unique_results: Vec<Option<SurfaceSample>> = vec![None; unique.len()];
+
+        // Keep extreme wrapping-adjacent coordinates on the standalone scalar path.
+        const SAFE_MIN: i32 = i32::MIN + 64;
+        const SAFE_MAX: i32 = i32::MAX - 64;
+        let mut grouped: Vec<(i32, i32, i32, i32, usize)> = Vec::with_capacity(unique.len());
+        for (unique_idx, &(x, z)) in unique.iter().enumerate() {
+            if !(SAFE_MIN..=SAFE_MAX).contains(&x) || !(SAFE_MIN..=SAFE_MAX).contains(&z) {
+                unique_results[unique_idx] = self.surface_sample(worker, x, z, None);
+            } else {
+                grouped.push((z >> 4, x >> 4, z, x, unique_idx));
+            }
+        }
+        if grouped.is_empty() {
+            return slots.into_iter().map(|slot| unique_results[slot]).collect();
+        }
+        grouped.sort_unstable();
+
+        // Batch-local state (never retained across calls except the worker's compiled surface rule).
+        let default_block = self.settings.default_block;
+        let default_props = self.data.states.get(default_block);
+        let default_solid = !default_props.is_air() && !default_props.has_fluid();
+        let air_props = self.data.states.get(air);
+        let air_is_air = air_props.is_air() && !air_props.has_fluid();
+        let aquifer_random = self.aquifer.as_ref().map(|_| {
+            self.root
+                .from_hash_of("minecraft:aquifer")
+                .fork_positional()
+        });
+        let mut noise_aquifer: Option<
+            NoiseBasedAquifer<GlobalFluidPicker, R::Positional, RegistryAquiferBlockStates<'_>>,
+        > = None;
+        let mut aquifer_blocks = aquifer_blocks;
+        let mut aquifer_random = aquifer_random;
+        let disabled_aquifer = DisabledAquifer::new(self.picker, air);
+        let mut terrain_context = SamplerContext::cached();
+        let mut density_buf: Vec<f32> = Vec::new();
+        let final_density = self.router.get(RouterField::FinalDensity);
+
+        let mut resolver = self.source.resolver(
+            &self.climate,
+            self.router.get(RouterField::Erosion).as_ref(),
+        );
+        let mut biome_context = SamplerContext::cached();
+        let mut biome_uncached = SamplerContext::default();
+        let mut quart_biomes: HashMap<[i32; 3], Option<BiomeId>> = HashMap::new();
+
+        let mut shared = worker
+            .surface_rule
+            .take()
+            .and_then(|cache| cache.downcast::<CompiledSurfaceRule<R>>().ok())
+            .map(|cache| *cache);
+
+        // Sweep vertical bands top-down so columns stop after their ceiling depth and `sample_needed` skips deep caves.
+        const TARGET_BAND_HEIGHT: i32 = 48;
+        let align_y = sunrise_core::density::vertical_cell_alignment(final_density);
+        let band_plan = align_y.and_then(|align| {
+            if align <= 0 || min.rem_euclid(align) != 0 || TARGET_BAND_HEIGHT >= height {
+                return None;
+            }
+            let band_h = (TARGET_BAND_HEIGHT / align).max(1) * align;
+            (band_h < height).then_some((align, band_h))
+        });
+        let ceiling_bound = self.rule.ceiling_depth_bound();
+
+        let run_result: Option<()> = (|| {
+            let init_vol = DensityVolume::new([1; 3], [0; 3], [1; 3]).ok()?;
+            let queries = SurfaceQueries {
+                pipeline: self,
+                temperatures: &mut worker.temperatures,
+                biome: Biomes::Single(BiomeId(0)),
+                uniform_biomes: None,
+                possible: None,
+            };
+            let sources = MaterialDensitySources::new_lazy(
+                queries,
+                init_vol,
+                init_vol,
+                self.preliminary.clone(),
+            )
+            .ok()?;
+            let mut material = MaterialConditions::<R, _>::with_possible_biomes(
+                self.generation(),
+                self.root.clone(),
+                sources,
+                None,
+            );
+            let rule = material.add_shared_rule(&self.rule, &mut shared).ok()?;
+
+            struct ColSweep {
+                x: i32,
+                z: i32,
+                unique_idx: usize,
+                col_skip: i32,
+                air_above: Option<i32>,
+                stop_below: Option<i32>,
+                top: Option<(i32, BlockStateId)>,
+                water: Option<(i32, BlockStateId)>,
+                below: i32,
+                done: bool,
+            }
+            let mut sweeps: Vec<ColSweep> = Vec::with_capacity(256);
+
+            let mut start = 0;
+            while start < grouped.len() {
+                let (cz, cx) = (grouped[start].0, grouped[start].1);
+                let mut end = start + 1;
+                while end < grouped.len() && grouped[end].0 == cz && grouped[end].1 == cx {
+                    end += 1;
+                }
+                let group = &grouped[start..end];
+                start = end;
+
+                let mut min_x = i32::MAX;
+                let mut max_x = i32::MIN;
+                let mut min_z = i32::MAX;
+                let mut max_z = i32::MIN;
+                let mut scalar_coarse = 0usize;
+                for &(_, _, z, x, _) in group {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_z = min_z.min(z);
+                    max_z = max_z.max(z);
+                    scalar_coarse += (1 + usize::from(x & 3 != 0)) * (1 + usize::from(z & 3 != 0));
+                }
+                let wx = max_x - min_x + 1;
+                let wz = max_z - min_z + 1;
+                let coarse_x = (max_x.div_euclid(4) - min_x.div_euclid(4) + 1)
+                    + i32::from(max_x.rem_euclid(4) != 0);
+                let coarse_z = (max_z.div_euclid(4) - min_z.div_euclid(4) + 1)
+                    + i32::from(max_z.rem_euclid(4) != 0);
+                let bulk_coarse = (coarse_x * coarse_z) as usize;
+                let use_bulk = group.len() > 1 && bulk_coarse < scalar_coarse;
+
+                let Ok(aquifer_volume) =
+                    DensityVolume::new([wx, height, wz], [min_x, min, min_z], [1; 3])
+                else {
+                    continue;
+                };
+                terrain_context.clear_caches();
+                if let Some(samplers) = &self.aquifer {
+                    let ok = match &mut noise_aquifer {
+                        Some(aquifer) => aquifer
+                            .reconfigure(aquifer_volume, &mut terrain_context)
+                            .is_ok(),
+                        None => NoiseBasedAquifer::new(
+                            AquiferSamplers::new(samplers.clone()),
+                            self.picker,
+                            aquifer_random.take().expect("aquifer random"),
+                            aquifer_blocks.take().expect("aquifer blocks"),
+                            aquifer_volume,
+                            &mut terrain_context,
+                        )
+                        .ok()
+                        .map(|aq| {
+                            noise_aquifer = Some(aq);
+                        })
+                        .is_some(),
+                    };
+                    if !ok {
+                        continue;
+                    }
+                }
+
+                // Cache exact per-quadrant single-column `skip_above_y` values (at most 4 per chunk).
+                let mut quad_skips: [Option<(i32, i32, i32)>; 4] = [None; 4];
+                let level_bound = self.picker.level_bound([min_x, min_z], [max_x, max_z]);
+                sweeps.clear();
+                for &(_, _, z, x, unique_idx) in group {
+                    let col_skip = match noise_aquifer.as_ref() {
+                        Some(aq) => {
+                            let gx = x.wrapping_sub(5) >> 4;
+                            let gz = z.wrapping_sub(5) >> 4;
+                            let mut found = None;
+                            for entry in quad_skips.iter() {
+                                if let Some((ex, ez, skip)) = *entry
+                                    && ex == gx
+                                    && ez == gz
+                                {
+                                    found = Some(skip);
+                                    break;
+                                }
+                            }
+                            found.unwrap_or_else(|| {
+                                let skip = aq
+                                    .skip_above_y_for_column(x, z)
+                                    .unwrap_or_else(|| aq.skip_sampling_above_y());
+                                for slot in quad_skips.iter_mut() {
+                                    if slot.is_none() {
+                                        *slot = Some((gx, gz, skip));
+                                        break;
+                                    }
+                                }
+                                skip
+                            })
+                        }
+                        None => i32::MIN,
+                    };
+                    let air_above = if air_is_air {
+                        level_bound.map(|level| col_skip.max(level.saturating_sub(1)))
+                    } else {
+                        None
+                    };
+                    let stop_below = ceiling_bound.stop_below(|| self.surface.surface_depth(x, z));
+                    sweeps.push(ColSweep {
+                        x,
+                        z,
+                        unique_idx,
+                        col_skip,
+                        air_above,
+                        stop_below,
+                        top: None,
+                        water: None,
+                        below: 0,
+                        done: false,
+                    });
+                }
+                // Group columns by aquifer quadrant so quadrant-scoped cell statuses stay warm.
+                sweeps.sort_unstable_by_key(|col| {
+                    (
+                        col.z.wrapping_sub(5) >> 4,
+                        col.x.wrapping_sub(5) >> 4,
+                        col.z,
+                        col.x,
+                    )
+                });
+
+                let sweep_band = |col: &mut ColSweep,
+                                  band_lo: i32,
+                                  col_density: &[f32],
+                                  aquifer: &mut Option<
+                    NoiseBasedAquifer<
+                        GlobalFluidPicker,
+                        R::Positional,
+                        RegistryAquiferBlockStates<'_>,
+                    >,
+                >,
+                                  context: &mut SamplerContext| {
+                    let mut y = col_density.len();
+                    while y > 0 {
+                        y -= 1;
+                        let world_y = band_lo + y as i32;
+                        let d = f64::from(col_density[y]);
+                        if d > 0.0 && default_solid {
+                            col.top.get_or_insert((world_y + 1, default_block));
+                            col.below += 1;
+                            if col.stop_below.is_some_and(|limit| col.below >= limit) {
+                                col.done = true;
+                                break;
+                            }
+                            continue;
+                        }
+                        if d <= 0.0
+                            && let Some(limit) = col.air_above
+                            && world_y > limit
+                        {
+                            if col.top.is_some() {
+                                col.done = true;
+                                break;
+                            }
+                            col.water = None;
+                            continue;
+                        }
+                        let state = if d > 0.0 {
+                            default_block
+                        } else {
+                            match aquifer.as_mut() {
+                                Some(aq) => aq
+                                    .compute_substance_with_skip(
+                                        context,
+                                        [col.x, world_y, col.z],
+                                        d,
+                                        col.col_skip,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                    .unwrap_or(default_block),
+                                None => disabled_aquifer
+                                    .compute_substance([col.x, world_y, col.z], d)
+                                    .unwrap_or(default_block),
+                            }
+                        };
+                        let props = self.data.states.get(state);
+                        if props.is_air() || props.has_fluid() {
+                            if col.top.is_some() {
+                                col.done = true;
+                                break;
+                            }
+                            if props.has_fluid() {
+                                col.water.get_or_insert((world_y + 1, state));
+                            } else {
+                                col.water = None;
+                            }
+                        } else {
+                            col.top.get_or_insert((world_y + 1, state));
+                            col.below += 1;
+                            if col.stop_below.is_some_and(|limit| col.below >= limit) {
+                                col.done = true;
+                                break;
+                            }
+                        }
+                    }
+                };
+
+                if use_bulk {
+                    let (dx0, dwx) = if max_x.rem_euclid(4) != 0 {
+                        let x0 = min_x.div_euclid(4) * 4;
+                        let x1 = max_x.div_euclid(4) * 4 + 3;
+                        (x0, x1 - x0 + 1)
+                    } else {
+                        (min_x, wx)
+                    };
+                    let (dz0, dwz) = if max_z.rem_euclid(4) != 0 {
+                        let z0 = min_z.div_euclid(4) * 4;
+                        let z1 = max_z.div_euclid(4) * 4 + 3;
+                        (z0, z1 - z0 + 1)
+                    } else {
+                        (min_z, wz)
+                    };
+                    let sx = dwx as usize;
+                    let sz = dwz as usize;
+                    let mut needed_mask = vec![0u64; sx * sz];
+                    let mut remaining = sweeps.len();
+                    let mut band_top = min + height;
+                    let mut sample_failed = false;
+                    while band_top > min && remaining > 0 {
+                        let band_lo = match band_plan {
+                            Some((align, band_h)) if band_top - min > band_h => {
+                                let last_cell = (band_top - 1).div_euclid(align) * align;
+                                let top_part = band_top - last_cell;
+                                let extra = (band_h - top_part).max(0) / align;
+                                (last_cell - extra * align).max(min)
+                            }
+                            _ => min,
+                        };
+                        let band_len = band_top - band_lo;
+                        band_top = band_lo;
+                        let Ok(density_volume) =
+                            DensityVolume::new([dwx, band_len, dwz], [dx0, band_lo, dz0], [1; 3])
+                        else {
+                            sample_failed = true;
+                            break;
+                        };
+                        let size = density_volume.size();
+                        if density_buf.len() < size {
+                            density_buf.resize(size, 0.0);
+                        }
+                        let sample_res = if band_len <= 64 {
+                            let y_mask = if band_len == 64 {
+                                u64::MAX
+                            } else {
+                                (1u64 << band_len) - 1
+                            };
+                            needed_mask.fill(0);
+                            for col in &sweeps {
+                                if !col.done {
+                                    let lx = (col.x - dx0) as usize;
+                                    let lz = (col.z - dz0) as usize;
+                                    needed_mask[lx + lz * sx] = y_mask;
+                                }
+                            }
+                            final_density.sample_needed(
+                                &mut terrain_context,
+                                &mut density_buf[..size],
+                                density_volume,
+                                &needed_mask,
+                            )
+                        } else {
+                            final_density.sample_volume(
+                                &mut terrain_context,
+                                &mut density_buf[..size],
+                                density_volume,
+                            )
+                        };
+                        if sample_res.is_err() {
+                            sample_failed = true;
+                            break;
+                        }
+                        let sy = band_len as usize;
+                        for col in &mut sweeps {
+                            if col.done {
+                                continue;
+                            }
+                            let lx = (col.x - dx0) as usize;
+                            let lz = (col.z - dz0) as usize;
+                            let base = (lx + lz * sx) * sy;
+                            sweep_band(
+                                col,
+                                band_lo,
+                                &density_buf[base..base + sy],
+                                &mut noise_aquifer,
+                                &mut terrain_context,
+                            );
+                            if col.done {
+                                remaining -= 1;
+                            }
+                        }
+                    }
+                    if sample_failed {
+                        continue;
+                    }
+                } else {
+                    for (idx, col) in sweeps.iter_mut().enumerate() {
+                        if idx > 0 {
+                            terrain_context.clear_caches();
+                        }
+                        let mut band_top = min + height;
+                        while band_top > min && !col.done {
+                            let band_lo = match band_plan {
+                                Some((align, band_h)) if band_top - min > band_h => {
+                                    let last_cell = (band_top - 1).div_euclid(align) * align;
+                                    let top_part = band_top - last_cell;
+                                    let extra = (band_h - top_part).max(0) / align;
+                                    (last_cell - extra * align).max(min)
+                                }
+                                _ => min,
+                            };
+                            let band_len = band_top - band_lo;
+                            band_top = band_lo;
+                            let sy = band_len as usize;
+                            if density_buf.len() < sy {
+                                density_buf.resize(sy, 0.0);
+                            }
+                            let Ok(col_volume) = DensityVolume::new(
+                                [1, band_len, 1],
+                                [col.x, band_lo, col.z],
+                                [1; 3],
+                            ) else {
+                                col.top = None;
+                                break;
+                            };
+                            let sample_res = if band_len <= 64 {
+                                let y_mask = if band_len == 64 {
+                                    u64::MAX
+                                } else {
+                                    (1u64 << band_len) - 1
+                                };
+                                final_density.sample_needed(
+                                    &mut terrain_context,
+                                    &mut density_buf[..sy],
+                                    col_volume,
+                                    &[y_mask],
+                                )
+                            } else {
+                                final_density.sample_volume(
+                                    &mut terrain_context,
+                                    &mut density_buf[..sy],
+                                    col_volume,
+                                )
+                            };
+                            if sample_res.is_err() {
+                                col.top = None;
+                                break;
+                            }
+                            sweep_band(
+                                col,
+                                band_lo,
+                                &density_buf[..sy],
+                                &mut noise_aquifer,
+                                &mut terrain_context,
+                            );
+                        }
+                    }
+                }
+
+                let Ok(plane) = DensityVolume::new([wx, 1, wz], [min_x, 0, min_z], [1; 3]) else {
+                    continue;
+                };
+                for col in &sweeps {
+                    let Some((top_height, top_state)) = col.top else {
+                        continue;
+                    };
+                    let y = top_height - 1;
+                    let position = BlockPos::new(col.x, y, col.z);
+                    let quart = self.zoom.quart_at_block(position);
+                    let biome = match quart_biomes.get(&quart) {
+                        Some(&cached) => cached,
+                        None => {
+                            resolver.reset();
+                            let block = quart.map(|v| v.wrapping_shl(2));
+                            let packable = (-33_554_400..=33_554_400).contains(&block[0])
+                                && (-2000..=2000).contains(&block[1])
+                                && (-33_554_400..=33_554_400).contains(&block[2]);
+                            let resolved = if packable {
+                                biome_context.clear_caches();
+                                resolver.sample(&mut biome_context, quart)
+                            } else {
+                                resolver.sample(&mut biome_uncached, quart)
+                            }
+                            .ok()
+                            .and_then(|name| self.data.biome_id(name));
+                            quart_biomes.insert(quart, resolved);
+                            resolved
+                        }
+                    };
+                    let Some(biome) = biome else {
+                        continue;
+                    };
+                    material.surface_mut().inner_mut().set_single_biome(biome);
+                    if material
+                        .retarget_surface_densities_lazy([col.x, y, col.z], plane)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    // shortcut: distant surfaces omit slope rules and column extensions; nearby chunks provide full terrain.
+                    material.update_xz(col.x, col.z, 0, 0);
+                    material.update_y(
+                        1,
+                        col.below,
+                        col.water.map_or(i32::MIN, |(height, _)| height),
+                        y,
+                    );
+                    let Ok(applied) = material.try_apply(rule, position) else {
+                        continue;
+                    };
+                    let state = applied.unwrap_or(top_state);
+                    unique_results[col.unique_idx] = Some(SurfaceSample {
+                        height: top_height,
+                        state,
+                        water: col.water,
+                        biome,
+                    });
+                }
+            }
+            Some(())
+        })();
+        worker.surface_rule = shared.map(|rule| Box::new(rule) as Box<dyn Any + Send>);
+        if run_result.is_none() {
+            return vec![None; columns.len()];
+        }
+        slots.into_iter().map(|slot| unique_results[slot]).collect()
+    }
     fn noise_biomes(&self, worker: &mut WorkerState, quarts: &[[i32; 3]]) -> Vec<Option<String>> {
         let mut resolver = self.source.resolver(
             &self.climate,
@@ -2763,7 +3352,7 @@ impl OverworldGenerator {
 }
 
 /// A surface-only noise column. Heights are exclusive top faces.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceSample {
     pub height: i32,
     pub state: BlockStateId,
@@ -2796,6 +3385,10 @@ impl GeneratorWorker {
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
     pub fn surface_sample(&mut self, x: i32, z: i32) -> Option<SurfaceSample> {
         self.pipeline.surface_sample(&mut self.state, x, z, None)
+    }
+    /// Batched [`Self::surface_sample`] sharing batch-local density, aquifer, biome, and material setup across `columns`.
+    pub fn surface_samples(&mut self, columns: &[(i32, i32)]) -> Vec<Option<SurfaceSample>> {
+        self.pipeline.surface_samples(&mut self.state, columns)
     }
     /// Noise/aquifer material runs, excluding air; bounds are half-open.
     /// Features and carvers still require generated chunks.
@@ -3070,6 +3663,45 @@ mod tests {
         assert!(!tags.contains_key("p:broken"));
         assert_eq!(dropped.len(), 1, "{dropped:?}");
         assert!(dropped[0].contains("p:broken"));
+    }
+
+    #[test]
+    fn a_malformed_biome_tag_pack_layer_is_skipped() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(
+            scratch.path().join("biome_tags.json"),
+            r#"{"test:hill":"{\"values\":[\"test:a\"]}"}"#,
+        )
+        .unwrap();
+        let mut ov = WorldgenOverrides::default();
+        for (id, pack, json) in [
+            ("test:hill", "file/bad", r#"{"values":["#),
+            (
+                "test:hill",
+                "file/wrong",
+                r#"{"replace":true,"values":["test:c", 5]}"#,
+            ),
+            ("test:hill", "file/good", r#"{"values":["test:b"]}"#),
+            ("test:other", "file/good", r#"{"values":["test:c"]}"#),
+        ] {
+            ov.add_tag("biome_tags", id, pack, json.to_owned());
+        }
+        for required in [false, true] {
+            let mut warnings = Vec::new();
+            let tags =
+                data::load_biome_tags(scratch.path(), &ov, required, &mut warnings, |_| true)
+                    .expect("a malformed pack layer must not stop worldgen loading");
+            assert_eq!(tags["test:hill"], ["test:a", "test:b"]);
+            assert_eq!(tags["test:other"], ["test:c"]);
+            for pack in ["file/bad", "file/wrong"] {
+                assert!(
+                    warnings
+                        .iter()
+                        .any(|w| w.starts_with(&format!("{pack}: tag test:hill: "))),
+                    "{warnings:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3586,6 +4218,207 @@ mod tests {
         let (surface, spans) = worker.surface_column(256, 0);
         assert!(surface.is_none());
         assert!(spans.is_empty());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn surface_samples_matches_scalar_across_dense_sparse_negative_biomes_aquifers_and_void() {
+        let data = prepared_data();
+        let overworld =
+            OverworldGenerator::without_structures(data.clone(), 1234).expect("overworld");
+        let mut scalar_worker = overworld.worker();
+        let mut batch_worker = overworld.worker();
+
+        // Empty and single-column batches.
+        assert!(batch_worker.surface_samples(&[]).is_empty());
+        for col in [(0, 0), (-1, -1), (15, -16), (-17, 16)] {
+            assert_eq!(
+                batch_worker.surface_samples(&[col]),
+                vec![scalar_worker.surface_sample(col.0, col.1)],
+                "single column {col:?}"
+            );
+        }
+
+        // Dense 32x32 grid crossing 0 plus a 32x32 patch near spawn covering land and water/aquifers.
+        let spawn = overworld.spawn_position().expect("spawn");
+        let sx = (spawn[0] >> 4) * 16 - 16;
+        let sz = (spawn[1] >> 4) * 16 - 16;
+        let mut dense = Vec::with_capacity(2048);
+        for z in -16..16 {
+            for x in -16..16 {
+                dense.push((x, z));
+            }
+        }
+        for z in sz..sz + 32 {
+            for x in sx..sx + 32 {
+                dense.push((x, z));
+            }
+        }
+        let batch_dense = batch_worker.surface_samples(&dense);
+        assert_eq!(batch_dense.len(), dense.len());
+        let mut wet = 0usize;
+        let mut dry = 0usize;
+        for (&(x, z), &got) in dense.iter().zip(&batch_dense) {
+            let want = scalar_worker.surface_sample(x, z);
+            assert_eq!(got, want, "dense mismatch at ({x}, {z})");
+            if let Some(sample) = got {
+                if sample.water.is_some() {
+                    wet += 1;
+                } else {
+                    dry += 1;
+                }
+            }
+        }
+        assert!(
+            wet > 0 && dry > 0,
+            "dense grid must cover aquifer boundaries: wet={wet} dry={dry}"
+        );
+
+        // Strided 4-block grids: both cell-aligned (x%4==0, z%4==0) and off-corner (x%4==1, z%4==3).
+        for (ox, oz) in [(0, 0), (1, 3)] {
+            let mut strided = Vec::new();
+            for gz in -8..8 {
+                for gx in -8..8 {
+                    strided.push((gx * 4 + ox, gz * 4 + oz));
+                }
+            }
+            let got = batch_worker.surface_samples(&strided);
+            for (&(x, z), &sample) in strided.iter().zip(&got) {
+                assert_eq!(
+                    sample,
+                    scalar_worker.surface_sample(x, z),
+                    "strided ({ox},{oz}) mismatch at ({x}, {z})"
+                );
+            }
+        }
+
+        // Sparse wide multi-biome grid with repeated and unsorted coordinates.
+        let mut sparse = Vec::new();
+        for gz in -12..=12 {
+            for gx in -12..=12 {
+                sparse.push((gx * 173 + 5, gz * 197 - 9));
+            }
+        }
+        // Interleave non-contiguous repeats and extreme coordinates exercising wrapping and unpackable fallbacks.
+        sparse.push((0, 0));
+        sparse.push((-173 + 5, 197 - 9));
+        sparse.push((5, -9));
+        sparse.push((0, 0));
+        sparse.push((-500_003, 499_991));
+        sparse.push((40_000_007, -40_000_011));
+        sparse.push((i32::MAX - 4, 0));
+        sparse.push((i32::MIN + 4, -1));
+        let got_sparse = batch_worker.surface_samples(&sparse);
+        assert_eq!(got_sparse.len(), sparse.len());
+        let mut biomes = BTreeSet::new();
+        for (idx, (&(x, z), &got)) in sparse.iter().zip(&got_sparse).enumerate() {
+            let want = scalar_worker.surface_sample(x, z);
+            assert_eq!(got, want, "sparse[{idx}] mismatch at ({x}, {z})");
+            if let Some(sample) = got {
+                biomes.insert(sample.biome);
+            }
+        }
+        assert!(
+            biomes.len() >= 10,
+            "sparse grid must span many biomes, saw {}",
+            biomes.len()
+        );
+
+        // Nether (DisabledAquifer, custom surface rules).
+        let nether = OverworldGenerator::for_dimension(
+            data.clone(),
+            1234,
+            "minecraft:normal",
+            "minecraft:the_nether",
+        )
+        .expect("nether");
+        let mut nether_scalar = nether.worker();
+        let mut nether_batch = nether.worker();
+        let mut nether_cols = Vec::new();
+        for z in -8..8 {
+            for x in -8..8 {
+                nether_cols.push((x, z));
+            }
+        }
+        nether_cols.push((-1025, 777));
+        nether_cols.push((0, 0));
+        let got_nether = nether_batch.surface_samples(&nether_cols);
+        for (&(x, z), &got) in nether_cols.iter().zip(&got_nether) {
+            assert_eq!(
+                got,
+                nether_scalar.surface_sample(x, z),
+                "nether mismatch at ({x}, {z})"
+            );
+        }
+
+        // End: covers both land hits and absent surfaces (None over void).
+        let end = OverworldGenerator::for_dimension(
+            data.clone(),
+            1234,
+            "minecraft:normal",
+            "minecraft:the_end",
+        )
+        .expect("end");
+        let mut end_scalar = end.worker();
+        let mut end_batch = end.worker();
+        let mut end_cols = Vec::new();
+        for z in -8..8 {
+            for x in -8..8 {
+                end_cols.push((x, z));
+            }
+        }
+        for z in 248..264 {
+            for x in 248..264 {
+                end_cols.push((x, z));
+            }
+        }
+        end_cols.extend([(0, 0), (256, 0), (1024, -1024), (256, 0)]);
+        let got_end = end_batch.surface_samples(&end_cols);
+        let mut end_some = 0usize;
+        let mut end_none = 0usize;
+        for (&(x, z), &got) in end_cols.iter().zip(&got_end) {
+            assert_eq!(
+                got,
+                end_scalar.surface_sample(x, z),
+                "end mismatch at ({x}, {z})"
+            );
+            if got.is_some() {
+                end_some += 1;
+            } else {
+                end_none += 1;
+            }
+        }
+        assert!(
+            end_some > 0 && end_none > 0,
+            "end must cover both land and void"
+        );
+
+        // Superflat: constant across positive, negative, and repeated coordinates.
+        let flat = OverworldGenerator::flat(
+            data,
+            1234,
+            &FlatSettings {
+                layers: vec![
+                    ("minecraft:bedrock".into(), 1),
+                    ("minecraft:dirt".into(), 2),
+                    ("minecraft:grass_block".into(), 1),
+                ],
+                biome: "minecraft:plains".into(),
+                structure_overrides: Some(Vec::new()),
+                features: false,
+                lakes: false,
+            },
+            false,
+            None,
+        )
+        .expect("flat");
+        let mut flat_scalar = flat.worker();
+        let mut flat_batch = flat.worker();
+        let flat_cols = [(0, 0), (-123, 456), (0, 0), (99999, -99999)];
+        let got_flat = flat_batch.surface_samples(&flat_cols);
+        for (&(x, z), &got) in flat_cols.iter().zip(&got_flat) {
+            assert_eq!(got, flat_scalar.surface_sample(x, z), "flat at ({x}, {z})");
+        }
     }
 
     #[test]

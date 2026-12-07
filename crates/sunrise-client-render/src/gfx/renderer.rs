@@ -172,6 +172,8 @@ pub struct Renderer {
     pub(crate) cloud_capacity: u64,
     pub(crate) cloud_uniform: wgpu::Buffer,
     pub(crate) cloud_group: wgpu::BindGroup,
+    /// GPU-procedural cloud emitter (`clouds_gpu.wgsl`); `None` without compute/vertex-storage.
+    pub(crate) gpu_clouds: Option<clouds_gpu::GpuClouds>,
     pub(crate) additive_pipeline: wgpu::RenderPipeline,
     pub(crate) dragon_rays_pipeline: wgpu::RenderPipeline,
     /// `RenderPipelines.ENERGY_SWIRL`: additive, unlit, the sprite repeated within itself.

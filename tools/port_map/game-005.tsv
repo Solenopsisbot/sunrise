@@ -140,7 +140,7 @@ ExperienceOrb.unstuckIfPossible	port	crates/sunrise-sim/src/entities.rs::Experie
 ExperienceOrb.awardWithDirection	port	crates/sunrise-gameplay/src/game/items/item_entities.rs::ServerGame::spawn_orbs	gap: minor: the rough direction is never given, so xp bottle orbs do not fly away from the surface they hit
 ExperienceOrb.setUnderwaterMovement	port	crates/sunrise-sim/src/entities.rs::ExperienceOrb::set_underwater_movement	widened float arithmetic; gap: minor: caller still tests the block at the orb's feet, not its eyes
 ExperienceOrb.hurtServer	port	crates/sunrise-sim/src/entities.rs::ExperienceOrb::hurt	ticked in #3514; `ExperienceOrb.hurtServer` is cited at crates/sunrise-client/src/entities.rs:538
-ExperienceOrb.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt.rs::orb_to_nbt	gap: minor: Health is always written as 5
-ExperienceOrb.readAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt.rs::orbs_from_nbt	gap: minor: Health is ignored
+ExperienceOrb.addAdditionalSaveData	port	crates/sunrise-sim/src/entities/orb_nbt.rs::orb_to_nbt	writes live Health narrowed to a signed short
+ExperienceOrb.readAdditionalSaveData	port	crates/sunrise-sim/src/entities/orb_nbt.rs::orbs_from_nbt	reads numeric Health and defaults to 5 if absent or nonnumeric
 HumanoidArm.getOpposite	inline	crates/sunrise-client-gameplay/src/game/interface/frame_geometry.rs::ClientGame::hand_geometry	the main hand's side is main_hand_left; the off hand is the other side
 InsideBlockEffectApplier.StepBasedCollector.flushStep	port	crates/sunrise-sim/src/entities/arrows/flight.rs::Collector::flush	gap: minor: the arrow collector has four effects (clear freeze, fire, lava, extinguish); the player's collector sits in motion.rs check_inside_blocks

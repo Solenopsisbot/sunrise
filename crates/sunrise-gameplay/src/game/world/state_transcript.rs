@@ -852,7 +852,7 @@ fn collect_members(game: &ServerGame<'_>) -> sunrise_game_data::Result<Vec<Membe
             ground: Some(e.ground.on_ground),
             tick_count: Some(e.tick_count),
             fall_distance: Some(e.fall_distance),
-            fire: None,
+            fire: Some(e.fire_ticks),
             air: None,
             invulnerable_time: None,
             no_gravity: Some(e.no_gravity),

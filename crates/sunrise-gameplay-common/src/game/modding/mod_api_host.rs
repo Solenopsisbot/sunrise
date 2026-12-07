@@ -176,6 +176,12 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         mod_api::LevelHost::block_entity_part_snapshot(self.level, entity, namespace, name)
     }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        mod_api::LevelHost::block_entity_part_holder(self.level, entity)
+    }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         mod_api::LevelHost::block_entity_data(self.level, entity)
     }
@@ -236,6 +242,9 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     }
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         mod_api::LevelHost::dimension(self.level)
+    }
+    fn game_time(&self) -> Option<i64> {
+        mod_api::LevelHost::game_time(self.level)
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(self.level)
@@ -370,6 +379,7 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
         fn is_raining() -> Option<bool>;
         fn sky_darken() -> Option<i32>;
         fn dimension() -> Option<mod_api::DimensionKey>;
+        fn game_time() -> Option<i64>;
     }
 
     #[inline]
@@ -430,6 +440,20 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
             return Err(mod_api::PartStateError::Stale);
         }
         mod_api::LevelHost::block_entity_part_snapshot(self.base, entity, namespace, name)
+    }
+    #[inline]
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        use mod_api::__private::game::Fields;
+        let fields = entity.fields();
+        if self.base.fire_api_level() == Some(fields.level)
+            && self.block_entity_removed(fields.position)
+        {
+            return Err(mod_api::PartStateError::Stale);
+        }
+        mod_api::LevelHost::block_entity_part_holder(self.base, entity)
     }
     #[inline]
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
@@ -578,7 +602,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
     #[inline]
     fn attachment_read_scope(&self) -> mod_api::AttachmentReadScope<'_> {
-        mod_api::__private::game::attachment_read_scope(self.attachment_query_scopes)
+        mod_api::__private::game::attachment_read_scope(&self.transactions.attachment_query_scopes)
     }
     #[inline]
     fn block_entity_part_snapshot(
@@ -592,11 +616,18 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             self.api_level,
             self.native_authoritative,
             self.part_state_index,
-            self.attachment_query_scopes,
+            &self.transactions.attachment_query_scopes,
             self.attachment_decode_context.clone(),
             entity,
             (namespace, name),
         )
+    }
+    #[inline]
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        crate::game::native_block_entity_read::part_holder(self.world, self.api_level, entity)
     }
     #[inline]
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
@@ -727,6 +758,9 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         self.api_level.map(mod_api::LevelRef::dimension)
     }
+    fn game_time(&self) -> Option<i64> {
+        Some(self.world.game_time)
+    }
     #[inline]
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
@@ -777,6 +811,12 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
         if !self.native_authoritative {
             return Err(mod_api::AttachmentError::MissingHolder);
         }
+        self.transactions.journal_world_attachments(
+            self.side.dim,
+            self.world,
+            self.positions.hoppers,
+            holder,
+        );
         world_attachments(self.world, holder)
     }
 }
@@ -1248,6 +1288,12 @@ impl<
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         mod_api::LevelHost::block_entity_part_snapshot(&*self.level, entity, namespace, name)
     }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        mod_api::LevelHost::block_entity_part_holder(&*self.level, entity)
+    }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         use mod_api::__private::game::Fields;
         let [x, y, z] = entity.fields().position;
@@ -1322,6 +1368,9 @@ impl<
     }
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         mod_api::LevelHost::dimension(&*self.level)
+    }
+    fn game_time(&self) -> Option<i64> {
+        mod_api::LevelHost::game_time(&*self.level)
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
@@ -1690,5 +1739,26 @@ mod level_view_dimension_tests {
             mod_api::LevelHost::dimension(&view),
             Some(mod_api::DimensionKey::NETHER)
         );
+    }
+
+    #[test]
+    fn a_level_view_answers_its_levels_game_time() {
+        struct TimedLevel;
+        impl mod_api::LevelHost for TimedLevel {
+            fn block_entity_data(&self, _: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+                None
+            }
+            fn game_time(&self) -> Option<i64> {
+                Some(4_321)
+            }
+        }
+        impl SidedLevel for TimedLevel {
+            fn client_side(&self) -> bool {
+                false
+            }
+        }
+        let world = sunrise_level::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let view = super::super::native_hooks::LevelView::new(&TimedLevel, &world);
+        assert_eq!(mod_api::LevelHost::game_time(&view), Some(4_321));
     }
 }

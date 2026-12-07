@@ -202,14 +202,15 @@ impl crate::game::ClientGame<'_> {
             .as_ref()
             .and_then(|remote| remote.tags.as_ref());
 
+        let attachment_decode_context = self.side_attachment_codec_context();
         let mut level = GameLevel {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
             cake_answer: None,
             api_level,
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
-            attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
-            attachment_decode_context: self.side_attachment_codec_context(),
+            transactions: &mut self.common.transactions,
+            attachment_decode_context,
             command_block_transition: None,
             positions: sunrise_gameplay_common::game::piston_carry_common::PositionState {
                 gateways: &mut scratch_gateways,

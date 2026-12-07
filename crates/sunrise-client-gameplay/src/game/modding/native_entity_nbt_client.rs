@@ -23,10 +23,16 @@ impl ClientGame<'_> {
         let (remote, _) = self.native_client_entity_context(entity).ok()?;
         let target = self.native_client_entity_target(entity);
         let mut tag = self.client_entity_own_nbt(remote, entity.id(), target)?;
-        // Match ServerGame::entity_tag_in_level, including its stand exclusion.
-        if matches!(
+        // Match ServerGame::entity_tag_in_level by omitting Passengers for these targets.
+        if !matches!(
             target,
-            Some(Target::Mob(_) | Target::Boat(_) | Target::Cart(_))
+            Some(
+                Target::Player
+                    | Target::Guest(_)
+                    | Target::Hook(_)
+                    | Target::DragonPart(_)
+                    | Target::General(_)
+            )
         ) {
             let mut game = self;
             entity_nbt::write_passenger_tree(

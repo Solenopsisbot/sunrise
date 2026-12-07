@@ -90,3 +90,69 @@ fn a_neutral_mobs_anger_survives_the_save() {
     assert_eq!(crate::mobs::anger_left(3000, 1000), 2000);
     assert_eq!(crate::mobs::anger_left(3000, 4000), 0);
 }
+
+/// #7954: dropped/renamed 26.3 mob keys are not saved back, while replacements and custom data stay.
+#[test]
+fn a_mobs_old_keys_are_not_saved_again() {
+    use crate::mobs::Species as S;
+    for (id, species, old, now) in [
+        ("minecraft:vex", S::Vex, "LifeTicks", None),
+        ("minecraft:phantom", S::Phantom, "Size", Some("size")),
+        ("minecraft:pig", S::Pig, "Saddle", None),
+        ("minecraft:strider", S::Strider, "Saddle", None),
+        (
+            "minecraft:wolf",
+            S::Wolf,
+            "AngerTime",
+            Some("anger_end_time"),
+        ),
+        (
+            "minecraft:zombified_piglin",
+            S::ZombifiedPiglin,
+            "AngerTime",
+            Some("anger_end_time"),
+        ),
+        (
+            "minecraft:enderman",
+            S::Enderman,
+            "AngerTime",
+            Some("anger_end_time"),
+        ),
+        (
+            "minecraft:polar_bear",
+            S::PolarBear,
+            "AngerTime",
+            Some("anger_end_time"),
+        ),
+        (
+            "minecraft:iron_golem",
+            S::IronGolem,
+            "AngerTime",
+            Some("anger_end_time"),
+        ),
+        ("minecraft:bee", S::Bee, "AngerTime", Some("anger_end_time")),
+        ("minecraft:frog", S::Frog, "Variant", None),
+    ] {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.id = id.into();
+        kind.species = species;
+        let mob = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);
+        let raw = Tag::compound([
+            (old, Tag::Int(0)),
+            ("data", Tag::compound([("k", Tag::Int(1))])),
+        ]);
+        let saved = mob_to_nbt(
+            &mob,
+            [1, 2, 3, 4],
+            Some(&raw),
+            None,
+            |_| None,
+            &Default::default(),
+        );
+        assert!(saved.get(old).is_none(), "{id} {old}");
+        assert!(saved.get("data").is_some(), "{id} keeps its custom data");
+        if let Some(now) = now {
+            assert!(saved.get(now).is_some(), "{id} {now}");
+        }
+    }
+}

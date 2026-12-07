@@ -2359,6 +2359,16 @@ pub mod item_model_snapshot_tests {
             Err(StackReadError::UnknownItem)
         );
     }
+
+    /// Owned engine stacks with an unresolved item are refused before reaching `ItemResource`.
+    #[test]
+    fn owned_stack_conversion_refuses_an_unresolved_item() {
+        prepare_stack_boundary_tests();
+        assert_eq!(
+            EngineStack::new("example:unknown", 1).try_into_api(),
+            Err(StackReadError::UnknownItem)
+        );
+    }
 }
 
 impl TryIntoApi for sunrise_game_data::suggestion::Suggestion {
@@ -2510,11 +2520,13 @@ pub fn placement_source_into_engine(
             yaw,
             pitch,
             sneaking,
-        } if yaw.is_finite() && pitch.is_finite() => {
+            rotation,
+        } if yaw.is_finite() && pitch.is_finite() && rotation.is_none_or(f32::is_finite) => {
             Some(sunrise_world::level::PlacementSource::Player {
                 yaw,
                 pitch,
                 sneaking,
+                rotation,
             })
         }
         mod_api::PlacementSource::Directional { direction } => {
@@ -2565,10 +2577,12 @@ impl TryIntoApi for sunrise_world::level::PlacementContext {
                 yaw,
                 pitch,
                 sneaking,
+                rotation,
             } => mod_api::PlacementSource::Player {
                 yaw,
                 pitch,
                 sneaking,
+                rotation,
             },
             sunrise_world::level::PlacementSource::Directional { direction } => {
                 mod_api::PlacementSource::Directional { direction }
@@ -2596,6 +2610,7 @@ pub mod placement_snapshot_tests {
                 yaw: -45.0,
                 pitch: 90.0,
                 sneaking: true,
+                rotation: None,
             },
             item: "minecraft:stone".into(),
             replace_clicked: true,
@@ -2615,6 +2630,7 @@ pub mod placement_snapshot_tests {
                 yaw: -45.0,
                 pitch: 90.0,
                 sneaking: true,
+                rotation: None,
             }
         );
         assert!(snapshot.replace_clicked);
@@ -2668,6 +2684,7 @@ pub mod placement_snapshot_tests {
                 yaw: f32::NAN,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             }),
             None
         );
@@ -2676,9 +2693,48 @@ pub mod placement_snapshot_tests {
                 yaw: 0.0,
                 pitch: f32::INFINITY,
                 sneaking: true,
+                rotation: None,
             }),
             None
         );
+        // A non-finite `getRotation` override is refused like a non-finite view angle.
+        assert_eq!(
+            placement_source_into_engine(mod_api::PlacementSource::Player {
+                yaw: 0.0,
+                pitch: 0.0,
+                sneaking: false,
+                rotation: Some(f32::NAN),
+            }),
+            None
+        );
+        // A fake player's `getRotation` override survives both boundary crossings.
+        let overridden_api = mod_api::PlacementSource::Player {
+            yaw: 180.0,
+            pitch: 0.0,
+            sneaking: false,
+            rotation: Some(-90.0),
+        };
+        let overridden_engine = placement_source_into_engine(overridden_api).unwrap();
+        assert_eq!(
+            overridden_engine,
+            sunrise_world::level::PlacementSource::Player {
+                yaw: 180.0,
+                pitch: 0.0,
+                sneaking: false,
+                rotation: Some(-90.0),
+            }
+        );
+        let round_trip = sunrise_world::level::PlacementContext {
+            pos: sunrise_core::position::BlockPos::new(1, 2, 3),
+            hit_pos: sunrise_core::position::BlockPos::new(1, 2, 3),
+            face: sunrise_core::geometry::Direction::Up,
+            hit: sunrise_core::geometry::Vec3::new(1.5, 2.0, 3.5),
+            inside: false,
+            source: overridden_engine,
+            item: String::new(),
+            replace_clicked: true,
+        };
+        assert_eq!(round_trip.try_into_api().unwrap().source, overridden_api);
         assert_eq!(
             placement_source_into_engine(mod_api::PlacementSource::Directional {
                 direction: sunrise_core::geometry::Direction::Down,

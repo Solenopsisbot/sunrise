@@ -438,23 +438,21 @@ impl DatapackRegistrySet {
         self.get(registry, entry).ok()?;
         Some(
             datapack_tag_members(self, registry, tag)
-                .iter()
-                .any(|member| member == entry),
+                .is_some_and(|members| members.iter().any(|member| member == entry)),
         )
     }
 }
 
-/// Members already bound by the load that produced this registry set.
+/// Bound members of `tag` in `registry`, or `None` when the tag is not bound there.
 pub fn datapack_tag_members<'a>(
     set: &'a DatapackRegistrySet,
     registry: &str,
     tag: &str,
-) -> &'a [String] {
+) -> Option<&'a [String]> {
     set.tags
         .get(registry)
         .and_then(|tags| tags.get(tag))
         .map(Vec::as_slice)
-        .unwrap_or_default()
 }
 
 impl From<DatapackCandidate> for DatapackRegistrySet {

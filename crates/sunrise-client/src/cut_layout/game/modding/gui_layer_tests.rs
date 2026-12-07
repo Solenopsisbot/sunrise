@@ -1660,7 +1660,6 @@ fn f1_subtitles_paint_in_the_container_background_without_redispatch() {
 #[ignore = "daily"]
 fn panicking_hud_listeners_under_f1_disable_only_themselves_and_report_their_owner() {
     use std::time::{Duration, Instant};
-    use sunrise_client::hud::Rect;
 
     sunrise_gameplay_common::game::in_own_process(
         "cut_layout::game::client_side::gui_layer_tests::panicking_hud_listeners_under_f1_disable_only_themselves_and_report_their_owner",
@@ -1746,16 +1745,8 @@ fn panicking_hud_listeners_under_f1_disable_only_themselves_and_report_their_own
                     .client
                     .gui
                     .atlas
-                    .sprites
-                    .entry("toast/system".into())
-                    .or_insert(Rect {
-                        u0: 0.25,
-                        v0: 0.25,
-                        u1: 0.5,
-                        v1: 0.5,
-                        w: 160,
-                        h: 32,
-                    });
+                    .gui_draw_rect("toast/system")
+                    .expect("toast/system sprite");
                 let y =
                     [(whole, "render_gui_pre"), (layer, "gui_layer_pre")].map(|(entry, hook)| {
                         let sunrise_client_gameplay::game::toast_manager::Toast::Diagnostic {
@@ -1878,16 +1869,8 @@ fn a_panicking_hud_painter_shows_its_error_toast_under_f1() {
                 .client
                 .gui
                 .atlas
-                .sprites
-                .entry("toast/system".into())
-                .or_insert(sunrise_client::hud::Rect {
-                    u0: 0.25,
-                    v0: 0.25,
-                    u1: 0.5,
-                    v1: 0.5,
-                    w: 160,
-                    h: 32,
-                });
+                .gui_draw_rect("toast/system")
+                .expect("toast/system sprite");
 
             let frame = game.hud(size);
             let has_toast = |y| {

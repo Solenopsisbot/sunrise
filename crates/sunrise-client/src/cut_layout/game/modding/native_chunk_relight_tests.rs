@@ -9,6 +9,18 @@ use sunrise_gameplay_common::game::Dim;
 use sunrise_gameplay_common::game::execution_role::ExecutionRole;
 use sunrise_level::chunk::Chunk;
 
+// Match the guest's tracked view to its position so broadcasts keep the seeded chunks.
+fn settle_view(g: &mut sunrise_sim::lan::guest::Guest, key: (i32, i32)) {
+    g.position = [
+        f64::from(key.0 * 16) + 8.0,
+        g.position[1],
+        f64::from(key.1 * 16) + 8.0,
+    ];
+    g.center = Some(key);
+    g.center_sent = Some(key);
+    g.tracked_view = Some((key, g.view_distance));
+}
+
 /// A stone roof over the chunk (100, 100), all eight neighbours loaded around it.
 fn roofed(game: &mut sunrise_gameplay_common::game::CommonGame<'_>) {
     let stone = game
@@ -250,7 +262,7 @@ fn resend_waits_for_the_relight_before_sending_to_an_interior_holder() {
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.sender = PlayerSender::new(tx, Arc::default());
             g.dimension = "minecraft:overworld".into();
-            g.center = Some(key);
+            settle_view(g, key);
             g.sent_chunks
                 .extend((99..=101).flat_map(|x| (99..=101).map(move |z| (x, z))));
         });
@@ -333,7 +345,7 @@ fn later_light_check_does_not_prevent_chunk_resend() {
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.sender = PlayerSender::new(tx, Arc::default());
             g.dimension = "minecraft:overworld".into();
-            g.center = Some(key);
+            settle_view(g, key);
             g.sent_chunks
                 .extend((99..=101).flat_map(|x| (99..=101).map(move |z| (x, z))));
         });
@@ -437,7 +449,7 @@ fn resend_after_air_check_does_not_wait_for_later_column_relight() {
         game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
             g.sender = PlayerSender::new(tx, Arc::default());
             g.dimension = "minecraft:overworld".into();
-            g.center = Some(key);
+            settle_view(g, key);
             g.sent_chunks.insert(key);
         });
         game.server.streaming.paused = false;

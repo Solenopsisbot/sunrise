@@ -253,6 +253,76 @@ impl OpenTransactions {
         }
     }
 
+    /// Keeps a world-resident holder's attachments and chunk dirty mark in the open transaction.
+    pub fn journal_world_attachments(
+        &mut self,
+        dim: Dim,
+        world: &World,
+        hoppers: &HashMap<Pos, HopperState>,
+        holder: Holder,
+    ) {
+        let level = if matches!(holder, Holder::BlockEntity(_)) {
+            entities::open_in(self, dim)
+        } else {
+            self.last_mut()
+        };
+        if let Some(level) = level {
+            level
+                .save_gate
+                .get_or_insert_with(sunrise_sim::join_seq::visibility::PassLease::enter);
+        }
+        let chunk = match holder {
+            Holder::BlockEntity([x, _, z]) => Some((x >> 4, z >> 4)),
+            Holder::Chunk(chunk) => Some((chunk[0], chunk[1])),
+            _ => None,
+        };
+        if let Some(chunk) = chunk
+            && let Some(level) = entities::open_in(self, dim)
+        {
+            level
+                .chunk_marks
+                .entry(chunk)
+                .or_insert_with(|| world.modified.mark(chunk));
+        }
+        if let Holder::BlockEntity([x, y, z]) = holder {
+            self.writes = self.writes.wrapping_add(1);
+            let pos = (x, y, z);
+            if let Some(level) = entities::open_in(self, dim) {
+                level
+                    .block_entities
+                    .entry(pos)
+                    .or_insert_with(|| Kept::capture(world, hoppers, pos));
+            }
+            return;
+        }
+        if !matches!(holder, Holder::Chunk(_) | Holder::Level) {
+            return;
+        }
+        let key = AttachmentKey::Level(dim, holder);
+        if self
+            .last()
+            .is_none_or(|level| level.attachments.contains_key(&key))
+        {
+            return;
+        }
+        let Ok(existing) = super::mod_api_host::world_attachment_ref(world, holder) else {
+            return;
+        };
+        let kept = match existing {
+            Some(map) => KeptAttachments {
+                contents: map.clone(),
+                indexed: map.has_index_binding(),
+            },
+            None => KeptAttachments {
+                contents: Attachments::default(),
+                indexed: false,
+            },
+        };
+        if let Some(level) = self.last_mut() {
+            level.attachments.insert(key, kept);
+        }
+    }
+
     pub fn mark_scoped_menu_write(
         &mut self,
         dim: Dim,

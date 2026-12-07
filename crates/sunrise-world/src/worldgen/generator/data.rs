@@ -472,18 +472,14 @@ pub(in crate::worldgen) fn load_biome_tags(
     } else {
         read_registry_bundle(dir, overrides, "biome_tags")?.unwrap_or_default()
     };
-    let mut tags = TagDefinitions::with_conventions("worldgen/biome")?;
-    for (id, json) in entries {
-        tags.apply_json(&id, "vanilla", &json)?;
-    }
-    for (id, pack, json) in overrides.tags("biome_tags") {
-        tags.apply_json(id, pack, json)?;
-    }
-    let bound = tags.bind(|id, _| known(id).then(|| id.to_owned()));
-    for (tag, missing) in bound.missing {
-        warnings.push(format!("biome tag {tag} has missing entries: {missing:?}"));
-    }
-    Ok(bound.tags)
+    build_tags(
+        TagDefinitions::with_conventions("worldgen/biome")?,
+        &entries,
+        overrides,
+        "biome_tags",
+        warnings,
+        known,
+    )
 }
 
 pub(in crate::worldgen) fn load_structure_resources(

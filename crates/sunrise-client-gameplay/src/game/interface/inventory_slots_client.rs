@@ -85,23 +85,6 @@ impl crate::game::ClientGame<'_> {
         {
             let atlas = &self.client.gui.atlas;
             self.render_transparent_background("inventory", batch);
-            let part = |batch: &mut HudBatch,
-                        name: &str,
-                        sx: f32,
-                        sy: f32,
-                        w: f32,
-                        h: f32,
-                        dx: f32,
-                        dy: f32| {
-                if let Some(mut r) = atlas.gui_rect(name).copied() {
-                    let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-                    r.u0 += sx * du;
-                    r.v0 += sy * dv;
-                    r.u1 = r.u0 + w * du;
-                    r.v1 = r.v0 + h * dv;
-                    batch.rect_uv(dx, dy, w, h, r, u32::MAX);
-                }
-            };
             let grey = rgba(64, 64, 64, 255);
             match self
                 .common
@@ -112,20 +95,30 @@ impl crate::game::ClientGame<'_> {
                 Some(BlockEntity::Chest(_)) if self.draw_machine_screen(batch, ox, oy) => {}
                 Some(BlockEntity::Chest(_)) => self.draw_chest_screen(batch, ox, oy),
                 Some(BlockEntity::Furnace(f)) => {
-                    let (tex, key, fallback) = match f.kind {
-                        sunrise_level::containers::FurnaceKind::Furnace => {
-                            ("gui/container/furnace", "container.furnace", "Furnace")
-                        }
+                    let (tex, lit_sprite, burn_sprite, key, fallback) = match f.kind {
+                        sunrise_level::containers::FurnaceKind::Furnace => (
+                            "gui/container/furnace",
+                            "container/furnace/lit_progress",
+                            "container/furnace/burn_progress",
+                            "container.furnace",
+                            "Furnace",
+                        ),
                         sunrise_level::containers::FurnaceKind::BlastFurnace => (
                             "gui/container/blast_furnace",
+                            "container/blast_furnace/lit_progress",
+                            "container/blast_furnace/burn_progress",
                             "container.blast_furnace",
                             "Blast Furnace",
                         ),
-                        sunrise_level::containers::FurnaceKind::Smoker => {
-                            ("gui/container/smoker", "container.smoker", "Smoker")
-                        }
+                        sunrise_level::containers::FurnaceKind::Smoker => (
+                            "gui/container/smoker",
+                            "container/smoker/lit_progress",
+                            "container/smoker/burn_progress",
+                            "container.smoker",
+                            "Smoker",
+                        ),
                     };
-                    part(batch, tex, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    batch.sprite_region(atlas, tex, [ox, oy, 176.0, 166.0], 256.0, 256.0);
                     self.draw_screen_phase(
                         batch,
                         sunrise_client::screen_draw::RenderPhase::Background,
@@ -153,29 +146,26 @@ impl crate::game::ClientGame<'_> {
                     if f.lit_remaining > 0 {
                         // AbstractFurnaceScreen: flame height ceil(lit * 13) + 1.
                         let total = if f.lit_total == 0 { 200 } else { f.lit_total };
-                        let h = ((f.lit_remaining as f32 / total as f32) * 13.0).ceil() + 1.0;
-                        part(
-                            batch,
-                            "container/furnace/lit_progress",
-                            0.0,
-                            14.0 - h,
-                            14.0,
-                            h,
-                            ox + 56.0,
-                            oy + 36.0 + 14.0 - h,
+                        let lit = (f.lit_remaining as f32 / total as f32).clamp(0.0, 1.0);
+                        let h = (lit * 13.0).ceil() + 1.0;
+                        batch.sprite_sub(
+                            atlas,
+                            lit_sprite,
+                            [14.0, 14.0],
+                            [0.0, 14.0 - h, 14.0, h],
+                            [ox + 56.0, oy + 36.0 + 14.0 - h],
                         );
                     }
                     if f.cooking_timer > 0 && f.cooking_total > 0 {
-                        let w = ((f.cooking_timer as f32 / f.cooking_total as f32) * 24.0).ceil();
-                        part(
-                            batch,
-                            "container/furnace/burn_progress",
-                            0.0,
-                            0.0,
-                            w,
-                            16.0,
-                            ox + 79.0,
-                            oy + 34.0,
+                        let burn =
+                            (f.cooking_timer as f32 / f.cooking_total as f32).clamp(0.0, 1.0);
+                        let w = (burn * 24.0).ceil();
+                        batch.sprite_sub(
+                            atlas,
+                            burn_sprite,
+                            [24.0, 16.0],
+                            [0.0, 0.0, w, 16.0],
+                            [ox + 79.0, oy + 34.0],
                         );
                     }
                 }
@@ -221,7 +211,7 @@ impl crate::game::ClientGame<'_> {
                     } else {
                         "gui/container/inventory"
                     };
-                    part(batch, texture, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    batch.sprite_region(atlas, texture, [ox, oy, 176.0, 166.0], 256.0, 256.0);
                     self.draw_screen_phase(
                         batch,
                         sunrise_client::screen_draw::RenderPhase::Background,
@@ -278,20 +268,28 @@ impl crate::game::ClientGame<'_> {
         for i in self.slots() {
             let (sx, sy) = self.slot_position(i);
             if i == 504 && self.common.offhand.is_none() {
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     &self.client.gui.atlas,
                     "container/slot/shield",
                     ox + sx,
                     oy + sy,
+                    16.0,
+                    16.0,
+                    u32::MAX,
                 );
             }
             if (500..504).contains(&i) && self.common.armor[i - 500].is_none() {
                 let icon = ["helmet", "chestplate", "leggings", "boots"][i - 500];
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     &self.client.gui.atlas,
                     &format!("container/slot/{icon}"),
                     ox + sx,
                     oy + sy,
+                    16.0,
+                    16.0,
+                    u32::MAX,
                 );
             }
             let stack = self.slot_view(i);

@@ -14,19 +14,25 @@ pub fn horizontal_in_bounds(pos: [i32; 3]) -> bool {
 }
 
 pub trait NativeLevelRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
-    /// `LevelReader.getBiome`: the noise cell selected by this level's BiomeManager zoom.
-    /// Unlike a generating server query, an absent selected column returns None.
-    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
-        let world = self.native_level_read_world(level)?;
-        let streaming = if level.dimension() == self.native_level_key() {
-            crate::game::Side::streaming_state(self.side_state())
+    /// The `BiomeManager` zoom selected by `level`'s dimension key (callers validate handle freshness first).
+    fn native_level_biome_zoom(&self, level: LevelRef) -> Option<sunrise_core::biome::BiomeZoom> {
+        if level.dimension() == self.native_level_key() {
+            Some(crate::game::Side::streaming_state(self.side_state()).biome_zoom)
         } else {
             <Self::State as crate::game::side_ops::world::SideOps>::side_parked_chunk_state(
                 self.side_state(),
                 level.dimension_id(),
-            )?
-        };
-        let [qx, qy, qz] = streaming.biome_zoom.quart_at_block(block_pos(pos));
+            )
+            .map(|streaming| streaming.biome_zoom)
+        }
+    }
+
+    /// `LevelReader.getBiome` via this level's `BiomeZoom` (`None` when the selected column is absent).
+    fn native_read_biome(&self, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+        let world = self.native_level_read_world(level)?;
+        let [qx, qy, qz] = self
+            .native_level_biome_zoom(level)?
+            .quart_at_block(block_pos(pos));
         let chunk = world.chunks.get(&(qx >> 2, qz >> 2))?;
         // ChunkAccess clamps to the dimension's height, not our padded storage.
         // Clamp before conversion to preserve signed block-coordinate extremes.

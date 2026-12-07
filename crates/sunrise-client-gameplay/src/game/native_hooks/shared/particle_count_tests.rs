@@ -104,6 +104,15 @@ pub(in crate::game) fn with_frame_scene(
     mod_platform::testing::with_mods(mods, || {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             let _event_loop = frame_scene(game);
+            // The fixture never meshes the torch's section, which must be compiled for the torch to draw.
+            game.client.settings.chunk_fade = 0.0;
+            let sy = game.common.world.shape.column().section_index(65).unwrap() as i32;
+            game.client
+                .renderer
+                .0
+                .as_mut()
+                .unwrap()
+                .upload((0, sy, 0), &sunrise_client::mesher::SectionMesh::default());
             test(game, &at, &calls);
         });
     });

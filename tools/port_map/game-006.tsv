@@ -78,7 +78,7 @@ LivingEntity.SwingState.getAnimation	port	crates/sunrise-sim/src/first_person_si
 LivingEntity.getActiveItem	inline	crates/sunrise-gameplay-common/src/game/items/held_items.rs::CommonGame::held	the selected slot; the item in use is the `using` slot
 LivingEntity.getItemInHand	inline	crates/sunrise-gameplay-common/src/game/items/held_items.rs::CommonGame::held	main hand; the off hand is the `offhand` field
 LivingEntity.setItemInHand	inline	crates/sunrise-gameplay-common/src/game/items/held_items.rs::CommonGame::held_mut	main hand cell
-LivingEntity.getArmorCoverPercentage	port	crates/sunrise-gameplay/src/game/mobs/creatures/mod_server.rs::Game::player_view	armor_cover is worn pieces over 4; a LAN guest's is 0
+LivingEntity.getArmorCoverPercentage	port	crates/sunrise-gameplay/src/game/mobs/creatures/mod_server.rs::ServerGame::player_view_body	armor_cover is worn pieces over 4 for both actor and LAN guest (via mob_player_view! macro in lan/mob_players.rs)
 LivingEntity.shouldTravelInFluid	inline	crates/sunrise-sim/src/mobs/living.rs::Mob::travel	in liquid, affected by fluids and not standing on a fluid it walks on (lava walkers)
 LivingEntity.isInShallowFluid	inline	crates/sunrise-sim/src/mobs/living.rs::Mob::travel_in_fluid	lava depth against fluid_jump_threshold
 LivingEntity.updateFallFlyingMovement	port	crates/sunrise-sim/src/motion.rs::fall_flying_movement	shared pure arithmetic for existing player travel and common Mob glide travel; dry-air Husk runtime proof

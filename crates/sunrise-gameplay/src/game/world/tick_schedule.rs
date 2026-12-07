@@ -28,7 +28,9 @@ pub(super) enum LegacyStep {
     PlayerUsing,
     PostprocessChunks,
     Blocks,
-    FightAndEntityCutoff,
+    DragonFight,
+    MarkLanUpdates,
+    EntityTickCutoff,
     SaveFrozenChunks,
     BeginOrderedTicks,
     Paintings,
@@ -66,7 +68,7 @@ pub(super) enum LegacyStep {
     End,
     OrderedLate,
     LateWindPushes,
-    AdvanceAnnouncement,
+    AdvanceOrderedLateCutoff,
     MovingPistons,
     BlockEntities,
     Sculk,
@@ -90,7 +92,7 @@ pub(super) const LEGACY_LEVEL_SCHEDULE: &[LegacyPhase] = {
 
     &[
         Always(&[PrepareLevel, Effects, PlayerUsing, PostprocessChunks]),
-        Running(&[Blocks, FightAndEntityCutoff]),
+        Running(&[Blocks, DragonFight, MarkLanUpdates, EntityTickCutoff]),
         Frozen(&[SaveFrozenChunks]),
         Always(&[BeginOrderedTicks]),
         Running(&[
@@ -136,7 +138,7 @@ pub(super) const LEGACY_LEVEL_SCHEDULE: &[LegacyPhase] = {
         ]),
         Always(&[FlushEntityChanges, PublishLan, Sleep]),
         Running(&[End, OrderedLate, LateWindPushes]),
-        Always(&[AdvanceAnnouncement]),
+        Always(&[AdvanceOrderedLateCutoff]),
         Running(&[MovingPistons, BlockEntities, Sculk, BlockEntityServers]),
         Always(&[ClearPendingEntities]),
         Running(&[GameTests]),

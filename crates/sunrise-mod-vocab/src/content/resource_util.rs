@@ -856,7 +856,7 @@ impl<'a, R> From<&'a Capability<dyn ResourceHandler<R>>> for Attributed<'a, R> {
     fn from(capability: &'a Capability<dyn ResourceHandler<R>>) -> Self {
         Self {
             handler: capability,
-            owner: Some(capability.owner.unwrap_or("the game")),
+            owner: Some(capability.owner_str()),
         }
     }
 }

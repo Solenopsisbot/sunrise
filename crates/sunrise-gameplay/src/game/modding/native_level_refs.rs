@@ -140,9 +140,12 @@ impl<'g> ServerGame<'g> {
             return Err(in_transaction);
         }
         let back = self.enter_command_level(dim).ok_or(unavailable)?;
-        let result = f(self);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.enter_command_level(back);
-        result
+        match result {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     pub(in crate::game) fn level_has_water_ticket(&self, level: LevelRef, pos: [i32; 3]) -> bool {

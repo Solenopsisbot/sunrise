@@ -195,6 +195,7 @@ impl WorldRequest {
         sunrise_sim::save::upgrade_older_world_with(&save_root, upgrade)?;
         sunrise_sim::save::migrate_legacy(&save_root)?;
         let session_lock = sunrise_sim::save::SessionLock::acquire(&save_root)?;
+        sunrise_sim::save::migrate_sunrise_generated_structures(&save_root)?;
         // RandomSequences: the world's data/minecraft/random_sequences.dat.
         let rand_sequences = super::trading::read_random_sequences(&save_root);
         let existing = Level::read_with_registry(&save_root, rule_registry.clone());

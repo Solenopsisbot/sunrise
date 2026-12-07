@@ -669,7 +669,7 @@ impl ServerGame<'_> {
             spared: None,
         };
         let source = self.server.wind_source;
-        let (done, announced) = (self.server.ordered.done, self.server.ordered.announced);
+        let (done, late_from) = (self.server.ordered.done, self.server.ordered.late_from);
         let mut cursor = self.entity_id_cursor();
         let mut listed_at = 0;
         let mut late = Vec::new();
@@ -714,7 +714,7 @@ impl ServerGame<'_> {
                         let joined = e.join_seq();
                         let waiting = e.ticks_after_projectiles()
                             && (done.is_none_or(|d| joined > d)
-                                || (joined >= announced && e.waits_for_spawn_packet()));
+                                || (joined >= late_from && e.waits_for_spawn_packet()));
                         Some((
                             feet,
                             dist,
@@ -742,12 +742,7 @@ impl ServerGame<'_> {
                 &mut push,
             );
             let push = Vec3::new(push[0], push[1], push[2]);
-            // ServerLevel ticks entities in the order they joined. One that
-            // joined before the charge has ticked by now in vanilla, so the
-            // push is for its next tick; here its kind ticks after the
-            // projectiles, so the push waits for that tick to run. An orb
-            // can advance the early cursor past an unannounced TNT or falling
-            // block; that entity still waits for the late pass.
+            // An orb can advance the early cursor past a TNT or falling block reserved for the late pass.
             if push_waits_for_tick(waiting, joined, source) {
                 late.push((entity, push));
             } else if let Some(handle) = self.refresh_entity_handle(entity, handle) {

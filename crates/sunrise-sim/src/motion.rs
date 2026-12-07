@@ -674,7 +674,7 @@ impl PlayerMotion {
             let extra = level.player_extra.as_ref();
             self.fire_ticks = extra
                 .and_then(|t| crate::save::number(t.get("Fire")))
-                .unwrap_or(-20) as i32;
+                .unwrap_or(0) as i32;
             self.air = extra
                 .and_then(|t| crate::save::number(t.get("Air")))
                 .unwrap_or(300) as i32;
@@ -1804,6 +1804,12 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
             self.m.player.position.y,
             self.m.player.position.z,
         ]
+    }
+
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        let b = self.m.player.bounds();
+        let (lo, hi) = (b.min_position(), b.max_position());
+        [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
     }
 
     fn delta_movement(&self) -> [f64; 3] {
@@ -4795,12 +4801,28 @@ mod tests {
         );
         let mut respawn = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         respawn.load_saved_state_once(&mut pending, &level).unwrap();
-        assert_eq!((respawn.fire_ticks, respawn.air), (-20, 300));
+        assert_eq!((respawn.fire_ticks, respawn.air), (0, 300));
         assert!(!respawn.flying);
         assert_eq!(
             (respawn.health.health(), respawn.health.food.food),
             (20.0, 20)
         );
+        // Pending restore with missing `Fire` sets the owner's fire counter to zero.
+        let missing_fire = crate::save::Level {
+            player_extra: Some(sunrise_core::nbt::Tag::compound([(
+                "Air",
+                sunrise_core::nbt::Tag::Short(12),
+            )])),
+            ..Default::default()
+        };
+        let mut restored_missing = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
+        restored_missing.fire_ticks = 99;
+        let mut pending_missing = true;
+        restored_missing
+            .load_saved_state_once(&mut pending_missing, &missing_fire)
+            .unwrap();
+        assert_eq!((restored_missing.fire_ticks, restored_missing.air), (0, 12));
+        assert!(!pending_missing);
         // Reopening another world restores its state, including a saved death.
         pending = true;
         level.health = 0.0;

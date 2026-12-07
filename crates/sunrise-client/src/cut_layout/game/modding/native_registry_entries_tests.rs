@@ -258,6 +258,19 @@ fn generic_entries_follow_real_server_tables_and_atomic_reload() {
                     game.block_key("minecraft:stone")
                 );
                 assert_eq!(stone.as_item_key(host(game)), None);
+                let crafting = host(game)
+                    .registry_entry("minecraft:recipe_type", "minecraft:crafting")
+                    .expect("recipe_type resolves on live server host");
+                assert_eq!(crafting.registry.as_str(), "minecraft:recipe_type");
+                assert!(registry_lists(
+                    host(game),
+                    "minecraft:recipe_type",
+                    "minecraft:crafting"
+                ));
+                assert_eq!(
+                    host(game).registry_entry("minecraft:recipe_type", "minecraft:no_such_type"),
+                    None
+                );
                 for (registry, entry) in [
                     ("minecraft:damage_type", "minecraft:fall"),
                     ("minecraft:villager_type", "minecraft:plains"),

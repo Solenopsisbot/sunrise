@@ -1,5 +1,9 @@
 use super::*;
 use crate::game::server_side::potions_server::swap_player;
+#[cfg(test)]
+use crate::game::server_side::server_lifecycle::interrupted_turn_tests::{
+    Cut as TurnCut, indexed_return_probe, probe as turn_probe,
+};
 
 type ExitFault = Box<dyn std::any::Any + Send>;
 
@@ -456,6 +460,8 @@ impl crate::game::ServerGame<'_> {
         if fresh {
             self.apply_effect_status();
         }
+        #[cfg(test)]
+        turn_probe(self, TurnCut::Entry);
         self.common.entity_reach =
             self.common
                 .interaction_range("minecraft:entity_interaction_range", 3.0, 5.0);
@@ -587,6 +593,10 @@ impl crate::game::ServerGame<'_> {
                 );
             }
         }
+        #[cfg(test)]
+        turn_probe(self, TurnCut::BeforeBodyReturn);
+        #[cfg(test)]
+        let host = self.server.lan.as_mut().unwrap();
         host.hub.guests[i].residency.extract();
         self.common.hook.begin_loan();
         let outer_player = self
@@ -821,6 +831,8 @@ impl crate::game::ServerGame<'_> {
                     teleport = Some(TurnTeleport::Rider(at, teleported_delta));
                 }
             }
+            #[cfg(test)]
+            indexed_return_probe();
             (stat_events, name, teleport)
         });
         match teleport {
@@ -855,6 +867,10 @@ impl crate::game::ServerGame<'_> {
         let ended_digging = host.hub.guests[i].dead
             && (play.digging.is_some() || play.delayed.is_some() || play.destroy_pos.is_some());
         host.play.insert(conn, play);
+        #[cfg(test)]
+        turn_probe(self, TurnCut::BeforePop);
+        #[cfg(test)]
+        let host = self.server.lan.as_mut().unwrap();
         let finished = self.server.lan_guest_swaps.pop();
         debug_assert_eq!(finished, Some(conn));
         host.hub.guests[i].residency.put_back();
@@ -868,6 +884,8 @@ impl crate::game::ServerGame<'_> {
             None => self.common.resident_entities.local_player.put_back(),
         }
         self.common.hook.finish_loan();
+        #[cfg(test)]
+        turn_probe(self, TurnCut::AfterPop);
         if let Some(vehicle) = released_vehicle {
             self.release_removed_vehicle(vehicle);
         }
@@ -884,6 +902,8 @@ impl crate::game::ServerGame<'_> {
                 _ => {}
             }
         }
+        #[cfg(test)]
+        turn_probe(self, TurnCut::Stats);
         self.stat_criteria_changed(&name, stat_events);
         if let Some(pos) = opened {
             self.lan_open_container(conn, pos);

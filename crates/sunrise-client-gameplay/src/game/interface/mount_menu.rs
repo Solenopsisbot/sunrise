@@ -360,23 +360,50 @@ impl crate::game::ClientGame<'_> {
         };
         batch.sprite_region(atlas, background, [ox, oy, 176.0, 166.0], 256.0, 256.0);
         if open.columns > 0 {
-            batch.sprite_region(
+            batch.sprite_sub(
                 atlas,
                 "container/horse/chest_slots",
-                [ox + 79.0, oy + 17.0, open.columns as f32 * 18.0, 54.0],
-                90.0,
-                54.0,
+                [90.0, 54.0],
+                [0.0, 0.0, open.columns as f32 * 18.0, 54.0],
+                [ox + 79.0, oy + 17.0],
             );
         }
         if open.show_saddle {
-            batch.sprite(atlas, "container/slot", ox + 7.0, oy + 17.0);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "container/slot",
+                ox + 7.0,
+                oy + 17.0,
+                18.0,
+                18.0,
+                u32::MAX,
+            );
         }
         if open.show_armor {
-            batch.sprite(atlas, "container/slot", ox + 7.0, oy + 35.0);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "container/slot",
+                ox + 7.0,
+                oy + 35.0,
+                18.0,
+                18.0,
+                u32::MAX,
+            );
         }
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
         if open.show_saddle && open.saddle.is_none() {
-            batch.sprite(atlas, "container/slot/saddle", ox + 8.0, oy + 18.0);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "container/slot/saddle",
+                ox + 8.0,
+                oy + 18.0,
+                16.0,
+                16.0,
+                u32::MAX,
+            );
         }
         if open.show_armor && open.armor.is_none() {
             let sprite = if llama::is_llama(open.species) {
@@ -386,7 +413,16 @@ impl crate::game::ClientGame<'_> {
             } else {
                 "container/slot/horse_armor"
             };
-            batch.sprite(atlas, sprite, ox + 8.0, oy + 36.0);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                sprite,
+                ox + 8.0,
+                oy + 36.0,
+                16.0,
+                16.0,
+                u32::MAX,
+            );
         }
         let grey = rgba(64, 64, 64, 255);
         let title = match self

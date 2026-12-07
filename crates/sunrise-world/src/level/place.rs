@@ -22,12 +22,14 @@ use sunrise_core::{
 pub enum PlacementSource {
     /// A player's use-item-on-block placement (`BlockPlaceContext` with a non-null player).
     Player {
-        /// Player view yaw in degrees (`getYRot` / `getRotation`).
+        /// Player view yaw in degrees (`getYRot`).
         yaw: f32,
         /// Player view pitch in degrees (`getXRot`).
         pitch: f32,
         /// `isSecondaryUseActive` (sneaking).
         sneaking: bool,
+        /// Optional `getRotation` in degrees, defaulting to `yaw`; horizontal and nearest-looking directions still use `yaw` and `pitch`.
+        rotation: Option<f32>,
     },
     /// `DirectionalPlaceContext` (`getPlayer() == null`): a non-player placement
     /// acting along `direction` (e.g. a dispenser placing a shulker box or a
@@ -89,6 +91,7 @@ pub enum PlaceOutcome {
 #[derive(Debug)]
 pub struct AppliedPlacement {
     pub context: PlacementContext,
+    pub initial_state: BlockStateId,
     pub state: BlockStateId,
     /// Whether the block after the write belongs to the selected placement state.
     pub matches_candidate: bool,
@@ -235,7 +238,7 @@ impl PlacementContext {
     /// `UseOnContext.getRotation` / `DirectionalPlaceContext.getRotation`.
     fn rotation(&self) -> f32 {
         match self.source {
-            PlacementSource::Player { yaw, .. } => yaw,
+            PlacementSource::Player { yaw, rotation, .. } => rotation.unwrap_or(yaw),
             PlacementSource::Directional { direction } => {
                 (super::query::data_2d(direction) * 90) as f32
             }
@@ -2030,7 +2033,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if !self.set_block(pos, primary, 11) {
             return None;
         }
-        let mut state = self.state(pos);
+        let initial_state = self.state(pos);
+        let mut state = initial_state;
         let matches_candidate = self.b.block(state) == self.b.block(primary);
         if matches_candidate {
             let adjusted = if state == primary {
@@ -2045,6 +2049,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
         Some(AppliedPlacement {
             context,
+            initial_state,
             state,
             matches_candidate,
         })
@@ -2374,6 +2379,7 @@ mod can_place_tests {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking,
+                rotation: None,
             },
             item: item.to_owned(),
             can_use_game_master_blocks: false,
@@ -2516,10 +2522,12 @@ mod placement_sound_tests {
                         yaw: 0.0,
                         pitch: 0.0,
                         sneaking: false,
+                        rotation: None,
                     },
                     item: "test:block_item".into(),
                     replace_clicked: true,
                 },
+                initial_state: state,
                 state,
                 matches_candidate: true,
             },
@@ -2558,6 +2566,7 @@ mod placed_against_tests {
                         yaw: 0.0,
                         pitch: 0.0,
                         sneaking: false,
+                        rotation: None,
                     },
                     item: String::new(),
                     replace_clicked: false,
@@ -2597,6 +2606,7 @@ mod placed_against_tests {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: true,
+            rotation: None,
         });
         assert!(player_south.is_sneaking());
         assert_eq!(player_south.horizontal_direction(), Direction::South);
@@ -2611,6 +2621,7 @@ mod placed_against_tests {
             yaw: 0.0,
             pitch: -10.0,
             sneaking: false,
+            rotation: None,
         });
         assert_eq!(player_up.nearest_looking_vertical(), Some(Direction::Up));
 
@@ -2709,6 +2720,45 @@ mod placed_against_tests {
             // Not overridden: `getFacingAxis(null, Y)` throws, so there is no answer.
             assert_eq!(ctx.nearest_looking_vertical(), None, "{direction:?}");
         }
+    }
+
+    #[test]
+    fn player_rotation_override_changes_only_get_rotation() {
+        let pos = BlockPos::new(2, 64, 6);
+        let make = |rotation: Option<f32>| {
+            let ctx = PlacementContext {
+                pos,
+                hit_pos: pos,
+                face: Direction::Up,
+                hit: Vec3::new(2.5, 64.0, 6.5),
+                inside: false,
+                source: PlacementSource::Player {
+                    yaw: 180.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                    rotation,
+                },
+                item: String::new(),
+                replace_clicked: true,
+            };
+            (
+                ctx.rotation(),
+                ctx.horizontal_direction(),
+                ctx.nearest_looking_direction(),
+                ctx.nearest_looking_directions(),
+            )
+        };
+        let (rotation, horizontal, nearest, ordered) = make(Some(-90.0));
+        assert_eq!(rotation, -90.0);
+        assert_eq!(horizontal, Direction::North);
+        assert_eq!(nearest, Direction::North);
+        assert_eq!(ordered, ordered_by_nearest(180.0, 0.0));
+        // No override reads the yaw, as every real player's context does.
+        let (rotation, horizontal, nearest, ordered) = make(None);
+        assert_eq!(rotation, 180.0);
+        assert_eq!(horizontal, Direction::North);
+        assert_eq!(nearest, Direction::North);
+        assert_eq!(ordered, ordered_by_nearest(180.0, 0.0));
     }
 
     #[test]

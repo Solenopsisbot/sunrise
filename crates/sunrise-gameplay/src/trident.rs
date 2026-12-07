@@ -281,4 +281,49 @@ mod tests {
         assert!(trident.needs_sync);
         assert!(trident.piston_release_bounds().is_none());
     }
+
+    /// `summon minecraft:trident {crit:1b}` survives `/data get`, chunk reload, and `/data merge {crit:0b}`.
+    #[test]
+    fn a_trident_keeps_its_crit_flag_through_summon_data_and_reload() {
+        use sunrise_core::nbt::Tag;
+        let registry = stone_registry();
+        let crit = |tag: &Tag| tag.get("crit").cloned();
+        let at = || {
+            (
+                "Pos",
+                Tag::List(vec![
+                    Tag::Double(7.5_f64.to_bits()),
+                    Tag::Double(0.0_f64.to_bits()),
+                    Tag::Double(7.5_f64.to_bits()),
+                ]),
+            )
+        };
+        // `/summon minecraft:trident 7.5 0 7.5 {crit:1b}` (the fuzz scenario).
+        let summoned = Tag::compound([at(), ("crit", Tag::Byte(1))]);
+        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&summoned).unwrap();
+        assert!(loaded.critical);
+        let t = ThrownTrident::from_nbt(loaded, &summoned, &registry);
+        assert!(t.critical);
+        // `/data get`: `to_nbt` writes the live flag back as `crit:1b`.
+        let read = t.to_nbt([1; 4], &registry, None, &Default::default());
+        assert_eq!(crit(&read), Some(Tag::Byte(1)));
+        // Chunk save and reload keeps it.
+        let reloaded = sunrise_sim::entity_nbt::trident_from_nbt(&read).unwrap();
+        let mut resident = ThrownTrident::from_nbt(reloaded, &read, &registry);
+        assert!(resident.critical);
+        assert_eq!(
+            crit(&resident.to_nbt([1; 4], &registry, None, &Default::default())),
+            Some(Tag::Byte(1))
+        );
+        // `/data merge {crit:0b}` on the resident trident clears it.
+        let merged = Tag::compound([at(), ("crit", Tag::Byte(0))]);
+        let patch = sunrise_sim::entity_nbt::trident_from_nbt(&merged).unwrap();
+        assert!(!patch.critical);
+        resident.load_nbt(patch, &merged, &registry);
+        assert!(!resident.critical);
+        assert_eq!(
+            crit(&resident.to_nbt([1; 4], &registry, None, &Default::default())),
+            Some(Tag::Byte(0))
+        );
+    }
 }

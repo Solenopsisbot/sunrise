@@ -121,12 +121,10 @@ impl super::GameLevel<'_> {
             };
             let p = self.carts[i].core.position;
             let pos = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
-            let biome = self.world.chunks.get(&(pos.0 >> 4, pos.2 >> 4)).map(|c| {
-                self.biomes
-                    .get(c.biome(pos.0 & 15, pos.1, pos.2 & 15))
-                    .name
-                    .clone()
-            });
+            let biome = self
+                .world
+                .biome_name_at_loaded_or(self.biome_zoom, self.biomes, pos.0, pos.1, pos.2, false)
+                .map(str::to_owned);
             let key = (
                 i32::MAX - 15,
                 sunrise_sim::lan::menu::VEHICLE_KEY_Y,
@@ -192,12 +190,10 @@ impl super::GameLevel<'_> {
         let Some(loot) = self.loot.as_ref() else {
             return;
         };
-        let biome = self.world.chunks.get(&(key.0 >> 4, key.2 >> 4)).map(|c| {
-            self.biomes
-                .get(c.biome(key.0 & 15, key.1, key.2 & 15))
-                .name
-                .clone()
-        });
+        let biome = self
+            .world
+            .biome_name_at_loaded_or(self.biome_zoom, self.biomes, key.0, key.1, key.2, false)
+            .map(str::to_owned);
         let Some(entity) = self.world.block_entities.get(&key) else {
             return;
         };

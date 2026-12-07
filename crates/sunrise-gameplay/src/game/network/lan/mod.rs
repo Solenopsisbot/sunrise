@@ -2108,10 +2108,6 @@ impl crate::game::ServerGame<'_> {
         Some(self.server.next_entity as i32)
     }
 
-    /// ServerLevel.tick's ChunkMap.tick point, after the block ticks and
-    /// before the entities': what joined the level up to here (a falling
-    /// block, a dispensed arrow, the last tick's late joins) is paired and
-    /// first updated in this tick's pass (`Entities::synced`).
     /// `ServerChunkCache.tick`'s broadcast, where ServerLevel.tick runs it:
     /// after the scheduled and random ticks, before the block events, so the
     /// players get the blocks as they are then. What the tick writes from
@@ -2130,6 +2126,7 @@ impl crate::game::ServerGame<'_> {
         self.common.world.block_log.as_ref().map(Vec::len)
     }
 
+    /// Close the initial range eligible for its first tracker update in this publication pass.
     pub(in crate::game::server_side) fn lan_mark_synced(&mut self) {
         if let Some(next) = self.lan_ids_so_far()
             && let Some(host) = self.server.lan.as_mut()

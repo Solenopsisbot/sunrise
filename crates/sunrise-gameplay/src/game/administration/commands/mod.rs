@@ -654,6 +654,8 @@ impl crate::game::ServerGame<'_> {
                     self.common.entities.boats.update(i, |b| {
                         b.core.position = v;
                         b.previous = v;
+                        // teleportSetPosition: clearMovementThisTick.
+                        b.recorded_moves.clear();
                         if let Some(r) = rotation {
                             Entity::set_rotation(b, r);
                         }
@@ -671,6 +673,8 @@ impl crate::game::ServerGame<'_> {
                     self.common.entities.carts.update(i, |c| {
                         c.core.position = v;
                         c.previous = v;
+                        // teleportSetPosition: clearMovementThisTick.
+                        c.recorded_moves.clear();
                         if let Some(r) = rotation {
                             Entity::set_rotation(c, r);
                         }

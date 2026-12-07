@@ -42,13 +42,7 @@ impl crate::game::ClientGame<'_> {
                 "Dropper",
             ),
         };
-        if let Some(mut r) = atlas.sprites.get(texture).copied() {
-            let dv = (r.v1 - r.v0) / r.h as f32;
-            let du = (r.u1 - r.u0) / r.w as f32;
-            r.u1 = r.u0 + 176.0 * du;
-            r.v1 = r.v0 + height * dv;
-            batch.rect_uv(ox, oy, 176.0, height, r, u32::MAX);
-        }
+        batch.sprite_region(atlas, texture, [ox, oy, 176.0, height], 256.0, 256.0);
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
         let grey = sunrise_client::hud::rgba(64, 64, 64, 255);
         let title = &self.remote_menu_title().unwrap_or_else(|| {

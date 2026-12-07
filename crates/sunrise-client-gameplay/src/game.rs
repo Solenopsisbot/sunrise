@@ -48,7 +48,8 @@ macro_rules! client_game_side {
             $s.client
                 .remote
                 .as_ref()
-                .and_then(|remote| remote.tags.as_ref())
+                .and_then(|remote| remote.tags.as_ref()),
+            $s.client.streaming.biome_zoom
         )
     };
 }

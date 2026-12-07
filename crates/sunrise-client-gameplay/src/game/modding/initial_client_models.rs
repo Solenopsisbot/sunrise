@@ -80,6 +80,8 @@ impl crate::game::ClientGame<'_> {
             game.pack = pack;
             game.client.client_pack = client_pack;
             game.client.standalone_geometry = geometry;
+            // The catalog's block model properties, before the sections mesh with it.
+            game.sync_block_model_properties();
             let context = game.worker_context();
             game.client
                 .streaming

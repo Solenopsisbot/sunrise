@@ -668,6 +668,8 @@ impl crate::game::ClientGame<'_> {
                 }
                 Ok(Some(json!({ "ok": true, "sides": r.section_sides() })))
             }
+            // Parallel Tick is a speed-up, not an extra, so only gpu-culling is refused here.
+            _ if refuses_setter(&words) => Err(extra_setter(words[0]).into()),
             "parallel-tick" => {
                 use sunrise_client::graphics::ParallelTickMode as Mode;
                 match words.get(1).copied() {
@@ -1261,7 +1263,8 @@ impl crate::game::ClientGame<'_> {
             }
             "options" => {
                 use sunrise_client::options_ui::Page;
-                let page = match words.get(1).copied().unwrap_or("main") {
+                let name = words.get(1).copied().unwrap_or("main");
+                let page = match name {
                     "main" => Page::Main,
                     "video" => Page::Video,
                     "sound" => Page::Sound,
@@ -1281,6 +1284,16 @@ impl crate::game::ClientGame<'_> {
                     "agent" => Page::Agent,
                     other => return Err(format!("unknown options page {other}").into()),
                 };
+                // The extras' pages a build without them hides stay closed to agents too.
+                if !sunrise_client::options_ui::sunrise_extras()
+                    && !page.is_vanilla()
+                    && !page.is_mod_platform()
+                {
+                    return Err(format!(
+                        "the {name} page is a Sunrise extra, and this build has none"
+                    )
+                    .into());
+                }
                 if self.client.screen == Screen::Playing && self.client.title.0.is_none() {
                     self.capture(false);
                 }
@@ -1955,9 +1968,29 @@ use sunrise_gameplay_common::game::memory_common::MemoryCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
 
+/// What `sunrise-ctl` hears when it sets an extra (`command`) in a build without them.
+fn extra_setter(command: &str) -> String {
+    format!("{command} sets a Sunrise extra, and this build has none")
+}
+
+/// Whether `words` set an extra (`gpu-culling` with a value) in a build without them.
+fn refuses_setter(words: &[&str]) -> bool {
+    words.len() > 1 && words[0] == "gpu-culling" && !sunrise_client::options_ui::sunrise_extras()
+}
+
 #[cfg(test)]
 pub(in crate::game) mod tests {
     use super::*;
+
+    /// Without `sunrise-extras` only GPU culling's setter is refused; its report and Parallel Tick, a speed-up, are not.
+    #[test]
+    fn extra_setters_are_refused_only_without_extras() {
+        let without = !sunrise_client::options_ui::sunrise_extras();
+        assert_eq!(refuses_setter(&["gpu-culling", "off"]), without);
+        assert!(!refuses_setter(&["gpu-culling"]));
+        assert!(!refuses_setter(&["parallel-tick", "off"]));
+        assert!(extra_setter("gpu-culling").contains("a Sunrise extra"));
+    }
 
     #[test]
     fn the_title_takes_text_only_on_its_own_screens() {

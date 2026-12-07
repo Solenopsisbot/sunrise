@@ -22,6 +22,10 @@ pub struct MaterialDensitySources<S: MaterialSurfaceQueries> {
     plane: DensityVolume,
     sampler: Arc<dyn DensitySampler>,
     context: SamplerContext,
+    /// Dedicated cached context for `preliminary_surface` across detached columns without touching `context`.
+    preliminary_context: Option<SamplerContext>,
+    /// Defer eager binding volume sampling until the first read (`density_outside`).
+    lazy_bindings: bool,
     buffer: Option<Vec<f32>>,
 }
 struct BoundDensity {
@@ -44,14 +48,14 @@ struct DensityBuffer {
 impl DensityBuffer {
     fn new(values: Vec<f32>, volume: DensityVolume) -> Self {
         Self {
-            values,
-            volume,
-            minimum: volume.minimum(),
-            sizes: if volume.steps() == [1; 3] {
+            sizes: if !values.is_empty() && volume.steps() == [1; 3] {
                 volume.sizes()
             } else {
                 [0; 3]
             },
+            values,
+            volume,
+            minimum: volume.minimum(),
         }
     }
 }
@@ -79,8 +83,35 @@ fn rows_volume(expected: DensityVolume, rows: [i32; 2]) -> Option<DensityVolume>
     .ok()
 }
 impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
+    pub fn inner_mut(&mut self) -> &mut S {
+        &mut self.surface
+    }
     pub fn sampler_context_mut(&mut self) -> &mut SamplerContext {
         &mut self.context
+    }
+    /// Re-target lazy per-cell bindings and keep the sampled preliminary plane when `plane` is unchanged.
+    pub fn retarget_lazy(
+        &mut self,
+        position: [i32; 3],
+        plane: DensityVolume,
+    ) -> Result<(), DecodeError> {
+        let volume = DensityVolume::new([1; 3], position, [1; 3])
+            .map_err(|_| DecodeError::Field("material density volume"))?;
+        self.expected = volume;
+        if self.plane != plane {
+            self.plane = plane;
+            self.buffer = None;
+            if let Some(ctx) = &mut self.preliminary_context {
+                ctx.clear_caches();
+            }
+        }
+        for out in &mut self.buffers {
+            out.values.clear();
+            out.volume = volume;
+            out.minimum = position;
+            out.sizes = [0; 3];
+        }
+        Ok(())
     }
     /// Re-target the per-cell bindings to one block. A carver reuses one worker
     /// across every restored dirt block, so the 1×1×1 volumes the bindings and
@@ -140,6 +171,33 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
             plane,
             sampler,
             context,
+            preliminary_context: None,
+            lazy_bindings: false,
+            buffer: None,
+        })
+    }
+    /// Like [`Self::new`], deferring eager single-cell bindings until first read with a cached preliminary context.
+    pub fn new_lazy(
+        surface: S,
+        expected: DensityVolume,
+        plane: DensityVolume,
+        sampler: Arc<dyn DensitySampler>,
+    ) -> Result<Self, DecodeError> {
+        let [sx, _, sz] = plane.sizes();
+        if sx * sz > 1 << 20 {
+            return Err(DecodeError::Field("material preliminary plane size"));
+        }
+        Ok(Self {
+            surface,
+            expected,
+            densities: Vec::new(),
+            buffers: Vec::new(),
+            retained_samples: 0,
+            plane,
+            sampler,
+            context: SamplerContext::default(),
+            preliminary_context: Some(SamplerContext::cached()),
+            lazy_bindings: true,
             buffer: None,
         })
     }
@@ -167,11 +225,10 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
             // No row of the volume is read: as a lazy binding, nothing is kept.
             (false, _) | (true, Some(None)) => None,
             (true, narrowed) => {
-                // Rows that leave the volume whole (a vein of unknown bounds)
-                // are sampled now, as a plain binding is.
+                // Full-volume bindings sample now unless `lazy_bindings` defers sampling until first read.
                 let (volume, sample) = match narrowed {
                     Some(Some(volume)) if volume != self.expected => (volume, false),
-                    _ => (self.expected, true),
+                    _ => (self.expected, !self.lazy_bindings),
                 };
                 // Sampling a root over the same volume and context is
                 // deterministic, so a second binding reuses the first's.
@@ -276,16 +333,26 @@ impl<S: MaterialSurfaceQueries> MaterialSurfaceQueries for MaterialDensitySource
     }
     fn preliminary_surface(&mut self, position: BlockPos) -> Result<f32, MaterialRuleError> {
         let position = [position.x, 0, position.z];
+        let packable = self.plane.minimum()[0] >= -33_554_400
+            && self.plane.maximum()[0] <= 33_554_400
+            && self.plane.minimum()[2] >= -33_554_400
+            && self.plane.maximum()[2] <= 33_554_400;
+        let context = if packable {
+            self.preliminary_context
+                .as_mut()
+                .unwrap_or(&mut self.context)
+        } else {
+            &mut self.context
+        };
         if let Some(index) = self.plane.index_of_block(position) {
             if self.buffer.is_none() {
                 // Retain the allocation and partial writes if sampling fails.
                 let buffer = self.buffer.insert(vec![0.0; self.plane.size()]);
-                self.sampler
-                    .sample_volume(&mut self.context, buffer, self.plane)?;
+                self.sampler.sample_volume(context, buffer, self.plane)?;
             }
             Ok(self.buffer.as_ref().unwrap()[index])
         } else {
-            Ok(self.sampler.sample_value(&mut self.context, position)?)
+            Ok(self.sampler.sample_value(context, position)?)
         }
     }
     fn possible_biomes(&self) -> Option<BTreeSet<String>> {

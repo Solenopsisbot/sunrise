@@ -5,9 +5,18 @@ use sunrise_gameplay_common::game::collision_source::Mover;
 use sunrise_level::collisions::SceneCollisions;
 
 impl ServerGame<'_> {
-    /// Entity.move for a cart: collisions zero the blocked components, the world border's walls
-    /// among them (`CollisionGetter.borderCollision`, asked for every entity).
-    pub fn move_cart(&mut self, c: &mut Minecart, delta: Vec3) -> bool {
+    /// Entity.move for a cart: collisions zero the blocked components, the world border's walls among them (`CollisionGetter.borderCollision`, asked for every entity). `sense` is the cart's slot when an `OldMinecartBehavior` pass here senses blocks.
+    pub fn move_cart(&mut self, c: &mut Minecart, delta: Vec3, sense: Option<usize>) -> bool {
+        self.move_cart_colliding(c, delta, sense).0
+    }
+    /// [`Self::move_cart`], and whether the move's Y was cut short (`Entity.move`'s `verticalCollision`, on the move the gate and the stuck multiplier left).
+    pub(in crate::game::server_side) fn move_cart_colliding(
+        &mut self,
+        c: &mut Minecart,
+        delta: Vec3,
+        sense: Option<usize>,
+    ) -> (bool, bool) {
+        let mut vertical = false;
         // The cart's own move is a self move (#2414: vanilla's
         // `AbstractMinecart.move` passes SELF for its own tick); PR 1a
         // records the movement unchanged.
@@ -55,11 +64,24 @@ impl ServerGame<'_> {
             c.ground.on_ground,
         ) {
             let from = c.core.position;
+            // `Entity.move` compares Y exactly (`Mth.equal` is only for X and Z).
+            vertical = delta.y != moved.y;
             c.core.position = Vec3::new(
                 c.core.position.x + moved.x,
                 c.core.position.y + moved.y,
                 c.core.position.z + moved.z,
             );
+            // `Entity.move` records it unless blocked; only `NewMinecartBehavior` sweeps it.
+            if self.minecart_improvements()
+                && (moved.length_squared() > 1.0e-7
+                    || delta.length_squared() - moved.length_squared() < 1.0e-7)
+            {
+                c.recorded_moves.push(sunrise_sim::entities::Movement {
+                    from,
+                    to: c.core.position,
+                    wanted: Some(delta),
+                });
+            }
             let side = game_side!(self);
             let motion = sunrise_sim::motion::BodyMotion {
                 world: &self.common.world,
@@ -104,7 +126,7 @@ impl ServerGame<'_> {
                         .removals
                         .contains(&super::commands::Target::Cart(id))
                 {
-                    return false;
+                    return (false, vertical);
                 }
             }
             let entity = (c.core.id, c.kind.id());
@@ -125,12 +147,12 @@ impl ServerGame<'_> {
                 .body_motion(&game_side!(self))
                 .apply_block_speed(c.core.position, &mut c.core.velocity);
         }
-        // OldMinecartBehavior applies block effects here and at tick end.
-        // NewMinecartBehavior applies them after recording each track step.
+        // OldMinecartBehavior applies block effects here and at tick end. NewMinecartBehavior applies them after recording each track step. A hurt that breaks the cart there ends the move.
         if !self.minecart_improvements() {
-            self.cart_block_effects(c);
+            let here = c.core.position;
+            return (self.cart_block_effects(c, here, sense), vertical);
         }
-        true
+        (true, vertical)
     }
 }
 

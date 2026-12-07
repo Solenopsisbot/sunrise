@@ -527,6 +527,23 @@ pub fn resolve_menus<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), V
     resolve_ordered(resolved_menus(), ids, "menu")
 }
 
+/// Intern one menu id into the current load's table without altering its enumeration order.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn intern_menu(id: &str) -> Result<(MenuKey, String), Vec<String>> {
+    let mut table = resolved_menus()
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    let names = table.get_or_insert_with(Default::default);
+    let slot = names
+        .request("sunrise", id)
+        .map_err(|error| vec![format!("invalid menu registry key {id:?}: {error}")])?;
+    let canonical = names
+        .id(slot)
+        .expect("interned menu slot has a canonical name")
+        .to_owned();
+    Ok((MenuKey(slot), canonical))
+}
+
 /// Complete the data-loaded enchantment registry in `ids`' registry order.
 pub fn resolve_enchantments<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
     resolve_ordered(&ENCHANTMENTS, ids, "enchantment")

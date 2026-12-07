@@ -218,11 +218,13 @@ impl crate::game::ServerGame<'_> {
         if !world.is_loaded_at(pos[0], pos[1], pos[2]) {
             return None;
         }
+        let zoom = self.native_level_biome_zoom(level)?;
         self.level_is_raining(level)?;
         Some(rain_at(
             world,
             self.common.res.facts(),
             world_biomes!(self),
+            zoom,
             self.common.res.behaviours(),
             Dim::from_id(level.dimension_id()),
             BlockPos::new(pos[0], pos[1], pos[2]),

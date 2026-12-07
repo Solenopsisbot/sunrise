@@ -24,9 +24,8 @@ pub struct OrderedTicks {
     pub born: JoinSeq,
     /// The last join number ticked, if any: later ones are still to come.
     pub done: Option<JoinSeq>,
-    /// Joins below this have had their spawn packet; the ones above joined
-    /// since (a summoned falling block, a lit TNT) and tick after it goes out.
-    pub announced: JoinSeq,
+    /// TNT and falling blocks from this join onward are eligible only in the legacy late pass.
+    pub late_from: JoinSeq,
     /// For each batch of another kind, in tick order (see [`Batch`]): the
     /// lowest join number among it and every batch after it.
     suffix_min: [JoinSeq; Batch::COUNT],
@@ -94,19 +93,19 @@ struct OrderedCut {
 impl OrderedCut {
     #[inline(always)]
     fn open_legacy_pass(game: &mut crate::game::ServerGame<'_>, cut: JoinSeq, late: bool) -> Self {
-        let (done, born, announced) = (
+        let (done, born, late_from) = (
             game.server.ordered.done,
             game.server.ordered.born,
-            game.server.ordered.announced,
+            game.server.ordered.late_from,
         );
-        // An earlier orb turn can advance `done` past TNT or falling blocks awaiting spawn packets.
+        // An earlier orb turn can advance `done` past bodies reserved for the late pass.
         let wanted = |j: JoinSeq| (late || done.is_none_or(|d| j > d)) && j < cut && j < born;
         let mut pending = std::mem::take(&mut game.server.ordered.pending_buf);
         pending.clear();
         let mut offer = |j: JoinSeq, kind: Pending| {
             let right_pass = match kind {
                 Pending::Orb | Pending::Dragon | Pending::Other => !late,
-                Pending::Tnt | Pending::Falling => late == (j >= announced),
+                Pending::Tnt | Pending::Falling => late == (j >= late_from),
             };
             if right_pass && wanted(j) {
                 pending.push((j, kind));
@@ -181,7 +180,7 @@ impl crate::game::ServerGame<'_> {
             *slot = lowest;
         }
         self.server.ordered = OrderedTicks {
-            announced: self.server.ordered.announced,
+            late_from: self.server.ordered.late_from,
             born: JoinSeq::upcoming(),
             done: None,
             suffix_min,
@@ -369,6 +368,49 @@ impl crate::game::ServerGame<'_> {
                     let orb_id = self.common.entities.orbs[i].core.id;
                     let vanilla = self.saved_refuses_damage(orb_id, "minecraft:lava", false);
                     let server = self.common.is_logical_server();
+                    // Asked only on a burn tick: `hurtServer` refuses an invulnerable orb.
+                    let orb = &self.common.entities.orbs[i];
+                    let fire = orb.fire_ticks;
+                    let burn_tick = server && fire > 0 && fire % 20 == 0;
+                    // In lava `move_before_fall` skips the burn: the scan only spares mods the ask.
+                    let asks_mods = burn_tick
+                        && mod_api::__private::listened(
+                            mod_api::HookId::EntityInvulnerabilityCheck,
+                        )
+                        && !orb.in_lava_for_base_tick(
+                            &self.common.world,
+                            &self.common.res.motion().fluids,
+                            &self.common.loop_context,
+                        );
+                    let refuses_burn = burn_tick && {
+                        let vanilla = self.saved_refuses_damage(orb_id, "minecraft:on_fire", false);
+                        if asks_mods {
+                            let source = sunrise_sim::health::HurtSource {
+                                damage_type: "minecraft:on_fire",
+                                causing: 0,
+                                direct: 0,
+                                position: None,
+                                direct_type: None,
+                            };
+                            self.native_nonliving_invulnerable(
+                                orb_id,
+                                "minecraft:experience_orb",
+                                source,
+                                vanilla,
+                            )
+                        } else {
+                            vanilla
+                        }
+                    };
+                    // The invulnerability hook may have removed orbs.
+                    let i = if asks_mods {
+                        let Some(i) = self.common.entities.orbs.locate(join) else {
+                            continue;
+                        };
+                        i
+                    } else {
+                        i
+                    };
                     let lava_random = &mut self.server.ordered.lava_random;
                     // ExperienceOrb's lava section uses the orb tick's own random, not level random.
                     let mut next_float = || {
@@ -389,6 +431,7 @@ impl crate::game::ServerGame<'_> {
                         motion,
                         target,
                         server,
+                        refuses_burn,
                         &mut next_float,
                         Some(self.common.border.geometry()),
                         &self.common.res.motion().fluids,
@@ -484,6 +527,12 @@ impl crate::game::ServerGame<'_> {
                     let block_registries = &self.common.pack.block_registries;
                     let hooks = &self.common.damage_hooks;
                     let side = server_game_side!(self);
+                    // `Entity.isSilent`: an orb is no mob, so only its saved `Silent`.
+                    let raw = &self.common.persist.raw;
+                    let mut silent = || {
+                        raw.get(&orb_id)
+                            .is_some_and(|tag| sunrise_sim::entity_nbt::flag(tag, "Silent"))
+                    };
                     let o = &mut self.common.entities.orbs[i];
                     o.core.velocity = velocity;
                     let pending_sounds = &mut self.server.pending_sounds;
@@ -544,6 +593,7 @@ impl crate::game::ServerGame<'_> {
                                     vanilla,
                                 )
                             },
+                            silent: &mut silent,
                         },
                     );
                     // PowderSnowBlock.entityInside during the move, before an

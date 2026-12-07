@@ -231,6 +231,7 @@ pub fn backend_of(host: &dyn Host) -> Option<&dyn Backend> {
 /// use mod_api::{Host, ServerHost};
 /// fn read(host: &dyn Host) { let _ = host.downcast_ref::<dyn ServerHost>(); }
 /// ```
+/// Read-only helpers over `&dyn Host` can query the logical side with [`Host::is_client_side`].
 impl HostSide<'_> {
     /// Borrows this side's host again for a shorter call.
     pub fn reborrow(&mut self) -> HostSide<'_> {

@@ -969,7 +969,11 @@ fn live_structure_restores_fluid_directly_and_retries_with_a_neighbour_source() 
         let [x, y, z] = AT;
         game.world.set(x, y, z, water).unwrap();
         game.world.set(x + 2, y, z - 1, water).unwrap();
-        let (tag, _) = parse_snbt(r#"{size:[3,1,1],palette:[{Name:"minecraft:dandelion"}],blocks:[{pos:[0,0,0],state:0},{pos:[2,0,0],state:0}]}"#).unwrap();
+        let snbt = concat!(
+            r#"{size:[3,1,1],palette:[{id:"minecraft:dandelion"}],"#,
+            r#"blocks:[{pos:[0,0,0],state:0},{pos:[2,0,0],state:0}]}"#,
+        );
+        let (tag, _) = parse_snbt(snbt).unwrap();
         let template = StructureTemplate::from_nbt(
             &tag,
             game.pack.assets.registry,

@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
         // and the arrows (the mobs and other entities are added in `with_level`
         // below).
         scratch.inside.clear();
-        let guests = self.lan_block_trigger_boxes();
+        let guests = self.lan_alive_block_contact_boxes();
         let boxes = self
             .common
             .player

@@ -75,6 +75,7 @@ impl BlockPart for PlacementPart {
                 yaw: -90.0,
                 pitch: 35.0,
                 sneaking: false,
+                rotation: None,
             }
         );
         assert_eq!(
@@ -193,6 +194,7 @@ fn vanilla_candidates_use_the_resolved_context_without_placing() {
                 yaw: -90.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             };
             context.hit[1] += 0.75;
             let registry = game.pack.assets.registry;
@@ -300,6 +302,7 @@ fn placement_refusals_are_typed() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: true,
+            rotation: None,
         };
         assert_eq!(
             level.state_for_placement(game, mod_block, &context),
@@ -309,6 +312,7 @@ fn placement_refusals_are_typed() {
             yaw: 0.0,
             pitch: 0.0,
             sneaking: false,
+            rotation: None,
         };
         context.inside = true;
         assert_eq!(
@@ -329,6 +333,7 @@ fn placement_refusals_are_typed() {
                 yaw,
                 pitch,
                 sneaking: false,
+                rotation: None,
             };
             assert_eq!(
                 level.state_for_placement(game, mod_block, &invalid),
@@ -338,13 +343,15 @@ fn placement_refusals_are_typed() {
 
         let stone = game.block_key("minecraft:stone").unwrap();
         let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
-        let closed = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
-        for invalid in [stale, closed] {
-            assert_eq!(
-                invalid.state_for_placement(game, stone, &context),
-                Err(PlacementStateError::Stale)
-            );
-        }
+        assert_eq!(
+            stale.state_for_placement(game, stone, &context),
+            Err(PlacementStateError::Stale)
+        );
+        let parked = LevelRef::new(level.epoch(), mod_api::DimensionKey::NETHER);
+        assert_eq!(
+            parked.state_for_placement(game, stone, &context),
+            Err(PlacementStateError::Unavailable)
+        );
         let unknown = mod_api::__private::parts_installation::block_key(u32::MAX);
         assert_eq!(level.state_for_placement(game, unknown, &context), Ok(None));
         context.item = Some(mod_api::__private::parts_installation::item_key(u32::MAX));
@@ -661,6 +668,7 @@ fn another_blocks_state_is_returned_only_from_the_level_in_play() {
                 yaw: -90.0,
                 pitch: 35.0,
                 sneaking: false,
+                rotation: None,
             };
             game.world
                 .set(
@@ -812,6 +820,7 @@ fn directional_queries_read_the_clicked_block_and_refuse_what_vanilla_throws_on(
                     yaw: 0.0,
                     pitch,
                     sneaking: false,
+                    rotation: None,
                 };
                 let state = level
                     .state_for_placement(game, dripstone, &player)

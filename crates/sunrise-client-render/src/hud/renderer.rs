@@ -29,6 +29,8 @@ pub struct HudRenderer {
     invert_pipeline: Pipeline,
     additive_pipeline: Pipeline,
     depth_pipeline: Pipeline,
+    /// Depth-tested alpha-blended pipeline without depth writes (`Blend::DepthTranslucent`).
+    depth_translucent_pipeline: Pipeline,
     /// `RenderPipelines.GLINT` over a GUI model (`Blend::DepthGlint`).
     depth_glint_pipeline: Pipeline,
     vignette_pipeline: Pipeline,
@@ -266,6 +268,12 @@ impl HudRenderer {
             "fs_main",
             Some(true),
         );
+        let depth_translucent_pipeline = create(
+            "HUD model translucent",
+            wgpu::BlendState::ALPHA_BLENDING,
+            "fs_main",
+            Some(false),
+        );
         // BlendFunction.INVERT: ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR,
         // ONE, ZERO.
         let invert_pipeline = create(
@@ -364,6 +372,7 @@ impl HudRenderer {
             invert_pipeline,
             additive_pipeline,
             depth_pipeline,
+            depth_translucent_pipeline,
             depth_glint_pipeline,
             vignette_pipeline,
             end_portal_pipeline,
@@ -607,16 +616,22 @@ impl HudRenderer {
         while at < runs.len() {
             let clip = runs[at].1.scissor();
             let end = if let Some(clip) = clip {
-                // The model's glint shares its pass and depth buffer.
+                // Depth-tested translucent continuations and glint runs share this pass and depth buffer.
                 at + 1
                     + runs[at + 1..]
                         .iter()
-                        .take_while(|(_, b)| *b == Blend::DepthGlint(clip))
+                        .take_while(|(_, b)| {
+                            matches!(
+                                *b,
+                                Blend::DepthTranslucent(c, false) | Blend::DepthGlint(c)
+                                    if c == clip
+                            )
+                        })
                         .count()
             } else {
                 runs[at..]
                     .iter()
-                    .position(|(_, b)| matches!(b, Blend::Depth(_) | Blend::DepthGlint(_)))
+                    .position(|(_, b)| b.scissor().is_some())
                     .map_or(runs.len(), |n| at + n)
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -676,6 +691,7 @@ impl HudRenderer {
                         Blend::Invert => &self.invert_pipeline,
                         Blend::Additive => &self.additive_pipeline,
                         Blend::Depth(_) => &self.depth_pipeline,
+                        Blend::DepthTranslucent(_, _) => &self.depth_translucent_pipeline,
                         Blend::DepthGlint(_) => &self.depth_glint_pipeline,
                         Blend::Vignette => &self.vignette_pipeline,
                         Blend::EndPortal => &self.end_portal_pipeline,

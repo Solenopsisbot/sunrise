@@ -1,9 +1,4 @@
-//! What a client's new player takes from the old one when a `ClientboundRespawnPacket`
-//! replaces it (`ClientPacketListener.handleRespawn`): `AttributeMap.assignAllValues` when the
-//! packet keeps the attribute modifiers (a level change, through a portal or not: the worn
-//! armour's among them), `assignBaseValues` after a death. The new player is made once its
-//! position arrives, so what the server sends for it in between waits here, as vanilla's new
-//! `LocalPlayer` already holds it.
+//! What a respawn's new player takes from the old one, and the server's attributes sent before its position.
 use sunrise_protocol::packets::play::AttributeSnapshot;
 use sunrise_world::attributes::Instance;
 
@@ -17,6 +12,9 @@ pub(in crate::game) struct RespawnAttributes {
 
 pub(in crate::game) struct Carried {
     pub(in crate::game) keep_modifiers: bool,
+    /// A respawn dropped the modifiers, so the instances' ones are gone for good.
+    pub(in crate::game) modifiers_lost: bool,
+    /// The old player's instances: none after a login.
     pub(in crate::game) instances: Vec<(String, Instance)>,
     /// `UpdateAttributes` of the player's own entity that came before its new player.
     pub(in crate::game) early: Vec<Vec<AttributeSnapshot>>,

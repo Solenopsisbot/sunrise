@@ -20,7 +20,7 @@ use {
 
 #[test]
 fn section_read_backend_refuses_reads_outside_its_snapshot() {
-    let host = LiveSectionHost::new(None);
+    let host = LiveSectionHost::new(None, false);
     let entity = EntityRef::new(mod_api::WorldEpoch::new(1), 1);
     assert_eq!(
         entity.piston_push_reaction(&host),
@@ -57,7 +57,7 @@ fn section_read_backend_refuses_reads_outside_its_snapshot() {
 fn live_section_host_refuses_registry_reads_instead_of_panicking() {
     use mod_api::prelude::KeysHost;
 
-    let host = LiveSectionHost::new(None);
+    let host = LiveSectionHost::new(None, false);
     let mut visited = 0;
     assert_eq!(
         host.visit_registry_entries("minecraft:item", &mut |_| {
@@ -99,7 +99,7 @@ fn live_section_host_refuses_registry_reads_instead_of_panicking() {
 
 #[test]
 fn live_section_host_reports_moved_entity_residency_in_callback() {
-    type Observed = Arc<Mutex<Vec<(bool, EntityResidency, EntityResidency)>>>;
+    type Observed = Arc<Mutex<Vec<(bool, bool, EntityResidency, EntityResidency)>>>;
     struct ResidencyListener(Observed, EntityRef);
 
     #[mod_api::__subscriptions]
@@ -109,15 +109,24 @@ fn live_section_host_reports_moved_entity_residency_in_callback() {
             host: HostSide<'_>,
             event: &mut EntityEnteringSectionEvent,
         ) {
-            let (client, moved, other) = match host {
-                HostSide::Server(host) => {
-                    (false, event.entity.residency(host), self.1.residency(host))
-                }
-                HostSide::Client(host) => {
-                    (true, event.entity.residency(host), self.1.residency(host))
-                }
+            let (client, host_client, moved, other) = match host {
+                HostSide::Server(host) => (
+                    false,
+                    host.is_client_side(),
+                    event.entity.residency(host),
+                    self.1.residency(host),
+                ),
+                HostSide::Client(host) => (
+                    true,
+                    host.is_client_side(),
+                    event.entity.residency(host),
+                    self.1.residency(host),
+                ),
             };
-            self.0.lock().unwrap().push((client, moved, other));
+            self.0
+                .lock()
+                .unwrap()
+                .push((client, host_client, moved, other));
         }
     }
 
@@ -166,8 +175,8 @@ fn live_section_host_reports_moved_entity_residency_in_callback() {
     assert_eq!(
         *observed.lock().unwrap(),
         vec![
-            (true, EntityResidency::InPlace, EntityResidency::Gone),
-            (false, EntityResidency::Busy, EntityResidency::Gone),
+            (true, true, EntityResidency::InPlace, EntityResidency::Gone),
+            (false, false, EntityResidency::Busy, EntityResidency::Gone),
         ]
     );
 }
@@ -1201,7 +1210,7 @@ fn an_entity_moved_into_another_level_is_told_once_at_its_next_crossing() {
 /// and never unwinds, whether or not a catalog has been published.
 #[test]
 fn section_host_reads_entity_type_defaults_without_unwinding() {
-    let host = LiveSectionHost::new(None);
+    let host = LiveSectionHost::new(None, false);
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (
             mod_api::prelude::ItemsHost::entity_type_default_attribute(
@@ -1239,7 +1248,7 @@ fn section_host_and_game_read_the_same_entity_type_defaults() {
         return;
     }
     with_game(|game| {
-        let host = LiveSectionHost::new(None);
+        let host = LiveSectionHost::new(None, false);
         let read = |game: &sunrise_gameplay::game::ServerGame<'_>,
                     entity_type: &str,
                     attribute: &str| {
@@ -1574,7 +1583,7 @@ fn live_section_host_builds_play_packets_and_refuses_container_click() {
         packets::play::{Attack, Serverbound},
     };
 
-    let host = LiveSectionHost::new(None);
+    let host = LiveSectionHost::new(None, true);
     let packet = host
         .build_play_packet(&PlayPacketRequest::Attack { entity: 9 })
         .unwrap();

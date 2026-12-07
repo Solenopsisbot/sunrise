@@ -7,7 +7,9 @@ pub(crate) mod tests {
         geometry::{Aabb, Vec3},
         nbt::Tag,
     };
-    use sunrise_level::{effects::EffectInstance, particle_options::ParticleType};
+    use sunrise_level::{
+        brewing::PotionContents, effects::EffectInstance, particle_options::ParticleType,
+    };
     use sunrise_sim::{
         health::source_damage_type,
         mobs::{Damage, NamedDamage},
@@ -394,6 +396,226 @@ pub(crate) mod tests {
             None,
             "wither"
         ));
+    }
+    /// Mod recording every `(entity, effect)` asked by `mob_effect_applicable` and denying `deny`.
+    struct EffectGate {
+        watch: &'static [&'static str],
+        deny: &'static [&'static str],
+        asked: std::sync::Arc<std::sync::Mutex<Vec<(u32, Option<String>)>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for EffectGate {
+        fn mob_effect_applicable(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::MobEffectApplicableEvent,
+        ) -> Option<mod_api::EffectApplicable> {
+            let id = self
+                .watch
+                .iter()
+                .copied()
+                .find(|name| host.effect_key(name) == Some(event.effect));
+            let denied = id.is_some_and(|id| self.deny.contains(&id));
+            self.asked
+                .lock()
+                .unwrap()
+                .push((event.entity.entity().id(), id.map(str::to_owned)));
+            denied.then_some(mod_api::EffectApplicable::Deny)
+        }
+    }
+    /// Lingering cloud at age 14 (`wait_time` 10) so the next tick sprays effects.
+    fn cloud_ready_to_use(at: [f64; 3], effects: Vec<EffectInstance>) -> Breath {
+        Breath {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id: 0,
+            at,
+            motion: [0.0; 3],
+            fall_distance: 0.0,
+            fire_ticks: 0,
+            first_tick: false,
+            radius: 3.0,
+            age: 14,
+            duration: 200,
+            from_dragon: false,
+            victims: Vec::new(),
+            potion: Some(PotionCloud::new(
+                PotionContents {
+                    custom_effects: effects,
+                    ..Default::default()
+                },
+                CloudSettings {
+                    wait_time: 10,
+                    reapplication_delay: 20,
+                    radius_on_use: -0.5,
+                    duration_on_use: -5,
+                    duration_scale: 1.0,
+                },
+                0.0,
+            )),
+        }
+    }
+    /// Runs one `AreaEffectCloud.serverTick` with the level's live non-spectator players.
+    fn tick_cloud(game: &mut crate::game::ServerGame<'_>, cloud: &mut Breath) -> bool {
+        let players: Vec<_> = game
+            .fight_players()
+            .into_iter()
+            .filter(|p| p.alive && !p.spectator)
+            .collect();
+        game.tick_potion_cloud(cloud, &players)
+    }
+    /// A player denied every cloud effect is skipped without recording a victim or spending cloud use (#6852).
+    #[test]
+    #[ignore = "daily"]
+    fn a_cloud_skips_a_player_every_effect_is_denied_for() {
+        use crate::game::server_side::native_guest_turn_tests::{place_host, with_guests_at};
+        use std::sync::{Arc, Mutex};
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mods = [mod_api::ModEntry::new(
+            "cloud-effect-gate",
+            Box::new(EffectGate {
+                watch: &["minecraft:poison", "minecraft:speed"],
+                deny: &["minecraft:poison", "minecraft:speed"],
+                asked: asked.clone(),
+            }),
+        )];
+        mod_platform::testing::with_mods(Arc::from(mods), || {
+            let root = crate::prepared_test_root::prepared_root(&[]);
+            with_guests_at(root, |game| {
+                place_host(game);
+                let mut cloud = cloud_ready_to_use(
+                    [0.0, 64.0, 0.0],
+                    vec![
+                        EffectInstance::new("poison", 100, 0),
+                        EffectInstance::new("speed", 100, 0),
+                    ],
+                );
+                assert!(tick_cloud(game, &mut cloud));
+
+                let potion = cloud.potion.as_ref().unwrap();
+                assert!(potion.victims.is_empty());
+                assert_eq!((cloud.radius, cloud.duration), (3.0, 200));
+                assert!(game.common.potions.effects.get("poison").is_none());
+                assert!(game.common.potions.effects.get("speed").is_none());
+                // Only the pre-check ran; no second ask before effect application occurred.
+                assert_eq!(
+                    *asked.lock().unwrap(),
+                    vec![
+                        (99, Some("minecraft:poison".into())),
+                        (99, Some("minecraft:speed".into())),
+                    ]
+                );
+            });
+        });
+    }
+    /// One applicable effect admits the player, applies it, and spends cloud radius and duration once.
+    #[test]
+    #[ignore = "daily"]
+    fn a_cloud_takes_a_player_one_effect_can_reach() {
+        use crate::game::server_side::native_guest_turn_tests::{place_host, with_guests_at};
+        use std::sync::{Arc, Mutex};
+        use sunrise_gameplay_common::game::dragon_common::FightWho;
+        use sunrise_gameplay_common::game::potions_common::Victim;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mods = [mod_api::ModEntry::new(
+            "cloud-effect-gate",
+            Box::new(EffectGate {
+                watch: &["minecraft:poison", "minecraft:speed"],
+                deny: &["minecraft:poison"],
+                asked: asked.clone(),
+            }),
+        )];
+        mod_platform::testing::with_mods(Arc::from(mods), || {
+            let root = crate::prepared_test_root::prepared_root(&[]);
+            with_guests_at(root, |game| {
+                place_host(game);
+                let mut cloud = cloud_ready_to_use(
+                    [0.0, 64.0, 0.0],
+                    vec![
+                        EffectInstance::new("poison", 100, 0),
+                        EffectInstance::new("speed", 100, 0),
+                    ],
+                );
+                assert!(tick_cloud(game, &mut cloud));
+
+                let potion = cloud.potion.as_ref().unwrap();
+                assert!(potion.victims == [(Victim::Player(FightWho::Host), 15 + 20)]);
+                assert_eq!((cloud.radius, cloud.duration), (2.5, 195));
+                assert!(game.common.potions.effects.get("poison").is_none());
+                assert_eq!(
+                    game.common.potions.effects.get("speed").unwrap().duration,
+                    100
+                );
+                // Gate asks both effects, then application re-asks each as vanilla `addEffect` does.
+                assert_eq!(
+                    *asked.lock().unwrap(),
+                    vec![
+                        (99, Some("minecraft:poison".into())),
+                        (99, Some("minecraft:speed".into())),
+                        (99, Some("minecraft:poison".into())),
+                        (99, Some("minecraft:speed".into())),
+                    ]
+                );
+            });
+        });
+    }
+    /// LAN guests check applicability under their own entity ID rather than the host's (#6852).
+    #[test]
+    #[ignore = "daily"]
+    fn a_cloud_asks_the_guest_own_applicability() {
+        use crate::game::server_side::native_guest_turn_tests::{place_host, with_guests_at};
+        use std::sync::{Arc, Mutex};
+        use sunrise_gameplay_common::game::dragon_common::FightWho;
+        use sunrise_gameplay_common::game::potions_common::Victim;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mods = [mod_api::ModEntry::new(
+            "cloud-effect-gate",
+            Box::new(EffectGate {
+                watch: &["minecraft:poison", "minecraft:speed"],
+                deny: &["minecraft:poison"],
+                asked: asked.clone(),
+            }),
+        )];
+        mod_platform::testing::with_mods(Arc::from(mods), || {
+            let root = crate::prepared_test_root::prepared_root(&[]);
+            with_guests_at(root, |game| {
+                place_host(game);
+                // Only guest 12 is loaded; the second guest is still loading and not in the level.
+                game.server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |g| g.loaded = true)
+                    .unwrap();
+
+                // The cloud sits on the guests, not on the host at the origin.
+                let mut cloud = cloud_ready_to_use(
+                    [3.0, 64.0, 5.0],
+                    vec![
+                        EffectInstance::new("poison", 100, 0),
+                        EffectInstance::new("speed", 100, 0),
+                    ],
+                );
+                assert!(tick_cloud(game, &mut cloud));
+
+                let potion = cloud.potion.as_ref().unwrap();
+                assert!(potion.victims == [(Victim::Player(FightWho::Guest(12)), 15 + 20)]);
+                assert_eq!((cloud.radius, cloud.duration), (2.5, 195));
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert!(guest.effects.get("poison").is_none());
+                assert_eq!(guest.effects.get("speed").unwrap().duration, 100);
+                assert_eq!(
+                    *asked.lock().unwrap(),
+                    vec![
+                        (12, Some("minecraft:poison".into())),
+                        (12, Some("minecraft:speed".into())),
+                        (12, Some("minecraft:poison".into())),
+                        (12, Some("minecraft:speed".into())),
+                    ]
+                );
+            });
+        });
     }
     /// `BottleItem.use`: collecting dragon's breath from an ender dragon's cloud (#8054).
     #[test]

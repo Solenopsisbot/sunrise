@@ -289,7 +289,7 @@ pub(crate) mod tests {
                     false
                 ));
                 let bytes =
-                    std::fs::read(scratch.path().join("generated/test/structures/payload.nbt"))
+                    std::fs::read(scratch.path().join("generated/test/structure/payload.nbt"))
                         .unwrap();
                 let limits = Limits::templates();
                 let raw = sunrise_world::compression::Compression::Gzip

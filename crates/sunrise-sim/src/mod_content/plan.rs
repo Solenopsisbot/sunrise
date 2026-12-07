@@ -1,4 +1,5 @@
 // Included in mod_content.rs to retain its private scope.
+
 impl<'a> Plan<'a> {
     fn new(base: &Path, mods: &'a [ContentMod]) -> Result<Self> {
         let vanilla_items = builtin_item_keys(base)?;
@@ -721,17 +722,8 @@ impl<'a> Plan<'a> {
         // them together by mod ID and entry name before assigning IDs.
         items.sort_by(|a, b| a.rename.to.cmp(&b.rename.to));
         let mut tabs = Vec::new();
-        let mut lang = BTreeMap::new();
         for m in &sorted {
             tabs.extend(m.content.creative_tabs.iter());
-            for ns in &m.content.namespaces {
-                let Ok(bytes) = m.content.file(&format!("assets/{ns}/lang/en_us.json")) else {
-                    continue;
-                };
-                if let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
-                    lang.extend(map);
-                }
-            }
         }
         Ok(Plan {
             blocks,
@@ -750,7 +742,6 @@ impl<'a> Plan<'a> {
             defaults,
             sounds,
             tabs,
-            names: lang,
         })
     }
 
@@ -1697,10 +1688,7 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    /// The creative inventory (`creative-inventory.json`): each mod tab after
-    /// vanilla's, ten to a page (the top row's first
-    /// five columns, then the bottom row's), with only the items the game has;
-    /// the mods' new items join the search tab under their English names.
+    /// Append mod creative tabs and leave mod search `lines` empty for runtime language resolution.
     fn creative_tabs(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(tabs)) = doc.at("tabs") else {
             return Err("no tabs".into());
@@ -1743,24 +1731,16 @@ impl<'a> Plan<'a> {
             );
             tabs.push(row);
         }
-        if let Some(search) = search {
-            let name = |id: &str| {
-                let (ns, path) = id.split_once(':').unwrap_or(("", id));
-                ["item", "block"]
-                    .iter()
-                    .find_map(|kind| self.names.get(&format!("{kind}.{ns}.{path}")))
-                    .cloned()
-                    .unwrap_or_else(|| path.to_owned())
-            };
-            if let Some(J::Arr(metadata)) = tabs[search].get_mut("search_metadata") {
-                metadata.extend(new.into_iter().map(|id| {
-                    J::Obj(vec![
-                        ("stack".into(), stack(id)),
-                        ("lines".into(), J::Arr(vec![J::Str(name(id))])),
-                        ("ungrouped".into(), J::Bool(true)),
-                    ])
-                }));
-            }
+        if let Some(search) = search
+            && let Some(J::Arr(metadata)) = tabs[search].get_mut("search_metadata")
+        {
+            metadata.extend(new.into_iter().map(|id| {
+                J::Obj(vec![
+                    ("stack".into(), stack(id)),
+                    ("lines".into(), J::Arr(Vec::new())),
+                    ("ungrouped".into(), J::Bool(true)),
+                ])
+            }));
         }
         Ok(())
     }

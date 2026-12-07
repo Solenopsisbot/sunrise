@@ -75,9 +75,7 @@ impl sunrise_sim::join_seq::Joined for Hook {
 pub struct HookMedium {
     /// The mod that answered.
     pub mod_id: &'static str,
-    /// The table the mod answered, as it answered it.
-    pub answered: Option<String>,
-    /// The table a catch rolls: the answer's, once checked; None rolls vanilla's.
+    /// The table the mod answered, as it answered it: the catch checks it.
     pub loot_table: Option<String>,
     pub lure_ticks: Option<[i32; 2]>,
 }

@@ -58,6 +58,7 @@ fn a_gate_asks_its_neighbours_parts_for_wall_height() {
                             yaw: 0.0,
                             pitch: 0.0,
                             sneaking: false,
+                            rotation: None,
                         },
                         item: "minecraft:oak_fence_gate".into(),
                         can_use_game_master_blocks: false,

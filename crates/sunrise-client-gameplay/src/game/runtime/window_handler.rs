@@ -553,7 +553,7 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
         self.client.ime_allowed = false;
         self.client.ime_area = None;
         self.apply_settings();
-        self.common.previous = Instant::now();
+        self.client.previous = Instant::now();
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         self.apply_pointer_grab_request();

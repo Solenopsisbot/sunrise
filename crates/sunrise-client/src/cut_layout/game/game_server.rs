@@ -39,7 +39,7 @@ pub(crate) mod nested_orb_spawn_tests {
                 expected
             );
             assert_eq!(game.entities.orbs[2].age, 0);
-            game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
+            game.server.ordered.late_from = sunrise_sim::join_seq::JoinSeq::MAX;
             game.server.chunk_ticking.tickets.update(None);
             game.begin_ordered_ticks();
             game.run_ordered_ticks(sunrise_sim::join_seq::JoinSeq::MAX, false)

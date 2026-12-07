@@ -22,6 +22,65 @@ fn important_interaction(m: &Mob, stack: Option<&ItemStack>) -> bool {
         || item.strip_suffix("_spawn_egg") == Some(m.kind.id.as_str())
 }
 
+/// Client `Wolf.mobInteract` / `Cat.mobInteract`: `None` = PASS, `Some(false)` = CONSUME, `Some(true)` = SUCCESS.
+fn pet_client_outcome(
+    m: &Mob,
+    item: &str,
+    owned: bool,
+    in_collar_tag: bool,
+    effective_dye: Option<u8>,
+) -> Option<bool> {
+    let food = m.kind.food.iter().any(|f| f.as_str() == item);
+    let hurt = m.health < m.attrs.max_health;
+    let baby = m.is_baby();
+    let parent_food = food.then_some(baby && !m.extra.age_locked);
+    match m.species() {
+        Species::Wolf => {
+            if !m.extra.tame {
+                return parent_food;
+            }
+            if food && hurt {
+                return Some(true);
+            }
+            if owned && in_collar_tag {
+                if effective_dye.is_some_and(|c| c != m.extra.color) {
+                    return Some(true);
+                }
+                return parent_food;
+            }
+            if owned && item == "minecraft:wolf_armor" && m.extra.body_id().is_none() && !baby {
+                return Some(true);
+            }
+            if owned
+                && m.extra.sitting_pose
+                && m.extra.body_id().is_some()
+                && m.extra.body_damage() > 0
+                && item == "minecraft:armadillo_scute"
+            {
+                return Some(true);
+            }
+            parent_food.or_else(|| owned.then_some(true))
+        }
+        Species::Cat => {
+            if !m.extra.tame {
+                return food.then_some(true);
+            }
+            if !owned {
+                return parent_food;
+            }
+            if in_collar_tag {
+                if effective_dye.is_some_and(|c| c != m.extra.color) {
+                    return Some(true);
+                }
+            } else if food && hurt {
+                return Some(true);
+            }
+            parent_food.or(Some(true))
+        }
+        _ => None,
+    }
+}
+
 impl ClientGame<'_> {
     /// Whether mob `i` takes a right click with `hand`'s item on this
     /// client (`Mob.interact`'s result consumes the action).
@@ -75,6 +134,9 @@ impl ClientGame<'_> {
         if self.age_lock_takes(m, item) {
             return true;
         }
+        if matches!(m.species(), Species::Wolf | Species::Cat) {
+            return self.remote_pet_interaction(m, stack).is_some();
+        }
         // Animal.mobInteract: its food is CONSUME on a client. A nautilus
         // overrides mobInteract, and an untamed one only takes its taming
         // items, so it answers in its own arm below.
@@ -113,8 +175,8 @@ impl ClientGame<'_> {
             }
             // HappyGhast.mobInteract: a harnessed adult is ridden.
             Species::HappyGhast => !baby && m.extra.body_id().is_some(),
-            // TamableAnimal (wolf, cat, parrot) on a client: CONSUME once tame.
-            Species::Wolf | Species::Cat | Species::Parrot => m.extra.tame,
+            // TamableAnimal parrot on a client: CONSUME/SUCCESS once tame.
+            Species::Parrot => m.extra.tame,
             // Allay.mobInteract: gives an item or takes it back.
             Species::Allay if !act => self.allay_would_take(i, hand, stack.cloned()),
             Species::Allay => self.predict_allay_interaction(i, hand, stack.cloned()),
@@ -244,7 +306,35 @@ impl ClientGame<'_> {
         {
             return false;
         }
+        if matches!(m.species(), Species::Wolf | Species::Cat)
+            && !important_interaction(m, stack)
+            && !self.age_lock_takes(m, item)
+        {
+            return self.remote_pet_interaction(m, stack).unwrap_or(false);
+        }
         mob_swings(m, item)
+    }
+
+    fn remote_pet_interaction(&self, m: &Mob, stack: Option<&ItemStack>) -> Option<bool> {
+        let item = stack.map_or("", |s| &*s.item);
+        let me = self
+            .client_acting_player_uuid()
+            .map(sunrise_sim::lan::playerdata::uuid_ints);
+        let owned = m.extra.tame && me.is_some() && m.extra.owner == me;
+        let tag_name = match m.species() {
+            Species::Wolf => "minecraft:wolf_collar_dyes",
+            Species::Cat => "minecraft:cat_collar_dyes",
+            _ => return None,
+        };
+        let in_collar_tag = self
+            .items()
+            .item_tags
+            .get(tag_name)
+            .is_some_and(|t| t.contains(item));
+        let effective_dye = stack
+            .and_then(|s| self.recipes().effective_dye(s))
+            .map(|c| c as u8);
+        pet_client_outcome(m, item, owned, in_collar_tag, effective_dye)
     }
     /// `AbstractHorse.handleEating` (`Llama`'s and `Camel`'s too) on this
     /// client's copy: a baby fed something that ages it draws one happy
@@ -475,5 +565,60 @@ mod tests {
         assert!(!ages_on_food(&tadpole, "minecraft:wheat"), "not frog food");
         tadpole.extra.age_locked = true;
         assert!(!ages_on_food(&tadpole, "minecraft:slime_ball"), "locked");
+    }
+
+    /// Client wolf/cat collar prediction passes main-hand non-dyes and suppresses hurt-cat swing on tagged food.
+    #[test]
+    fn pet_collar_client_outcome_matches_vanilla_pass_consume_and_swing() {
+        use std::sync::Arc;
+        use sunrise_core::geometry::Vec3;
+
+        let synthetic_pet = |id: &str, species: Species, food: &[&str]| {
+            let mut kind = (*sunrise_sim::mobs::sensor_scan_tests::kind()).clone();
+            kind.id = id.into();
+            kind.species = species;
+            kind.max_health = 20.0;
+            kind.food = food.iter().map(|s| (*s).into()).collect();
+            Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0)
+        };
+
+        let mut wolf = synthetic_pet("minecraft:wolf", Species::Wolf, &["minecraft:beef"]);
+        wolf.extra.tame = true;
+        wolf.extra.color = 11; // blue
+        assert_eq!(
+            pet_client_outcome(&wolf, "minecraft:blue_dye", true, true, Some(11)),
+            None,
+            "same-color main-hand dye passes so off-hand can run"
+        );
+        assert_eq!(
+            pet_client_outcome(&wolf, "minecraft:red_dye", true, true, None),
+            None,
+            "tagged dye with !minecraft:dye passes on wolf"
+        );
+        assert_eq!(
+            pet_client_outcome(&wolf, "minecraft:green_dye", true, true, Some(13)),
+            Some(true),
+            "differing off-hand dye succeeds and swings"
+        );
+        assert_eq!(
+            pet_client_outcome(&wolf, "minecraft:green_dye", false, true, Some(13)),
+            None,
+            "non-owner dye passes on tame wolf"
+        );
+
+        let mut cat = synthetic_pet("minecraft:cat", Species::Cat, &["minecraft:cod"]);
+        cat.extra.tame = true;
+        cat.extra.color = 11;
+        cat.health = 2.0;
+        assert_eq!(
+            pet_client_outcome(&cat, "minecraft:cod", true, true, None),
+            Some(false),
+            "hurt adult cat with tagged non-dye food falls through to Animal CONSUME (no swing)"
+        );
+        assert_eq!(
+            pet_client_outcome(&cat, "minecraft:cod", true, false, None),
+            Some(true),
+            "hurt adult cat with untagged food heals and swings"
+        );
     }
 }

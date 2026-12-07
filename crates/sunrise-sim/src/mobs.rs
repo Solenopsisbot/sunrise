@@ -136,7 +136,7 @@ pub struct StoredEffect {
     pub registry_index: Option<usize>,
     /// `MobEffectInstance.showIcon`, kept apart from the particle flag: the saved `show_icon`.
     pub show_icon: bool,
-    // Assigned only while an effect pass is suspended. Zero belongs to a new instance.
+    // Assigned during an effect pass (and across suspends); zero belongs to a new instance.
     pass_slot: usize,
 }
 impl PartialEq for StoredEffect {
@@ -4830,6 +4830,20 @@ impl Mob {
             ..effect
         });
         self.effects_dirty = true;
+    }
+    /// Restores a rolled-back effects snapshot, bumping the revision only on structural diffs.
+    pub fn restore_effects_snapshot(&mut self, active: Vec<StoredEffect>) {
+        let structural = self.extra.effects.len() != active.len()
+            || self
+                .extra
+                .effects
+                .iter()
+                .zip(&active)
+                .any(|(a, b)| a.id != b.id || a.pass_slot != b.pass_slot);
+        self.extra.effects = active;
+        if structural {
+            self.extra.effects_revision += 1;
+        }
     }
     /// `LivingEntity.addEffect` of a `MobEffectInstance` with its flags: the effect as
     /// `add_effect` has it, and `MobEffectInstance.update`'s rules for the flags of one already

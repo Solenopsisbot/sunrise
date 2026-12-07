@@ -11,6 +11,7 @@ use sunrise_client::{
     text_display::{self, CachedQuads, TextDisplayData},
 };
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::game::remote::passengers::passenger_chain;
 use sunrise_items::items::ItemStack;
 use sunrise_protocol::entity_data::Value;
 use sunrise_sim::text_display_data::resident::{
@@ -1010,20 +1011,10 @@ impl ClientGame<'_> {
         let Some(first) = self.common.riding else {
             return false;
         };
-        if first == id {
-            return true;
-        }
-        let mut cur = first;
-        for _ in 0..16 {
-            let Some(next) = self.client_entity_vehicle(cur) else {
-                return false;
-            };
-            if next == id {
-                return true;
-            }
-            cur = next;
-        }
-        false
+        let Some(remote) = self.client.remote.as_ref() else {
+            return first == id;
+        };
+        passenger_chain(&remote.passenger_vehicles, first).any(|vehicle| vehicle == id)
     }
     /// `Entity.countPlayerPassengers() > 0`.
     pub(in crate::game::client_side) fn entity_has_indirect_player(&self, id: u32) -> bool {

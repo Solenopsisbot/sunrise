@@ -152,11 +152,11 @@ pub(crate) mod tests {
         // pointer, and sets `missTime`.
         game.client.screen = Screen::Inventory;
         game.common.craft_size = 3;
-        game.common.clicks.miss_time = 0;
+        game.client.clicks.miss_time = 0;
         ClientInputClientHost::set_mouse_grabbed(&mut game, true);
         assert!(game.client.screen == Screen::Playing);
         assert_eq!(game.common.craft_size, 2);
         assert!(ClientInputClientHost::is_mouse_grabbed(&game));
-        assert_eq!(game.common.clicks.miss_time, 10000);
+        assert_eq!(game.client.clicks.miss_time, 10000);
     }
 }

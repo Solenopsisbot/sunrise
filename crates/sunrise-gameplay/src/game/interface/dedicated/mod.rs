@@ -343,7 +343,8 @@ pub fn preflight(options: &mut Options) -> Result<bool> {
     // A dedicated server's tree: /op, /ban, /whitelist... (single player's
     // server thread is an integrated one and never gets here).
     sunrise_command::vanilla::set_dedicated_commands(true);
-    // Sunrise's own commands are the owner's choice, off as on vanilla.
+    // Sunrise's own commands are an extra, off as on vanilla unless `sunrise-pregen` turns them on.
+    #[cfg(feature = "sunrise-extras")]
     if props
         .raw
         .get(sunrise_command::vanilla::PREGEN_PROPERTY)

@@ -928,6 +928,7 @@ impl GameLevel<'_> {
             registry: self.registry,
             facts: self.facts,
             biomes: self.biomes,
+            biome_zoom: self.biome_zoom,
             items: self.items,
             collision: self.collision,
             hoppers: &*self.positions.hoppers,

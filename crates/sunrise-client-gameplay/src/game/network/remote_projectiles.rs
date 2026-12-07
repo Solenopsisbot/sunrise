@@ -55,6 +55,32 @@ pub(in crate::game) fn has_smoke_trail(kind: &ProjectileKind) -> bool {
 }
 
 #[cfg(feature = "client")]
+fn push_trident_crit_events(
+    crit: Option<(Vec3, Vec3)>,
+    out: &mut Vec<(Vec3, sunrise_sim::entities::arrows::ArrowEvent)>,
+) {
+    use sunrise_sim::entities::arrows::{ArrowEvent, ArrowParticle};
+    let Some((origin, movement)) = crit else {
+        return;
+    };
+    for i in 0..4 {
+        let f = f64::from(i) / 4.0;
+        out.push((
+            origin,
+            ArrowEvent::Particle {
+                kind: ArrowParticle::Crit,
+                position: Vec3::new(
+                    origin.x + movement.x * f,
+                    origin.y + movement.y * f,
+                    origin.z + movement.z * f,
+                ),
+                velocity: Vec3::new(-movement.x, -movement.y + 0.2, -movement.z),
+            },
+        ));
+    }
+}
+
+#[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
     /// `Arrow.handleEntityEvent(0)`: a tipped arrow stuck for 600 ticks bursts
     /// into twenty particles in its colour. The server turns it into a plain
@@ -78,7 +104,7 @@ impl crate::game::ClientGame<'_> {
         self.arrow_makeparticle(at, color, 20);
     }
 
-    /// `handleAddEntity` for these types; false when `kind` isn't one.
+    /// Clears any prior projectile under `packet.id` and spawns the new remote projectile.
     pub fn spawn_remote_projectile(
         &mut self,
         kind: &str,
@@ -88,36 +114,6 @@ impl crate::game::ClientGame<'_> {
         let id = packet.id;
         self.remove_remote_projectile(id as u32);
         self.spawn_remote_projectile_inner(kind, packet, rotation)
-    }
-
-    /// Whether the client tracks `id` already: asked by `AddEntity` before it tracks the new one.
-    pub(in crate::game::client_side) fn tracks_remote_entity(&self, id: i32) -> bool {
-        self.client
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.tracked_entity(id).is_some())
-    }
-
-    /// `AddEntity`'s `spawn_remote_projectile`. Only an id the client already tracked (`replace`)
-    /// can still be in `falling` or `tnts`, so a new id skips those passes; the crystals and the
-    /// small lists are filtered every time, since the client adds to some of those itself.
-    pub(in crate::game::client_side) fn spawn_added_projectile(
-        &mut self,
-        p: &sunrise_protocol::packets::play::AddEntity,
-        kind: &str,
-        rotation: (f32, f32),
-        replace: bool,
-    ) {
-        if replace {
-            self.spawn_remote_projectile(kind, p, rotation);
-        } else {
-            self.common
-                .entities
-                .crystals
-                .retain(|c| c.id != p.id as u32);
-            self.remove_remote_small_projectiles(p.id as u32);
-            self.spawn_remote_projectile_inner(kind, p, rotation);
-        }
     }
 
     /// `handleSetEntityData` for these types: what changes how they look.
@@ -228,16 +224,21 @@ impl crate::game::ClientGame<'_> {
             }
             return;
         }
-        // Fireball.DATA_ITEM_STACK: the item a fireball is drawn as.
-        if let Some(stack) = values
+        // Fireball / ThrowableItemProjectile DATA_ITEM_STACK (entry 8); wire None is explicit empty.
+        if let Some(wire) = values
             .iter()
             .find_map(|(index, _, value)| match (index, value) {
                 (8, Value::Item(stack)) => Some(stack),
                 _ => None,
             })
-            && let Some(stack) = self.to_stack(stack)
         {
-            remote_projectile_item(&mut self.common.entities.projectiles, id, stack);
+            let stack = match wire {
+                None => Some(ItemStack::new("minecraft:air", 0)),
+                Some(_) => self.to_stack(wire),
+            };
+            if let Some(stack) = stack {
+                remote_projectile_item(&mut self.common.entities.projectiles, id, stack);
+            }
         }
         for (index, _, value) in values {
             if let Some(t) = self
@@ -296,11 +297,13 @@ impl crate::game::ClientGame<'_> {
                 .iter_mut()
                 .find(|t| t.core.id == id)
             {
-                // AbstractArrow.ID_FLAGS (no physics) and IN_GROUND, and
-                // ThrownTrident.ID_LOYALTY.
+                // AbstractArrow.ID_FLAGS, IN_GROUND, and ThrownTrident.ID_LOYALTY.
                 match (index, value) {
                     (5, Value::Bool(no_gravity)) => t.no_gravity = *no_gravity,
-                    (8, Value::Byte(flags)) => t.no_physics = flags & 2 != 0,
+                    (8, Value::Byte(flags)) => {
+                        t.critical = flags & 1 != 0;
+                        t.no_physics = flags & 2 != 0;
+                    }
                     (10, Value::Bool(in_ground)) => t.in_ground = *in_ground,
                     (11, Value::Byte(loyalty)) => t.loyalty = u32::from(*loyalty as u8),
                     _ => {}
@@ -564,11 +567,12 @@ impl crate::game::ClientGame<'_> {
                         });
                         for t in &mut tridents {
                             visited.push(t.core.id);
-                            crate::game::client_side::trident_client::remote_tick(
+                            let crit = crate::game::client_side::trident_client::remote_tick(
                                 t,
                                 &world,
                                 game.remote_eye(t.owner),
                             );
+                            push_trident_crit_events(crit, &mut arrow_events);
                             game.pick_section_move(t.core.id, t.core.position.components());
                         }
                     }
@@ -645,7 +649,7 @@ impl crate::game::ClientGame<'_> {
         self.tick_remote_clouds();
     }
 
-    pub(in crate::game) fn remove_remote_projectile(&mut self, id: u32) {
+    pub fn remove_remote_projectile(&mut self, id: u32) {
         self.common.entities.tnts.retain(|t| t.core.id != id);
         self.common.entities.falling.retain(|f| f.core.id != id);
         self.common.entities.crystals.retain(|c| c.id != id);
@@ -792,7 +796,8 @@ impl crate::game::ClientGame<'_> {
                 };
                 let eye = self.remote_eye(tridents[i].owner);
                 let t = &mut tridents[i];
-                crate::game::client_side::trident_client::remote_tick(t, &world, eye);
+                let crit = crate::game::client_side::trident_client::remote_tick(t, &world, eye);
+                push_trident_crit_events(crit, arrow_events);
                 self.pick_section_move(t.core.id, t.core.position.components());
             }
             if round.post() {
@@ -1023,8 +1028,7 @@ impl crate::game::ClientGame<'_> {
                 .add(&smoke, [p.x, p.y + 0.5, p.z], [0.0; 3]);
         }
     }
-    /// `spawn_remote_projectile` without first removing an entity under the same id: for
-    /// `AddEntity` of an id the client does not track yet, which no list holds.
+    /// Spawns a remote projectile after `AddEntity` has already cleared any prior occupant.
     pub(in crate::game::client_side) fn spawn_remote_projectile_inner(
         &mut self,
         kind: &str,
@@ -1405,15 +1409,25 @@ pub(in crate::game) mod tests {
             Some(("minecraft:diamond", 1)),
             "one of it, as `setItem` keeps"
         );
-        // The default fire charge goes back when the server sends an empty
-        // stack, and a snowball is no `Fireball`: it has no item to set.
+        // The default fire charge goes back when the server sends an empty stack.
         remote_projectile_item(&mut list, 13, ItemStack::new("minecraft:air", 1));
         assert_eq!(
             list[1].item.as_ref().map(|i| (&*i.item, i.count)),
             Some(("minecraft:fire_charge", 1))
         );
-        remote_projectile_item(&mut list, 14, ItemStack::new("minecraft:diamond", 1));
+        // A snowball is no `Fireball`, but a `ThrowableItemProjectile` with its own item (#6916).
+        remote_projectile_item(&mut list, 14, ItemStack::new("minecraft:diamond", 4));
         assert_eq!(list[2].item, None);
+        assert_eq!(
+            list[2].drawn_item(),
+            Some(ItemStack::new("minecraft:diamond", 1))
+        );
+        remote_projectile_item(&mut list, 14, ItemStack::new("minecraft:air", 0));
+        assert_eq!(list[2].drawn_item(), None);
+        assert_eq!(list[2].item_sprite(), None);
+        remote_projectile_item(&mut list, 14, ItemStack::new("minecraft:snowball", 1));
+        assert_eq!(list[2].drawn_item(), None);
+        assert_eq!(list[2].item_sprite(), Some("item/snowball"));
     }
 }
 

@@ -437,6 +437,32 @@ fn walk(dir: &Path, namespace: &str, out: &mut BTreeMap<String, Value>, enchantm
     }
 }
 
+/// The `*.json` files under `root`'s folder of `key` that [`walk`] leaves out because they can't be
+/// read or don't parse, each by id with its path. A missing folder has none.
+fn unreadable_entries(root: &Path, key: &str) -> Vec<(String, String)> {
+    let dir = root.join(key.trim_start_matches("minecraft:"));
+    let folder = match sunrise_world::json_folder::read(&dir) {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => return vec![("(folder)".to_owned(), format!("{}: {error}", dir.display()))],
+    };
+    folder
+        .files
+        .iter()
+        .filter(|file| sunrise_world::json_folder::valid_resource_path("minecraft", &file.name))
+        .filter_map(|file| {
+            let error = match file.bytes() {
+                Err(error) => error.to_string(),
+                Ok(bytes) => serde_json::from_slice::<Value>(bytes).err()?.to_string(),
+            };
+            Some((
+                format!("minecraft:{}", file.name),
+                format!("{}: {error}", file.path.display()),
+            ))
+        })
+        .collect()
+}
+
 fn synchronized_entries(
     root: &Path,
     resources: &Path,

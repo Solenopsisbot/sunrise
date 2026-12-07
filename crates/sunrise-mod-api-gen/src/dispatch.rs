@@ -3437,12 +3437,13 @@ mod generated {{
     pub trait Host {{}}
     impl Host for () {{}}
     pub enum HookId {{ SettingChanged }}
-    pub struct SettingChangedEvent<'a> {{ pub mod_id: &'a str, pub key: &'a str, pub value: u8 }}
+    pub enum SettingValue {{ Toggle(bool) }}
+    pub struct SettingChangedEvent<'a> {{ pub mod_id: &'a str, pub key: &'a str, pub value: SettingValue }}
     {function}
 }}
 fn main() {{
-    generated::dispatch_setting_changed(&(), "a", "toggle", 0);
-    generated::dispatch_setting_changed(&(), "a", "toggle", 0);
+    generated::dispatch_setting_changed(&(), "a", "toggle", generated::SettingValue::Toggle(true));
+    generated::dispatch_setting_changed(&(), "a", "toggle", generated::SettingValue::Toggle(true));
     assert_eq!(A.load(Ordering::Relaxed), 2);
     assert_eq!(B.load(Ordering::Relaxed), 0);
 }}

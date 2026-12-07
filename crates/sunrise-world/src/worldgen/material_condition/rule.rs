@@ -179,8 +179,12 @@ impl<R: RandomSource> CompiledRule<R> {
                 raw_ore_chance,
                 densities,
                 random,
-                ..
+                positive_y: [low, high],
             } => {
+                // Outside `positive_y`, `density` is non-positive and returns before any random draw or density read.
+                if low > high || context.position.y < *low || context.position.y > *high {
+                    return Ok(None);
+                }
                 // Densities use the context; randomness uses application coordinates.
                 let density = context.surface.density(densities[0], context.position)?;
                 if density <= 0.0 {
@@ -453,6 +457,154 @@ impl MaterialRule {
                 top
             }
             Self::Condition { then_run, .. } => then_run.ore_vein_top_within(depth + 1, nodes),
+        }
+    }
+    /// Static upper bound on `stone_below` read by any `StoneDepth { ceiling: true }` condition.
+    pub fn ceiling_depth_bound(&self) -> CeilingDepthBound {
+        let mut nodes = 0usize;
+        let mut has_ceiling = false;
+        let mut max_fixed = i32::MIN;
+        let mut max_with_depth: Option<i32> = None;
+        if !self.collect_ceiling_bound(
+            0,
+            &mut nodes,
+            &mut has_ceiling,
+            &mut max_fixed,
+            &mut max_with_depth,
+        ) {
+            return CeilingDepthBound::Unbounded;
+        }
+        if !has_ceiling {
+            CeilingDepthBound::None
+        } else {
+            CeilingDepthBound::Bounded {
+                max_fixed,
+                max_with_depth,
+            }
+        }
+    }
+    fn collect_ceiling_bound(
+        &self,
+        depth: usize,
+        nodes: &mut usize,
+        has_ceiling: &mut bool,
+        max_fixed: &mut i32,
+        max_with_depth: &mut Option<i32>,
+    ) -> bool {
+        *nodes += 1;
+        if depth >= 256 || *nodes > 65536 {
+            return false;
+        }
+        match self {
+            Self::Block(_) | Self::Bandlands | Self::OreVein { .. } => true,
+            Self::Reference(rule) => {
+                rule.collect_ceiling_bound(depth + 1, nodes, has_ceiling, max_fixed, max_with_depth)
+            }
+            Self::Sequence(children) => children.iter().all(|child| {
+                child.collect_ceiling_bound(
+                    depth + 1,
+                    nodes,
+                    has_ceiling,
+                    max_fixed,
+                    max_with_depth,
+                )
+            }),
+            Self::Condition { if_true, then_run } => {
+                collect_condition_ceiling_bound(
+                    if_true,
+                    depth + 1,
+                    has_ceiling,
+                    max_fixed,
+                    max_with_depth,
+                ) && then_run.collect_ceiling_bound(
+                    depth + 1,
+                    nodes,
+                    has_ceiling,
+                    max_fixed,
+                    max_with_depth,
+                )
+            }
+        }
+    }
+}
+fn collect_condition_ceiling_bound(
+    condition: &MaterialCondition,
+    depth: usize,
+    has_ceiling: &mut bool,
+    max_fixed: &mut i32,
+    max_with_depth: &mut Option<i32>,
+) -> bool {
+    if depth >= 256 {
+        return false;
+    }
+    match condition {
+        MaterialCondition::Reference(reference) => collect_condition_ceiling_bound(
+            reference.value(),
+            depth + 1,
+            has_ceiling,
+            max_fixed,
+            max_with_depth,
+        ),
+        MaterialCondition::Not(child) => collect_condition_ceiling_bound(
+            child,
+            depth + 1,
+            has_ceiling,
+            max_fixed,
+            max_with_depth,
+        ),
+        MaterialCondition::StoneDepth {
+            offset,
+            add_surface_depth,
+            secondary_depth_range,
+            ceiling: true,
+        } => {
+            if *secondary_depth_range != 0 {
+                return false;
+            }
+            let Some(base) = 1i32.checked_add(*offset) else {
+                return false;
+            };
+            *has_ceiling = true;
+            if *add_surface_depth {
+                *max_with_depth = Some(max_with_depth.map_or(base, |prev| prev.max(base)));
+            } else {
+                *max_fixed = (*max_fixed).max(base);
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Static upper bound on `stone_below` read by any `StoneDepth { ceiling: true }` condition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CeilingDepthBound {
+    /// No ceiling stone-depth condition exists: `stone_below` is never read.
+    None,
+    /// Every ceiling check tests `stone_below <= max_fixed` or `<= max_with_depth + surface_depth(x, z)`.
+    Bounded {
+        max_fixed: i32,
+        max_with_depth: Option<i32>,
+    },
+    /// Contains a ceiling check with secondary noise or unanalysable bounds.
+    Unbounded,
+}
+impl CeilingDepthBound {
+    /// Minimum `stone_below` count above which every ceiling condition is guaranteed false (`None` if unbounded).
+    pub fn stop_below(self, surface_depth: impl FnOnce() -> i32) -> Option<i32> {
+        match self {
+            Self::None => Some(1),
+            Self::Bounded {
+                max_fixed,
+                max_with_depth,
+            } => {
+                let limit = match max_with_depth {
+                    Some(base) => max_fixed.max(base.checked_add(surface_depth())?),
+                    None => max_fixed,
+                };
+                limit.max(0).checked_add(1)
+            }
+            Self::Unbounded => None,
         }
     }
 }
@@ -759,6 +911,14 @@ impl<R: RandomSource, T: MaterialSurfaceQueries> MaterialConditions<R, MaterialD
     /// Re-target the per-cell density bindings for a reused worker.
     pub fn retarget_surface_densities(&mut self, position: [i32; 3]) -> Result<(), DecodeError> {
         self.context.surface.retarget(position)
+    }
+    /// Re-target lazy per-cell density bindings and the shared preliminary-surface plane.
+    pub fn retarget_surface_densities_lazy(
+        &mut self,
+        position: [i32; 3],
+        plane: sunrise_core::noise::DensityVolume,
+    ) -> Result<(), DecodeError> {
+        self.context.surface.retarget_lazy(position, plane)
     }
 }
 impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {

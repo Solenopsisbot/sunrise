@@ -504,3 +504,38 @@ fn nested_pending_editors_use_independent_stack_frames() {
         );
     });
 }
+
+/// `PendingChildEditor` and `UnspawnedMob` forward `set_no_ai` and `set_invulnerable` to the pending mob.
+#[test]
+#[ignore = "daily"]
+fn pending_editor_and_owned_mob_forward_no_ai_and_invulnerable() {
+    with_game(|game| {
+        let dim = game.dim.id();
+        let mut pending = vec![initial(game, 71, false)];
+        {
+            let mut list_backing = SplitChildList {
+                action: 0,
+                children: &mut pending,
+                resources: game.res.clone(),
+                attributes: game.motion.attributes().clone(),
+                dimension: game.dim,
+            };
+            let mut list = MobSplitChildren::new(&mut list_backing);
+            {
+                let mut child = list.get_mut(0).unwrap();
+                assert_eq!(child.set_no_ai(true), Ok(()));
+                assert_eq!(child.set_invulnerable(true), Ok(()));
+            }
+            let mut detached = list
+                .construct(game, cow_spec(dim, [2.0, 64.0, 2.0], 0.0, true))
+                .unwrap();
+            assert_eq!(detached.set_no_ai(true), Ok(()));
+            assert_eq!(detached.set_invulnerable(true), Ok(()));
+            list.push(detached).unwrap();
+        }
+        assert!(pending[0].mob.no_ai);
+        assert!(pending[0].mob.invulnerable_flag);
+        assert!(pending[1].mob.no_ai);
+        assert!(pending[1].mob.invulnerable_flag);
+    });
+}

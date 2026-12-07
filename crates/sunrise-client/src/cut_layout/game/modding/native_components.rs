@@ -699,6 +699,66 @@ pub(crate) mod combat_query_tests {
             .unwrap()
     }
 
+    /// A dropped item `id` in the level in place, keeping its own `Entity.random`.
+    fn knockback_dropped_item(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        id: u32,
+    ) -> mod_api::EntityRef {
+        use sunrise_sim::entities::ItemEntity;
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+        );
+        game.entities.dropped.push(ItemEntity::new(
+            id,
+            ItemStack::new("minecraft:stone", 1),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0.0,
+        ));
+        game.entity(id).unwrap()
+    }
+
+    /// An experience orb `id` in the level in place (stores no `Entity.random`).
+    fn knockback_orb(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        id: u32,
+    ) -> mod_api::EntityRef {
+        use sunrise_sim::entities::ExperienceOrb;
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+        );
+        game.entities
+            .orbs
+            .push(ExperienceOrb::new(id, Vec3::ZERO, Vec3::ZERO, 1));
+        game.entity(id).unwrap()
+    }
+
+    /// An arrow `id` in the level in place, and its handle, to park in a level later.
+    fn knockback_arrow(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        id: u32,
+    ) -> mod_api::EntityRef {
+        use sunrise_sim::projectiles::{Projectile, ProjectileKind};
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+        );
+        let mut arrow = Projectile::new(
+            ProjectileKind::Arrow {
+                base_damage: 2.0,
+                critical: false,
+                effect: None,
+            },
+            Vec3::ZERO,
+            None,
+        );
+        arrow.core.id = id;
+        game.entities.projectiles.push(arrow);
+        game.entity(id).unwrap()
+    }
+
     /// Pack enchantments whose `minecraft:knockback` effects have requirements on the damage
     /// type's tag, the attacker, the direct attacker and `is_direct`, on the fall distance of
     /// the three entities, and on the level's random with a random-value effect, staged as
@@ -751,6 +811,11 @@ pub(crate) mod combat_query_tests {
                     "requirements": {"condition": "minecraft:random_chance", "chance": 1.0},
                     "effect": {"type": "minecraft:remove_binomial", "chance": 0.5}
                 }]));
+                // Requirement draws from level RNG; value effect draws from victim RNG.
+                let gated = definition(json!([{
+                    "requirements": {"condition": "minecraft:random_chance", "chance": 0.5},
+                    "effect": {"type": "minecraft:remove_binomial", "chance": 0.5}
+                }]));
                 stage_knockback_table(
                     game,
                     [
@@ -758,6 +823,7 @@ pub(crate) mod combat_query_tests {
                         ("test:same", &same),
                         ("test:falling", &falling),
                         ("test:random", &random),
+                        ("test:gated", &gated),
                     ],
                 );
                 test(game);
@@ -929,6 +995,219 @@ pub(crate) mod combat_query_tests {
                         "a causing entity elsewhere"
                     );
                     assert!(read(game, here, None, None).is_some());
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn modify_knockback_gates_on_the_level_stream_and_applies_on_the_victims_own_random() {
+        use sunrise_core::random::LegacyRandom;
+        sunrise_gameplay_common::game::in_own_process(
+            "cut_layout::game::native_components::combat_query_tests::modify_knockback_gates_on_the_level_stream_and_applies_on_the_victims_own_random",
+            || {
+                with_knockback_table(|game| {
+                    let player = actor(game).entity();
+                    let victim = knockback_zombie(game, 5000);
+                    let other = knockback_zombie(game, 5001);
+                    let hit = "minecraft:player_attack";
+                    let (o, p) = (Some(other), Some(player));
+                    // `test:gated` checks 0.5 on level RNG (seed 0 fails, 4096 passes), then 3 victim draws.
+                    let mut gated_stack = ItemStack::new("minecraft:stick", 1);
+                    gated_stack.enchant("test:gated", 1);
+                    let gated = resource(&gated_stack);
+                    for (level_seed, passes) in [(0i64, false), (4096i64, true)] {
+                        let victim_seed = 1234i64;
+                        knockback_mob(game, 5000).random = LegacyRandom::new(victim_seed);
+                        *game.world.random = LegacyRandom::new(level_seed);
+                        assert_eq!(
+                            LegacyRandom::new(level_seed).next_float() < 0.5,
+                            passes,
+                            "level seed {level_seed} must sit on its side of the chance"
+                        );
+                        let mut value = LegacyRandom::new(victim_seed);
+                        let removed = if passes {
+                            (0..3).filter(|_| value.next_float() < 0.5).count()
+                        } else {
+                            0
+                        };
+                        assert_eq!(
+                            gated.modify_knockback(game, victim, hit, o, p, 3.0),
+                            Some(3.0 - removed as f32),
+                            "level seed {level_seed}"
+                        );
+                        // Both live streams stay where they were: the read runs on copies.
+                        let mut victim_after = knockback_mob(game, 5000).random.clone();
+                        assert_eq!(
+                            victim_after.next_long(),
+                            LegacyRandom::new(victim_seed).next_long()
+                        );
+                        let mut level_after = game.world.random.clone();
+                        assert_eq!(
+                            level_after.next_long(),
+                            LegacyRandom::new(level_seed).next_long()
+                        );
+                    }
+                    // A dropped item keeps its own `Entity.random` and stays untouched on read.
+                    let item = knockback_dropped_item(game, 5002);
+                    let mut random_stack = ItemStack::new("minecraft:stick", 1);
+                    random_stack.enchant("test:random", 1);
+                    let random = resource(&random_stack);
+                    *game.world.random = LegacyRandom::new(0);
+                    for seed in 0..8 {
+                        game.entities
+                            .dropped
+                            .iter_mut()
+                            .find(|item| item.core.id == 5002)
+                            .unwrap()
+                            .random = LegacyRandom::new(seed);
+                        let mut value = LegacyRandom::new(seed);
+                        let removed = (0..3).filter(|_| value.next_float() < 0.5).count();
+                        assert_eq!(
+                            random.modify_knockback(game, item, hit, o, p, 3.0),
+                            Some(3.0 - removed as f32),
+                            "dropped item seed {seed}"
+                        );
+                        let mut after = game
+                            .entities
+                            .dropped
+                            .iter()
+                            .find(|item| item.core.id == 5002)
+                            .unwrap()
+                            .random
+                            .clone();
+                        assert_eq!(after.next_long(), LegacyRandom::new(seed).next_long());
+                    }
+                    // Lightning bolts and evoker fangs also keep stored `Entity.random` streams.
+                    let (mut bolt, _) = sunrise_gameplay_common::game::lightning_common::Bolt::new(
+                        5007, [0.0; 3], true,
+                    );
+                    bolt.random = LegacyRandom::new(77);
+                    game.entities.bolts.push(bolt);
+                    let bolt_ref = game.entity(5007).unwrap();
+                    let mut bolt_val = LegacyRandom::new(77);
+                    let bolt_removed = (0..3).filter(|_| bolt_val.next_float() < 0.5).count();
+                    assert_eq!(
+                        random.modify_knockback(game, bolt_ref, hit, o, p, 3.0),
+                        Some(3.0 - bolt_removed as f32),
+                        "lightning bolt victim RNG"
+                    );
+                    let mut bolt_after = game
+                        .entities
+                        .bolts
+                        .iter()
+                        .find(|b| b.id == 5007)
+                        .unwrap()
+                        .random
+                        .clone();
+                    assert_eq!(bolt_after.next_long(), LegacyRandom::new(77).next_long());
+                    game.common.insert_fangs(5008, [0.0; 3], 0.0, 0, 0);
+                    let fang_idx = game
+                        .entities
+                        .fangs
+                        .list
+                        .iter()
+                        .position(|f| f.id == 5008)
+                        .unwrap();
+                    game.entities
+                        .fangs
+                        .list
+                        .update(fang_idx, |f| f.random = LegacyRandom::new(88));
+                    let fang_ref = game.entity(5008).unwrap();
+                    let mut fang_val = LegacyRandom::new(88);
+                    let fang_removed = (0..3).filter(|_| fang_val.next_float() < 0.5).count();
+                    assert_eq!(
+                        random.modify_knockback(game, fang_ref, hit, o, p, 3.0),
+                        Some(3.0 - fang_removed as f32),
+                        "evoker fangs victim RNG"
+                    );
+                    let mut fang_after = game
+                        .entities
+                        .fangs
+                        .list
+                        .iter()
+                        .find(|f| f.id == 5008)
+                        .unwrap()
+                        .random
+                        .clone();
+                    assert_eq!(fang_after.next_long(), LegacyRandom::new(88).next_long());
+                    // Refuse victims without a stored `Entity.random`, even when the level RNG passes.
+                    let orb = knockback_orb(game, 5003);
+                    *game.world.random = LegacyRandom::new(4096);
+                    assert_eq!(random.modify_knockback(game, orb, hit, o, p, 3.0), None);
+                    // The stock Knockback enchantment adds its value through the same query.
+                    let plain = resource(&ItemStack::new("minecraft:stick", 1));
+                    let mut knockback_stack = ItemStack::new("minecraft:stick", 1);
+                    knockback_stack.enchant("minecraft:knockback", 1);
+                    let knockback = resource(&knockback_stack);
+                    assert_eq!(
+                        plain.modify_knockback(game, victim, hit, o, p, 3.0),
+                        Some(3.0)
+                    );
+                    assert_eq!(
+                        knockback.modify_knockback(game, victim, hit, o, p, 3.0),
+                        Some(4.0)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn modify_knockback_refuses_a_parked_source_rather_than_dropping_it() {
+        sunrise_gameplay_common::game::in_own_process(
+            "cut_layout::game::native_components::combat_query_tests::modify_knockback_refuses_a_parked_source_rather_than_dropping_it",
+            || {
+                with_knockback_table(|game| {
+                    let player = actor(game).entity();
+                    let mut stack = ItemStack::new("minecraft:stick", 1);
+                    stack.enchant("test:random", 1);
+                    let random = resource(&stack);
+                    let hit = "minecraft:player_attack";
+                    // The arrow and local player are in the overworld; entering nether parks them.
+                    let arrow = knockback_arrow(game, 5004);
+                    let nether = sunrise_gameplay_common::game::Dim::Nether;
+                    assert!(game.enter_command_level(nether).is_some());
+                    let here = knockback_zombie(game, 5005);
+                    assert_eq!(
+                        random.modify_knockback(game, here, hit, Some(arrow), None, 3.0),
+                        None,
+                        "a parked non-mob direct source"
+                    );
+                    assert_eq!(
+                        random.modify_knockback(game, here, hit, None, Some(arrow), 3.0),
+                        None,
+                        "a parked non-mob causing source"
+                    );
+                    assert_eq!(
+                        random.modify_knockback(game, player, hit, None, None, 3.0),
+                        None,
+                        "an overworld local player victim during temporary nether entry"
+                    );
+                    assert_eq!(
+                        random.modify_knockback(game, here, hit, Some(player), None, 3.0),
+                        None,
+                        "an overworld local player direct source during temporary nether entry"
+                    );
+                    assert_eq!(
+                        random.modify_knockback(game, here, hit, None, Some(player), 3.0),
+                        None,
+                        "an overworld local player causing source during temporary nether entry"
+                    );
+                    // A stale handle is still an absent source, and a closed source still reads.
+                    let stale = mod_api::EntityRef::new(mod_api::WorldEpoch::new(999), 5006);
+                    assert!(
+                        random
+                            .modify_knockback(game, here, hit, Some(stale), None, 3.0)
+                            .is_some()
+                    );
+                    assert!(
+                        random
+                            .modify_knockback(game, here, hit, None, None, 3.0)
+                            .is_some()
+                    );
                 });
             },
         );

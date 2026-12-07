@@ -187,6 +187,8 @@ impl crate::game::ServerGame<'_> {
             life: 0,
             shake: 0,
             dealt_damage: false,
+            // `ThrownTrident`'s constructor never sets the crit flag.
+            critical: false,
             no_physics: false,
             returning: 0,
             pickup: if self.common.creative {
@@ -1048,6 +1050,8 @@ impl crate::game::ServerGame<'_> {
                         t.in_ground = true;
                         t.last_state = Some(self.common.world.block(block.x, block.y, block.z));
                         t.shake = 7;
+                        // AbstractArrow.onHitBlock: setCritArrow(false).
+                        t.critical = false;
                         let sound = t.hit_ground_sound();
                         self.server_play_sound(&sound, [stop.x, stop.y, stop.z], 1.0, 1.0);
                         let (id, join) = (t.core.id, t.core.join);

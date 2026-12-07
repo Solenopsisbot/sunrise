@@ -201,6 +201,8 @@ pub enum Blend {
     Additive,
     /// Alpha blending with an isolated depth buffer and a pixel scissor.
     Depth([u32; 4]),
+    /// Depth-tested alpha-blended geometry without depth writes; `true` starts a fresh cleared pass.
+    DepthTranslucent([u32; 4], bool),
     /// The glint over the `Depth` run before it with the same scissor, in its
     /// pass: `RenderPipelines.GLINT`'s additive blend, depth tested against the
     /// model and never written.
@@ -221,11 +223,16 @@ pub enum Blend {
 impl Blend {
     pub(super) fn scissor(self) -> Option<[u32; 4]> {
         match self {
-            Self::Depth(clip) | Self::DepthGlint(clip) => Some(clip),
+            Self::Depth(clip) | Self::DepthTranslucent(clip, _) | Self::DepthGlint(clip) => {
+                Some(clip)
+            }
             _ => None,
         }
     }
 }
+
+/// Sentinel scissor for depth passes whose clipping is supplied via `HudBatch::clip_since`.
+pub const UNCLIPPED_DEPTH_SCISSOR: [u32; 4] = [0, 0, u32::MAX, u32::MAX];
 
 /// The 2D sampling pipelines that can draw a registered atlas's sprite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -555,6 +562,27 @@ impl HudBatch {
     pub fn depth_over(&mut self, start: usize, lo: [f32; 2], hi: [f32; 2]) {
         self.depth_glint_over(start, self.vertices.len(), lo, hi);
     }
+    /// Isolated scene depth pass: opaque `start..translucent` writes depth, then `translucent..` tests without writing; clip via `clip_since`.
+    pub fn depth_scene_since(&mut self, start: usize, translucent: usize) {
+        let translucent = translucent.clamp(start, self.vertices.len());
+        let vertices = &mut self.vertices[start..];
+        if vertices.is_empty() {
+            return;
+        }
+        normalize_depth(vertices);
+        let clip = UNCLIPPED_DEPTH_SCISSOR;
+        if translucent > start {
+            self.blends
+                .push((start as u32..translucent as u32, Blend::Depth(clip)));
+        }
+        let end = self.vertices.len();
+        if end > translucent {
+            self.blends.push((
+                translucent as u32..end as u32,
+                Blend::DepthTranslucent(clip, translucent == start),
+            ));
+        }
+    }
     /// The depth runs of `start..` with the scissor `clip` in device pixels (`[x, y, w, h]`).
     fn depth_pass_since(&mut self, start: usize, glint: usize, clip: [u32; 4]) {
         let glint = glint.clamp(start, self.vertices.len());
@@ -562,17 +590,7 @@ impl HudBatch {
         if vertices.is_empty() {
             return;
         }
-        let min = vertices
-            .iter()
-            .map(|v| v.depth)
-            .fold(f32::INFINITY, f32::min);
-        let max = vertices
-            .iter()
-            .map(|v| v.depth)
-            .fold(f32::NEG_INFINITY, f32::max);
-        for v in vertices {
-            v.depth = (max - v.depth) / (max - min).max(f32::EPSILON);
-        }
+        normalize_depth(vertices);
         // Separate previews clear depth independently, even if their scissors match.
         if glint > start {
             self.blends
@@ -591,13 +609,6 @@ impl HudBatch {
             color,
         );
     }
-    pub fn sprite(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32) {
-        if let Some(r) = atlas.gui_draw_rect(name).copied() {
-            let start = self.vertices.len();
-            self.rect_uv(x, y, r.w as f32, r.h as f32, r, u32::MAX);
-            self.bind_gui_atlas(start, atlas, name);
-        }
-    }
     pub fn sprite_scaled(
         &mut self,
         atlas: &HudAtlas,
@@ -614,15 +625,16 @@ impl HudBatch {
             self.bind_gui_atlas(start, atlas, name);
         }
     }
-    /// Draw part of a sprite, `fraction` of its width from the left.
-    pub fn sprite_part(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32, fraction: f32) {
-        if let Some(mut r) = atlas.gui_draw_rect(name).copied() {
-            let w = r.w as f32 * fraction;
-            r.u1 = r.u0 + (r.u1 - r.u0) * fraction;
-            let start = self.vertices.len();
-            self.rect_uv(x, y, w, r.h as f32, r, u32::MAX);
-            self.bind_gui_atlas(start, atlas, name);
-        }
+    /// Sub-rectangle `[u, v, w, h]` of a GUI sprite with logical size `[tw, th]`, drawn at `[x, y]`.
+    pub fn sprite_sub(
+        &mut self,
+        atlas: &HudAtlas,
+        name: &str,
+        size: [f32; 2],
+        sub: [f32; 4],
+        at: [f32; 2],
+    ) {
+        crate::ui::sprite_sub(self, atlas, name, size, sub, at, u32::MAX);
     }
     /// Scale the vertices pushed since `start` about `(cx, cy)` (a GUI pose
     /// matrix of translate, scale, translate back).
@@ -772,7 +784,7 @@ impl HudBatch {
     }
 
     /// The nonempty draws within one blend run, with their physical `[x, y, w, h]` scissors.
-    pub(super) fn scissored_intervals(
+    pub fn scissored_intervals(
         &self,
         vertices: Range<u32>,
         blend: Blend,
@@ -780,6 +792,9 @@ impl HudBatch {
         zoom: f32,
     ) -> impl Iterator<Item = (Range<u32>, [u32; 4])> + '_ {
         let [x0, y0, x1, y1] = blend.scissor().map_or([0, 0, size[0], size[1]], |clip| {
+            if clip == UNCLIPPED_DEPTH_SCISSOR {
+                return [0, 0, size[0], size[1]];
+            }
             let [x, y, w, h] = clip.map(|v| (v as f32 * zoom) as u32);
             [
                 x.min(size[0]),
@@ -854,13 +869,28 @@ impl HudBatch {
         &mut self,
         atlas: &HudAtlas,
         name: &str,
+        rect: [f32; 4],
+        tw: f32,
+        th: f32,
+    ) {
+        self.sprite_region_uv(atlas, name, rect, [0.0, 0.0], tw, th);
+    }
+    /// `blit` of `[u, v, w, h]` in a `tw x th` texture drawn at `[x, y, w, h]`.
+    pub fn sprite_region_uv(
+        &mut self,
+        atlas: &HudAtlas,
+        name: &str,
         [x, y, w, h]: [f32; 4],
+        [u, v]: [f32; 2],
         tw: f32,
         th: f32,
     ) {
         if let Some(mut r) = atlas.sprites.get(name).copied() {
-            r.u1 = r.u0 + (r.u1 - r.u0) * w / tw;
-            r.v1 = r.v0 + (r.v1 - r.v0) * h / th;
+            let (du, dv) = ((r.u1 - r.u0) / tw, (r.v1 - r.v0) / th);
+            r.u0 += u * du;
+            r.v0 += v * dv;
+            r.u1 = r.u0 + w * du;
+            r.v1 = r.v0 + h * dv;
             self.rect_uv(x, y, w, h, r, u32::MAX);
         }
     }
@@ -1071,6 +1101,30 @@ impl HudBatch {
     }
 }
 
+/// Normalize per-vertex depth into `[0.0, 1.0]` using `f64` spans so extreme finite `f32` ranges never overflow to `NaN`.
+fn normalize_depth(vertices: &mut [HudVertex]) {
+    let (min, max) = vertices
+        .iter()
+        .map(|v| v.depth)
+        .filter(|d| d.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+            let d = f64::from(d);
+            (lo.min(d), hi.max(d))
+        });
+    let span = if min <= max {
+        (max - min).max(f64::from(f32::EPSILON))
+    } else {
+        1.0
+    };
+    for v in vertices {
+        v.depth = if min <= max && v.depth.is_finite() {
+            (((max - f64::from(v.depth)) / span) as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+}
+
 fn inline_profile_name(profile: &serde_json::Value) -> Option<&str> {
     profile
         .as_str()
@@ -1224,6 +1278,127 @@ mod bounds_tests {
         assert_eq!(
             batch.visible_vertex_bounds(ordinary),
             Some([319.0, 1.0, 1.5, 2.0])
+        );
+    }
+
+    #[test]
+    fn depth_pass_normalizes_extreme_finite_depths_without_nan() {
+        let face = |z: f32| [[0.0, 0.0, z], [4.0, 0.0, z], [4.0, 4.0, z], [0.0, 4.0, z]];
+        let uv = [[0.0; 2]; 4];
+        for (near, mid, far) in [(2e38_f32, 0.0_f32, -2e38_f32), (f32::MAX, 0.0, f32::MIN)] {
+            let mut batch = HudBatch::scratch([320, 240]);
+            batch.quad_3d(face(near), uv, u32::MAX);
+            batch.quad_3d(face(mid), uv, u32::MAX);
+            batch.quad_3d(face(far), uv, u32::MAX);
+            batch.depth_since(0, [0.0, 0.0, 320.0, 240.0]);
+            assert!(
+                batch
+                    .vertices
+                    .iter()
+                    .all(|v| v.depth.is_finite() && (0.0..=1.0).contains(&v.depth))
+            );
+            assert!(batch.vertices[0].depth < batch.vertices[6].depth);
+            assert!(batch.vertices[6].depth < batch.vertices[12].depth);
+
+            let mut scene = HudBatch::scratch([320, 240]);
+            scene.quad_3d(face(near), uv, u32::MAX);
+            let translucent = scene.vertices.len();
+            scene.quad_3d(face(mid), uv, rgba(255, 255, 255, 128));
+            scene.quad_3d(face(far), uv, rgba(255, 255, 255, 128));
+            scene.depth_scene_since(0, translucent);
+            assert!(
+                scene
+                    .vertices
+                    .iter()
+                    .all(|v| v.depth.is_finite() && (0.0..=1.0).contains(&v.depth))
+            );
+            assert!(scene.vertices[0].depth < scene.vertices[6].depth);
+            assert!(scene.vertices[6].depth < scene.vertices[12].depth);
+        }
+    }
+
+    #[test]
+    fn scene_depth_and_overlay_runs_share_the_exact_fractional_scissor() {
+        let quad = [
+            [0.0, 0.0, 1.0],
+            [40.0, 0.0, 1.0],
+            [40.0, 40.0, 1.0],
+            [0.0, 40.0, 1.0],
+        ];
+        let uv = [[0.0; 2]; 4];
+        let rect = [10.4, 10.6, 20.4, 20.6];
+        for (window, requested, zoom) in [
+            ([320, 240], 1, 1.0),
+            ([640, 480], 2, 1.0),
+            ([640, 480], 2, 1.5),
+            ([640, 480], 2, 2.0),
+        ] {
+            let mut batch = HudBatch::new(
+                window,
+                GuiScale {
+                    requested,
+                    unicode: false,
+                },
+            );
+            let start = batch.vertices.len();
+            batch.quad_3d(quad, uv, u32::MAX);
+            let translucent = batch.vertices.len();
+            batch.quad_3d(quad, uv, rgba(0, 255, 0, 128));
+            batch.depth_scene_since(start, translucent);
+            batch.quad_3d(quad.map(|[x, y, _]| [x, y, 0.0]), uv, u32::MAX);
+            batch.clip_since(start, rect[0], rect[1], rect[2], rect[3]);
+
+            let target = [
+                (window[0] as f32 * zoom) as u32,
+                (window[1] as f32 * zoom) as u32,
+            ];
+            let scissors: Vec<[u32; 4]> = batch
+                .runs()
+                .into_iter()
+                .flat_map(|(range, blend)| {
+                    batch
+                        .scissored_intervals(range, blend, target, zoom)
+                        .map(|(_, scissor)| scissor)
+                })
+                .collect();
+            assert_eq!(scissors.len(), 3, "opaque, translucent, and overlay runs");
+            assert_eq!(scissors[0], scissors[1]);
+            assert_eq!(scissors[0], scissors[2]);
+        }
+    }
+
+    #[test]
+    fn depth_scene_since_isolates_a_following_translucent_only_scene() {
+        let quad = [
+            [0.0, 0.0, 1.0],
+            [4.0, 0.0, 1.0],
+            [4.0, 4.0, 1.0],
+            [0.0, 4.0, 1.0],
+        ];
+        let uv = [[0.0; 2]; 4];
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.quad_3d(quad, uv, u32::MAX);
+        let tr1 = batch.vertices.len();
+        batch.quad_3d(quad, uv, rgba(0, 255, 0, 128));
+        batch.depth_scene_since(0, tr1);
+
+        let scene2 = batch.vertices.len();
+        batch.quad_3d(quad, uv, rgba(0, 0, 255, 128));
+        batch.depth_scene_since(scene2, scene2);
+
+        assert_eq!(
+            batch.runs(),
+            vec![
+                (0..6, Blend::Depth(UNCLIPPED_DEPTH_SCISSOR)),
+                (
+                    6..12,
+                    Blend::DepthTranslucent(UNCLIPPED_DEPTH_SCISSOR, false)
+                ),
+                (
+                    12..18,
+                    Blend::DepthTranslucent(UNCLIPPED_DEPTH_SCISSOR, true)
+                ),
+            ]
         );
     }
 }

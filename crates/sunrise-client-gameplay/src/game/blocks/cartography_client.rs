@@ -30,22 +30,45 @@ impl ClientGame<'_> {
             if is_locked {
                 locked = true;
                 if scaling || locking {
-                    batch.sprite(&self.client.gui.atlas, error, ox + 35.0, oy + 31.0);
+                    sunrise_client::ui::nine_slice(
+                        batch,
+                        &self.client.gui.atlas,
+                        error,
+                        ox + 35.0,
+                        oy + 31.0,
+                        28.0,
+                        21.0,
+                        u32::MAX,
+                    );
                 }
             }
             if scaling && scale >= 4 {
                 locked = true;
-                batch.sprite(&self.client.gui.atlas, error, ox + 35.0, oy + 31.0);
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    &self.client.gui.atlas,
+                    error,
+                    ox + 35.0,
+                    oy + 31.0,
+                    28.0,
+                    21.0,
+                    u32::MAX,
+                );
             }
         }
-        let sprite = |batch: &mut HudBatch, game: &Self, name: &str, x: f32, y: f32| {
-            batch.sprite(
-                &game.client.gui.atlas,
-                &format!("container/cartography_table/{name}"),
-                ox + x,
-                oy + y,
-            );
-        };
+        let sprite =
+            |batch: &mut HudBatch, game: &Self, name: &str, x: f32, y: f32, w: f32, h: f32| {
+                sunrise_client::ui::nine_slice(
+                    batch,
+                    &game.client.gui.atlas,
+                    &format!("container/cartography_table/{name}"),
+                    ox + x,
+                    oy + y,
+                    w,
+                    h,
+                    u32::MAX,
+                );
+            };
         let preview = |batch: &mut HudBatch, game: &mut Self, x: f32, y: f32, scale: f32| {
             if let Some((id, rect)) = id
                 .filter(|_| state.is_some())
@@ -57,19 +80,19 @@ impl ClientGame<'_> {
             }
         };
         if scaling && !locked {
-            sprite(batch, self, "scaled_map", 67.0, 13.0);
+            sprite(batch, self, "scaled_map", 67.0, 13.0, 66.0, 66.0);
             preview(batch, self, 85.0, 31.0, 0.226);
         } else if duplicate {
-            sprite(batch, self, "duplicated_map", 83.0, 13.0);
+            sprite(batch, self, "duplicated_map", 83.0, 13.0, 50.0, 66.0);
             preview(batch, self, 86.0, 16.0, 0.34);
-            sprite(batch, self, "duplicated_map", 67.0, 29.0);
+            sprite(batch, self, "duplicated_map", 67.0, 29.0, 50.0, 66.0);
             preview(batch, self, 70.0, 32.0, 0.34);
         } else if locking {
-            sprite(batch, self, "map", 67.0, 13.0);
+            sprite(batch, self, "map", 67.0, 13.0, 66.0, 66.0);
             preview(batch, self, 71.0, 17.0, 0.45);
-            sprite(batch, self, "locked", 118.0, 60.0);
+            sprite(batch, self, "locked", 118.0, 60.0, 10.0, 14.0);
         } else {
-            sprite(batch, self, "map", 67.0, 13.0);
+            sprite(batch, self, "map", 67.0, 13.0, 66.0, 66.0);
             preview(batch, self, 71.0, 17.0, 0.45);
         }
     }

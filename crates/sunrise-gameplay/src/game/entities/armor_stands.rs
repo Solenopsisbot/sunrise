@@ -1069,6 +1069,7 @@ impl crate::game::ServerGame<'_> {
         let grid = grid.get_or_insert_with(|| self.stand_entity_collisions());
         let mut nearby = Vec::new();
         let a = &mut self.common.entities.armor_stands[i];
+        let from = a.core.position;
         // Entity.collide: the entities meeting the box stretched by the push.
         let reach = a.bounds().expand_towards(delta);
         let reach = reach.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
@@ -1087,6 +1088,8 @@ impl crate::game::ServerGame<'_> {
             mover,
             &self.common.loop_context,
         );
+        let (id, to) = (a.core.id, a.core.position);
+        self.entity_section_entered(id, from.components(), to.components());
     }
     /// `Ravager.roar` with `mob_griefing` on: every armor stand in `area` (the
     /// ravager's box grown by 4) takes `strongKnockback` from the ravager at

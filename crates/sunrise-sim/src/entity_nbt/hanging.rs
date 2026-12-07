@@ -81,6 +81,77 @@ pub fn painting_from_nbt(tag: &Tag) -> Option<([i32; 3], u8, Option<String>)> {
     Some((pos, facing, text(tag.get("variant"))))
 }
 
+use crate::entities::ItemFrame;
+
+/// ItemFrame.addAdditionalSaveData.
+pub fn item_frame_to_nbt(
+    f: &ItemFrame,
+    uuid: [i32; 4],
+    raw: Option<&Tag>,
+    items: &crate::items::Items,
+) -> Tag {
+    let (lo, hi) = f.bounds();
+    let base = Base {
+        id: f.kind(),
+        uuid,
+        position: Vec3::new(
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ),
+        motion: raw.map_or(Vec3::ZERO, loaded_motion),
+        rotation: f.entity_rotation(),
+        on_ground: raw.is_some_and(|raw| flag(raw, "OnGround")),
+        fall_distance: raw.map_or(0.0, |raw| ground_from_nbt(raw).1),
+    };
+    let mut tag = base.non_mob_tag(raw);
+    // `Entity.saveWithoutId`: `CustomName` before the frame's own fields.
+    if let Some(name) = &f.custom_name {
+        put(&mut tag, "CustomName", name.clone());
+    } else if let Tag::Compound(map) = &mut tag {
+        map.remove(&"CustomName".into());
+    }
+    put(&mut tag, "Facing", Tag::Byte(f.facing as i8));
+    put(&mut tag, "block_pos", Tag::IntArray(f.pos.to_vec()));
+    put(&mut tag, "ItemRotation", Tag::Byte(f.rotation));
+    put(
+        &mut tag,
+        "ItemDropChance",
+        Tag::Float(f.drop_chance.to_bits()),
+    );
+    put(&mut tag, "Invisible", Tag::Byte(i8::from(f.invisible)));
+    put(&mut tag, "Fixed", Tag::Byte(i8::from(f.fixed)));
+    if let Tag::Compound(map) = &mut tag {
+        map.remove(&sunrise_core::nbt::JavaString::from("Item"));
+    }
+    if let Some(item) = &f.item {
+        put(&mut tag, "Item", item_to_nbt(item, items));
+    }
+    tag
+}
+/// `ItemFrame.readAdditionalSaveData`: an absent Facing defaults to Direction.DOWN.
+pub fn item_frame_from_nbt(tag: &Tag, id: u32) -> Option<ItemFrame> {
+    let pos = hanging::attached_block_pos(tag)?;
+    Some(ItemFrame {
+        attachment_lifetime: Default::default(),
+        join: Default::default(),
+        id,
+        pos,
+        facing: hanging::wrap_data_value(number(tag.get("Facing")).unwrap_or(0), 6),
+        glow: kind(tag).as_deref() == Some("minecraft:glow_item_frame"),
+        item: tag.get("Item").and_then(item_from_nbt),
+        // `TagValueInput.getByteOr` narrows before `ItemFrame.setRotation`'s remainder.
+        rotation: (tag.get("ItemRotation").and_then(int_value).unwrap_or(0) as i8) % 8,
+        drop_chance: float(tag.get("ItemDropChance")).map_or(1.0, |v| v as f32),
+        fixed: flag(tag, "Fixed"),
+        invisible: flag(tag, "Invisible"),
+        check_interval: 0,
+        ticks: 0,
+        custom_name: tag.get("CustomName").cloned(),
+        random: crate::random_source::entity(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

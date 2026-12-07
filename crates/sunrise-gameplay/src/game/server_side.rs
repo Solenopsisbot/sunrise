@@ -15,6 +15,9 @@ mod fluid_passage_tests;
 #[cfg(test)]
 #[path = "modding/native_block_metadata_reads_tests.rs"]
 mod native_block_metadata_reads_tests;
+#[cfg(test)]
+#[path = "modding/native_brush_tests.rs"]
+mod native_brush_tests;
 #[path = "modding/native_chunk_requests.rs"]
 pub(in crate::game) mod native_chunk_requests;
 #[cfg(test)]
@@ -636,6 +639,10 @@ pub(in crate::game) mod state_transcript;
 pub mod stats;
 #[path = "administration/structure_blocks.rs"]
 pub(in crate::game) mod structure_blocks;
+
+#[cfg(any(test, feature = "parity-fixtures"))]
+#[path = "administration/structure_entity_order_fixture.rs"]
+pub(in crate::game) mod structure_entity_order_fixture;
 #[path = "mobs/sulfur_cubes.rs"]
 pub(in crate::game) mod sulfur_cubes;
 #[path = "items/table_enchant.rs"]
@@ -994,6 +1001,13 @@ pub struct ServerState {
     pub(in crate::game) profile: crate::game::server_side::profile_capture_server::ServerProfile,
     /// Contact hurts a vehicle tick queued; applied once its copy is stored.
     pub(in crate::game) vehicle_contact_hurts: Vec<crate::game::entity_server::ContactHurt>,
+    /// The buffers a vehicle's block walk reuses from one pass to the next.
+    pub(in crate::game) vehicle_walk:
+        std::cell::Cell<crate::game::entity_server::VehicleWalkBuffers>,
+    /// The minecart a block hurt took out of the level in the middle of its tick (`ServerGame::hurt_ticked_cart`), for the rest of that tick.
+    pub(in crate::game) broken_cart: Option<crate::game::entity_server::BrokenCart>,
+    /// While a ticked minecart's block hurts run on its stored row (`ServerGame::hurt_ticked_cart`): its id, and whether a hurt broke it and its row stays listed, removed, for the rest of its tick.
+    pub(in crate::game) hurt_cart: Option<(u32, bool)>,
     /// The registries native mods registered data map types for, as of the
     /// server tables' last build: what `data_maps_updated` fires for.
     pub(in crate::game::server_side) data_map_registries: Vec<String>,
@@ -1016,9 +1030,7 @@ pub struct ServerState {
     /// The lethal damage type recorded while a lifted dropped item died with a listening `ItemDestroyed` hook, consumed by its caller once `dropped` is put back.
     pub(in crate::game) item_destroyed_damage: Option<(u32, String)>,
     pub next_entity: u32,
-    /// The last entity id when this level's entity pass began: an item with a
-    /// later one was added during that pass and first ticks on the next
-    /// (`EntityTickList`). `u32::MAX` until a tick has run.
+    /// Simulation's opening ID ceiling for batch bodies and item contact (`u32::MAX` before the first tick).
     pub ticked_entities_through: u32,
     /// The items `tick_blocks` dropped while applying the entities' block
     /// contacts (a boat breaking a lily pad). Vanilla runs those in each
@@ -1422,6 +1434,9 @@ impl ServerState {
             profile,
             structure_spawns,
             vehicle_contact_hurts: Vec::new(),
+            vehicle_walk: std::cell::Cell::default(),
+            broken_cart: None,
+            hurt_cart: None,
             data_map_registries: Vec::new(),
             craft_table: None,
             open_container_slots: None,

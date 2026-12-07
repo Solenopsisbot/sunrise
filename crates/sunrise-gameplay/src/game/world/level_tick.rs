@@ -58,13 +58,16 @@ impl crate::game::ServerGame<'_> {
                         sent = sunrise_level::spans::time("tick_blocks", || self.tick_blocks())?;
                         span("mods_joins_flush", || self.native_joins_flush(false, 0));
                     }
-                    LegacyStep::FightAndEntityCutoff => {
+                    LegacyStep::DragonFight => {
                         if self.owns_fight(self.common.dim) && self.fight_ticks() {
                             span("tick_dragon_fight", || self.tick_fight());
                             span("mods_joins_flush", || self.native_joins_flush(false, 0));
                         }
-                        // Primed TNT and falling blocks keep their packet cutoff (`ordered.announced`, #10063).
+                    }
+                    LegacyStep::MarkLanUpdates => {
                         span("lan_mark_synced", || self.lan_mark_synced());
+                    }
+                    LegacyStep::EntityTickCutoff => {
                         self.server.ticked_entities_through = self.server.next_entity;
                     }
                     LegacyStep::SaveFrozenChunks => {
@@ -233,9 +236,9 @@ impl crate::game::ServerGame<'_> {
                     LegacyStep::LateWindPushes => {
                         span("late_wind_pushes", || self.apply_late_wind_pushes());
                     }
-                    LegacyStep::AdvanceAnnouncement => {
-                        // Advance after the packet pass even while frozen (#10063).
-                        self.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::upcoming();
+                    LegacyStep::AdvanceOrderedLateCutoff => {
+                        // Preserve the late-pass boundary on frozen ticks too.
+                        self.server.ordered.late_from = sunrise_sim::join_seq::JoinSeq::upcoming();
                     }
                     LegacyStep::MovingPistons => {
                         sunrise_level::spans::time("tick_moving_pistons", || {

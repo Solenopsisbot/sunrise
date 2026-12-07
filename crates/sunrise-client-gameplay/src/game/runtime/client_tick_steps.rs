@@ -144,6 +144,56 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn windowless_redraw_uses_the_previous_frame_time_after_focus_loss() {
+        with_client_game(|game| {
+            use std::time::Duration;
+
+            assert!(game.client.window.0.is_none());
+            StartupMenu::default().handoff(game);
+            assert!(game.client.title.0.is_some());
+            game.common.clock.reset();
+
+            let loop_ctl = NoLoop(std::cell::Cell::new(false));
+            let injected = Instant::now() - Duration::from_millis(125);
+            game.client.previous = injected;
+            game.client.focused = true;
+            game.handle_window_event_inner(&loop_ctl, WindowEvent::Focused(false), None, None);
+            assert!(!game.client.focused);
+            assert_eq!(game.client.previous, injected);
+
+            let gui_ticks = game.client.gui_ticks;
+            let before_redraw = Instant::now();
+            game.handle_window_event_inner(&loop_ctl, WindowEvent::RedrawRequested, None, None);
+            let after_redraw = Instant::now();
+            assert!(game.common.error.is_none());
+            assert!(!loop_ctl.0.get());
+            assert!((before_redraw..=after_redraw).contains(&game.client.previous));
+
+            let elapsed = game.client.previous.duration_since(injected);
+            let frame_ticks_at = |at: Instant| at.duration_since(injected).as_secs_f32() * 20.0;
+            assert!(
+                (frame_ticks_at(before_redraw)..=frame_ticks_at(after_redraw))
+                    .contains(&game.client.frame_ticks)
+            );
+            assert_eq!(
+                game.client.frame_ticks,
+                frame_ticks_at(game.client.previous)
+            );
+            let expected_ticks = (elapsed.as_millis() / 50).min(10) as i32;
+            assert!(expected_ticks >= 2);
+            assert_eq!(game.client.gui_ticks - gui_ticks, expected_ticks);
+
+            game.client.previous = Instant::now() - Duration::from_secs(2);
+            let gui_ticks = game.client.gui_ticks;
+            game.handle_window_event_inner(&loop_ctl, WindowEvent::RedrawRequested, None, None);
+            assert!(game.common.error.is_none());
+            assert!(!loop_ctl.0.get());
+            assert_eq!(game.client.gui_ticks - gui_ticks, 10);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn client_redraw_without_title_or_remote_fails_loudly() {
         with_client_game(|game| {
             game.client.title.0 = None;

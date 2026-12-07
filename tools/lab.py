@@ -66,25 +66,23 @@ def cargo_target():
     return ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 
 
-_PARITY_FIXTURES = {}
+_PARITY_FIXTURES = None
 
 
-def parity_fixtures(client=True):
-    """The `sunrise-parity-fixtures` program (crates/sunrise-parity-fixtures): sunrise-client's parity fixtures
-    (game/parity_fixtures.rs), run with libtest's command line and report, built without the lib's other tests, whose
-    one rustc a parity runner cannot hold (#4896). With `client` it holds the client gameplay's fixtures too, built as
-    the vanilla game (VANILLA_FEATURES: no extras); without it only the server gameplay's. Built in the test
-    profile, as the lib test was, once per variant and process; the parity workflow's warm-up runs the same command,
-    so a harness finds it fresh.
+def parity_fixtures():
+    """The `sunrise-parity-fixtures` program (crates/sunrise-parity-fixtures): the gameplay crates' and sunrise-client's
+    parity fixtures (game/parity_fixtures.rs), run with libtest's command line and report, built without the lib's
+    other tests, whose one rustc a parity runner cannot hold (#4896). It holds the server and client gameplay's
+    fixtures, the client built as the vanilla game (VANILLA_FEATURES: no extras). Built in the test profile, as the
+    lib test was, once per process; the parity workflow's warm-up runs the same command, so a harness finds it fresh.
 
-    Both variants are one Cargo binary, so Cargo puts whichever variant it built last at the same path, even when
-    the build was fresh, while other harnesses of the same run may be executing it. The returned path is the
-    variant's own hard link to its build, taken under a lock that covers the build, so another harness building the
-    other variant never changes it."""
-    if client not in _PARITY_FIXTURES:
-        features = 'fixtures,client' if client else 'fixtures'
+    Another build of the program, with other features, puts its binary at Cargo's same path, even when the build was
+    fresh, while other harnesses of the same run may be executing it. The returned path is a hard link of its own to
+    this build, taken under a lock that covers the build, so another build never changes it."""
+    global _PARITY_FIXTURES
+    if _PARITY_FIXTURES is None:
         command = ['cargo', 'build', '--locked', '--profile', 'test', '-p', 'sunrise-parity-fixtures',
-                   '--features', features, '--bin', 'sunrise-parity-fixtures',
+                   '--features', 'fixtures,client', '--bin', 'sunrise-parity-fixtures',
                    '--message-format=json-render-diagnostics']
         cargo_target().mkdir(parents=True, exist_ok=True)
         with open(cargo_target() / 'sunrise-parity-fixtures.lock', 'a') as lock:
@@ -96,13 +94,11 @@ def parity_fixtures(client=True):
             if len(executables) != 1:
                 raise RuntimeError(f'cargo reported {len(executables)} sunrise-parity-fixtures executables')
             executable = Path(executables[0])
-            variant = executable.with_name('sunrise-parity-fixtures-'
-                                           + ('client' if client else 'no-default-features')
-                                           + executable.suffix)
-            variant.unlink(missing_ok=True)
-            os.link(executables[0], variant)
-        _PARITY_FIXTURES[client] = variant
-    return _PARITY_FIXTURES[client]
+            own = executable.with_name('sunrise-parity-fixtures-client' + executable.suffix)
+            own.unlink(missing_ok=True)
+            os.link(executables[0], own)
+        _PARITY_FIXTURES = own
+    return _PARITY_FIXTURES
 
 
 def extras_target():

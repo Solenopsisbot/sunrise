@@ -532,12 +532,15 @@ impl crate::game::ClientGame<'_> {
             }
         }
         crate::game::client_side::narrator::narrate_key(&mut self.client.narration, key, pressed);
+        let shortcut_consumed = pressed && self.screenshot_shortcut(key, repeat);
         let menu_active = self.context_menu_key_active();
         let menu_modal = menu_active
             && (self.context_menu_open()
                 || ((!pressed || repeat)
                     && self.context_menu_owns_key(sunrise_client::held::Source::Keyboard, key)));
-        let debug_consumed = {
+        let debug_consumed = if shortcut_consumed {
+            true
+        } else {
             use sunrise_client::debug_keys::KeyAction;
             if !pressed {
                 self.press_modifier_key(key, false);

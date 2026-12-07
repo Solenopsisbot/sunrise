@@ -14,14 +14,51 @@
 //! A minecart
 //! moves on the server with the rider's input, and the rider sits in it.
 use super::Keys;
+use super::entity::{Entity as _, with_entity_mut};
 use crate::game::client_side::remote_client::Remote;
 use sunrise_client::keybinds;
 use sunrise_core::geometry::Vec3;
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::game::remote::passengers::{PassengerSeat, passenger_chain};
+use sunrise_gameplay_common::game::remote::wrap_degrees;
 use sunrise_protocol::packets::play::{self, Serverbound as S};
 use sunrise_sim::mobs::{Mob, equine, happy_ghast};
 use sunrise_world::stepped_interpolation::PosRot;
+
+/// `LivingEntity.getViewYRot(0)` / `getViewXRot(0)`; a previous `-0.0` keeps its sign when the turn is negative.
+fn view_rotation(m: &Mob) -> (f32, f32) {
+    let yaw = m.previous_head_yaw + 0.0 * wrap_degrees(m.head_yaw - m.previous_head_yaw);
+    let pitch = m.previous_head_pitch + 0.0 * (m.head_pitch - m.previous_head_pitch);
+    (yaw, pitch)
+}
+
+/// `Entity.absSnapRotationTo` target with non-finite axes discarded so riders keep their prior angle.
+#[derive(Clone, Copy)]
+struct SnapTo {
+    yaw: Option<f32>,
+    pitch: Option<f32>,
+}
+
+impl SnapTo {
+    fn new(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw: Some(yaw % 360.0).filter(|v| v.is_finite()),
+            pitch: Some(pitch.clamp(-90.0, 90.0)).filter(|v| v.is_finite()),
+        }
+    }
+
+    fn yaw(self, current: f32) -> f32 {
+        self.yaw.unwrap_or(current)
+    }
+
+    fn pitch(self, current: f32) -> f32 {
+        self.pitch.unwrap_or(current)
+    }
+
+    fn rotation(self, [yaw, pitch]: [f32; 2]) -> [f32; 2] {
+        [self.yaw(yaw), self.pitch(pitch)]
+    }
+}
 
 impl Remote {
     pub(in crate::game::client_side) fn riding_entity_exists(
@@ -184,6 +221,8 @@ impl crate::game::ClientGame<'_> {
     /// `vehicle` now. The local player gets in or out; mobs and other
     /// players sit where the server keeps them.
     pub fn remote_set_passengers(&mut self, vehicle: i32, mut passengers: Vec<i32>) {
+        // `hasIndirectPassenger(player)` is asked before `ejectPassengers` clears the map it reads.
+        let was_mounted = self.display_has_indirect_local_player(vehicle as u32);
         let Some(remote) = self.client.remote.as_mut() else {
             return;
         };
@@ -225,6 +264,15 @@ impl crate::game::ClientGame<'_> {
             true
         });
         self.apply_remote_passengers(vehicle, &passengers);
+        self.snap_admitted_riders(vehicle_id, &passengers, was_mounted);
+        let me_listed = self
+            .client
+            .remote
+            .as_ref()
+            .is_some_and(|r| passengers.contains(&r.entity_id));
+        if !was_mounted && me_listed {
+            self.announce_boarding(vehicle_id);
+        }
     }
 
     /// Removing a vehicle ejects its passengers even without a final packet.
@@ -286,6 +334,220 @@ impl crate::game::ClientGame<'_> {
                 self.apply_remote_passengers(parent.vehicle as i32, &ids);
             }
         }
+    }
+
+    /// `AbstractHorse.addPassenger` snaps each listed rider to the mount's view; a first boarding of a boat turns the local player to its yaw.
+    fn snap_admitted_riders(&mut self, vehicle: u32, passengers: &[i32], was_mounted: bool) {
+        let me = self.client.remote.as_ref().map(|r| r.entity_id);
+        let view = self
+            .common
+            .mob_index
+            .get(&self.common.entities.mobs, vehicle)
+            .filter(|m| equine::is_equine(m.species()))
+            .map(view_rotation);
+        if let Some((yaw, pitch)) = view {
+            let to = SnapTo::new(yaw, pitch);
+            for &passenger in passengers {
+                if Some(passenger) == me {
+                    (self.yaw, self.pitch) = (to.yaw(self.yaw), to.pitch(self.pitch));
+                    self.client.rope_rot_old = (self.yaw, self.pitch);
+                    self.snap_player_model_pitch();
+                } else {
+                    self.snap_rider_rotation(passenger, to);
+                }
+            }
+        } else if let Some(me) = me
+            && !was_mounted
+            && passengers.contains(&me)
+            && let Some(boat_yaw) = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .find(|b| b.core.id == vehicle)
+                .map(|b| b.yaw)
+                .filter(|y| y.is_finite())
+        {
+            // The boat branch writes yaw only, as the boat reports it (no pitch, no wrap), into yRotO, yRot and yHeadRot.
+            self.yaw = boat_yaw;
+            self.client.rope_rot_old.0 = boat_yaw;
+            if let Some(player) = self.common.player.as_mut() {
+                player.head_yaw = boat_yaw;
+            }
+        }
+    }
+
+    /// `Entity.absSnapRotationTo` on a rider that is not the local player, in whichever store holds it and in its tracked copy.
+    fn snap_rider_rotation(&mut self, passenger: i32, to: SnapTo) {
+        use crate::game::client_side::interactions;
+        let id = passenger as u32;
+        // The dragon's camera and model read its own body; its mob-list copy keeps the metadata.
+        if let Some(d) = self.common.entities.dragon.as_mut().filter(|d| d.id == id) {
+            d.yaw = to.yaw(d.yaw);
+            d.previous_yaw = d.yaw;
+            d.pitch = to.pitch(d.pitch);
+        }
+        if let Some(m) = self
+            .common
+            .mob_index
+            .get_mut(&mut self.common.entities.mobs, id)
+        {
+            m.yaw = to.yaw(m.yaw);
+            m.previous_yaw = m.yaw;
+            m.head_pitch = to.pitch(m.head_pitch);
+            m.previous_head_pitch = m.head_pitch;
+        } else if let Some(a) = self
+            .common
+            .entities
+            .armor_stands
+            .iter_mut()
+            .find(|a| a.core.id == id)
+        {
+            a.yaw = to.yaw(a.yaw);
+            a.previous_yaw = a.yaw;
+            a.pitch = to.pitch(a.pitch);
+            a.previous_pitch = a.pitch;
+        } else if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
+            self.common.entities.boats.update(i, |b| {
+                b.yaw = to.yaw(b.yaw);
+                b.previous_yaw = b.yaw;
+                b.pitch = to.pitch(b.pitch);
+            });
+        } else if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
+        {
+            self.common.entities.carts.update(i, |c| {
+                c.yaw = to.yaw(c.yaw);
+                c.previous_yaw = c.yaw;
+                c.pitch = to.pitch(c.pitch);
+                c.previous_pitch = c.pitch;
+            });
+        } else if let Some(i) = self
+            .common
+            .entities
+            .projectiles
+            .iter()
+            .position(|p| p.core.id == id)
+        {
+            self.common.entities.projectiles.update(i, |p| {
+                p.yaw = to.yaw(p.yaw);
+                p.previous_yaw = p.yaw;
+                p.pitch = to.pitch(p.pitch);
+                p.previous_pitch = p.pitch;
+            });
+        } else if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter_mut()
+            .find(|t| t.core.id == id)
+        {
+            t.yaw = to.yaw(t.yaw);
+            t.previous_yaw = t.yaw;
+            t.pitch = to.pitch(t.pitch);
+            t.previous_pitch = t.pitch;
+        } else if let Some(r) = self
+            .common
+            .entities
+            .rockets
+            .iter_mut()
+            .find(|r| r.core.id == id)
+        {
+            r.rotation = to.rotation(r.rotation);
+            r.previous_rotation = r.rotation;
+        } else if let Some(o) = self
+            .common
+            .entities
+            .orbs
+            .iter_mut()
+            .find(|o| o.core.id == id)
+        {
+            o.rotation = to.rotation(o.rotation);
+        } else if let Some(i) = self
+            .common
+            .entities
+            .dropped
+            .iter_mut()
+            .find(|i| i.core.id == id)
+        {
+            i.rotation = to.rotation(i.rotation);
+        } else if let Some(i) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .position(|f| f.core.id == id)
+        {
+            self.common
+                .entities
+                .falling
+                .update(i, |f| f.rotation = to.rotation(f.rotation));
+        } else if let Some(t) = self
+            .common
+            .entities
+            .tnts
+            .iter_mut()
+            .find(|t| t.core.id == id)
+        {
+            t.rotation = to.rotation(t.rotation);
+        } else if let Some(d) = self.client.text_displays.0.get_mut(&passenger) {
+            // Rotation only: `absSnapRotationTo` does not reset the position.
+            let [yaw, pitch] = to.rotation(d.rotation);
+            d.set_y_rot_raw(yaw);
+            d.set_x_rot_raw(pitch);
+            d.old_rotation = d.rotation;
+        } else if let Some(i) = self.client.interactions.get_mut(&passenger) {
+            interactions::set_rot(i, to.yaw(i.yaw), to.pitch(i.pitch));
+            (i.previous_yaw, i.previous_pitch) = (i.yaw, i.pitch);
+        } else if let Some(handle) = self.client_walk_entity(id) {
+            with_entity_mut!(self.common, handle, e => e.set_rotation(to.rotation(e.rotation())));
+        }
+        let Some(remote) = self.client.remote.as_mut() else {
+            return;
+        };
+        if let Some(row) = remote.general.rows.get_mut(&passenger) {
+            row.rotation = to.rotation(row.rotation);
+            row.previous_rotation = row.rotation;
+        }
+        if let Some(t) = remote.entities.get_mut(&passenger) {
+            t.yaw = to.yaw(t.yaw);
+            t.previous_yaw = t.yaw;
+            t.pitch = to.pitch(t.pitch);
+            t.previous_pitch = t.pitch;
+        }
+    }
+
+    /// The overlay and narrator line a packet that newly seats the local player shows: how to get off.
+    fn announce_boarding(&mut self, vehicle: u32) {
+        let key = if self
+            .common
+            .entities
+            .cushions
+            .iter()
+            .any(|c| c.id == vehicle)
+        {
+            "mount.sit"
+        } else {
+            "mount.onboard"
+        };
+        let message = Text::translate(
+            key,
+            &[keybinds::display_name(
+                self.client.settings.keys.get("key.sneak"),
+            )],
+        );
+        self.say_system_now(&message);
+        self.client.titles.set_overlay(message, false);
     }
 
     /// Apply the admitted list to the presentation and simulation copies too.
@@ -357,27 +619,6 @@ impl crate::game::ClientGame<'_> {
         if passengers.contains(&me) {
             if self.common.riding != Some(vehicle_id) {
                 self.common.riding = Some(vehicle_id);
-                // ClientPacketListener.handleSetEntityPassengersPacket: boarding says how to get off,
-                // on the overlay and to the narrator.
-                let key = if self
-                    .common
-                    .entities
-                    .cushions
-                    .iter()
-                    .any(|c| c.id == vehicle_id)
-                {
-                    "mount.sit"
-                } else {
-                    "mount.onboard"
-                };
-                let message = Text::translate(
-                    key,
-                    &[keybinds::display_name(
-                        self.client.settings.keys.get("key.sneak"),
-                    )],
-                );
-                self.say_system_now(&message);
-                self.client.titles.set_overlay(message, false);
                 if let Some(i) = self
                     .common
                     .entities

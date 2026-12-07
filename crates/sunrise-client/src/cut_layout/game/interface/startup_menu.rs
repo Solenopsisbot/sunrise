@@ -73,7 +73,7 @@ pub(crate) mod tests {
             started: Instant::now(),
             panorama_rotation: Default::default(),
             progress: Progress::new(),
-            bar: 0.0,
+            bar: Default::default(),
             receiver,
             loaded: None,
             delivered: false,

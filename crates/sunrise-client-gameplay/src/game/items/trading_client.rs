@@ -40,12 +40,13 @@ impl ClientGame<'_> {
         let costs: Vec<ItemStack> = offers.iter().map(|o| o.cost_a(self.items())).collect();
         self.render_transparent_background("merchant", batch);
         let atlas = &self.client.gui.atlas;
-        if let Some(mut r) = atlas.sprites.get("gui/container/villager").copied() {
-            let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
-            r.u1 = r.u0 + 276.0 * du;
-            r.v1 = r.v0 + 166.0 * dv;
-            batch.rect_uv(ox + SHIFT, oy, 276.0, 166.0, r, u32::MAX);
-        }
+        batch.sprite_region(
+            atlas,
+            "gui/container/villager",
+            [ox + SHIFT, oy, 276.0, 166.0],
+            512.0,
+            256.0,
+        );
         self.draw_screen_phase(batch, sunrise_client::screen_draw::RenderPhase::Background);
         let tr = |k: &str, f: &str| sunrise_game_data::lang::get_or(k, f);
         let name = merchant_display_name(progress, &profession, custom);
@@ -81,59 +82,77 @@ impl ClientGame<'_> {
             false,
         );
         if offers.get(shop).is_some_and(MerchantOffer::out_of_stock) {
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 atlas,
                 "container/villager/out_of_stock",
                 ox + SHIFT + 182.0,
                 oy + 35.0,
+                28.0,
+                21.0,
+                u32::MAX,
             );
         }
         // Experience bar (levels 1-4).
         if progress && level < 5 {
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 atlas,
                 "container/villager/experience_bar_background",
                 ox + SHIFT + 136.0,
                 oy + 16.0,
+                102.0,
+                5.0,
+                u32::MAX,
             );
             let min = merchant::min_xp(level);
             if xp >= min && merchant::can_level_up(level) {
                 let mult = 102.0 / (merchant::max_xp(level) - min) as f32;
                 let w = ((mult * (xp - min) as f32).floor()).min(102.0);
-                batch.sprite_part(
+                batch.sprite_sub(
                     atlas,
                     "container/villager/experience_bar_current",
-                    ox + SHIFT + 136.0,
-                    oy + 16.0,
-                    w / 102.0,
+                    [102.0, 5.0],
+                    [0.0, 0.0, w, 5.0],
+                    [ox + SHIFT + 136.0, oy + 16.0],
                 );
                 if future > 0 {
                     let fw = (future as f32 * mult).floor().min(102.0 - w);
-                    if let Some(mut r) = atlas
-                        .sprites
-                        .get("container/villager/experience_bar_result")
-                        .copied()
-                    {
-                        let du = (r.u1 - r.u0) / r.w as f32;
-                        r.u0 += w * du;
-                        r.u1 = r.u0 + fw * du;
-                        batch.rect_uv(ox + SHIFT + 136.0 + w, oy + 16.0, fw, 5.0, r, u32::MAX);
-                    }
+                    batch.sprite_sub(
+                        atlas,
+                        "container/villager/experience_bar_result",
+                        [102.0, 5.0],
+                        [w, 0.0, fw, 5.0],
+                        [ox + SHIFT + 136.0 + w, oy + 16.0],
+                    );
                 }
             }
         }
         // Scroller (`extractScroller`): its thumb, or the disabled sprite.
         if let Some([x, y, w, h]) = scroller_rect(offers.len(), scroll) {
-            batch.sprite(atlas, "container/villager/scroller", ox + x, oy + y);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "container/villager/scroller",
+                ox + x,
+                oy + y,
+                6.0,
+                27.0,
+                u32::MAX,
+            );
             if let Some(cursor) = scroller_cursor(local, [x, y, w, h], dragging) {
                 request_cursor(cursor);
             }
         } else {
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 atlas,
                 "container/villager/scroller_disabled",
                 ox + SHIFT + 94.0,
                 oy + 18.0,
+                6.0,
+                27.0,
+                u32::MAX,
             );
         }
         // Offer buttons.
@@ -192,11 +211,15 @@ impl ClientGame<'_> {
                     u32::MAX,
                     true,
                 );
-                batch.sprite(
+                sunrise_client::ui::nine_slice(
+                    batch,
                     atlas,
                     "container/villager/discount_strikethrough",
                     x + 7.0,
                     y + 12.0,
+                    9.0,
+                    2.0,
+                    u32::MAX,
                 );
             }
             if let Some(b) = offer.cost_b() {
@@ -207,11 +230,15 @@ impl ClientGame<'_> {
             } else {
                 "trade_arrow"
             };
-            batch.sprite(
+            sunrise_client::ui::nine_slice(
+                batch,
                 &self.client.gui.atlas,
                 &format!("container/villager/{arrow}"),
                 ox + SHIFT + 60.0,
                 y + 3.0,
+                10.0,
+                9.0,
+                u32::MAX,
             );
             self.draw_item(batch, &offer.result, ox + SHIFT + 73.0, y);
             if hover {

@@ -336,6 +336,9 @@ impl crate::game::ClientGame<'_> {
         };
         if kind == "minecraft:ender_dragon" {
             self.spawn_remote_dragon(id, position, yaw);
+            if let Some(d) = self.common.entities.dragon.as_mut() {
+                d.head_yaw = head;
+            }
         }
         if kind == "minecraft:experience_orb" {
             // Its value (ExperienceOrb.DATA_VALUE) follows in SetEntityData.

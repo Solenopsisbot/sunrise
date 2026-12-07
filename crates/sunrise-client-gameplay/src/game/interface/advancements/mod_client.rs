@@ -35,7 +35,16 @@ impl ClientGame<'_> {
         if let Some((station, item)) = recipe {
             // RecipeToast: black description under a purple title, station scaled 0.6 over result.
             let atlas = &self.client.gui.atlas;
-            batch.sprite(atlas, "toast/recipe", x, y);
+            sunrise_client::ui::nine_slice(
+                batch,
+                atlas,
+                "toast/recipe",
+                x,
+                y,
+                160.0,
+                32.0,
+                u32::MAX,
+            );
             batch.text_styled(atlas, title, x + 30.0, y + 7.0, 0xFF50_0050, false);
             batch.text_styled(atlas, description, x + 30.0, y + 18.0, 0xFF00_0000, false);
             let start = batch.vertices.len();
@@ -45,7 +54,16 @@ impl ClientGame<'_> {
             return rect;
         }
         let atlas = &self.client.gui.atlas;
-        batch.sprite(atlas, "toast/advancement", x, y);
+        sunrise_client::ui::nine_slice(
+            batch,
+            atlas,
+            "toast/advancement",
+            x,
+            y,
+            160.0,
+            32.0,
+            u32::MAX,
+        );
         let (_, color) = toast_label(frame);
         // AdvancementToast.extractRenderState: single line sits under label; longer wraps at 125.
         let lines = atlas.font.split(&description.resolve_legacy(), 125.0);

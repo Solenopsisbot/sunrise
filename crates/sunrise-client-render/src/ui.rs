@@ -349,6 +349,91 @@ pub fn nine_slice(
         }
     }
 }
+/// Draws `[u, v, w, h]` of logical `[tw, th]` GUI sprite `sprite` at `[x, y]`, honoring scaling and modifiers.
+pub fn sprite_sub(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    sprite: &str,
+    [tw, th]: [f32; 2],
+    [u, v, w, h]: [f32; 4],
+    [x, y]: [f32; 2],
+    color: u32,
+) {
+    if w <= 0.0 || h <= 0.0 || tw <= 0.0 || th <= 0.0 {
+        return;
+    }
+    let Some(r) = atlas.gui_draw_rect(sprite) else {
+        return;
+    };
+    let full = [x - u, y - v, tw, th];
+    let clip = [x, y, x + w, y + h];
+    match crate::hud::sprite_modifiers::draws(atlas, sprite, *r, full, color) {
+        Some(draws) => {
+            for d in draws {
+                let start = batch.vertices.len();
+                let sx = d.at[2] / tw;
+                let sy = d.at[3] / th;
+                let cx = d.at[0] + u * sx;
+                let cy = d.at[1] + v * sy;
+                draw_whole_sprite(batch, atlas, &d.key, d.rect, d.at, d.color);
+                clip_quads(
+                    &mut batch.vertices,
+                    start,
+                    [cx, cy, cx + w * sx, cy + h * sy],
+                );
+                batch.bind_gui_atlas(start, atlas, &d.key);
+            }
+        }
+        None => {
+            let start = batch.vertices.len();
+            draw_whole_sprite(batch, atlas, sprite, *r, full, color);
+            clip_quads(&mut batch.vertices, start, clip);
+            batch.bind_gui_atlas(start, atlas, sprite);
+        }
+    }
+}
+fn clip_quads(
+    vertices: &mut Vec<crate::hud::HudVertex>,
+    start: usize,
+    [cx0, cy0, cx1, cy1]: [f32; 4],
+) {
+    let mut write = start;
+    let mut read = start;
+    while read + 6 <= vertices.len() {
+        let q = [
+            vertices[read],
+            vertices[read + 1],
+            vertices[read + 2],
+            vertices[read + 3],
+            vertices[read + 4],
+            vertices[read + 5],
+        ];
+        read += 6;
+        let (x0, x1) = (q[0].pos[0], q[2].pos[0]);
+        let (y0, y1) = (q[0].pos[1], q[2].pos[1]);
+        let (nx0, nx1) = (x0.max(cx0), x1.min(cx1));
+        let (ny0, ny1) = (y0.max(cy0), y1.min(cy1));
+        if nx1 <= nx0 || ny1 <= ny0 || x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let (u0, u1) = (q[0].uv[0], q[2].uv[0]);
+        let (v0, v1) = (q[0].uv[1], q[2].uv[1]);
+        let nu0 = u0 + ((nx0 - x0) / (x1 - x0)) * (u1 - u0);
+        let nu1 = u0 + ((nx1 - x0) / (x1 - x0)) * (u1 - u0);
+        let nv0 = v0 + ((ny0 - y0) / (y1 - y0)) * (v1 - v0);
+        let nv1 = v0 + ((ny1 - y0) / (y1 - y0)) * (v1 - v0);
+        let pos = [[nx0, ny0], [nx1, ny0], [nx1, ny1], [nx0, ny1]];
+        let uv = [[nu0, nv0], [nu1, nv0], [nu1, nv1], [nu0, nv1]];
+        for (dst, i) in [0, 1, 2, 0, 2, 3].into_iter().enumerate() {
+            let mut vtx = q[0];
+            vtx.pos = pos[i];
+            vtx.uv = uv[i];
+            vertices[write + dst] = vtx;
+        }
+        write += 6;
+    }
+    vertices.truncate(write);
+}
 /// `blitSprite` of the whole GUI sprite `key`, found as `rect`: as its `gui.scaling` says. A
 /// sprite the atlas published as missing already resolved to the missing sprite and has no
 /// scaling, so it stretches.

@@ -708,7 +708,12 @@ impl crate::game::ServerGame<'_> {
         } else {
             false
         };
-        let rabbit_variant = self.common.bred_rabbit_variant(parent, &p, q.as_ref());
+        let rabbit_variant = self.common.bred_rabbit_variant(
+            self.server.streaming.biome_zoom,
+            parent,
+            &p,
+            q.as_ref(),
+        );
         let axolotl = if p.species() == Species::Axolotl {
             let other = q.as_ref().map_or(p.extra.variant, |q| q.extra.variant);
             self.common
@@ -3849,15 +3854,22 @@ impl crate::game::ServerGame<'_> {
             .items()
             .get(&item)
             .is_some_and(|i| i.max_damage > 0);
-        // Wolf.mobInteract: the owner's #wolf_collar_dyes item only ever dyes the
-        // collar; one of the colour the collar already has does nothing.
-        let wolf_collar_dye = self
-            .common
-            .res
-            .items()
+        // Wolf.mobInteract / Cat.mobInteract read active collar-dye tags and stack effective dye.
+        let items = world_items!(self);
+        let wolf_collar_dye = items
             .item_tags
             .get("minecraft:wolf_collar_dyes")
             .is_some_and(|t| t.contains(&*item));
+        let cat_collar_dye = items
+            .item_tags
+            .get("minecraft:cat_collar_dyes")
+            .is_some_and(|t| t.contains(&*item));
+        let current_collar = self.common.entities.mobs[index].extra.color;
+        let collar_dye = held
+            .as_ref()
+            .and_then(|stack| world_recipes!(self).effective_dye(stack))
+            .map(|c| c as u8)
+            .filter(|&c| c != current_collar);
         let parrot_poisonous = self
             .common
             .res
@@ -4030,11 +4042,24 @@ impl crate::game::ServerGame<'_> {
                 );
                 consume = true;
             }
+            // Wolf.mobInteract: #wolf_collar_dyes dyes with a differing effective dye or falls through to super.
+            Species::Wolf
+                if m.extra.tame
+                    && m.extra.owner == Some(acting)
+                    && wolf_collar_dye
+                    && collar_dye.is_some() =>
+            {
+                if let Some(c) = collar_dye {
+                    m.extra.color = c;
+                }
+                consume = true;
+            }
             // Wolf.mobInteract: the owner puts wolf armor on a tamed adult.
             Species::Wolf
                 if item == "minecraft:wolf_armor"
                     && m.extra.tame
                     && m.extra.owner == Some(acting)
+                    && !wolf_collar_dye
                     && m.extra.body_id().is_none()
                     && !m.is_baby() =>
             {
@@ -4052,6 +4077,7 @@ impl crate::game::ServerGame<'_> {
                 if item == "minecraft:armadillo_scute"
                     && m.extra.tame
                     && m.extra.owner == Some(acting)
+                    && !wolf_collar_dye
                     && m.extra.sitting
                     && m.extra.body_id().is_some()
                     && m.extra.body_damage() > 0 =>
@@ -4062,30 +4088,6 @@ impl crate::game::ServerGame<'_> {
                 );
                 consume = true;
                 eat = Some((Cow::Borrowed("item.wolf_armor.repair"), 1.0, 1.0));
-            }
-            Species::Wolf
-                if m.extra.tame
-                    && m.extra.owner == Some(acting)
-                    && item.ends_with("_dye")
-                    && sunrise_level::dyes::DYE_NAMES
-                        .iter()
-                        .position(|d| {
-                            item.trim_start_matches("minecraft:")
-                                .trim_end_matches("_dye")
-                                == *d
-                        })
-                        .is_some_and(|c| c as u8 != m.extra.color) =>
-            {
-                let name = item
-                    .trim_start_matches("minecraft:")
-                    .trim_end_matches("_dye");
-                if let Some(c) = sunrise_level::dyes::DYE_NAMES
-                    .iter()
-                    .position(|d| *d == name)
-                {
-                    m.extra.color = c as u8;
-                }
-                consume = true;
             }
             // Wolf.mobInteract: Animal.mobInteract first breeds an adult or
             // grows a baby with the food; only when it did not does the owner
@@ -4139,28 +4141,15 @@ impl crate::game::ServerGame<'_> {
                     m.core.position.z.floor() as i32 >> 4,
                 ));
             }
-            // Cat.mobInteract: dye, heal or sit when tame; fish may tame a wild one.
+            // Cat.mobInteract: #cat_collar_dyes dyes with a differing effective dye or skips healing to super/sit.
             Species::Cat
                 if m.extra.tame
                     && m.extra.owner == Some(acting)
-                    && item.ends_with("_dye")
-                    && sunrise_level::dyes::DYE_NAMES
-                        .iter()
-                        .position(|d| {
-                            item.trim_start_matches("minecraft:")
-                                .trim_end_matches("_dye")
-                                == *d
-                        })
-                        .is_some_and(|c| c as u8 != m.extra.color) =>
+                    && cat_collar_dye
+                    && collar_dye.is_some() =>
             {
-                let name = item
-                    .trim_start_matches("minecraft:")
-                    .trim_end_matches("_dye");
-                if let Some(c) = sunrise_level::dyes::DYE_NAMES
-                    .iter()
-                    .position(|d| *d == name)
-                {
-                    m.extra.color = c as u8;
+                if let Some(c) = collar_dye {
+                    m.extra.color = c;
                 }
                 m.persistent = true;
                 consume = true;
@@ -4168,6 +4157,7 @@ impl crate::game::ServerGame<'_> {
             Species::Cat
                 if m.extra.tame
                     && m.extra.owner == Some(acting)
+                    && !cat_collar_dye
                     && is_food
                     && m.health < m.attrs.max_health =>
             {
@@ -5200,65 +5190,44 @@ impl crate::game::ServerGame<'_> {
                 p.position.z + w,
             ),
         );
-        Some(PlayerView {
-            position: p.position,
-            bounds,
-            eye: [
-                p.position.x,
-                p.position.y + f64::from(p.dimensions.eye_height),
-                p.position.z,
-            ],
-            alive: !p.health.dead_or_dying(),
-            invulnerable: p.invulnerable
-                || p.health.permanently_invulnerable
-                || p.health.invulnerable_time > 0,
-            // EntitySelector.NO_CREATIVE_OR_SPECTATOR.
-            creative: self.common.creative || self.common.spectator(),
-            sneaking: self.server_acting_sneak(),
-            swimming: p.swimming,
-            look: view_vector(self.common.yaw, self.common.pitch),
-            main_hand: self.common.held().map(|s| s.item.clone()),
-            off_hand: self.common.offhand.as_ref().map(|s| s.item.clone()),
-            head: self.common.armor[0].as_ref().map(|s| s.item.clone()),
-            chest: self.common.armor[1].as_ref().map(|s| s.item.clone()),
-            legs: self.common.armor[2].as_ref().map(|s| s.item.clone()),
-            feet: self.common.armor[3].as_ref().map(|s| s.item.clone()),
-            armor_cover: self.common.armor.iter().filter(|a| a.is_some()).count() as f32 / 4.0,
-            invisible: self.common.potions.effects.get("invisibility").is_some(),
-            spectator: self.common.spectator(),
-            gold_armor: self.wearing_gold(),
-            hurt_by: self.player_hurt_by(),
-            last_hurt: p.health.last_hurt_mob,
-            velocity: p.velocity,
-            yaw: self.common.yaw,
-            sprinting: p.sprinting,
-            riding: self.common.riding.is_some(),
-            hero: self
-                .common
-                .potions
-                .effects
-                .get("hero_of_the_village")
-                .is_some(),
-            effects: self
-                .common
-                .potions
-                .effects
-                .list
-                .iter()
-                .map(|e| e.id)
-                .collect(),
-            uuid: self.acting_uuid(),
-            allies: std::sync::Arc::new(self.player_allies()),
-            remote: false,
-            sleeping: self.common.sleeping.is_some(),
-            sleep_timer: self.common.sleep_timer,
-            passenger: self.common.riding.is_some(),
-            riding_vehicle: self.common.riding,
-            vehicle: self
-                .common
-                .riding
-                .and_then(|id| self.mob_player_vehicle(id)),
-        })
+        Some(
+            sunrise_gameplay::lan::mob_players::player_view_from_motion!(
+                p,
+                p.position,
+                bounds,
+                [
+                    p.position.x,
+                    p.position.y + f64::from(p.dimensions.eye_height),
+                    p.position.z,
+                ],
+                self.common.armor,
+                self.common.potions.effects,
+                creative: self.common.creative || self.common.spectator(),
+                sneaking: self.server_acting_sneak(),
+                look: view_vector(self.common.yaw, self.common.pitch),
+                main_hand: self.common.held().map(|s| s.item.clone()),
+                off_hand: self.common.offhand,
+                spectator: self.common.spectator(),
+                gold_armor: self.wearing_gold(),
+                hurt_by: self.player_hurt_by(),
+                velocity: p.velocity,
+                yaw: self.common.yaw,
+                sprinting: p.sprinting,
+                hero: self
+                    .common
+                    .potions
+                    .effects
+                    .get("hero_of_the_village")
+                    .is_some(),
+                uuid: self.acting_uuid(),
+                allies: std::sync::Arc::new(self.player_allies()),
+                remote: false,
+                sleeping: self.common.sleeping.is_some(),
+                sleep_timer: self.common.sleep_timer,
+                vehicle_id: self.common.riding,
+                vehicle_view: |id| self.mob_player_vehicle(id),
+            ),
+        )
     }
     #[expect(
         clippy::needless_arbitrary_self_type,
@@ -6317,7 +6286,7 @@ impl crate::game::ServerGame<'_> {
         let velocity = self.known_player_movement();
         let start = Vec3::new(eye[0], eye[1] - 0.1, eye[2]);
         let mut proj = Projectile::new(kind.clone(), start, Some(Who::Player));
-        proj.set_egg_item(stack);
+        proj.set_thrown_item(Some(stack.clone()));
         proj.shoot_from_rotation(
             self.common.pitch,
             self.common.yaw,

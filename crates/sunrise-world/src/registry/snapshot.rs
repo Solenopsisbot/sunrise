@@ -211,6 +211,7 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
             }),
             shared_workers: Default::default(),
             saved_states: RwLock::new(sunrise_core::fast_hash::FxHashMap::default()),
+            integer_properties: std::sync::OnceLock::new(),
         },
         flags,
     ))

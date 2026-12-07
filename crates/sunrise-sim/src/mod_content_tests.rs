@@ -623,6 +623,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
                     yaw: 0.0,
                     pitch: 0.0,
                     sneaking: false,
+                    rotation: None,
                 },
                 item: (*name).into(),
                 can_use_game_master_blocks: false,
@@ -798,7 +799,6 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
         tabs: vec![&tab],
-        names: BTreeMap::new(),
     };
     let mut doc: J = serde_json::from_str(
         r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
@@ -6417,6 +6417,14 @@ fn only_assets_and_data_switch_live() {
             "{file}"
         );
     }
+    let non_tag = folder_mod(
+        &scratch.join("nontag"),
+        &[
+            ("sunrise-mod.toml", &manifest("nontag", "")),
+            ("data/nontag/tags/worldgen/biome/note", "plain"),
+        ],
+    );
+    assert_eq!(live_switch(&non_tag.content), Ok(()));
     fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -7791,4 +7799,41 @@ fn spawn_rule_sets_the_valid_spawn_flags_of_every_declared_state() {
         }
         fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }
+}
+
+/// Mod items leave creative search `lines` empty so the active asset stack names them.
+#[test]
+fn creative_search_leaves_mod_item_names_to_the_language_consumer() {
+    let (base, _) = block_base("plan-search-lines", &[]);
+    let m = folder_mod(
+        &base.parent().unwrap().join("example"),
+        &[
+            ("sunrise-mod.toml", &manifest("example", "")),
+            (
+                "data/example/sunrise/item/ruby.json",
+                r#"{"template":"minecraft:test"}"#,
+            ),
+            (
+                "assets/example/lang/en_us.json",
+                r#"{"item.example.ruby":"Mod Ruby"}"#,
+            ),
+        ],
+    );
+    let mods = [m];
+    let plan = Plan::new(&base, &mods).unwrap();
+    let mut doc: J = serde_json::from_str(
+        r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
+    )
+    .unwrap();
+    plan.creative_tabs(&mut doc).unwrap();
+    let doc = serde_json::to_value(doc).unwrap();
+    assert_eq!(
+        doc["tabs"][0]["search_metadata"],
+        serde_json::json!([{
+            "stack": r#"{count:1,id:"example:ruby"}"#,
+            "lines": [],
+            "ungrouped": true,
+        }])
+    );
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
 }

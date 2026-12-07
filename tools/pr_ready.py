@@ -441,6 +441,8 @@ def parity_summary(output):
 # CI's lint job (.github/workflows/dyna-ci.yml): collect warnings across the whole graph before rejecting them.
 CI_CLIPPY = "python3 tools/ci/check_warnings.py cargo clippy --keep-going --workspace --all-targets --locked"
 CI_CLIPPY_SERVER = "python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --locked --no-default-features"
+# The released server: the server build with the extras (docs/forking.md).
+CI_CLIPPY_SERVER_EXTRAS = CI_CLIPPY_SERVER + " --features sunrise-extras"
 CI_CLIPPY_VANILLA = ("python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-game --all-targets --locked "
                      + " ".join(lab.VANILLA_GAME))
 
@@ -627,7 +629,7 @@ def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=Non
     clippy = CI_CLIPPY
     if crates is None or {"sunrise-client", "sunrise-game"} & set(crates):
         clippy = (f'status=0\n{CI_CLIPPY} || status=$?\n{CI_CLIPPY_SERVER} || status=$?\n'
-                  f'{CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
+                  f'{CI_CLIPPY_SERVER_EXTRAS} || status=$?\n{CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
     test_skip = None if crates is None or crates else "no crate touched"
     doc_crates = sorted(libraries if crates is None else libraries.intersection(crates))
     doc_selection = "--workspace" if crates is None else " ".join(f"-p {shlex.quote(c)}" for c in doc_crates)

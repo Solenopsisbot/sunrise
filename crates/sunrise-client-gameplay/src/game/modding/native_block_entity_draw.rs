@@ -113,9 +113,9 @@ pub(in crate::game) struct StandaloneGeometry {
     grass_color: u32,
     translucent: Vec<bool>,
     bounds: Vec<[[f32; 3]; 2]>,
-    /// What each fluid draws as in a `fluid_box`, by fluid slot, resolved on its first box of
-    /// this generation (the table is rebuilt with the resources, so a reload resolves anew).
-    fluid_looks: std::cell::RefCell<Vec<Option<Option<super::native_fluid_render::FluidBoxLook>>>>,
+    /// Cached `fluid_box` and `ClientRenderClientHost::fluid_look` entries by fluid slot, populated lazily once per resource generation.
+    fluid_looks:
+        std::cell::RefCell<Vec<Option<Option<super::native_fluid_render::ResolvedFluidLook>>>>,
     /// The first slot past the baked store's: block state `n` is slot `states_from + n`.
     states_from: u32,
     /// Flat pool of selected catalog model slots for every block state at `BLOCK_MODEL_SEED`.
@@ -520,18 +520,20 @@ impl StandaloneGeometry {
         self.slots.get(slot as usize)?.as_deref()
     }
 
-    /// The `fluid_box` look of fluid `slot`, from `resolve` the first time.
-    pub(in crate::game::client_side) fn fluid_look(
+    /// Borrows fluid `slot`'s cached look for `read` (allocates only on cold cache miss/resize; zero-allocation on warm hits).
+    pub(in crate::game::client_side) fn with_fluid_look<R>(
         &self,
         slot: u32,
-        resolve: impl FnOnce() -> Option<super::native_fluid_render::FluidBoxLook>,
-    ) -> Option<super::native_fluid_render::FluidBoxLook> {
+        resolve: impl FnOnce() -> Option<super::native_fluid_render::ResolvedFluidLook>,
+        read: impl FnOnce(Option<&super::native_fluid_render::ResolvedFluidLook>) -> R,
+    ) -> R {
         let mut looks = self.fluid_looks.borrow_mut();
         let at = slot as usize;
         if looks.len() <= at {
-            looks.resize(at + 1, None);
+            looks.resize_with(at + 1, || None);
         }
-        *looks[at].get_or_insert_with(resolve)
+        let entry = looks[at].get_or_insert_with(resolve);
+        read(entry.as_ref())
     }
 
     pub(in crate::game::client_side) fn generation(&self) -> u64 {
@@ -682,7 +684,7 @@ pub struct BlockEntityDraw<'v> {
     /// The block drawn, for `native_draw_item`'s owner.
     block: [i32; 3],
     pose: Mat4,
-    /// First-person arm normals follow the listener's pose operations separately.
+    /// Normal pose tracked across `scale`, `rotate_about`, and model parts so sticky trust matches vanilla.
     normal_pose: Option<ModelNormals>,
     /// World entity draws track the local translation separately from their camera-relative
     /// render pose. The affine pose's basis is the same in both spaces.
@@ -1303,18 +1305,23 @@ impl<'v> BlockEntityDraw<'v> {
         let axis = Vec3::from_array(axis).normalize_or(Vec3::Y);
         let pivot = Vec3::from_array(pivot);
         let rotation = Mat4::from_quat(Quat::from_axis_angle(axis, degrees.to_radians()));
+        let mut normals = self.tracked_normals();
         self.apply(Mat4::from_translation(pivot) * rotation * Mat4::from_translation(-pivot));
-        if let Some(normal) = &mut self.normal_pose {
-            normal.rotate(glam::Mat3::from_mat4(rotation));
-        }
+        normals.rotate(glam::Mat3::from_mat4(rotation));
+        self.normal_pose = Some(normals);
     }
     /// Scales what is drawn next by `by` about the pose's origin.
     fn scale(&mut self, by: [f32; 3]) {
         let scale = Vec3::from_array(by);
+        let mut normals = self.tracked_normals();
         self.apply(Mat4::from_scale(scale));
-        if let Some(normal) = &mut self.normal_pose {
-            normal.scale(scale);
-        }
+        normals.scale(scale);
+        self.normal_pose = Some(normals);
+    }
+    /// The normal pose to track from: the one tracked so far, else the one the pose gives.
+    fn tracked_normals(&self) -> ModelNormals {
+        self.normal_pose
+            .unwrap_or_else(|| ModelNormals::new(self.pose))
     }
     /// Keeps what this call drew: the block is drawn the same again, with
     /// neither `native_block_entity_submit` nor
@@ -1554,25 +1561,45 @@ impl<'v> BlockEntityDraw<'v> {
         tint: u32,
         light: u32,
     ) {
+        self.emit_quad_facing(corners, uv, sprite, tint, light, None);
+    }
+
+    /// [`Self::emit_quad`] using an explicit posed polygon normal (packed as `BufferBuilder.normalIntValue`) when given.
+    fn emit_quad_facing(
+        &mut self,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        sprite: Rect,
+        tint: u32,
+        light: u32,
+        facing: Option<Vec3>,
+    ) {
         let pose = self.pose();
         let at = corners.map(|c| pose.transform_point3(Vec3::from_array(c)));
-        let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
-        let normal = if normal == Vec3::ZERO {
-            (at[2] - at[1]).cross(at[3] - at[1]).normalize_or(Vec3::Y)
-        } else {
-            normal
-        };
-        // A turning part is shaded where it turns to (`place_geometry` turns the
-        // normal, the shader shades it, as `draw_block`'s faces are); a part
-        // standing still keeps its shading in its colour. Its light is fixed
-        // unless `level_light` is on.
         let (color, normal) = if self.unlit {
             (shaded(tint, 1.0), [0; 4])
-        } else if self.spinning() {
-            let n = (normal * 127.0).round();
-            (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
+        } else if let Some(raw) = facing {
+            // Match `BufferBuilder.normalIntValue`: clamp to [-1, 1], scale by 127, truncate (NaN -> 0).
+            let packed = raw.to_array().map(|v| (v.clamp(-1.0, 1.0) * 127.0) as i8);
+            if self.spinning() {
+                (shaded(tint, 1.0), [packed[0], packed[1], packed[2], 127])
+            } else {
+                let decoded = Vec3::from_array(packed.map(|b| f32::from(b) / 127.0));
+                (shaded(tint, diffuse(decoded, self.lights)), [0; 4])
+            }
         } else {
-            (shaded(tint, diffuse(normal, self.lights)), [0; 4])
+            let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or_zero();
+            let normal = if normal == Vec3::ZERO {
+                (at[2] - at[1]).cross(at[3] - at[1]).normalize_or(Vec3::Y)
+            } else {
+                normal
+            };
+            if self.spinning() {
+                let n = (normal * 127.0).round();
+                (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
+            } else {
+                (shaded(tint, diffuse(normal, self.lights)), [0; 4])
+            }
         };
         let light = if self.unlit {
             sunrise_client::mobs::render::FULL_BRIGHT
@@ -1884,6 +1911,7 @@ impl KeptGeometry {
         }
         draw.block = target.pos;
         draw.pose = Mat4::IDENTITY;
+        draw.normal_pose = None;
         draw.parent_poses.clear();
         draw.light = target.key.light;
         draw.kept = false;
@@ -3413,12 +3441,27 @@ fn draw_model_part(draw: &mut BlockEntityDraw, part: &ModelPart, sprite: Rect, t
         return;
     }
     draw.push();
+    // Apply `ModelPart.translateAndRotate` to the normal stack with JOML turn rounding.
+    let normals = draw.tracked_normals().part([
+        0.0,
+        0.0,
+        0.0,
+        part.x_rot,
+        part.y_rot,
+        part.z_rot,
+        part.x_scale,
+        part.y_scale,
+        part.z_scale,
+    ]);
     draw.apply(part_transform(part));
+    draw.normal_pose = Some(normals);
     if !part.skip_draw {
+        // `ModelPart.compile`'s normal pose, once for the part.
         for polygon in &part.polygons {
             let corners = polygon.vertices.map(|v| v.pos.map(|c| c / 16.0));
             let uv = polygon.vertices.map(|v| [v.u, v.v]);
-            draw.emit_quad(corners, uv, sprite, tint, draw.light);
+            let normal = normals.turn(polygon.normal);
+            draw.emit_quad_facing(corners, uv, sprite, tint, draw.light, Some(normal));
         }
     }
     for (_, child) in part.children() {
@@ -3427,17 +3470,16 @@ fn draw_model_part(draw: &mut BlockEntityDraw, part: &ModelPart, sprite: Rect, t
     draw.pop();
 }
 
-/// `ModelPart.translateAndRotate`: to the part's place in blocks, turned
-/// about z, then y, then x (`rotationZYX`), then scaled.
+/// The part's own turn (`ModelPart.translateAndRotate`: z, then y, then x).
+fn part_rotation(part: &ModelPart) -> Quat {
+    Quat::from_euler(glam::EulerRot::ZYX, part.z_rot, part.y_rot, part.x_rot)
+}
+
+/// `ModelPart.translateAndRotate`: translate in blocks, rotate ZYX, then scale.
 fn part_transform(part: &ModelPart) -> Mat4 {
     let mut m = Mat4::from_translation(Vec3::new(part.x, part.y, part.z) / 16.0);
     if part.x_rot != 0.0 || part.y_rot != 0.0 || part.z_rot != 0.0 {
-        m *= Mat4::from_quat(Quat::from_euler(
-            glam::EulerRot::ZYX,
-            part.z_rot,
-            part.y_rot,
-            part.x_rot,
-        ));
+        m *= Mat4::from_quat(part_rotation(part));
     }
     if part.x_scale != 1.0 || part.y_scale != 1.0 || part.z_scale != 1.0 {
         m *= Mat4::from_scale(Vec3::new(part.x_scale, part.y_scale, part.z_scale));
@@ -5146,6 +5188,180 @@ pub mod tests {
     }
 
     #[cfg(test)]
+    /// #6414: `draw_model_part` shades by its posed polygon normal rather than winding.
+    #[test]
+    fn a_model_part_shades_by_its_polygons_normal() {
+        use mod_api::{CubeListBuilder, LayerDefinition, MeshDefinition, PartPose};
+        use sunrise_core::geometry::Direction as Face;
+        let tint = 0xFF_FFFF;
+        let model = |x_rot: f32, normal: Option<[f32; 3]>| {
+            let mut mesh = MeshDefinition::new();
+            let root = mesh.root();
+            mesh.add_or_replace_child(
+                root,
+                "lid",
+                CubeListBuilder::create().add_box_faces([0.0; 3], [16.0; 3], &[Face::Up]),
+                PartPose::offset_and_rotation(0.0, 0.0, 0.0, x_rot, 0.0, 0.0),
+            );
+            let mut model = LayerDefinition::create(mesh, 64, 64).bake_root();
+            if let Some(normal) = normal {
+                let lid = model.children_mut().next().unwrap().1;
+                for polygon in &mut lid.polygons {
+                    polygon.normal = normal;
+                }
+            }
+            model
+        };
+        let color = |model: &ModelPart| {
+            let mut d = draw();
+            draw_model_part(&mut d, model, sprite(), tint);
+            let out = d.into_vertices();
+            assert_eq!(out.len(), 4);
+            assert!(out.iter().all(|v| v.color == out[0].color));
+            out[0].color
+        };
+        // The face's own up normal: the full brightness of an up face.
+        assert_eq!(color(&model(0.0, None)), 0xFFFF_FFFF);
+        // The same face with a normal pointing down shades as a bottom face, not as its winding.
+        assert_eq!(color(&model(0.0, Some([0.0, -1.0, 0.0]))), 0xFF66_6666);
+        // Turned half about x, the downward normal points up again.
+        assert_eq!(
+            color(&model(std::f32::consts::PI, Some([0.0, -1.0, 0.0]))),
+            0xFFFF_FFFF
+        );
+        // A trusted pose keeps length, packed via `BufferBuilder.normalIntValue` (`31 / 127`).
+        assert_eq!(color(&model(0.0, Some([0.0, 0.25, 0.0]))), 0xFFA2_A2A2);
+    }
+
+    #[cfg(test)]
+    /// #6414: cancelling nonuniform scales leave the normal pose untrusted so it normalizes.
+    #[test]
+    fn cancelled_nonuniform_scales_leave_the_normal_pose_untrusted() {
+        use mod_api::{CubeListBuilder, LayerDefinition, MeshDefinition, PartPose};
+        use sunrise_core::geometry::Direction as Face;
+        let tint = 0xFF_FFFF;
+        let quarter_up = |outer_scale: f32| {
+            let mut mesh = MeshDefinition::new();
+            let root = mesh.root();
+            let outer =
+                mesh.add_or_replace_child(root, "outer", CubeListBuilder::create(), PartPose::ZERO);
+            mesh.add_or_replace_child(
+                outer,
+                "lid",
+                CubeListBuilder::create().add_box_faces([0.0; 3], [16.0; 3], &[Face::Up]),
+                PartPose::ZERO,
+            );
+            let mut model = LayerDefinition::create(mesh, 64, 64).bake_root();
+            let outer = model.get_child_mut("outer").unwrap();
+            outer.x_scale = outer_scale;
+            let lid = outer.get_child_mut("lid").unwrap();
+            lid.x_scale = 0.5;
+            for polygon in &mut lid.polygons {
+                polygon.normal = [0.0, 0.25, 0.0];
+            }
+            model
+        };
+        let color = |d: &mut BlockEntityDraw, model: &ModelPart| {
+            draw_model_part(d, model, sprite(), tint);
+            let out = std::mem::take(&mut d.vertices);
+            assert_eq!(out.len(), 4);
+            out[0].color
+        };
+        // The part stack's own scales: [2, 1, 1], then [0.5, 1, 1].
+        let mut d = draw();
+        assert_eq!(color(&mut d, &quarter_up(2.0)), 0xFFFF_FFFF);
+        // The draw's scale, then the part's.
+        let mut d = draw();
+        d.scale([2.0, 1.0, 1.0]);
+        assert_eq!(color(&mut d, &quarter_up(1.0)), 0xFFFF_FFFF);
+        // Without either scale the pose stays rigid and keeps the quarter length.
+        let mut d = draw();
+        let rigid = {
+            let mut model = quarter_up(1.0);
+            let outer = model.get_child_mut("outer").unwrap();
+            outer.get_child_mut("lid").unwrap().x_scale = 1.0;
+            model
+        };
+        assert_eq!(color(&mut d, &rigid), 0xFFA2_A2A2);
+    }
+
+    #[cfg(test)]
+    /// #6414: explicit polygon normals pack via `BufferBuilder.normalIntValue` for both stationary and spinning draws.
+    #[test]
+    fn draw_model_part_packs_polygon_normals_as_vanilla() {
+        use mod_api::{CubeListBuilder, LayerDefinition, MeshDefinition, PartPose};
+        use sunrise_core::geometry::Direction as Face;
+        let tint = 0xFF_FFFF;
+        let part_with_normal = |normal: [f32; 3]| {
+            let mut mesh = MeshDefinition::new();
+            let root = mesh.root();
+            mesh.add_or_replace_child(
+                root,
+                "lid",
+                CubeListBuilder::create().add_box_faces([0.0; 3], [16.0; 3], &[Face::Up]),
+                PartPose::ZERO,
+            );
+            let mut model = LayerDefinition::create(mesh, 64, 64).bake_root();
+            let lid = model.children_mut().next().unwrap().1;
+            for polygon in &mut lid.polygons {
+                polygon.normal = normal;
+            }
+            model
+        };
+        // Rigid normal `[2, 0, 0]` clamps to `[1, 0, 0]` on stationary draw just like vanilla packing.
+        let mut d_over = draw();
+        draw_model_part(
+            &mut d_over,
+            &part_with_normal([2.0, 0.0, 0.0]),
+            sprite(),
+            tint,
+        );
+        let mut d_unit = draw();
+        draw_model_part(
+            &mut d_unit,
+            &part_with_normal([1.0, 0.0, 0.0]),
+            sprite(),
+            tint,
+        );
+        assert_eq!(
+            d_over.into_vertices()[0].color,
+            d_unit.into_vertices()[0].color
+        );
+
+        // Untrusted zero normal normalizes to NaN in `ModelNormals::turn` and packs to zero at render.
+        let mut d_nan = draw();
+        d_nan.scale([2.0, 1.0, 1.0]);
+        draw_model_part(
+            &mut d_nan,
+            &part_with_normal([0.0, 0.0, 0.0]),
+            sprite(),
+            tint,
+        );
+        let mut d_zero = draw();
+        draw_model_part(
+            &mut d_zero,
+            &part_with_normal([0.0, 0.0, 0.0]),
+            sprite(),
+            tint,
+        );
+        assert_eq!(
+            d_nan.into_vertices()[0].color,
+            d_zero.into_vertices()[0].color
+        );
+
+        // Spinning quarter-length up normal truncates `0.25 * 127.0` to 31 (not 32).
+        let mut d_spin = draw();
+        d_spin.spin([0.0, 1.0, 0.0], [0.5; 3], 90.0, 0.0);
+        draw_model_part(
+            &mut d_spin,
+            &part_with_normal([0.0, 0.25, 0.0]),
+            sprite(),
+            tint,
+        );
+        assert_eq!(d_spin.into_vertices()[0].normal, [0, 31, 0, 127]);
+    }
+
+    #[cfg(test)]
     /// An arm a block east of the frame's origin, turned a quarter about z,
     /// with a hand a block below its pivot: `translateAndRotate` turns each
     /// part about its own pivot, then moves it, and a child goes with its
@@ -5289,6 +5505,10 @@ pub mod tests {
         uv[3][0] = f32::INFINITY;
         assert!(!d.textured_quad(CORNERS, uv, SOLID, 7, 0xFFFFFF));
         assert!(d.vertices.is_empty());
+        // A tracked normal pose alone (an ordinary draw after a scale) still takes it.
+        d.normal_pose = Some(ModelNormals::from_rotation(Mat4::IDENTITY));
+        assert!(d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF));
+        d.vertices.clear();
         d.first_person = true;
         assert!(!d.textured_quad(CORNERS, UNIT_UV, SOLID, 7, 0xFFFFFF));
         assert!(d.vertices.is_empty());

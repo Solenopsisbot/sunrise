@@ -77,10 +77,8 @@ pub fn write_mob(
         fall_distance: m.fall_distance,
     };
     // `Entity.saveWithoutId` consumes these live values in its own order.
-    map.saved.insert(
-        "Fire".into(),
-        Tag::Short(m.fire_ticks.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16),
-    );
+    map.saved
+        .insert("Fire".into(), Tag::Short(m.fire_ticks as i16));
     map.saved.insert("Air".into(), Tag::Short(m.air as i16));
     map.saved.insert(
         "Invulnerable".into(),
@@ -332,6 +330,18 @@ pub fn write_mob(
         "Leashed",
     ] {
         map.remove(&sunrise_core::nbt::JavaString::from(key));
+    }
+    // A kind's own old keys, which its 26.3 save writes under another name or not at all.
+    let renamed = match m.species() {
+        S::Vex => Some("LifeTicks"),
+        S::Phantom => Some("Size"),
+        S::Pig | S::Strider => Some("Saddle"),
+        S::Frog => Some("Variant"),
+        species if persistent_anger(species) || species == S::Bee => Some("AngerTime"),
+        _ => None,
+    };
+    if let Some(key) = renamed {
+        map.remove(&key.into());
     }
     // `Mannequin.addAdditionalSaveData`: the profile whose skin it wears, whether it
     // is `immovable`, and its description (the default is not written; none is `hide_description`).

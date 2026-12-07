@@ -2138,6 +2138,15 @@ impl mod_api::InsideEntityAccess for GameMobInsideAccess<'_, '_> {
     }
 
     #[inline]
+    fn bounding_box(&self) -> [[f64; 3]; 2] {
+        self.mob().map_or([[0.0; 3]; 2], |m| {
+            let b = m.bounds();
+            let (lo, hi) = (b.min_position(), b.max_position());
+            [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]]
+        })
+    }
+
+    #[inline]
     fn delta_movement(&self) -> [f64; 3] {
         self.mob().map_or([0.0; 3], |m| {
             [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z]
@@ -2381,7 +2390,6 @@ thread_local! {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[inline(always)]
 fn count_mob_refresh(refresh: MobRefresh) {
     let slot = match refresh {
         MobRefresh::Baseline => 0,
@@ -2401,7 +2409,6 @@ mod guest_slot_tests {
     use super::{guest_slot_index, refresh_guest_slot_index};
 
     #[test]
-    #[inline(always)]
     fn guest_slot_index_matches_rebuild_after_view_list_changes() {
         let initial = [(11, 1), (12, 2), (13, 3)];
         let mut previous = initial.as_slice();

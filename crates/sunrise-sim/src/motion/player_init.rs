@@ -122,7 +122,7 @@ impl PlayerMotion {
             scale: 1.0,
             swimming: false,
             is_passenger: false,
-            fire_ticks: -20,
+            fire_ticks: 0,
             mod_fire_immune: false,
             air: 300,
             respiration: 0,

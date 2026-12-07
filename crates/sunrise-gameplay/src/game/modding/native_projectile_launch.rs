@@ -55,6 +55,9 @@ impl crate::game::ServerGame<'_> {
         let mut shot = Projectile::new(kind, Vec3::new(x, start_y, z), who);
         (shot.owner_uuid, shot.guest, shot.owner_vehicle) = (uuid, guest, vehicle);
         shot.shoot_from_rotation(pitch, yaw, offset, power, inaccuracy, motion, on_ground);
+        if shot.kind.is_throwable_item() {
+            shot.set_thrown_item(Some(carried.clone()));
+        }
         shot.item = Some(carried);
         let id = self.spawn_owned_projectile(Some(target), shot, stack)?;
         self.projectile(self.entity(id)?)

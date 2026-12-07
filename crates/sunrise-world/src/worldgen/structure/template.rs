@@ -12,6 +12,13 @@ use {
     sunrise_core::nbt::{self, Compound, Tag},
 };
 
+/// Failure reading or upgrading a raw structure-template NBT payload.
+#[derive(Debug)]
+pub enum TemplateReadError {
+    Nbt(nbt::Error),
+    LegacyTablesUnavailable,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockInfo {
     pub pos: [i32; 3],
@@ -188,27 +195,8 @@ pub(super) fn read_state(registry: &BlockRegistry, tag: &Tag) -> BlockStateId {
     let Some(name) = string(get(compound, "id")).or_else(|| string(get(compound, "Name"))) else {
         return air;
     };
-    let Some(default) = registry.default_state(&name) else {
-        return air;
-    };
-    let mut state = registry.state(default).unwrap().clone();
-    if let Some(Tag::Compound(properties)) =
-        get(compound, "properties").or_else(|| get(compound, "Properties"))
-    {
-        for (key, value) in properties {
-            let (Tag::String(value), key) = (value, key.to_string_lossy()) else {
-                continue;
-            };
-            let value = value.to_string_lossy();
-            if let Some(slot) = state.properties.get_mut(&key) {
-                let previous = std::mem::replace(slot, value);
-                if registry.id(&state).is_none() {
-                    *state.properties.get_mut(&key).unwrap() = previous;
-                }
-            }
-        }
-    }
-    registry.id(&state).unwrap_or(default)
+    let properties = get(compound, "properties").or_else(|| get(compound, "Properties"));
+    registry.state_with(&name, properties).unwrap_or(air)
 }
 /// Parse `name[key=value,...]` (BlockStateParser without NBT); None if invalid.
 pub(super) fn parse_state_string(registry: &BlockRegistry, text: &str) -> Option<BlockStateId> {
@@ -377,53 +365,100 @@ impl StructureTemplate {
             entities,
         }
     }
-    /// `StructureTemplate.load` without the `Tag` tree: the decompressed
-    /// file is read key by key ([`nbt::Cursor`]) and `blocks` streams straight
-    /// into [`RawBlock`]s, one pass over them serving every palette. Bytes the
-    /// tree read would refuse are an error here too, so callers fall back to
-    /// [`empty`](Self::empty) in the same cases.
+    /// `StructureTemplate.load` without the `Tag` tree: streams raw bytes into [`RawBlock`]s once.
     pub fn from_bytes(
         bytes: &[u8],
         limits: nbt::Limits,
         registry: &BlockRegistry,
         transforms: &StateTransforms,
     ) -> Result<Self, nbt::Error> {
-        let Some(mut cursor) = nbt::Cursor::file(bytes, limits)? else {
-            // Not a compound: the tree read sees an empty root compound.
+        match Self::from_bytes_inner(bytes, limits, registry, transforms, false) {
+            Ok(template) => Ok(template),
+            Err(TemplateReadError::Nbt(error)) => Err(error),
+            Err(TemplateReadError::LegacyTablesUnavailable) => {
+                unreachable!("upgrade=false never invokes legacy tables")
+            }
+        }
+    }
+
+    /// `TemplateSource.readStructure`: upgrades a template compound (DataVersion 500 if missing) to current.
+    pub fn upgrade_nbt(tag: &mut Tag) -> Result<(), TemplateReadError> {
+        let version = crate::datafix::dynamic::as_int(tag.get("DataVersion"), 500);
+        crate::datafix::try_update(
+            crate::datafix::schema::Ty::Structure,
+            tag,
+            version,
+            crate::datafix::CURRENT,
+        )
+        .map_err(|_| TemplateReadError::LegacyTablesUnavailable)
+    }
+
+    /// `TemplateSource.readStructure`: reads raw NBT bytes, running structure datafixers before palette build when older than current.
+    pub fn from_bytes_upgraded(
+        bytes: &[u8],
+        limits: nbt::Limits,
+        registry: &BlockRegistry,
+        transforms: &StateTransforms,
+    ) -> Result<Self, TemplateReadError> {
+        Self::from_bytes_inner(bytes, limits, registry, transforms, true)
+    }
+
+    fn from_bytes_inner(
+        bytes: &[u8],
+        limits: nbt::Limits,
+        registry: &BlockRegistry,
+        transforms: &StateTransforms,
+        upgrade: bool,
+    ) -> Result<Self, TemplateReadError> {
+        let Some(mut cursor) = nbt::Cursor::file(bytes, limits).map_err(TemplateReadError::Nbt)?
+        else {
             return Ok(Self::from_nbt(&Tag::End, registry, transforms));
         };
+        let mut version = None;
         let mut size = [0; 3];
         let mut blocks = Vec::new();
         let mut palettes: Option<Vec<Vec<Tag>>> = None;
         let mut palette: Option<Vec<Tag>> = None;
         let mut entities = Vec::new();
-        // A later key of the same name replaces an earlier one, as the tree's
-        // compound map keeps only the last; a `palettes` that is not a list
-        // falls back to `palette` in both readers.
-        while let Some((key, id)) = cursor.next_key()? {
+        // Vanilla writes DataVersion last, so scan the root compound before deciding whether to upgrade.
+        while let Some((key, id)) = cursor.next_key().map_err(TemplateReadError::Nbt)? {
             if key.is("size") {
-                size = int_list_stream(&mut cursor, id, 1)?;
+                size = int_list_stream(&mut cursor, id, 1).map_err(TemplateReadError::Nbt)?;
             } else if key.is("blocks") {
-                blocks = blocks_stream(&mut cursor, id, 1)?;
+                blocks = blocks_stream(&mut cursor, id, 1).map_err(TemplateReadError::Nbt)?;
             } else if key.is("palettes") {
-                palettes = list_stream(&mut cursor, id, 1)?.map(|lists| {
-                    lists
-                        .into_iter()
-                        .map(|list| match list {
-                            Tag::List(entries) => entries,
-                            _ => Vec::new(),
-                        })
-                        .collect()
-                });
+                palettes = list_stream(&mut cursor, id, 1)
+                    .map_err(TemplateReadError::Nbt)?
+                    .map(|lists| {
+                        lists
+                            .into_iter()
+                            .map(|list| match list {
+                                Tag::List(entries) => entries,
+                                _ => Vec::new(),
+                            })
+                            .collect()
+                    });
             } else if key.is("palette") {
-                palette = list_stream(&mut cursor, id, 1)?;
+                palette = list_stream(&mut cursor, id, 1).map_err(TemplateReadError::Nbt)?;
             } else if key.is("entities") {
-                entities =
-                    list_stream(&mut cursor, id, 1)?.map_or_else(Vec::new, |l| entities_of(&l));
+                entities = list_stream(&mut cursor, id, 1)
+                    .map_err(TemplateReadError::Nbt)?
+                    .map_or_else(Vec::new, |l| entities_of(&l));
+            } else if key.is("DataVersion") {
+                version = Some(cursor.tag(id, 1).map_err(TemplateReadError::Nbt)?);
             } else {
-                // `DataVersion`, `author`, ...: read (and checked), then dropped.
-                cursor.tag(id, 1)?;
+                cursor.tag(id, 1).map_err(TemplateReadError::Nbt)?;
             }
+        }
+        let version = crate::datafix::dynamic::as_int(version.as_ref(), 500);
+        if upgrade && version < crate::datafix::CURRENT {
+            drop((blocks, palettes, palette, entities));
+            let mut tag = nbt::read_named(bytes, limits)
+                .map_err(TemplateReadError::Nbt)?
+                .0
+                .tag;
+            Self::upgrade_nbt(&mut tag)?;
+            return Ok(Self::from_nbt(&tag, registry, transforms));
         }
         let mut palettes_out = Vec::new();
         match palettes {

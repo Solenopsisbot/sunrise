@@ -15,7 +15,7 @@ use sunrise_sim::motion::{BodyCollision, BodyMotion, player_context};
 use sunrise_world::{entity_move::MoverType, move_gate::MoveGate};
 
 impl crate::game::ClientGame<'_> {
-    fn client_walk_entity(&self, id: u32) -> Option<EntityHandle> {
+    pub(in crate::game::client_side) fn client_walk_entity(&self, id: u32) -> Option<EntityHandle> {
         if let Some(i) = self
             .common
             .entities

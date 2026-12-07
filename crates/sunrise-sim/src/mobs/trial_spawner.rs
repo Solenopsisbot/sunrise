@@ -1156,31 +1156,45 @@ impl TrialSpawnerExt for TrialSpawner {
         {
             return None;
         }
-        // loadEntityRecursive: entity types Sunrise cannot create spawn nothing.
-        let mob = l.mob_type(&id)?;
-        let species = mob.species;
-        let yaw = random.next_float() * 360.0;
-        let placed = spawner::entity_position(species, at);
-        let own = placed.map(|v| v.floor() as i32);
-        let scale = spawner::cube_scale(&id, &data.entity);
-        let bounds = spawn_selection::spawn_box(
-            placed[0],
-            placed[1],
-            placed[2],
-            mob.width as f32 * scale,
-            mob.height as f32 * scale,
-        );
-        if !spawn_selection::spawn_obstruction(species, l, bounds, true, own[0], own[1], own[2]) {
-            return None;
-        }
-        let request = SpawnerSpawn {
-            entity: &data.entity,
-            id: &id,
-            position: placed,
-            yaw,
-            finalize: data.unconfigured(),
-            equipment: data.equipment.as_ref(),
-            trial: true,
+        let request = match l.mob_type(&id) {
+            Some(mob) => {
+                let species = mob.species;
+                let yaw = random.next_float() * 360.0;
+                let placed = spawner::entity_position(species, at);
+                let own = placed.map(|v| v.floor() as i32);
+                let scale = spawner::cube_scale(&id, &data.entity);
+                let bounds = spawn_selection::spawn_box(
+                    placed[0],
+                    placed[1],
+                    placed[2],
+                    mob.width as f32 * scale,
+                    mob.height as f32 * scale,
+                );
+                if !spawn_selection::spawn_obstruction(
+                    species, l, bounds, true, own[0], own[1], own[2],
+                ) {
+                    return None;
+                }
+                SpawnerSpawn {
+                    entity: &data.entity,
+                    id: &id,
+                    position: placed,
+                    yaw,
+                    finalize: data.unconfigured(),
+                    equipment: data.equipment.as_ref(),
+                    trial: true,
+                }
+            }
+            // Vanilla runs obstruction, finalization and equipment only for a Mob root (#7135).
+            None => SpawnerSpawn {
+                entity: &data.entity,
+                id: &id,
+                position: at,
+                yaw: 0.0,
+                finalize: false,
+                equipment: None,
+                trial: true,
+            },
         };
         let uuid = spawn(l, random, &request)?;
         let flame = i32::from(self.is_ominous);

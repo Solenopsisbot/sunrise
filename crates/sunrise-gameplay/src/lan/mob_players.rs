@@ -108,6 +108,74 @@ pub fn choose(
         .and_then(|(conn, _)| conn)
 }
 
+// Expressions stay at their original field positions, including the acting armour hook.
+macro_rules! player_view_from_motion {
+    (
+        $motion:ident, $position:expr, $bounds:expr, $eye:expr, $armor:expr, $effects:expr,
+        creative: $creative:expr,
+        sneaking: $sneaking:expr,
+        look: $look:expr,
+        main_hand: $main_hand:expr,
+        off_hand: $off_hand:expr,
+        spectator: $spectator:expr,
+        gold_armor: $gold_armor:expr,
+        hurt_by: $hurt_by:expr,
+        velocity: $velocity:expr,
+        yaw: $yaw:expr,
+        sprinting: $sprinting:expr,
+        hero: $hero:expr,
+        uuid: $uuid:expr,
+        allies: $allies:expr,
+        remote: $remote:expr,
+        sleeping: $sleeping:expr,
+        sleep_timer: $sleep_timer:expr,
+        vehicle_id: $vehicle_id:expr,
+        vehicle_view: $vehicle_view:expr $(,)?
+    ) => {
+        sunrise_sim::mobs::PlayerView {
+            position: $position,
+            bounds: $bounds,
+            eye: $eye,
+            alive: !$motion.health.dead_or_dying(),
+            invulnerable: $motion.invulnerable
+                || $motion.health.permanently_invulnerable
+                || $motion.health.invulnerable_time > 0,
+            creative: $creative,
+            sneaking: $sneaking,
+            swimming: $motion.swimming,
+            look: $look,
+            main_hand: $main_hand,
+            off_hand: ($off_hand).as_ref().map(|s| s.item.clone()),
+            head: ($armor)[0].as_ref().map(|s| s.item.clone()),
+            chest: ($armor)[1].as_ref().map(|s| s.item.clone()),
+            legs: ($armor)[2].as_ref().map(|s| s.item.clone()),
+            feet: ($armor)[3].as_ref().map(|s| s.item.clone()),
+            armor_cover: ($armor).iter().filter(|slot| slot.is_some()).count() as f32 / 4.0,
+            invisible: ($effects).get("invisibility").is_some(),
+            spectator: $spectator,
+            gold_armor: $gold_armor,
+            hurt_by: $hurt_by,
+            last_hurt: $motion.health.last_hurt_mob,
+            velocity: $velocity,
+            yaw: $yaw,
+            sprinting: $sprinting,
+            riding: ($vehicle_id).is_some(),
+            hero: $hero,
+            effects: ($effects).list.iter().map(|e| e.id).collect(),
+            uuid: $uuid,
+            allies: $allies,
+            remote: $remote,
+            sleeping: $sleeping,
+            sleep_timer: $sleep_timer,
+            passenger: ($vehicle_id).is_some(),
+            riding_vehicle: $vehicle_id,
+            vehicle: ($vehicle_id).and_then($vehicle_view),
+        }
+    };
+}
+
+pub(crate) use player_view_from_motion;
+
 /// A guest's `player_view`, taken with their state swapped in, as the mobs see
 /// them. Their last attacker and last victim stay: a tamed wolf defends and
 /// helps whoever owns it (`OwnerHurtByTargetGoal`, `OwnerHurtTargetGoal`), and

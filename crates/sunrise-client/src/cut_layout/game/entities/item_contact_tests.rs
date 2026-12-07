@@ -478,7 +478,8 @@ fn tnt_cart_fall_dispatches_restitution_only_if_the_cart_survives() {
                                             assert_eq!(
                                                 game.move_cart(
                                                     &mut cart,
-                                                    Vec3::new(0.0, -0.5, 0.0)
+                                                    Vec3::new(0.0, -0.5, 0.0),
+                                                    None
                                                 ),
                                                 survives
                                             );
@@ -1618,7 +1619,7 @@ fn contact_hurt_uses_the_orbs_level_fall_immunity_tag() {
                         Vec3::new(0.0, -0.5, 0.0),
                         1,
                     ));
-                    game.server.ordered.announced = JoinSeq::MAX;
+                    game.server.ordered.late_from = JoinSeq::MAX;
                     game.begin_ordered_ticks();
                     sunrise_sim::block_contact::in_level(
                         game.tick,

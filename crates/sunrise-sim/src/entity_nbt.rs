@@ -5,8 +5,8 @@
 //! Sunrise does not model (variants, attributes, equipment, custom names)
 //! survive a Sunrise save.
 use crate::{
+    entities::Painting,
     entities::arrows::Pickup,
-    entities::{ArmorStand, Cushion, ExperienceOrb, ItemEntity, ItemFrame, Painting},
     mobs::{Mob, MobType, Who},
     nbt_path::int_value,
     projectiles::{Projectile, ProjectileKind},
@@ -19,6 +19,20 @@ use std::{collections::HashMap, sync::Arc};
 use sunrise_core::{geometry::Vec3, nbt::JavaString};
 mod boat_load;
 pub use boat_load::boat_from_nbt;
+#[path = "entities/item_nbt.rs"]
+mod item_nbt;
+pub use item_nbt::{item_entity_from_nbt, item_entity_to_nbt};
+#[path = "entities/orb_nbt.rs"]
+mod orb_nbt;
+pub use orb_nbt::{orb_to_nbt, orbs_from_nbt};
+mod armor_stand_nbt;
+pub use armor_stand_nbt::{armor_stand_from_nbt, armor_stand_tag, armor_stand_to_nbt};
+mod cushion_nbt;
+pub use cushion_nbt::{cushion_from_nbt, cushion_to_nbt};
+mod falling_block_nbt;
+pub use falling_block_nbt::{falling_block_from_nbt, falling_block_to_nbt};
+mod tnt_nbt;
+pub use tnt_nbt::{tnt_owner, tnt_power, tnt_to_nbt};
 mod projectile_fields;
 use projectile_fields::{load_projectile_entity_fields, put_projectile_entity_fields};
 mod ai_pause;
@@ -28,13 +42,8 @@ mod refs;
 mod saved_attributes;
 pub use refs::who_by_uuid;
 
-use {
-    sunrise_core::nbt::{Compound, Tag},
-    sunrise_world::{
-        chunk::BlockState,
-        registry::{BlockRegistry, BlockStateId},
-    },
-};
+use sunrise_core::nbt::{Compound, Tag};
+use sunrise_world::registry::{BlockRegistry, BlockStateId};
 
 include!("entity_nbt/common.rs");
 
@@ -599,30 +608,9 @@ pub fn state_to_nbt(registry: &BlockRegistry, state: BlockStateId) -> Tag {
         None => string("minecraft:air"),
     }
 }
-/// `BlockState.CODEC` read back: a block name or `{id, properties}` (or the
-/// legacy `{Name, Properties}`). Omitted properties take the block's defaults.
-/// A name the registry does not know at all reads as `None`.
+/// `BlockState.CODEC` ([`BlockRegistry::codec_state`]): an unknown block name reads as `None`.
 pub fn state_from_nbt(registry: &BlockRegistry, tag: &Tag) -> Option<BlockStateId> {
-    let state = match tag.get("Name") {
-        Some(Tag::String(name)) => BlockState {
-            name: name.to_string_lossy(),
-            properties: match tag.get("Properties") {
-                Some(Tag::Compound(p)) => p
-                    .iter()
-                    .filter_map(|(k, v)| match v {
-                        Tag::String(v) => Some((k.to_string_lossy(), v.to_string_lossy())),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Default::default(),
-            },
-        },
-        _ => BlockState::from_nbt(tag).ok()?,
-    };
-    registry
-        .id(&state)
-        .or_else(|| registry.resolve(&state).ok())
-        .or_else(|| registry.default_state(&state.name))
+    registry.codec_state(tag)
 }
 /// `BlockState.isAir`: air, cave air and void air.
 fn is_air(registry: &BlockRegistry, state: BlockStateId) -> bool {
@@ -894,117 +882,6 @@ pub(crate) fn loaded_health(m: &Mob, health: Option<f64>) -> f32 {
 
 include!("entity_nbt/mob_read.rs");
 
-/// `ItemEntity`: Health, Age, PickupDelay, Item, Thrower.
-/// ItemEntity saved with the actual loaded item prototype, including transfers.
-pub fn item_entity_to_nbt(
-    e: &ItemEntity,
-    uuid: [i32; 4],
-    raw: Option<&Tag>,
-    items: &crate::items::Items,
-) -> Tag {
-    let base = Base {
-        id: "minecraft:item",
-        uuid,
-        position: e.core.position,
-        motion: e.core.velocity,
-        rotation: e.rotation,
-        on_ground: e.ground.on_ground,
-        fall_distance: e.fall_distance,
-    };
-    let mut tag = base.non_mob_tag(raw);
-    if e.stack.count > 0 && &*e.stack.item != "minecraft:air" {
-        let item = sunrise_items::item_nbt::item_to_nbt(&e.stack, items);
-        put(&mut tag, "Item", item);
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"Item".into());
-    }
-    for (key, value) in [
-        ("Health", Tag::Short(e.health as i16)),
-        ("Fire", Tag::Short(e.fire_ticks as i16)),
-        ("Age", Tag::Short(e.age as i16)),
-        ("PickupDelay", Tag::Short(e.pickup_delay as i16)),
-    ] {
-        put(&mut tag, key, value);
-    }
-    if let Some(thrower) = e.thrower {
-        put(&mut tag, "Thrower", Tag::IntArray(thrower.to_vec()));
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"Thrower".into());
-    }
-    if let Some(target) = e.target {
-        put(&mut tag, "Owner", Tag::IntArray(target.to_vec()));
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"Owner".into());
-    }
-    // NeoForge `ItemEntity.addAdditionalSaveData`: store non-default lifespan
-    // so extended items survive save/load while vanilla items keep exact tags.
-    if e.lifespan != ItemEntity::LIFETIME {
-        put(&mut tag, "Lifespan", Tag::Int(e.lifespan));
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"Lifespan".into());
-    }
-    tag
-}
-/// `PrimedTnt.readAdditionalSaveData`: `explosion_power`, 4 by default and
-/// clamped to 0..128.
-pub fn tnt_power(tag: &Tag) -> f32 {
-    // `getFloatOr` accepts any numeric tag, not only a float.
-    let power = match tag.get("explosion_power") {
-        Some(Tag::Byte(v)) => f32::from(*v),
-        Some(Tag::Short(v)) => f32::from(*v),
-        Some(Tag::Int(v)) => *v as f32,
-        Some(Tag::Long(v)) => *v as f32,
-        Some(Tag::Float(bits)) => f32::from_bits(*bits),
-        Some(Tag::Double(bits)) => f64::from_bits(*bits) as f32,
-        _ => 4.0,
-    };
-    power.clamp(0.0, 128.0)
-}
-
-/// `PrimedTnt.addAdditionalSaveData`: its `fuse` and, when it is not the
-/// default, its `explosion_power`, the encoded live block state, and its
-/// `owner` (`EntityReference.store`). With no live owner, a loaded `owner`
-/// stays as the raw compound has it.
-#[allow(clippy::too_many_arguments)]
-pub fn tnt_to_nbt(
-    position: Vec3,
-    motion: Vec3,
-    on_ground: bool,
-    fall_distance: f64,
-    fuse: i32,
-    power: f32,
-    block_state: Tag,
-    rotation: [f32; 2],
-    uuid: [i32; 4],
-    owner: Option<[i32; 4]>,
-    raw: Option<&Tag>,
-) -> Tag {
-    let mut tag = Base {
-        id: "minecraft:tnt",
-        uuid,
-        position,
-        motion,
-        rotation,
-        on_ground,
-        fall_distance,
-    }
-    .tag(raw);
-    put(&mut tag, "fuse", Tag::Short(fuse as i16));
-    if power != 4.0 {
-        put(&mut tag, "explosion_power", Tag::Float(power.to_bits()));
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"explosion_power".into());
-    }
-    put(&mut tag, "block_state", block_state);
-    if let Some(owner) = owner {
-        put(&mut tag, "owner", Tag::IntArray(owner.to_vec()));
-    }
-    tag
-}
-/// `PrimedTnt.readAdditionalSaveData`: `EntityReference.read(input, "owner")`.
-pub fn tnt_owner(tag: &Tag) -> Option<[i32; 4]> {
-    uuid_from_tag(tag.get("owner"))
-}
 /// `EvokerFangs.addAdditionalSaveData`: always save the live warmup counter.
 /// Known Owner UUIDs use `EntityReference.store` encoding; unresolved
 /// loaded Owner data remains in the raw compound.
@@ -1036,13 +913,6 @@ pub fn evoker_fangs_to_nbt(
     tag
 }
 
-/// `UUIDUtil.CODEC` via `NbtOps.getIntStream`: boxed Number conversions,
-/// with the first-four partial value retained by `TagValueInput.read`.
-fn item_uuid_from_tag(tag: Option<&Tag>) -> Option<[i32; 4]> {
-    let values = sunrise_world::datafix::dynamic::as_int_stream(tag)?;
-    values.get(..4)?.try_into().ok()
-}
-
 /// The `Entity` fields a saved non-mob entity carries (`Base::tag`), for a
 /// caller that writes its own kind's fields around them.
 pub fn entity_base_tag(
@@ -1063,50 +933,6 @@ pub fn entity_base_tag(
         fall_distance: raw.map_or(0.0, |t| ground_from_nbt(t).1),
     }
     .tag(raw)
-}
-
-/// `ItemEntity.readAdditionalSaveData`: `getShortOr` (floored, then narrowed) for three;
-/// Owner and Thrower use the numeric UUID codec.
-pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemEntity> {
-    let stack = item_from_nbt(tag.get("Item")?)?;
-    let position = position(tag)?;
-    let short = |key, default| match tag.get(key) {
-        Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32 as i16,
-        Some(Tag::Double(v)) => f64::from_bits(*v).floor() as i32 as i16,
-        other => number(other).unwrap_or(default) as i16,
-    };
-    Some(ItemEntity {
-        size_answer: None,
-        attachment_lifetime: Default::default(),
-        rotation: rotation(tag),
-        no_gravity: flag(tag, "NoGravity"),
-        health: i32::from(short("Health", 5)),
-        fire_ticks: i32::from(short("Fire", 0)),
-        core: crate::entity_core::EntityCore::new(id, position, motion(tag)),
-        stack,
-        thrower: item_uuid_from_tag(tag.get("Thrower")),
-        target: item_uuid_from_tag(tag.get("Owner")),
-        previous: position,
-        ground: sunrise_world::ground_support::GroundState::from_ground_flag(flag(tag, "OnGround")),
-        vertical_collision: false,
-        // Entity.load: getDoubleOr, any number widened.
-        fall_distance: float(tag.get("fall_distance")).unwrap_or(0.0),
-        age: i32::from(short("Age", 0)),
-        synced_fire: false,
-        stack_revision: 0,
-        lifespan: tag
-            .get("Lifespan")
-            .and_then(int_value)
-            .unwrap_or(ItemEntity::LIFETIME),
-        pickup_delay: i32::from(short("PickupDelay", 0)),
-        bob_offset,
-        ticks: 0,
-        needs_sync: false,
-        stuck: Vec3::ZERO,
-        was_touching_water: false,
-        // The caller gives it the own random that drew its UUID and bobOffs.
-        random: sunrise_core::random::LegacyRandom::new(0),
-    })
 }
 
 /// `OminousItemSpawner.addAdditionalSaveData`: its item (left out when
@@ -1161,70 +987,6 @@ pub fn ominous_item_spawner_from_nbt(tag: &Tag) -> Option<(crate::items::ItemSta
     Some((item, position(tag)?, after))
 }
 
-/// `ExperienceOrb`: Fire, Health, Age, Value, Count.
-pub fn orb_to_nbt(o: &ExperienceOrb, uuid: [i32; 4]) -> Tag {
-    let base = Base {
-        id: "minecraft:experience_orb",
-        uuid,
-        position: o.core.position,
-        motion: o.core.velocity,
-        rotation: o.rotation,
-        on_ground: o.ground.on_ground,
-        fall_distance: o.fall_distance,
-    };
-    let mut tag = base.tag(None);
-    for (key, value) in [
-        ("Fire", Tag::Short(o.fire_ticks as i16)),
-        ("Health", Tag::Short(o.health as i16)),
-        ("Air", Tag::Short(o.air as i16)),
-        // `putShort("Age", (short) age)`.
-        ("Age", Tag::Short(o.age as i16)),
-        ("Value", Tag::Short(o.value as i16)),
-        ("Count", Tag::Int(o.count.min(i32::MAX as u32) as i32)),
-    ] {
-        put(&mut tag, key, value);
-    }
-    // Entity.saveWithoutId writes NoGravity only when set.
-    if o.no_gravity {
-        put(&mut tag, "NoGravity", Tag::Byte(1));
-    }
-    tag
-}
-/// One orb with its merged `Count`.
-pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
-    let Some(position) = position(tag) else {
-        return Vec::new();
-    };
-    // `ExperienceOrb.readAdditionalSaveData`: `input.read("Count", ExtraCodecs.POSITIVE_INT).orElse(1)`.
-    let count = number(tag.get("Count"))
-        .map(|n| n as i32)
-        .filter(|&n| n >= 1)
-        .unwrap_or(1) as u32;
-    let orb = ExperienceOrb {
-        size_answer: None,
-        fire_ticks: number(tag.get("Fire")).unwrap_or(0) as i16 as i32,
-        attachment_lifetime: Default::default(),
-        fall_distance: float(tag.get("fall_distance")).unwrap_or(0.0),
-        rotation: rotation(tag),
-        no_gravity: flag(tag, "NoGravity"),
-        core: crate::entity_core::EntityCore::new(0, position, motion(tag)),
-        previous: position,
-        // `getShortOr("Value", 0)`, unclamped.
-        value: number(tag.get("Value")).unwrap_or(0) as i16 as i32,
-        // `getShortOr("Age", 0)`: a signed short, unclamped.
-        age: tag.get("Age").and_then(int_value).unwrap_or(0) as i16 as i32,
-        ground: sunrise_world::ground_support::GroundState::from_ground_flag(flag(tag, "OnGround")),
-        count,
-        ticks: 0,
-        health: number(tag.get("Health")).unwrap_or(5) as i32,
-        air: number(tag.get("Air")).map_or(300, |air| air as i32), // getIntOr("Air", max)
-        // ExperienceOrb's followingPlayer is transient: never saved, so a
-        // loaded orb starts without one.
-        following: None,
-    };
-    vec![orb]
-}
-
 include!("entity_nbt/projectiles.rs");
 
 mod trident;
@@ -1232,65 +994,10 @@ pub use trident::{TRIDENT_HIT_GROUND, TridentNbt, TridentSave, trident_from_nbt,
 mod hanging;
 pub use hanging::*;
 
-/// `FallingBlockEntity`: BlockState, Time, DropItem, HurtEntities.
-#[allow(clippy::too_many_arguments)]
-pub fn falling_block_to_nbt(
-    state: Tag,
-    position: Vec3,
-    motion: Vec3,
-    time: i32,
-    drop_item: bool,
-    damage: crate::falling_block::Damage,
-    fall_distance: f64,
-    on_ground: bool,
-    rotation: [f32; 2],
-    uuid: [i32; 4],
-) -> Tag {
-    let base = Base {
-        id: "minecraft:falling_block",
-        uuid,
-        position,
-        motion,
-        rotation,
-        on_ground,
-        fall_distance,
-    };
-    let mut tag = base.tag(None);
-    for (key, value) in [
-        ("BlockState", state),
-        ("Time", Tag::Int(time)),
-        ("DropItem", Tag::Byte(i8::from(drop_item))),
-    ] {
-        put(&mut tag, key, value);
-    }
-    damage.save(&mut tag);
-    tag
-}
-/// (block state tag, position, motion, time, fall distance)
-pub fn falling_block_from_nbt(tag: &Tag) -> Option<(Tag, Vec3, Vec3, i32, f64)> {
-    Some((
-        tag.get("BlockState")
-            .cloned()
-            .unwrap_or_else(|| string("minecraft:sand")),
-        position(tag)?,
-        motion(tag),
-        number(tag.get("Time")).unwrap_or(0) as i32,
-        float(tag.get("fall_distance")).unwrap_or(0.0),
-    ))
-}
-
-/// FallingBlockEntity.readAdditionalSaveData uses the modern state codec.
+/// `FallingBlockEntity.readAdditionalSaveData`: `BlockState.CODEC`, else sand.
 pub fn falling_state_from_nbt(registry: &BlockRegistry, tag: &Tag) -> Option<BlockStateId> {
-    BlockState::from_nbt(tag)
-        .ok()
-        .and_then(|mut state| {
-            state.name = sunrise_core::identifier::Identifier::parse(&state.name)
-                .ok()?
-                .to_string();
-            registry
-                .id(&state)
-                .or_else(|| registry.default_state(&state.name))
-        })
+    registry
+        .codec_state(tag)
         .or_else(|| registry.default_state("minecraft:sand"))
 }
 
@@ -1299,313 +1006,8 @@ pub fn falling_block_flags(tag: &Tag) -> (bool, bool) {
     (flag(tag, "NoGravity"), flag_or(tag, "DropItem", true))
 }
 
-/// `Cushion.addAdditionalSaveData`: the block it sits on and its colour.
-pub fn cushion_to_nbt(c: &Cushion, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
-    // A block-attached cushion never moves or turns: Motion and pitch stay as loaded.
-    let (on_ground, fall_distance) = raw.map_or((false, 0.0), ground_from_nbt);
-    let base = Base {
-        id: "minecraft:cushion",
-        uuid,
-        position: c.position,
-        motion: raw.map_or(Vec3::ZERO, loaded_motion),
-        rotation: [c.yaw, raw.map_or(0.0, |raw| rotation(raw)[1])],
-        on_ground,
-        fall_distance,
-    };
-    let mut tag = base.tag(raw);
-    put(&mut tag, "block_pos", Tag::IntArray(c.pos.to_vec()));
-    put(&mut tag, "color", string(c.color_name()));
-    if let Some(name) = &c.custom_name {
-        put(&mut tag, "CustomName", name.clone());
-    }
-    tag
-}
-/// The position, block position, yaw and colour of a saved cushion.
-pub fn cushion_from_nbt(tag: &Tag, id: u32) -> Option<Cushion> {
-    let position = position(tag)?;
-    let pos = match tag.get("block_pos") {
-        Some(Tag::IntArray(v)) if v.len() == 3 => [v[0], v[1], v[2]],
-        _ => [
-            position.x.floor() as i32,
-            position.y.floor() as i32,
-            position.z.floor() as i32,
-        ],
-    };
-    let yaw = match tag.get("Rotation") {
-        Some(Tag::List(l)) => l
-            .first()
-            .and_then(|v| crate::save::float(Some(v)))
-            .unwrap_or(0.0) as f32,
-        _ => 0.0,
-    };
-    let color =
-        crate::entities::dye_index(&text(tag.get("color")).unwrap_or_else(|| "white".into()));
-    Some(Cushion {
-        attachment_lifetime: Default::default(),
-        join: Default::default(),
-        id,
-        position,
-        pos,
-        yaw,
-        color,
-        check_interval: 0,
-        custom_name: tag.get("CustomName").cloned(),
-    })
-}
-
 #[cfg(test)]
 mod cushion_tests;
-/// ItemFrame.addAdditionalSaveData.
-pub fn item_frame_to_nbt(
-    f: &ItemFrame,
-    uuid: [i32; 4],
-    raw: Option<&Tag>,
-    items: &crate::items::Items,
-) -> Tag {
-    let (lo, hi) = f.bounds();
-    let base = Base {
-        id: f.kind(),
-        uuid,
-        position: Vec3::new(
-            (lo[0] + hi[0]) / 2.0,
-            (lo[1] + hi[1]) / 2.0,
-            (lo[2] + hi[2]) / 2.0,
-        ),
-        motion: raw.map_or(Vec3::ZERO, loaded_motion),
-        rotation: f.entity_rotation(),
-        on_ground: raw.is_some_and(|raw| flag(raw, "OnGround")),
-        fall_distance: raw.map_or(0.0, |raw| ground_from_nbt(raw).1),
-    };
-    let mut tag = base.tag(raw);
-    // `Entity.saveWithoutId`: `CustomName` before the frame's own fields.
-    if let Some(name) = &f.custom_name {
-        put(&mut tag, "CustomName", name.clone());
-    } else if let Tag::Compound(map) = &mut tag {
-        map.remove(&"CustomName".into());
-    }
-    put(&mut tag, "Facing", Tag::Byte(f.facing as i8));
-    put(&mut tag, "block_pos", Tag::IntArray(f.pos.to_vec()));
-    put(&mut tag, "ItemRotation", Tag::Byte(f.rotation));
-    put(
-        &mut tag,
-        "ItemDropChance",
-        Tag::Float(f.drop_chance.to_bits()),
-    );
-    put(&mut tag, "Invisible", Tag::Byte(i8::from(f.invisible)));
-    put(&mut tag, "Fixed", Tag::Byte(i8::from(f.fixed)));
-    if let Tag::Compound(map) = &mut tag {
-        map.remove(&sunrise_core::nbt::JavaString::from("Item"));
-    }
-    if let Some(item) = &f.item {
-        put(&mut tag, "Item", item_to_nbt(item, items));
-    }
-    tag
-}
-/// `ItemFrame.readAdditionalSaveData`: an absent Facing defaults to Direction.DOWN.
-pub fn item_frame_from_nbt(tag: &Tag, id: u32) -> Option<ItemFrame> {
-    let pos = hanging::attached_block_pos(tag)?;
-    Some(ItemFrame {
-        attachment_lifetime: Default::default(),
-        join: Default::default(),
-        id,
-        pos,
-        facing: hanging::wrap_data_value(number(tag.get("Facing")).unwrap_or(0), 6),
-        glow: kind(tag).as_deref() == Some("minecraft:glow_item_frame"),
-        item: tag.get("Item").and_then(item_from_nbt),
-        // `TagValueInput.getByteOr` narrows before `ItemFrame.setRotation`'s remainder.
-        rotation: (tag.get("ItemRotation").and_then(int_value).unwrap_or(0) as i8) % 8,
-        drop_chance: float(tag.get("ItemDropChance")).map_or(1.0, |v| v as f32),
-        fixed: flag(tag, "Fixed"),
-        invisible: flag(tag, "Invisible"),
-        check_interval: 0,
-        ticks: 0,
-        custom_name: tag.get("CustomName").cloned(),
-        random: crate::random_source::entity(),
-    })
-}
-/// ArmorStand.addAdditionalSaveData with LivingEntity's `equipment`.
-pub fn armor_stand_to_nbt(
-    a: &ArmorStand,
-    uuid: [i32; 4],
-    raw: Option<&Tag>,
-    items: &crate::items::Items,
-) -> Tag {
-    armor_stand_tag(a, uuid, raw, items, true)
-}
-
-pub fn armor_stand_tag(
-    a: &ArmorStand,
-    uuid: [i32; 4],
-    raw: Option<&Tag>,
-    items: &crate::items::Items,
-    include_id: bool,
-) -> Tag {
-    let base = Base {
-        id: "minecraft:armor_stand",
-        uuid,
-        position: a.core.position,
-        motion: a.core.velocity,
-        rotation: [a.yaw, a.pitch],
-        on_ground: a.ground.on_ground,
-        fall_distance: a.enchantment_fall_distance,
-    };
-    let mut out = EntityTagWriter::new(raw);
-    out.saved
-        .insert("Fire".into(), Tag::Short(a.fire_ticks as i16));
-    out.saved.insert("Air".into(), Tag::Short(a.air as i16));
-    for (key, value) in [
-        ("NoGravity", a.no_gravity),
-        ("CustomNameVisible", a.name_visible),
-    ] {
-        if value {
-            out.saved.insert(key.into(), Tag::Byte(1));
-        } else {
-            out.saved.remove(&key.into());
-        }
-    }
-    // A name from the save keeps its own shape unless it changed.
-    if let Some(name) = &a.custom_name
-        && !out
-            .saved
-            .get(&"CustomName".into())
-            .is_some_and(|t| name_text(t) == *name)
-    {
-        out.saved.insert(
-            "CustomName".into(),
-            crate::scoreboard::json_to_tag(&name.component()),
-        );
-    }
-    out.remove(&"NoAI".into());
-    out.remove(&"PersistenceRequired".into());
-    base.write(&mut out, include_id);
-
-    // LivingEntity.addAdditionalSaveData.
-    out.insert("Health".into(), Tag::Float(a.health.to_bits()));
-    out.insert("HurtTime".into(), Tag::Short(a.hurt_time as i16));
-    out.insert("DeathTime".into(), Tag::Short(a.death_time));
-    out.retain_or("AbsorptionAmount", || Tag::Float(0));
-    out.insert(
-        "current_impulse_context_reset_grace_time".into(),
-        Tag::Int(a.impulse_grace),
-    );
-    out.retain("current_explosion_impact_pos");
-    out.retain_or("attributes", || Tag::List(Vec::new()));
-    // `removeFrost`'s first-tick movement_speed, over a saved list without it.
-    if a.speed_instance
-        && let Some(Tag::List(list)) = out.fields.get_mut(&"attributes".into())
-        && !list
-            .iter()
-            .any(|t| text(t.get("id")).as_deref() == Some(SPEED_ATTRIBUTE))
-    {
-        list.push(Tag::compound([
-            ("id", string(SPEED_ATTRIBUTE)),
-            ("base", Tag::Double(0.7f64.to_bits())),
-        ]));
-    }
-    put_live_attributes(&mut out.fields, &a.live);
-    out.retain("active_effects");
-    out.insert("FallFlying".into(), Tag::Byte(i8::from(a.fall_flying)));
-    out.retain("sleeping_pos");
-    out.retain_or("Brain", || {
-        Tag::compound([("memories", Tag::Compound(Compound::new()))])
-    });
-    out.retain("last_hurt_by_player");
-    out.retain("last_hurt_by_player_memory_time");
-    out.retain("last_hurt_by_mob");
-    out.retain("ticks_since_last_hurt_by_mob");
-    if let Some(equipment) = a.equipment.write(items) {
-        out.insert("equipment".into(), equipment);
-    } else {
-        out.remove(&"equipment".into());
-    }
-    out.retain("locator_bar_icon");
-
-    // ArmorStand.addAdditionalSaveData.
-    out.insert("Invisible".into(), Tag::Byte(i8::from(a.invisible)));
-    out.insert("Small".into(), Tag::Byte(i8::from(a.small)));
-    out.insert("ShowArms".into(), Tag::Byte(i8::from(a.show_arms)));
-    out.insert("DisabledSlots".into(), Tag::Int(a.disabled_slots));
-    out.insert("NoBasePlate".into(), Tag::Byte(i8::from(a.no_base_plate)));
-    if a.marker {
-        out.insert("Marker".into(), Tag::Byte(1));
-    } else {
-        out.remove(&"Marker".into());
-    }
-    // ArmorStand.addAdditionalSaveData: the `Pose` parts that are not default.
-    let pose: Vec<(&str, Tag)> = ArmorStand::POSE_KEYS
-        .into_iter()
-        .zip(a.pose)
-        .zip(ArmorStand::DEFAULT_POSE)
-        .filter(|((_, rotation), default)| rotation != default)
-        .map(|((key, rotation), _)| (key, floats(&rotation)))
-        .collect();
-    out.insert("Pose".into(), Tag::compound(pose));
-    out.finish()
-}
-/// The attribute every living entity's first tick makes (`removeFrost`).
-const SPEED_ATTRIBUTE: &str = "minecraft:movement_speed";
-/// Vanilla 26.3 `Entity.setXRot`: finite pitch is clamped after modulo 360,
-/// non-finite pitch resets to 0.0.
-fn normalize_pitch(pitch: f32) -> f32 {
-    if pitch.is_finite() {
-        (pitch % 360.0).clamp(-90.0, 90.0)
-    } else {
-        0.0
-    }
-}
-
-pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
-    let rot = rotation(tag);
-    let mut a = ArmorStand::new(id, position(tag)?, rot[0]);
-    // Entity.load calls ArmorStand.setYBodyRot, which only sets the old body
-    // and both head angles. Current body rotation starts at zero.
-    a.body_yaw = 0.0;
-    a.pitch = normalize_pitch(rot[1]);
-    // Entity.load ends with setOldPosAndRot.
-    a.previous_pitch = a.pitch;
-    a.enchantment_fall_distance = float(tag.get("fall_distance")).unwrap_or(0.0);
-    // AttributeMap.load makes an instance for each saved attribute.
-    a.speed_instance = matches!(tag.get("attributes"), Some(Tag::List(list))
-        if list.iter().any(|attr| text(attr.get("id")).as_deref() == Some(SPEED_ATTRIBUTE)));
-    a.core.velocity = loaded_motion(tag);
-    a.health = float(tag.get("Health")).unwrap_or(20.0) as f32;
-    a.death_time = number(tag.get("DeathTime")).unwrap_or(0) as i16;
-    a.fire_ticks = i32::from(number(tag.get("Fire")).unwrap_or(0) as i16);
-    a.custom_name = tag.get("CustomName").map(name_text);
-    // Entity.load and LivingEntity.readAdditionalSaveData.
-    a.hurt_time = i32::from(number(tag.get("HurtTime")).unwrap_or(0) as i16);
-    a.air = number(tag.get("Air")).map_or(300, |v| v as i32);
-    a.fall_flying = flag(tag, "FallFlying");
-    a.impulse_grace =
-        number(tag.get("current_impulse_context_reset_grace_time")).map_or(0, |v| v as i32);
-    a.name_visible = flag(tag, "CustomNameVisible");
-    if let Some(eq) = tag.get("equipment") {
-        a.equipment = sunrise_items::equipment::Equipment::read(eq);
-    }
-    a.live.load(tag.get("attributes"), |_| true);
-    a.small = flag(tag, "Small");
-    a.show_arms = flag(tag, "ShowArms");
-    a.disabled_slots = number(tag.get("DisabledSlots")).unwrap_or(0) as i32;
-    a.no_base_plate = flag(tag, "NoBasePlate");
-    a.invisible = flag(tag, "Invisible");
-    a.marker = flag(tag, "Marker");
-    a.no_gravity = flag(tag, "NoGravity");
-    a.ground.on_ground = flag(tag, "OnGround");
-    // ArmorStand.readAdditionalSaveData: each part of `Pose` that is a list of
-    // three numbers, the others staying at their defaults.
-    if let Some(pose) = tag.get("Pose") {
-        for (rotation, key) in a.pose.iter_mut().zip(ArmorStand::POSE_KEYS) {
-            if let Some(Tag::List(values)) = pose.get(key)
-                && values.len() == 3
-            {
-                for (r, v) in rotation.iter_mut().zip(values) {
-                    *r = float(Some(v)).unwrap_or(0.0) as f32;
-                }
-            }
-        }
-    }
-    Some(a)
-}
 /// `AbstractBoat.addAdditionalSaveData` / `ContainerEntity.addChestVehicleSaveData`:
 /// only chest boats own container fields; a pending table replaces `Items`.
 /// Ordinary slots use `ContainerHelper.saveAllItems` through the existing item encoder.
@@ -1862,6 +1264,65 @@ mod spell_ticks_nbt_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::entities::{ArmorStand, ExperienceOrb, ItemEntity};
+
+    #[test]
+    fn mob_fire_vanilla_save_keeps_the_low_short() {
+        use super::*;
+        use sunrise_core::nbt::{Limits, NamedTag, read_named, write_named};
+
+        let kind = crate::mobs::sensor_scan_tests::kind();
+        let types = [(kind.id.clone(), Arc::clone(&kind))].into();
+        let mut mob = Mob::new(1, kind, Vec3::ZERO, 0.0);
+        let raw = Tag::compound([("Fire", Tag::Int(1234))]);
+        let save = |mob: &Mob| {
+            mob_to_nbt(
+                mob,
+                [1, 2, 3, 4],
+                Some(&raw),
+                None,
+                |_| None,
+                &Default::default(),
+            )
+        };
+        let named = |tag| NamedTag {
+            name: "".into(),
+            tag,
+        };
+
+        mob.fire_ticks = 0;
+        let zero = save(&mob);
+        assert_eq!(zero.get("Fire"), Some(&Tag::Short(0)));
+        for (ticks, short) in [
+            (160, 160_i16),
+            (32_767, 32_767),
+            (-32_768, -32_768),
+            (32_768, -32_768),
+            (40_000, -25_536),
+            (-32_769, 32_767),
+        ] {
+            mob.fire_ticks = ticks;
+            let saved = save(&mob);
+            let expected_fire = Tag::Short(short);
+            assert_eq!(saved.get("Fire"), Some(&expected_fire), "{ticks}");
+
+            let mut expected = zero.clone();
+            put(&mut expected, "Fire", expected_fire);
+            let bytes = write_named(&named(saved), Limits::saved()).unwrap();
+            assert_eq!(
+                bytes,
+                write_named(&named(expected), Limits::saved()).unwrap(),
+                "{ticks}"
+            );
+            let restored = read_named(&bytes, Limits::saved()).unwrap().0.tag;
+            assert_eq!(
+                mob_from_nbt(&restored, &types, 2, None).unwrap().fire_ticks,
+                i32::from(short),
+                "{ticks}",
+            );
+        }
+    }
+
     /// `ItemEntity.readAdditionalSaveData` reads `Age` and `PickupDelay` with
     /// `getShortOr`: an int tag is narrowed (`IntTag.shortValue`,
     /// `(short)(value & 65535)`), so 40000 is -25536 and 65536 is 0.
@@ -2907,6 +2368,7 @@ mod tests {
                 life: 9,
                 shake: 3,
                 dealt_damage: true,
+                critical: true,
                 pickup: Pickup::CreativeOnly,
                 left_owner: true,
                 has_been_shot: true,
@@ -2931,6 +2393,9 @@ mod tests {
         assert_eq!(tag.get("OnGround"), Some(&Tag::Byte(1)));
         assert_eq!((t.in_ground, t.life, t.shake), (true, 9, 3));
         assert_eq!((t.dealt_damage, t.pickup), (true, Pickup::CreativeOnly));
+        // `AbstractArrow.addAdditionalSaveData`: `crit` is `isCritArrow()`.
+        assert!(t.critical);
+        assert_eq!(tag.get("crit"), Some(&Tag::Byte(1)));
         assert!(t.left_owner && t.has_been_shot);
         assert_eq!(t.owner, Some([5, 6, 7, 8]));
         assert_eq!((t.yaw, t.pitch), (10.0, 20.0));
@@ -3130,13 +2595,11 @@ mod tests {
     }
 
     #[test]
-    fn falling_decode_modern_boundary_keeps_shared_legacy_reader() {
+    fn falling_decode_modern_boundary_reads_only_the_current_keys() {
         let registry = falling_decode_registry();
+        // `BlockStateFieldNamesFix` (5006) renamed `Name`: `BlockState.CODEC` refuses it.
         let legacy = Tag::compound([("Name", string("minecraft:gravel"))]);
-        assert_eq!(
-            state_from_nbt(&registry, &legacy),
-            registry.default_state("minecraft:gravel")
-        );
+        assert_eq!(state_from_nbt(&registry, &legacy), None);
         for (state, expected) in [
             (string("minecraft:sand"), "minecraft:sand"),
             (
@@ -3151,6 +2614,66 @@ mod tests {
             put(&mut input, "BlockState", state);
             let saved = falling_decode_save(&registry, &input);
             assert_eq!(saved.get("BlockState"), Some(&string(expected)));
+        }
+    }
+
+    /// `StateDefinition.appendPropertyCodec`: a missing, bad or unknown property leaves the rest.
+    #[test]
+    fn block_state_codec_reads_each_property_alone() {
+        let state = |facing: &str, half: &str| {
+            Tag::compound([
+                ("id", string("minecraft:oak_stairs")),
+                (
+                    "properties",
+                    Tag::compound([("facing", string(facing)), ("half", string(half))]),
+                ),
+            ])
+        };
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(sunrise_world::DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![
+                    string("minecraft:sand"),
+                    state("north", "bottom"),
+                    state("north", "top"),
+                    state("east", "bottom"),
+                    state("east", "top"),
+                ]),
+            ),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:sand", Tag::Int(0)),
+                    ("minecraft:oak_stairs", Tag::Int(1)),
+                ]),
+            ),
+        ]))
+        .unwrap();
+        let stairs = r#"id:"minecraft:oak_stairs""#;
+        let read: [String; 7] = [
+            format!(r#"{{{stairs},properties:{{facing:"east"}}}}"#),
+            r#"{id:"oak_stairs",properties:{facing:"east",half:"top"}}"#.into(),
+            format!(r#"{{{stairs},properties:{{facing:"up",half:"top"}}}}"#),
+            format!(r#"{{{stairs},properties:{{facing:"east",color:"red"}}}}"#),
+            format!(r#"{{{stairs},properties:{{facing:1,half:"top"}}}}"#),
+            format!(r#"{{{stairs},Properties:{{facing:"east"}}}}"#),
+            r#""minecraft:oak_stairs""#.into(),
+        ];
+        for (snbt, id) in read.iter().zip([3, 4, 2, 3, 2, 1, 1]) {
+            let tag = sunrise_core::nbt::parse_snbt(snbt).unwrap().0;
+            let id = Some(BlockStateId(id));
+            assert_eq!(state_from_nbt(&registry, &tag), id, "{snbt}");
+            assert_eq!(falling_state_from_nbt(&registry, &tag), id, "{snbt}");
+        }
+        let sand = Some(BlockStateId(0));
+        for snbt in [
+            r#"{Name:"minecraft:oak_stairs"}"#,
+            r#"{id:"minecraft:missing"}"#,
+        ] {
+            let tag = sunrise_core::nbt::parse_snbt(snbt).unwrap().0;
+            assert_eq!(state_from_nbt(&registry, &tag), None, "{snbt}");
+            assert_eq!(falling_state_from_nbt(&registry, &tag), sand, "{snbt}");
         }
     }
 
@@ -4146,6 +3669,7 @@ mod tests {
                 life: 0,
                 shake: 0,
                 dealt_damage: false,
+                critical: loaded.critical,
                 pickup: loaded.pickup,
                 left_owner: loaded.left_owner,
                 has_been_shot: loaded.has_been_shot,
@@ -4164,6 +3688,46 @@ mod tests {
         assert!(tag.get("LeftOwner").is_none());
         assert_eq!(tag.get("HasBeenShot"), Some(&Tag::Byte(0)));
         assert_eq!(tag.get("pickup"), Some(&Tag::Byte(0)));
+    }
+    /// `AbstractArrow` NBT save/load round-trips `crit` for both false and true.
+    #[test]
+    fn a_trident_round_trips_its_crit_flag() {
+        let item = ItemStack::new("minecraft:trident", 1);
+        for crit in [false, true] {
+            let tag = trident_to_nbt(
+                &TridentSave {
+                    position: Vec3::new(7.5, 0.0, 7.5),
+                    motion: Vec3::ZERO,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    in_ground: false,
+                    life: 0,
+                    shake: 0,
+                    dealt_damage: false,
+                    critical: crit,
+                    pickup: Pickup::Disallowed,
+                    left_owner: false,
+                    has_been_shot: false,
+                    owner: None,
+                    no_gravity: false,
+                    on_ground: false,
+                    fire_ticks: 0,
+                    fall_distance: 0.0,
+                    sound_event: TRIDENT_HIT_GROUND,
+                    item: &item,
+                },
+                [0; 4],
+                None,
+                &Default::default(),
+            );
+            assert_eq!(tag.get("crit"), Some(&Tag::Byte(i8::from(crit))));
+            assert_eq!(trident_from_nbt(&tag).unwrap().critical, crit);
+        }
+        // An absent `crit` is false, a nonzero one true (getBooleanOr).
+        let absent = Tag::compound([("Pos", doubles(&[0.0, 0.0, 0.0]))]);
+        assert!(!trident_from_nbt(&absent).unwrap().critical);
+        let sentinel = Tag::compound([("Pos", doubles(&[0.0, 0.0, 0.0])), ("crit", Tag::Byte(2))]);
+        assert!(trident_from_nbt(&sentinel).unwrap().critical);
     }
     #[test]
     fn orbs_keep_their_count() {

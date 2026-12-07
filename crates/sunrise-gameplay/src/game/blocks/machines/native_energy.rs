@@ -731,10 +731,10 @@ mod tests {
                 }
                 if id == "powah_repro:creative_cell" || id == "powah_repro:basic_cell" {
                     let host = event.subject.host();
-                    let (Some(level), Some(pos)) = (handle.level(host), handle.position(host))
-                    else {
+                    let Some(pos) = handle.position(host) else {
                         return;
                     };
+                    let level = handle.level();
                     let next_pos = if id == "powah_repro:creative_cell" {
                         [pos[0] + 1, pos[1], pos[2]]
                     } else {

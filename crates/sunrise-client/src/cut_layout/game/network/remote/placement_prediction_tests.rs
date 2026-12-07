@@ -339,6 +339,7 @@ fn placement_and_prediction_choose_from_their_local_item_providers() {
                     yaw: 0.0,
                     pitch: 0.0,
                     sneaking: false,
+                    rotation: None,
                 },
                 item: "minecraft:oak_log".to_owned(),
                 can_use_game_master_blocks: false,

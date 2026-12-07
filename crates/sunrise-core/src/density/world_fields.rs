@@ -93,6 +93,9 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        Some((1, vec![&self.fallback]))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -115,6 +118,9 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        Some((1, vec![&self.input]))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

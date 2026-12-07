@@ -490,6 +490,10 @@ pub struct BiomeResolver<'a> {
     search: ClimateSearch<'a, String>,
 }
 impl<'a> BiomeResolver<'a> {
+    /// Clears the previous-leaf search cache so the next query matches a fresh resolver.
+    pub fn reset(&mut self) {
+        self.search.reset();
+    }
     pub fn sample(
         &mut self,
         context: &mut SamplerContext,

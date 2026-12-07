@@ -23,11 +23,11 @@ NIGHTLY = ROOT / ".github/workflows/nightly-build.yml"
 SMOKE = ROOT / "tools/ci/game_smoke.sh"
 
 
-# Each build leg's runner: (Blacksmith's, GitHub's with BLACKSMITH=off).
+# Each build leg's GitHub-hosted runner.
 RUNNERS = {
-    "linux": ("blacksmith-16vcpu-ubuntu-2204", "ubuntu-22.04"),
-    "windows": ("blacksmith-16vcpu-windows-2025", "windows-latest"),
-    "macos": ("blacksmith-12vcpu-macos-15", "macos-15"),
+    "linux": "ubuntu-22.04",
+    "windows": "windows-latest",
+    "macos": "macos-15",
 }
 
 
@@ -39,7 +39,7 @@ class NightlyRoutingTests(unittest.TestCase):
         expressions["exporters"] = yaml.safe_load(EXPORTERS.read_text())["jobs"]["exporters"]["runs-on"][3:-2]
         smoke = game["linux-smoke"]
         smoke_if = smoke["if"][3:-2]
-        rows = game["build"]["strategy"]["matrix"]["include"]
+        rows = json.loads(game["plan"]["steps"][0]["env"]["ALL"])
         self.assertEqual({row["name"] for row in rows}, RUNNERS.keys())
         linux = next(row for row in rows if row["name"] == "linux")
         download = next(step for step in smoke["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
@@ -60,32 +60,31 @@ console.log(JSON.stringify(eval(expression)));
             return json.loads(result.stdout)
         bookkeeping = next(job["runs-on"][3:-2] for job in yaml.safe_load(NIGHTLY.read_text())["jobs"].values()
                            if "NIGHTLY_BOOKKEEPING_RUNNER" in job.get("runs-on", ""))
-        for configured, disabled, trusted, dyna, blacksmith in itertools.product(
-            [False, True], [False, True], [False, True], [None, "false", "true"], [None, "off"]
+        for configured, disabled, trusted, dyna in itertools.product(
+            [False, True], [False, True], [False, True], [None, "false", "true"]
         ):
             variables = {"SELF_HOSTED_CI": "off" if disabled else "all"}
             if dyna is not None:
                 variables["DYNA_CI_SELF_HOSTED"] = dyna
-            if blacksmith:
-                variables["BLACKSMITH"] = blacksmith
             override = configured and dyna == "true"
             if configured:
                 variables.update({"NIGHTLY_LINUX_RUNNER": '"dyna-large"', "NIGHTLY_EXPORTERS_RUNNER": '"dyna-large"', "NIGHTLY_BOOKKEEPING_RUNNER": '"dyna-small"'})
-            with self.subTest(configured=configured, disabled=disabled, trusted=trusted, dyna=dyna, blacksmith=blacksmith):
-                # Exporters: Dyna's runner for an untrusted build when it is configured, else GitHub's.
-                self.assertEqual(evaluate(expressions["exporters"], {}, trusted), "dyna-large" if override and not trusted else "ubuntu-latest")
+            with self.subTest(configured=configured, disabled=disabled, trusted=trusted, dyna=dyna):
+                # Exporters: private-data runner for an untrusted build whenever NIGHTLY_EXPORTERS_RUNNER is set.
+                self.assertEqual(evaluate(expressions["exporters"], {}, trusted), "dyna-large" if configured and not trusted else "ubuntu-latest")
                 expected_bookkeeping = "dyna-small" if override else ("ubuntu-latest" if disabled else ["self-hosted", "linux", "sunrise-light"])
                 self.assertEqual(evaluate(bookkeeping, {}, trusted), expected_bookkeeping)
-                self.assertEqual(evaluate(smoke_if, {}, trusted), not trusted and override)
-                if not trusted and override:
+                self.assertEqual(evaluate(smoke_if, {}, trusted), not trusted and configured)
+                if not trusted and configured:
                     self.assertEqual(evaluate(expressions["linux-smoke"], {}, trusted), "dyna-large")
                 for row in rows:
                     if row["name"] == "linux":
                         self.assertEqual(row["os"], "ubuntu-22.04", "shipped Linux binaries keep the documented libc baseline")
-                    # Every leg on its Blacksmith machine, or with BLACKSMITH=off on GitHub's.
-                    expected = RUNNERS[row["name"]][blacksmith == "off"]
                     with self.subTest(entry=row["name"]):
-                        self.assertEqual(evaluate(expressions["build"], row, trusted), expected)
+                        self.assertEqual(evaluate(expressions["build"], row, trusted), RUNNERS[row["name"]])
+        variables = {"SELF_HOSTED_CI": "off", "NIGHTLY_LINUX_RUNNER": '"ubuntu-latest"', "NIGHTLY_EXPORTERS_RUNNER": '"ubuntu-latest"'}
+        self.assertEqual(evaluate(expressions["exporters"], {}, False), "ubuntu-latest")
+        self.assertFalse(evaluate(smoke_if, {}, False))
         for repository, trusted, row in itertools.product(["sunrise-org/sunrise", "horizon-rust/horizon"], [False, True], rows):
             with self.subTest(repository=repository, trusted=trusted, entry=row["name"]):
                 if repository == "sunrise-org/sunrise":
@@ -104,10 +103,11 @@ console.log(JSON.stringify(eval(state.expression)));
 """
         prebuilt = yaml.safe_load((ROOT / ".github/workflows/prebuilt-game-build.yml").read_text())
         legs = json.loads(prebuilt["jobs"]["fresh"]["steps"][1]["env"]["ALL"])
-        game = yaml.safe_load(GAME.read_text())["jobs"]["build"]
-        builds = {"game": (game, game["strategy"]["matrix"]["include"]), "sdk": (prebuilt["jobs"]["build"], legs)}
+        game_jobs = yaml.safe_load(GAME.read_text())["jobs"]
+        game_rows = json.loads(game_jobs["plan"]["steps"][0]["env"]["ALL"])
+        builds = {"game": (game_jobs["build"], game_rows), "sdk": (prebuilt["jobs"]["build"], legs)}
         switches = [None, "off", "on", "true"]
-        platforms = ["DEV_ON_DYNA_LINUX", "DEV_ON_DYNA_WINDOWS", "DEV_ON_DYNA_MACOS"]
+        platforms = ["CUSTOM_RUNNER_LINUX", "CUSTOM_RUNNER_WINDOWS", "CUSTOM_RUNNER_MACOS"]
 
         def runs_on(job, row, variables, dev):
             state = {"expression": job["runs-on"][3:-2], "matrix": row, "vars": variables, "inputs": {"dev": dev}}
@@ -115,45 +115,31 @@ console.log(JSON.stringify(eval(state.expression)));
                                     capture_output=True, check=True)
             return json.loads(result.stdout)
 
-        for (what, (job, rows)), switch, every, dev in itertools.product(builds.items(), switches, switches, [False, True]):
-            variables = {"BLACKSMITH": "off"}
-            if switch is not None:
-                variables["BLACKSMITH_DEV_MACOS"] = switch
-            if every is not None:
-                variables["BLACKSMITH_DEV"] = every
+        for (what, (job, rows)), platform, value, dev in itertools.product(
+                builds.items(), platforms, switches, [False, True]):
             for row in rows:
-                with self.subTest(build=what, switch=switch, every=every, dev=dev, leg=row["name"]):
-                    blacksmith = dev and (every == "on" or (switch == "on" and row["os"] == "macos-15"))
-                    self.assertEqual(runs_on(job, row, variables, dev), row["blacksmith"] if blacksmith else row["os"])
-
-        # Each DEV_ON_DYNA_<platform>=on moves that platform's legs, game and SDK, to Dyna's runner in a Dev release
-        # whatever the Blacksmith switches say; no other leg moves, and nothing moves for a value but `on` or without dev.
-        for (what, (job, rows)), platform, value, blacksmiths, dev in itertools.product(
-                builds.items(), platforms, switches, [{}, {"BLACKSMITH_DEV": "on"}], [False, True]):
-            for row in rows:
-                with self.subTest(build=what, platform=platform, value=value, blacksmiths=blacksmiths, dev=dev, leg=row["name"]):
-                    variables = {"BLACKSMITH": "off", **blacksmiths, **({} if value is None else {platform: value})}
-                    expected = row["os"] if not blacksmiths else row["blacksmith"]
-                    if dev and value == "on" and row["dyna"] == platform:
-                        expected = "dyna-large"
-                    elif not dev:
-                        expected = row["os"]
+                with self.subTest(build=what, platform=platform, value=value, dev=dev, leg=row["name"]):
+                    variables = {} if value is None else {platform: value}
+                    expected = "sunrise-large" if value == "on" and row["dyna"] == platform else row["os"]
                     self.assertEqual(runs_on(job, row, variables, dev), expected)
 
     @needs_runner_shell
     def test_any_missing_leg_holds_the_build(self):
         decide = next(step["run"] for step in yaml.safe_load(GAME.read_text())["jobs"]["legs"]["steps"] if "run" in step)
         legs = ("linux", "windows", "macos")
-        for absent in [None, *legs]:
-            with self.subTest(absent=absent), tempfile.TemporaryDirectory() as folder:
-                for leg in legs:
-                    if leg != absent:
-                        os.makedirs(f"{folder}/legs/leg-{leg}")
-                output = Path(folder, "output")
-                ran = subprocess.run([BASH, "-c", decide], cwd=folder, capture_output=True, text=True,
-                                     env={**os.environ, "GITHUB_OUTPUT": str(output)})
-                self.assertEqual(ran.returncode == 0, absent is None, ran.stdout)
-                self.assertEqual(output.exists() and output.read_text() == "complete=true\n", absent is None)
+        for include_macos in ("true", "false"):
+            required = legs if include_macos == "true" else ("linux", "windows")
+            for absent in [None, *legs]:
+                with self.subTest(include_macos=include_macos, absent=absent), tempfile.TemporaryDirectory() as folder:
+                    for leg in legs:
+                        if leg != absent:
+                            os.makedirs(f"{folder}/legs/leg-{leg}")
+                    output = Path(folder, "output")
+                    ran = subprocess.run([BASH, "-c", decide], cwd=folder, capture_output=True, text=True,
+                                         env={**os.environ, "GITHUB_OUTPUT": str(output), "INCLUDE_MACOS": include_macos})
+                    ok = absent is None or absent not in required
+                    self.assertEqual(ran.returncode == 0, ok, ran.stdout)
+                    self.assertEqual(output.exists() and output.read_text() == "complete=true\n", ok)
 
     def test_build_timings_are_a_report_and_never_a_signed_or_released_asset(self):
         game = yaml.safe_load(GAME.read_text())

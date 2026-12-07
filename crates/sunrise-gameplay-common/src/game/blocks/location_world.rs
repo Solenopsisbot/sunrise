@@ -32,6 +32,8 @@ pub(in crate::game) struct LevelLocation<'a> {
     pub(in crate::game) registry: &'a BlockRegistry,
     pub(in crate::game) facts: &'a BlockFacts,
     pub(in crate::game) biomes: &'a Biomes,
+    /// `BiomeManager`'s zoom of this level, for `LevelReader.getBiome`.
+    pub(in crate::game) biome_zoom: sunrise_core::biome::BiomeZoom,
     pub(in crate::game) items: &'a Items,
     pub(in crate::game) collision: &'a BlockCollisionRegistry<'a>,
     pub(in crate::game) hoppers: &'a HashMap<Pos, HopperState>,
@@ -77,9 +79,8 @@ impl World for LevelLocation<'_> {
     }
     fn biome(&self, p: [i32; 3]) -> String {
         self.world
-            .chunks
-            .get(&(p[0] >> 4, p[2] >> 4))
-            .map(|c| self.biomes.get(c.biome(p[0], p[1], p[2])).name.clone())
+            .biome_name_at_loaded_or(self.biome_zoom, self.biomes, p[0], p[1], p[2], false)
+            .map(str::to_owned)
             .unwrap_or_default()
     }
     fn structures(&self, p: [i32; 3]) -> Vec<String> {
@@ -170,6 +171,7 @@ impl crate::game::GameLevel<'_> {
             registry: self.registry,
             facts: self.facts,
             biomes: self.biomes,
+            biome_zoom: self.biome_zoom,
             items: self.items,
             collision: self.collision,
             hoppers: &*self.positions.hoppers,
