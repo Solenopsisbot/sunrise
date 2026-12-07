@@ -793,6 +793,94 @@ pub(in crate::game) mod tests {
         });
     }
 
+    /// Stopping an item use clears `stabbed` only for the acting player across `end_use` and empty-slot stops.
+    #[test]
+    #[ignore = "daily"]
+    fn stopping_item_use_clears_stabbed_only_for_acting_player() {
+        use crate::game::server_side::lan::LanSettings;
+        use sunrise_gameplay_common::game::server_side::native_item_places::tests::guest;
+        use sunrise_sim::lan::{NetConfig, hub::HubConfig};
+        with_uses(|game, _, host| {
+            let settings = LanSettings {
+                port: 0,
+                guest_commands: false,
+                force_game_mode: false,
+            };
+            let net = NetConfig {
+                listen: false,
+                announce: false,
+                ..NetConfig::lan(0, String::new(), 4)
+            };
+            let config = HubConfig {
+                default_game_mode: 0,
+                guest_commands: false,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: game.dim.id().to_owned(),
+                allow_flight: true,
+                seed: 0,
+                max_players: 4,
+                integrated: true,
+                levels: game.server.level_shapes.clone(),
+                level_seeds: game.server.levels.0.runtime.seeds(),
+            };
+            game.lan_host(settings, net, config).unwrap();
+            {
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                hub.guests.push(guest(2));
+                hub.guests.push(guest(3));
+            }
+            game.as_guest(2, |g| {
+                let slot = g.selected;
+                g.inventory[slot] = Some(ItemStack::new("minecraft:iron_spear", 1));
+            })
+            .unwrap();
+            let guest2 = game.living(game.entity(21).unwrap()).unwrap();
+            game.server.stabbed.insert((None, 100), 10);
+            game.server.stabbed.insert((Some(2), 101), 10);
+            game.server.stabbed.insert((Some(3), 102), 10);
+            // Guest `end_use` clears only that guest's `stabbed` entries.
+            assert!(game.living_start_using_item(guest2, Hand::Main));
+            assert!(game.server.stabbed.contains_key(&(Some(2), 101)));
+            assert!(game.living_stop_using_item(guest2));
+            assert!(!game.server.stabbed.contains_key(&(Some(2), 101)));
+            assert!(game.server.stabbed.contains_key(&(None, 100)));
+            assert!(game.server.stabbed.contains_key(&(Some(3), 102)));
+            // Guest `stop_active_item_use` `None` arm clears only that guest's `stabbed` entries.
+            game.server.stabbed.insert((Some(2), 103), 12);
+            game.as_guest(2, |g| {
+                let slot = g.selected;
+                g.using = Some((slot, 3));
+                g.use_start = Default::default();
+                g.inventory[slot] = None;
+            })
+            .unwrap();
+            assert!(game.living_stop_using_item(guest2));
+            assert_eq!(game.living_used_item_hand(guest2), None);
+            assert!(!game.server.stabbed.contains_key(&(Some(2), 103)));
+            assert!(game.server.stabbed.contains_key(&(None, 100)));
+            assert!(game.server.stabbed.contains_key(&(Some(3), 102)));
+            // Host (`lan_acting == None`) clears only `None` entries across both stop paths.
+            game.common.inventory[game.common.selected] =
+                Some(ItemStack::new("minecraft:iron_spear", 1));
+            assert!(game.living_start_using_item(host, Hand::Main));
+            assert!(game.server.stabbed.contains_key(&(None, 100)));
+            assert!(game.living_stop_using_item(host));
+            assert!(!game.server.stabbed.contains_key(&(None, 100)));
+            assert!(game.server.stabbed.contains_key(&(Some(3), 102)));
+            game.server.stabbed.insert((None, 104), 14);
+            game.common.using = Some((game.common.selected, 3));
+            game.common.use_start = Default::default();
+            game.common.inventory[game.common.selected] = None;
+            assert!(game.living_stop_using_item(host));
+            assert_eq!(game.living_used_item_hand(host), None);
+            assert!(!game.server.stabbed.contains_key(&(None, 104)));
+            assert!(game.server.stabbed.contains_key(&(Some(3), 102)));
+        });
+    }
+
     /// `stop_using_item` ends a mob's use (including charging pillagers) without release, sparing own timers.
     #[test]
     #[ignore = "daily"]

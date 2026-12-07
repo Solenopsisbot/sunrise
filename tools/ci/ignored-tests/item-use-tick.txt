@@ -9,6 +9,7 @@ sunrise-gameplay game::server_side::native_living_writes::tests::a_tick_replaces
 sunrise-gameplay game::server_side::native_living_writes::tests::a_zero_start_begins_but_a_cancelled_stop_only_skips_release lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::an_item_part_can_extend_the_last_tick_or_shorten_a_use lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::stopping_from_on_stop_using_finds_no_use lib daily resources
+sunrise-gameplay game::server_side::native_living_writes::tests::stopping_item_use_clears_stabbed_only_for_acting_player lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::tick_cancel_and_nonpositive_durations_finish_without_releasing lib daily resources
 sunrise-gameplay game::server_side::native_living_writes::tests::tick_completion_applies_the_finish_listeners_result_stack lib daily resources
 sunrise-sim mobs::illager::tests::a_stopped_pillager_cancels_charging_from_first_tick_and_does_not_resume_next_tick lib daily resources

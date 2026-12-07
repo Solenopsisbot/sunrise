@@ -273,6 +273,8 @@ impl crate::game::ServerGame<'_> {
             None => {
                 self.common.using = None;
                 self.common.use_start = Default::default();
+                let actor = self.server.lan_acting;
+                self.server.stabbed.retain(|(who, _), _| *who != actor);
                 self.server.living_flags_dirty = true;
             }
         }
@@ -342,6 +344,8 @@ impl crate::game::ServerGame<'_> {
     fn end_use(&mut self, stack: &ItemStack, hand: Hand, time_left: i32) {
         self.common.using = None;
         self.common.use_start = Default::default();
+        let actor = self.server.lan_acting;
+        self.server.stabbed.retain(|(who, _), _| *who != actor);
         self.server.living_flags_dirty = true;
         self.use_vibration(stack, "minecraft:item_interact_finish");
         self.stopped_using(stack, Some(self.own_entity_id()), hand, time_left);
