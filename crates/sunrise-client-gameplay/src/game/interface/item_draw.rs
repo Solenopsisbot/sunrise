@@ -46,6 +46,7 @@ struct ItemEntityDraw<'a> {
 #[cfg(feature = "client")]
 pub struct Env<'a, 'g> {
     game: &'a crate::game::ClientGame<'g>,
+    skip_tints: bool,
 }
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
@@ -170,6 +171,9 @@ impl ItemEnv for Env<'_, '_> {
         bound.select(self.game, &input, keys)
     }
     fn item_tint_source(&self, source: &RegisteredTintSource, stack: &StackView) -> i32 {
+        if self.skip_tints {
+            return -1;
+        }
         let Some(bound) = source.0.downcast_ref::<item_render::BoundTintSource>() else {
             return -1;
         };
@@ -482,7 +486,25 @@ fn use_duration(components: ComponentsView<'_>) -> i32 {
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
     pub fn item_env(&self) -> Env<'_, '_> {
-        Env { game: self }
+        Env {
+            game: self,
+            skip_tints: false,
+        }
+    }
+    /// Ownerless, levelless GUI model resolution skipping tint callbacks (for `item_sprites`).
+    pub(in crate::game) fn resolve_item_for_sprites(&self, stack: &ItemStack) -> ItemRenderState {
+        self.resolve_item_with_env(
+            stack,
+            DisplayContext::Gui,
+            None,
+            None,
+            0,
+            CitHand::Main,
+            Env {
+                game: self,
+                skip_tints: true,
+            },
+        )
     }
     pub(in crate::game::client_side) fn item_host(&self) -> Host<'_> {
         Host {
@@ -651,6 +673,19 @@ impl crate::game::ClientGame<'_> {
         seed: i32,
         hand: CitHand,
     ) -> ItemRenderState {
+        self.resolve_item_with_env(stack, display, owner, level, seed, hand, self.item_env())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_item_with_env(
+        &self,
+        stack: &ItemStack,
+        display: DisplayContext,
+        owner: Option<&OwnerState>,
+        level: Option<&LevelState>,
+        seed: i32,
+        hand: CitHand,
+        env: Env<'_, '_>,
+    ) -> ItemRenderState {
         let renderer = &self.client.client_pack.item_renderer;
         let (rule, glint) = renderer.cit.as_ref().map_or((None, None), |cit| {
             let item_max = self
@@ -672,7 +707,7 @@ impl crate::game::ClientGame<'_> {
             owner,
             level,
             seed,
-            &self.item_env(),
+            &env,
             rule,
         );
         if let Some(glint) = glint {
@@ -1530,7 +1565,7 @@ pub(in crate::game) mod tests {
         let mods: mod_api::Mods = vec![ModEntry::new("quiet", Box::new(Quiet))].into();
         mod_platform::testing::with_mods(mods, || {
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 assert!(!mod_api::__private::listened(HookId::ItemModelProperty));
                 assert!(!env.item_model_property("example:charged", &stack));
                 assert!(!mod_api::__private::listened(HookId::ItemModelProperty));
@@ -1543,7 +1578,7 @@ pub(in crate::game) mod tests {
             vec![ModEntry::new("charged", Box::new(Charged(calls.clone())))].into();
         mod_platform::testing::with_mods(mods, || {
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 for _ in 0..3 {
                     assert!(env.item_model_property("example:charged", &stack));
                 }
@@ -1627,7 +1662,7 @@ pub(in crate::game) mod tests {
                 .is_none()
             );
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 assert_eq!(env.item_model_range_property(&bound, &stack, &ctx), 0.25);
             });
         });
@@ -1734,7 +1769,7 @@ pub(in crate::game) mod tests {
                 .is_none()
             );
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 let one = StackView::new("minecraft:stick", 1);
                 let two = StackView::new("minecraft:stick", 2);
                 let dig = bound.decode_case(&serde_json::json!("dig")).unwrap();
@@ -1962,7 +1997,7 @@ pub(in crate::game) mod tests {
                 .is_none()
             );
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 assert_eq!(
                     drawn(&env, &bound, 1, &in_screen),
                     [("gui/empty".to_owned(), false), ("seed 7".to_owned(), true)]
@@ -2043,7 +2078,7 @@ pub(in crate::game) mod tests {
                     .is_none()
             );
             super::super::native_entity_refs::tests::with_client_game(|game| {
-                let env = Env { game };
+                let env = game.item_env();
                 let color = |stack| env.item_tint_source(&bound, stack) as u32;
                 assert_eq!(color(&one), 0xFFAA_BBCC);
                 assert_eq!(color(&two), 0xFF11_2233);

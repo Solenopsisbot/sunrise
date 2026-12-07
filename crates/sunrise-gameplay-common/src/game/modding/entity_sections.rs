@@ -198,13 +198,15 @@ pub struct PlayerMoveState {
 /// retain their typed refusal.
 pub struct LiveSectionHost {
     writer: Option<SectionWriter>,
+    client_side: bool,
     config_root: std::sync::Arc<std::path::Path>,
 }
 
 impl LiveSectionHost {
-    pub fn new(writer: Option<SectionWriter>) -> Self {
+    pub fn new(writer: Option<SectionWriter>, client_side: bool) -> Self {
         Self {
             writer,
+            client_side,
             config_root: mod_api::__private::RegistrationData::resolved_config_dir(),
         }
     }
@@ -386,6 +388,10 @@ impl mod_api::Host for LiveSectionHost {
     fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
         Some(mod_api::BackendRef::of(self))
     }
+
+    fn is_client_side(&self) -> bool {
+        self.client_side
+    }
 }
 
 impl mod_api::ServerHost for LiveSectionHost {}
@@ -415,7 +421,7 @@ pub fn tell_live(
                 }
             }
         };
-        let mut host = LiveSectionHost::new(Some(at));
+        let mut host = LiveSectionHost::new(Some(at), !server);
         let host = if server {
             mod_api::HostSide::Server(&mut host)
         } else {
@@ -733,3 +739,17 @@ use crate::game::side_ops::modapi_modding::ModapiModdingSideGameExt as _;
 use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 
 use crate::game::native_hooks::entity_entering_section::GameHooks as _;
+
+#[cfg(test)]
+mod tests {
+    use super::LiveSectionHost;
+    use mod_api::prelude::ClientRenderClientHost;
+
+    #[test]
+    fn live_section_host_fluid_look_returns_none_without_panicking() {
+        let host = LiveSectionHost::new(None, true);
+        let stack =
+            mod_api::FluidStack::new(mod_api::__private::parts_installation::fluid_key(0), 1000);
+        assert_eq!(host.fluid_look(&stack), None);
+    }
+}

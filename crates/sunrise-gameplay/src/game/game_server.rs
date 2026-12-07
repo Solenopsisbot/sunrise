@@ -2512,6 +2512,7 @@ impl crate::game::ServerGame<'_> {
             sunrise_gameplay_common::game::tables::WorldTablesExt::native_tag_items(self).is_some();
         let items = server_world_items!(self);
         let tag_items = tags_ready.then_some(items);
+        let attachment_decode_context = self.attachment_codec_context();
         let mut level = GameLevel {
             cake_probe: false,
             cake_requested: std::cell::Cell::new(false),
@@ -2522,8 +2523,8 @@ impl crate::game::ServerGame<'_> {
                 self.native_client_level()
             },
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
-            attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
-            attachment_decode_context: self.attachment_codec_context(),
+            transactions: &mut self.common.transactions,
+            attachment_decode_context,
             command_block_transition: None,
             positions: piston_carry_common::PositionState {
                 gateways: &mut self.server.be_anims.level.gateway_servers,

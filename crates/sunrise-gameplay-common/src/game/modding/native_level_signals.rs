@@ -384,6 +384,13 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
         )
     }
     #[inline]
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        crate::game::native_block_entity_read::part_holder(self.world(), Some(self.level), entity)
+    }
+    #[inline]
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         use mod_api::__private::game::Fields;
         (entity.fields().level == self.level)

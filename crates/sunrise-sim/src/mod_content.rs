@@ -1174,14 +1174,6 @@ pub fn resolved_resources_with(
     use sunrise_assets::resource_source::{Resource, ResourceRoot, ResourceSource};
     let base_source = ResourceSource::directory(base.to_path_buf());
     let loaded = load_layers(jar_store, mods)?;
-    let mut data = base_source
-        .list("data/")
-        .into_iter()
-        .map(|name| {
-            let resource = Resource::file(base_source.clone(), name.clone());
-            (name, resource)
-        })
-        .collect::<BTreeMap<_, _>>();
     let mut changes = BTreeMap::new();
     for group in &loaded {
         let declarations = format!("data/{}/sunrise/", group.source.id);
@@ -1215,16 +1207,13 @@ pub fn resolved_resources_with(
             }
         }
         if !generated_assets.is_empty() {
-            let mut files = base_source
-                .list("")
-                .into_iter()
-                .map(|name| {
-                    let resource = Resource::file(base_source.clone(), name.clone());
-                    (name, resource)
-                })
-                .collect::<BTreeMap<_, _>>();
-            files.extend(generated_assets);
-            assets_base = ResourceSource::indexed(files);
+            assets_base = ResourceSource::overlay_with_layers(
+                base_source.clone(),
+                generated_assets,
+                std::collections::BTreeSet::new(),
+                BTreeMap::new(),
+                None,
+            );
         }
     }
     let data_layers: std::sync::Arc<[(String, ResourceSource)]> = loaded
@@ -1241,22 +1230,30 @@ pub fn resolved_resources_with(
     // example trim materials and dimension effects). Selected asset packs
     // remain above the asset names without changing the server data source.
     if !changes.is_empty() {
-        let mut files = assets_base
-            .list("")
-            .into_iter()
-            .map(|name| {
-                let resource = Resource::file(assets_base.clone(), name.clone());
-                (name, resource)
-            })
-            .collect::<BTreeMap<_, _>>();
-        files.extend(changes.clone());
-        assets_base = ResourceSource::indexed(files);
+        assets_base = ResourceSource::overlay_with_layers(
+            assets_base,
+            changes.clone(),
+            std::collections::BTreeSet::new(),
+            BTreeMap::new(),
+            None,
+        );
     }
     let assets = merge_assets(assets_base, layer_sources)?;
-    data.extend(changes.clone());
+    let base_data = base_source.restricted_to_prefix("data/");
+    let data_source = if changes.is_empty() {
+        base_data
+    } else {
+        ResourceSource::overlay_with_layers(
+            base_data,
+            changes.clone(),
+            std::collections::BTreeSet::new(),
+            BTreeMap::new(),
+            None,
+        )
+    };
     Ok(ResourceRoot::new(prepared, cache, assets)
         .with_data(
-            ResourceSource::indexed(data),
+            data_source,
             ResourceSource::indexed_with_sources(changes, data_layers),
         )
         .with_mod_layers(mod_layers))
@@ -1281,17 +1278,22 @@ pub fn resolved_server_resources(
             if layer_sources.is_empty() {
                 return Ok(assets_base);
             }
-            let mut files = assets_base
-                .list("")
-                .into_iter()
-                .map(|name| (name.clone(), Resource::file(assets_base.clone(), name)))
-                .collect::<BTreeMap<_, _>>();
+            let mut overrides = BTreeMap::new();
             for (_, source) in layer_sources {
                 for name in source.list("assets/") {
-                    files.insert(name.clone(), Resource::file(source.clone(), name));
+                    overrides.insert(name.clone(), Resource::file(source.clone(), name));
                 }
             }
-            Ok(ResourceSource::indexed(files))
+            if overrides.is_empty() {
+                return Ok(assets_base);
+            }
+            Ok(ResourceSource::overlay_with_layers(
+                assets_base,
+                overrides,
+                std::collections::BTreeSet::new(),
+                BTreeMap::new(),
+                None,
+            ))
         },
     )
 }
@@ -1410,6 +1412,58 @@ pub fn check_jars(root: &Path, jar_store: &Path) -> std::result::Result<(), JarI
         return Err(JarInputsError::Missing(Box::new(missing)));
     }
     Ok(())
+}
+
+/// Stamp for code-only / assets-only overlays: hashes inventory, build/exe metadata, base path, manifest, and base table metadata.
+fn code_only_stamp(
+    base: &Path,
+    inventory: &sunrise_mod_package::enabled::EnabledMods,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let base = real_base(base)?;
+    let build = match crate::save::level_mods::build_commit() {
+        Some(commit) => commit.to_owned(),
+        None => {
+            let exe = std::env::current_exe()?;
+            let meta = fs::metadata(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+            let modified = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("exe {} {}", meta.len(), modified.as_nanos())
+        }
+    };
+    let resources =
+        String::from_utf8_lossy(&fs::read(base.join("sunrise-resources.json"))?).into_owned();
+    let mut parts = vec![
+        "sunrise mod content code-only 2".to_owned(),
+        serde_json::to_string(inventory)?,
+        build,
+        base.display().to_string(),
+        resources,
+    ];
+    for name in JSON_TABLES.iter().chain(&NBT_TABLES).chain(&TAG_BUNDLES) {
+        let path = base.join(name);
+        if path.exists() {
+            let m = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let modified = m
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            parts.push(format!(
+                "{} {} {}",
+                path.display(),
+                m.len(),
+                modified.as_nanos()
+            ));
+        }
+    }
+    let mut hasher = Sha256::new();
+    for part in &parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// What a content root is built from: this build of the game, the base's

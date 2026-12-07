@@ -768,8 +768,12 @@ pub fn resource_root_with_conditions(
     }
     // Resolved once: the stamp and the build must name the same directory.
     let base = &real_base(base)?;
-    let mut stamp = stamp(base, jar_store, mods, inventory)?;
-    if conditions.has_registered() {
+    let mut stamp = if has_content {
+        stamp(base, jar_store, mods, inventory)?
+    } else {
+        code_only_stamp(base, inventory)?
+    };
+    if has_content && conditions.has_registered() {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         stamp.hash(&mut hash);

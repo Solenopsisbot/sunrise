@@ -1999,6 +1999,15 @@ pub trait LevelHost {
     ) -> Result<crate::AttachmentBatch, crate::PartStateError> {
         Err(crate::PartStateError::Stale)
     }
+    /// Validates `entity` against this level's identity and live block-entity generation without snapshotting attachments.
+    // hidden: typed BlockEntityPartState write holder validation.
+    #[doc(hidden)]
+    fn block_entity_part_holder(
+        &self,
+        _entity: crate::BlockEntityRef,
+    ) -> Result<crate::Holder, crate::PartStateError> {
+        Err(crate::PartStateError::Stale)
+    }
     /// Read this level's copy of a block entity's saved data without identity or position
     /// metadata. This never loads chunks or opens loot containers. A mod holder
     /// without declared inventory slots exposes saved `Items` as mod-owned NBT

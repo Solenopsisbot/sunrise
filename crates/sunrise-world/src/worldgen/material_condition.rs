@@ -18,7 +18,7 @@ pub use density::MaterialDensitySources;
 pub use library::MaterialRuleLibrary;
 pub use noise::MaterialNoiseSources;
 use rule::CompiledRule;
-pub use rule::{BandRule, CompiledSurfaceRule, SurfaceFill, SurfaceVariants};
+pub use rule::{BandRule, CeilingDepthBound, CompiledSurfaceRule, SurfaceFill, SurfaceVariants};
 pub use rule::{MaterialRule, MaterialRuleError};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -730,6 +730,9 @@ pub struct MaterialConditions<R: RandomSource, S: MaterialSurfaceQueries> {
     rules: Vec<CompiledRule<R>>,
 }
 impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {
+    pub fn surface_mut(&mut self) -> &mut S {
+        &mut self.context.surface
+    }
     pub fn new(generation: WorldGenerationContext, root: R::Positional, surface: S) -> Self {
         let possible_biomes = surface.possible_biomes();
         Self::with_possible_biomes(generation, root, surface, possible_biomes)

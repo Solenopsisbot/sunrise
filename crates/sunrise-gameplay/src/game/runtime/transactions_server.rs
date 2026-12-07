@@ -518,34 +518,22 @@ impl crate::game::ServerGame<'_> {
     /// Keeps `holder`'s attachment map as it is, if a transaction is open and hasn't yet: a
     /// block entity's with the rest of it, any other's alone.
     pub(in crate::game) fn journal_attachments(&mut self, holder: Holder) {
+        if matches!(
+            holder,
+            Holder::BlockEntity(_) | Holder::Chunk(_) | Holder::Level
+        ) {
+            return self.common.transactions.journal_world_attachments(
+                self.common.dim,
+                &self.common.world,
+                &self.server.hoppers,
+                holder,
+            );
+        }
         let dim = self.common.dim;
-        let level = if matches!(holder, Holder::BlockEntity(_)) {
-            entities::open_in(&mut self.common.transactions, dim)
-        } else {
-            self.common.transactions.last_mut()
-        };
-        if let Some(level) = level {
+        if let Some(level) = self.common.transactions.last_mut() {
             level
                 .save_gate
                 .get_or_insert_with(sunrise_sim::join_seq::visibility::PassLease::enter);
-        }
-        // The chunk that a block entity's or chunk's map marks unsaved (`world_attachments`).
-        let chunk = match holder {
-            Holder::BlockEntity([x, _, z]) => Some((x >> 4, z >> 4)),
-            Holder::Chunk(chunk) => Some((chunk[0], chunk[1])),
-            _ => None,
-        };
-        if let Some(chunk) = chunk
-            && let Some(level) = entities::open_in(&mut self.common.transactions, dim)
-        {
-            let modified = &self.common.world.modified;
-            level
-                .chunk_marks
-                .entry(chunk)
-                .or_insert_with(|| modified.mark(chunk));
-        }
-        if let Holder::BlockEntity([x, y, z]) = holder {
-            return self.journal_block_entity((x, y, z));
         }
         let key = match holder {
             Holder::Player(uuid) => {

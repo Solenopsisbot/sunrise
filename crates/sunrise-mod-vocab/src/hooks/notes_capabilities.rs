@@ -14,7 +14,7 @@ pub trait Notes {
   `DrawContext::text_width(text)` measures what `native_text` draws, in GUI pixels, to lay text out before drawing
   it (`Font.width`). A sprite's own size is `gui_sprite(&id)`'s `size`, read once in `texture_atlas_stitched`.
   Diverges from upstream: there `native_text` takes an opaque `0xRRGGBB`.
-  Slot clicks keep their `SlotClicked` numbering: inputs, then results.
+  Slot clicks keep their `SlotClicked` numbering: inputs, then results, then `extra_inputs`, then `extra_outputs`.
 
 - `GameLevel::native_send_particles` on authoritative servers. It sends supported
   vanilla particles to nearby players. Block particles require a valid block state; item particles

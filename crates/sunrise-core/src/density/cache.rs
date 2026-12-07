@@ -136,4 +136,24 @@ impl DensitySampler for CachingDensitySampler {
         buffer.copy_from_slice(&cell.buffer);
         Ok(())
     }
+    fn sample_needed(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        needed: &[u64],
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        if !context.prepare_cache(self.id)? {
+            return self.input.sample_needed(context, buffer, volume, needed);
+        }
+        check_exact_buffer(buffer, volume)?;
+        if let Some(needed) = usable_mask(needed, volume) {
+            let columns = volume.sizes()[0] * volume.sizes()[2];
+            if needed[..columns].iter().all(|&mask| mask == 0) {
+                return Ok(());
+            }
+        }
+        self.sample_volume(context, buffer, volume)
+    }
 }

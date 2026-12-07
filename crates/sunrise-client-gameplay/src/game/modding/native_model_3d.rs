@@ -125,6 +125,7 @@ impl ClientGame<'_> {
                 color: shaded(0xFFFF_FFFF, face_shade(normal)),
                 normal,
                 cull: true,
+                translucent: false,
             });
         }
         // The scene's own projection, about the centre of the model's 0 to 1 cube.

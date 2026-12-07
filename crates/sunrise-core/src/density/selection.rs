@@ -29,6 +29,12 @@ impl RangeChoiceSampler {
     }
 }
 impl DensitySampler for RangeChoiceSampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        Some((
+            1,
+            vec![&self.input, &self.when_in_range, &self.when_out_of_range],
+        ))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -172,6 +178,16 @@ fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
     }
 }
 impl DensitySampler for LerpSampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        let mut inputs = vec![&self.alpha];
+        if let DensityValue::Sampler(s) = &self.first {
+            inputs.push(s);
+        }
+        if let DensityValue::Sampler(s) = &self.second {
+            inputs.push(s);
+        }
+        Some((1, inputs))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -275,6 +291,12 @@ impl IntervalSelectSampler {
     }
 }
 impl DensitySampler for IntervalSelectSampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        let mut inputs = Vec::with_capacity(1 + self.branches.len());
+        inputs.push(&self.input);
+        inputs.extend(self.branches.iter());
+        Some((1, inputs))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

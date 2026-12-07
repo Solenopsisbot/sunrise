@@ -176,6 +176,12 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         mod_api::LevelHost::block_entity_part_snapshot(self.level, entity, namespace, name)
     }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        mod_api::LevelHost::block_entity_part_holder(self.level, entity)
+    }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         mod_api::LevelHost::block_entity_data(self.level, entity)
     }
@@ -436,6 +442,20 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
         mod_api::LevelHost::block_entity_part_snapshot(self.base, entity, namespace, name)
     }
     #[inline]
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        use mod_api::__private::game::Fields;
+        let fields = entity.fields();
+        if self.base.fire_api_level() == Some(fields.level)
+            && self.block_entity_removed(fields.position)
+        {
+            return Err(mod_api::PartStateError::Stale);
+        }
+        mod_api::LevelHost::block_entity_part_holder(self.base, entity)
+    }
+    #[inline]
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         use mod_api::__private::game::Fields;
         if self.block_entity_removed(entity.fields().position) {
@@ -582,7 +602,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
     #[inline]
     fn attachment_read_scope(&self) -> mod_api::AttachmentReadScope<'_> {
-        mod_api::__private::game::attachment_read_scope(self.attachment_query_scopes)
+        mod_api::__private::game::attachment_read_scope(&self.transactions.attachment_query_scopes)
     }
     #[inline]
     fn block_entity_part_snapshot(
@@ -596,11 +616,18 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             self.api_level,
             self.native_authoritative,
             self.part_state_index,
-            self.attachment_query_scopes,
+            &self.transactions.attachment_query_scopes,
             self.attachment_decode_context.clone(),
             entity,
             (namespace, name),
         )
+    }
+    #[inline]
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        crate::game::native_block_entity_read::part_holder(self.world, self.api_level, entity)
     }
     #[inline]
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
@@ -784,6 +811,12 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
         if !self.native_authoritative {
             return Err(mod_api::AttachmentError::MissingHolder);
         }
+        self.transactions.journal_world_attachments(
+            self.side.dim,
+            self.world,
+            self.positions.hoppers,
+            holder,
+        );
         world_attachments(self.world, holder)
     }
 }
@@ -1254,6 +1287,12 @@ impl<
         name: &str,
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         mod_api::LevelHost::block_entity_part_snapshot(&*self.level, entity, namespace, name)
+    }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        mod_api::LevelHost::block_entity_part_holder(&*self.level, entity)
     }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         use mod_api::__private::game::Fields;

@@ -9,6 +9,7 @@
 use crate::game::{ClientGame, client_side::saving::ClientQuit, event_loop::EventLoopCtl};
 use mod_api::{
     ClientModifiers, InputType, KeyAction, ScreenFocus, ScreenScrollArea, ScreenTargets,
+    ScreenWidgetId,
 };
 use std::cell::Cell;
 use sunrise_client::{
@@ -183,21 +184,70 @@ impl ClientGame<'_> {
         input_type_from_narrator(self.client.narration.last_input_type())
     }
 
-    /// `ScreensClientHost::screen_focus`
-    /// (`ContainerEventHandler.getCurrentFocusPath` + `AbstractSliderButton.canChangeValue`).
-    /// Reads the live focused child from its owner: keyboard/arrow menu focus when active,
-    /// otherwise a click-focused mounted widget on the open screen.
+    /// `ScreensClientHost::screen_focus` (`ContainerEventHandler.getCurrentFocusPath` + slider edit state).
     pub fn screen_focus(&self) -> Option<ScreenFocus> {
         if let Some(target) = self.menu_focus_target() {
-            return Some(ScreenFocus::new(
-                target.rect,
-                self.menu_focus_slider_editing(),
-            ));
+            let widget = match target.kind {
+                Kind::Mounted { id, .. } => {
+                    let id = ScreenWidgetId::from_raw(id);
+                    let inner = self.client.screen_state.0.widgets.inner.borrow();
+                    inner
+                        .entries
+                        .iter()
+                        .any(|entry| entry.as_ref().is_some_and(|w| w.id == id))
+                        .then_some(id)
+                }
+                Kind::Row | Kind::Slot => None,
+                _ => self.engine_child_for(target),
+            };
+            return Some(
+                ScreenFocus::new(target.rect, self.menu_focus_slider_editing()).with_widget(widget),
+            );
         }
-        if let Some(rect) = self.client.screen_state.0.widgets.focused_rect() {
-            return Some(ScreenFocus::new(rect, false));
+        let widgets = &self.client.screen_state.0.widgets;
+        if let Some(rect) = widgets.focused_rect() {
+            return Some(ScreenFocus::new(rect, false).with_widget(widgets.focused_id()));
         }
         None
+    }
+
+    /// Resolve a non-mounted focus target via collector key metadata against live `engine_children` (never stale `children_cache`).
+    fn engine_child_for(&self, target: sunrise_client::widgets::Target) -> Option<ScreenWidgetId> {
+        let inner = self.client.screen_state.0.widgets.inner.borrow();
+        let is_live_visible =
+            |id: ScreenWidgetId, key: &sunrise_client::widgets::EngineWidgetKey| {
+                inner.engine_children.iter().any(|slot| slot.id == id)
+                    && inner
+                        .engine_overrides
+                        .overrides
+                        .get(key)
+                        .and_then(|ov| ov.visible)
+                        != Some(false)
+            };
+        let mut by_key = sunrise_client::widgets::last_drawn_targets_with_meta()
+            .into_iter()
+            .filter(|(drawn, _)| drawn.kind == target.kind && drawn.same_focus_target(target))
+            .filter_map(|(_, meta)| {
+                let key = meta.key?;
+                let id = *inner.engine_id_by_key.get(&key)?;
+                is_live_visible(id, &key).then_some(id)
+            });
+        if let Some(first) = by_key.next() {
+            return by_key.next().is_none().then_some(first);
+        }
+        let mut by_rect = inner.engine_children.iter().filter_map(|slot| {
+            let ov = inner.engine_overrides.overrides.get(&slot.key);
+            if ov.and_then(|ov| ov.visible) == Some(false) {
+                return None;
+            }
+            let rect = ov.and_then(|ov| ov.rect).unwrap_or(slot.default_rect);
+            rect.iter()
+                .zip(target.rect)
+                .all(|(a, b)| (a - b).abs() < 0.5)
+                .then_some(slot.id)
+        });
+        let first = by_rect.next()?;
+        by_rect.next().is_none().then_some(first)
     }
 
     /// `ScreensClientHost::screen_targets`

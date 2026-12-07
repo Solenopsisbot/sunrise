@@ -783,6 +783,8 @@ impl crate::game::ClientGame<'_> {
             // Packs that replace a leaf resource fall back to `Off` before the
             // reload marks every section dirty.
             game.client.streaming.leaf_culling = game.effective_leaf_culling();
+            // The new catalog's block model properties, before the sections mesh with it.
+            game.sync_block_model_properties();
             let context = game.worker_context();
             game.client
                 .streaming

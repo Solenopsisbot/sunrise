@@ -464,6 +464,62 @@ pub fn resources(
     let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
     let merged = merged_resources(&base, packs, &stacks);
     let mut filtered_leaves = base.cached_get::<FilteredLeaves>().is_some_and(|f| f.0);
+    if filters.is_empty() {
+        let mut overrides = BTreeMap::new();
+        for (name, (_, (_, source, inner))) in files {
+            overrides.insert(name, Resource::file(source, inner));
+        }
+        for (name, bytes) in merged {
+            overrides.insert(name, Resource::bytes(bytes));
+        }
+        let mut hidden_set: BTreeSet<String> = hidden.into_iter().collect();
+        if !overrides.contains_key(sunrise_core::prepared_files::FILE_NAME) {
+            hidden_set.insert(sunrise_core::prepared_files::FILE_NAME.to_owned());
+        }
+        let deprecated = VANILLA_LANG_DEPRECATIONS;
+        if base.contains(deprecated) {
+            overrides.insert(
+                deprecated.to_owned(),
+                Resource::file(base.clone(), deprecated.to_owned()),
+            );
+            hidden_set.remove(deprecated);
+        } else {
+            overrides.remove(deprecated);
+            hidden_set.insert(deprecated.to_owned());
+        }
+        let mut raw_overrides = BTreeMap::new();
+        let mut raw_hidden = BTreeSet::new();
+        let mut stacked = base.layers().cloned().unwrap_or_default();
+        for (name, provided) in layers {
+            if let Some((_, (_, source, inner))) = provided.last() {
+                raw_overrides.insert(name.clone(), Resource::file(source.clone(), inner.clone()));
+            }
+            let below = base.stack(&name);
+            let copies = provided
+                .into_iter()
+                .map(|(_, (_, source, inner))| Resource::file(source, inner));
+            stacked.insert(name, below.into_iter().chain(copies).collect());
+        }
+        if !raw_overrides.contains_key(sunrise_core::prepared_files::FILE_NAME) {
+            raw_hidden.insert(sunrise_core::prepared_files::FILE_NAME.to_owned());
+        }
+        stacked.retain(|name, _| {
+            overrides.contains_key(name) || (!hidden_set.contains(name) && base.contains(name))
+        });
+        let raw = ResourceSource::overlay_with_layers(
+            base.raw_pack_files().clone(),
+            raw_overrides,
+            raw_hidden,
+            BTreeMap::new(),
+            None,
+        );
+        let out =
+            ResourceSource::overlay_with_layers(base, overrides, hidden_set, stacked, Some(raw));
+        if filtered_leaves {
+            out.cached(|| FilteredLeaves(true));
+        }
+        return Ok(out);
+    }
     let mut index_base = |source: &ResourceSource, track_filtered: bool| -> BTreeMap<_, _> {
         source
             .list("")

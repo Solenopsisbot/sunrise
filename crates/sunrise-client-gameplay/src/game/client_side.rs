@@ -353,6 +353,9 @@ pub(in crate::game) mod native_audio_streams;
 #[path = "modding/native_block_entity_draw.rs"]
 pub mod native_block_entity_draw;
 #[cfg(feature = "client")]
+#[path = "modding/native_block_model_properties.rs"]
+pub(in crate::game) mod native_block_model_properties;
+#[cfg(feature = "client")]
 #[path = "modding/native_block_sprites.rs"]
 pub(in crate::game) mod native_block_sprites;
 #[cfg(all(test, feature = "client"))]

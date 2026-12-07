@@ -143,10 +143,26 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             if registry == "minecraft:game_rule" {
                 return self.ui.rules.registry().position(id).is_some();
             }
+            if registry == "minecraft:recipe_type" {
+                return names
+                    .builtin
+                    .get(registry)
+                    .is_some_and(|entries| recipe_type_has_entry(&entries.names, id));
+            }
             return network_id(names.builtin, names.dynamic, registry, id).is_some()
                 || self
                     .registry_datapacks(registry)
                     .is_some_and(|set| set.contains_entry(registry, id));
+        }
+        if registry == "minecraft:recipe_type" {
+            return published_or_sync_recipe_type_has_entry(
+                || {
+                    (self.is_logical_server() && self.native_lifecycle.epoch().is_some())
+                        .then(|| self.registry_sync())
+                        .flatten()
+                },
+                id,
+            );
         }
         if !self.is_logical_server() || self.native_lifecycle.epoch().is_none() {
             return false;
@@ -201,12 +217,29 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
         registry: &str,
         visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, RegistryReadError> {
+        let registry = normalized(registry);
+        if registry == "minecraft:recipe_type" {
+            if let Some(names) = self.side_remote_registry_names() {
+                let entries = names
+                    .builtin
+                    .get(&registry)
+                    .ok_or(RegistryReadError::UnknownRegistry)?;
+                return Ok(visit_recipe_types(&entries.names, visit));
+            }
+            return visit_published_or_sync_recipe_types(
+                || {
+                    (self.is_logical_server() && self.native_lifecycle.epoch().is_some())
+                        .then(|| self.registry_sync())
+                        .flatten()
+                },
+                visit,
+            );
+        }
         if !self.side_has_remote()
             && (!self.is_logical_server() || self.native_lifecycle.epoch().is_none())
         {
             return Err(RegistryReadError::Unavailable);
         }
-        let registry = normalized(registry);
         if let Some(dir) = Self::custom_registry(&registry) {
             for id in dir.entry_ids() {
                 if visit(&id.to_string()).is_break() {
@@ -394,6 +427,70 @@ fn network_id(builtin: &Builtin, dynamic: &Dynamic, registry: &str, id: &str) ->
                 .flatten()
         })
 }
+
+fn published_recipe_types() -> Option<Arc<[String]>> {
+    mod_api::__private::RegistrationData::initial_registry("minecraft:recipe_type")
+}
+
+fn recipe_type_has_entry(builtin_entries: &[String], id: &str) -> bool {
+    builtin_entries
+        .iter()
+        .any(|name| !name.is_empty() && name == id)
+        || mod_api::__private::parts_installation::has_recipe_type(id)
+}
+
+fn visit_recipe_types(
+    builtin_entries: &[String],
+    visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let flow = builtin_entries
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.is_empty())
+        .try_for_each(&mut *visit);
+    if flow.is_break() {
+        return flow;
+    }
+    mod_api::__private::parts_installation::visit_recipe_types(&mut |id| {
+        if builtin_entries.iter().any(|known| known == id) {
+            ControlFlow::Continue(())
+        } else {
+            visit(id)
+        }
+    })
+}
+
+fn published_or_sync_recipe_type_has_entry(
+    sync: impl FnOnce() -> Option<Arc<SyncData>>,
+    id: &str,
+) -> bool {
+    if let Some(entries) = published_recipe_types() {
+        return recipe_type_has_entry(&entries, id);
+    }
+    sync()
+        .and_then(|sync| {
+            sync.builtin
+                .get("minecraft:recipe_type")
+                .map(|entries| recipe_type_has_entry(&entries.names, id))
+        })
+        .unwrap_or(false)
+}
+
+fn visit_published_or_sync_recipe_types(
+    sync: impl FnOnce() -> Option<Arc<SyncData>>,
+    visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+) -> Result<ControlFlow<()>, RegistryReadError> {
+    if let Some(entries) = published_recipe_types() {
+        return Ok(visit_recipe_types(&entries, visit));
+    }
+    let sync = sync().ok_or(RegistryReadError::Unavailable)?;
+    let entries = sync
+        .builtin
+        .get("minecraft:recipe_type")
+        .ok_or(RegistryReadError::UnknownRegistry)?;
+    Ok(visit_recipe_types(&entries.names, visit))
+}
+
 fn visit_network_entries(
     builtin: &Builtin,
     dynamic: &Dynamic,
@@ -540,6 +637,11 @@ impl CodecRegistrySnapshot {
                 if registry == "minecraft:game_rule" {
                     return self.rules.position(id).is_some();
                 }
+                if registry == "minecraft:recipe_type" {
+                    return builtin
+                        .get(registry)
+                        .is_some_and(|entries| recipe_type_has_entry(&entries.names, id));
+                }
                 network_id(builtin, dynamic, registry, id).is_some()
                     || self
                         .datapacks_for(registry)
@@ -554,6 +656,9 @@ impl CodecRegistrySnapshot {
                 }
                 if registry == "minecraft:game_rule" {
                     return self.rules.position(id).is_some();
+                }
+                if registry == "minecraft:recipe_type" {
+                    return published_or_sync_recipe_type_has_entry(|| sync.clone(), id);
                 }
                 if registry == "minecraft:loot_table" {
                     return items.has_loot_table(id);
@@ -630,11 +735,20 @@ impl mod_api::__private::CodecRegistryBackend for CodecRegistrySnapshot {
                 if registry == "minecraft:game_rule" {
                     return Ok(self.rules.registry_ids().try_for_each(visit));
                 }
+                if registry == "minecraft:recipe_type" {
+                    let entries = builtin
+                        .get(&registry)
+                        .ok_or(RegistryReadError::UnknownRegistry)?;
+                    return Ok(visit_recipe_types(&entries.names, visit));
+                }
                 visit_network_entries(builtin, dynamic, &registry, visit)
             }
             CodecNetworkRegistries::Server { sync, lazy, items } => {
                 if registry == "minecraft:game_rule" {
                     return Ok(self.rules.registry_ids().try_for_each(visit));
+                }
+                if registry == "minecraft:recipe_type" {
+                    return visit_published_or_sync_recipe_types(|| sync.clone(), visit);
                 }
                 if registry == "minecraft:loot_table" {
                     return Ok(items.loot_table_ids().try_for_each(visit));
@@ -744,5 +858,247 @@ mod network_entry_tests {
         assert_eq!(items.id("minecraft:stick"), Some(1));
         assert_eq!(items.id("minecraft:Bad"), None);
         assert_eq!(items.id("minecraft:apple"), Some(5));
+    }
+
+    fn test_snapshot(network: CodecNetworkRegistries, is_client: bool) -> CodecRegistrySnapshot {
+        static BLOCKS: OnceLock<sunrise_world::registry::BlockRegistry> = OnceLock::new();
+        let block_registry = BLOCKS.get_or_init(|| {
+            sunrise_world::registry::BlockRegistry::from_facts_json(
+                br#"{"defaults":{"minecraft:air":0},"states":[["a",true,false,"","minecraft:air"]]}"#
+                    .as_slice(),
+            )
+            .unwrap()
+        });
+        CodecRegistrySnapshot {
+            is_client,
+            block_registry,
+            block_registries: Arc::new(sunrise_command::args::Registries::default()),
+            datapacks: None,
+            rules: Arc::new(sunrise_game_data::gamerules::RuleRegistry::vanilla()),
+            live_features: None,
+            generator: None,
+            network,
+        }
+    }
+
+    fn test_registration_data(
+        registries: BTreeMap<String, Vec<String>>,
+    ) -> mod_api::__private::RegistrationData {
+        mod_api::__private::RegistrationData::new(
+            registries,
+            BTreeMap::new(),
+            mod_api::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
+            mod_api::RuntimeEnvironment::new(
+                mod_api::Dist::DedicatedServer,
+                "26.3".into(),
+                "test".into(),
+                false,
+            ),
+        )
+    }
+
+    #[test]
+    fn recipe_type_registry_lists_vanilla_and_mod_types_without_serializers_or_open_world() {
+        use mod_api::__private::CodecRegistryBackend as _;
+        struct RecipeTypeMod;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for RecipeTypeMod {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                r.register_recipe_type("alloying");
+                r.register_recipe_type("grinding");
+                // A serializer sharing an independently registered type ID still lists once.
+                r.register_raw_recipe_serializer("grinding", "machine:grinding");
+                r.register_raw_recipe_serializer("grinder_json", "machine:grinding");
+                r.register_raw_recipe_serializer("crafting_extra", "minecraft:crafting");
+            }
+        }
+
+        let no_world = test_snapshot(
+            CodecNetworkRegistries::Server {
+                sync: None,
+                lazy: None,
+                items: Arc::new(sunrise_items::items::Items::default()),
+            },
+            false,
+        );
+
+        // Before publication and with no open world, the registry is unavailable.
+        assert_eq!(
+            no_world.visit_registry_entries("minecraft:recipe_type", &mut |_| panic!(
+                "unavailable registry visited"
+            )),
+            Err(RegistryReadError::Unavailable)
+        );
+        assert_eq!(
+            no_world.registry_entry("minecraft:recipe_type", "minecraft:smelting"),
+            None
+        );
+
+        // An available empty registry yields an empty list without panicking.
+        let empty_data = test_registration_data([("minecraft:recipe_type".into(), vec![])].into());
+        mod_platform::__private::with_test_registration_data(empty_data, || {
+            assert_eq!(
+                no_world.visit_registry_entries("minecraft:recipe_type", &mut |_| panic!(
+                    "empty registry visited"
+                )),
+                Ok(ControlFlow::Continue(()))
+            );
+            assert_eq!(
+                no_world.registry_entry("minecraft:recipe_type", "minecraft:smelting"),
+                None
+            );
+        });
+
+        let published = test_registration_data(
+            [(
+                "minecraft:recipe_type".into(),
+                vec![
+                    "minecraft:crafting".into(),
+                    "minecraft:smelting".into(),
+                    String::new(),
+                ],
+            )]
+            .into(),
+        );
+        let mods: Arc<[mod_api::ModEntry]> =
+            vec![mod_api::ModEntry::new("machine", Box::new(RecipeTypeMod))].into();
+        mod_platform::__private::with_test_registration_data(published, || {
+            mod_platform::testing::with_mods(mods.clone(), || {
+                mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+                // Readable once published without an open world; lists vanilla and mod types once.
+                let mut seen = Vec::new();
+                assert_eq!(
+                    no_world.visit_registry_entries("recipe_type", &mut |id| {
+                        seen.push(id.to_owned());
+                        ControlFlow::Continue(())
+                    }),
+                    Ok(ControlFlow::Continue(()))
+                );
+                seen.sort();
+                assert_eq!(
+                    seen,
+                    [
+                        "machine:alloying",
+                        "machine:grinding",
+                        "minecraft:crafting",
+                        "minecraft:smelting",
+                    ]
+                );
+                assert!(
+                    no_world
+                        .registry_entry("minecraft:recipe_type", "minecraft:smelting")
+                        .is_some()
+                );
+                assert!(
+                    no_world
+                        .registry_entry("minecraft:recipe_type", "machine:alloying")
+                        .is_some()
+                );
+                assert_eq!(
+                    no_world.registry_entry("minecraft:recipe_type", "machine:grinder_json"),
+                    None
+                );
+                assert_eq!(
+                    no_world.registry_entry("minecraft:recipe_type", "machine:crafting_extra"),
+                    None
+                );
+                // Published reads never invoke the server sync fallback (which loads recipes).
+                assert!(published_or_sync_recipe_type_has_entry(
+                    || panic!("published recipe_type lookup must not invoke sync fallback"),
+                    "machine:alloying",
+                ));
+                assert_eq!(
+                    visit_published_or_sync_recipe_types(
+                        || panic!("published recipe_type visit must not invoke sync fallback"),
+                        &mut |_| ControlFlow::Break(()),
+                    ),
+                    Ok(ControlFlow::Break(())),
+                );
+
+                // Early stop via ControlFlow::Break(()).
+                let mut visited = 0usize;
+                assert_eq!(
+                    no_world.visit_registry_entries("minecraft:recipe_type", &mut |_| {
+                        visited += 1;
+                        ControlFlow::Break(())
+                    }),
+                    Ok(ControlFlow::Break(()))
+                );
+                assert_eq!(visited, 1);
+
+                // Malformed inputs never panic.
+                for bad in ["", ":::", "bad id!!", "minecraft:not_a_registry"] {
+                    assert!(
+                        no_world
+                            .visit_registry_entries(bad, &mut |_| {
+                                panic!("invalid registry visited")
+                            })
+                            .is_err()
+                    );
+                    assert_eq!(no_world.registry_entry(bad, "minecraft:smelting"), None);
+                    assert_eq!(no_world.registry_entry("minecraft:recipe_type", bad), None);
+                }
+
+                // Remote client snapshot deduplicates builtin + mod recipe types and excludes serializers.
+                let builtin = Arc::new(
+                    Builtin::parse(
+                        r#"{"minecraft:recipe_type":{"entries":{
+                            "minecraft:crafting":{"protocol_id":0},
+                            "machine:grinding":{"protocol_id":1}
+                        }}}"#,
+                    )
+                    .unwrap(),
+                );
+                let remote = test_snapshot(
+                    CodecNetworkRegistries::Remote {
+                        builtin,
+                        dynamic: Arc::new(Dynamic::default()),
+                    },
+                    true,
+                );
+                let mut remote_seen = Vec::new();
+                assert_eq!(
+                    remote.visit_registry_entries("minecraft:recipe_type", &mut |id| {
+                        remote_seen.push(id.to_owned());
+                        ControlFlow::Continue(())
+                    }),
+                    Ok(ControlFlow::Continue(()))
+                );
+                remote_seen.sort();
+                assert_eq!(
+                    remote_seen,
+                    ["machine:alloying", "machine:grinding", "minecraft:crafting"]
+                );
+                assert!(
+                    remote
+                        .registry_entry("minecraft:recipe_type", "machine:alloying")
+                        .is_some()
+                );
+                assert_eq!(
+                    remote.registry_entry("minecraft:recipe_type", "machine:grinder_json"),
+                    None
+                );
+
+                // Remote snapshot lacking minecraft:recipe_type reports UnknownRegistry.
+                let missing_remote = test_snapshot(
+                    CodecNetworkRegistries::Remote {
+                        builtin: Arc::new(Builtin::default()),
+                        dynamic: Arc::new(Dynamic::default()),
+                    },
+                    true,
+                );
+                assert_eq!(
+                    missing_remote
+                        .visit_registry_entries("minecraft:recipe_type", &mut |_| panic!(
+                            "unknown registry visited"
+                        )),
+                    Err(RegistryReadError::UnknownRegistry)
+                );
+                assert_eq!(
+                    missing_remote.registry_entry("minecraft:recipe_type", "machine:alloying"),
+                    None
+                );
+            });
+        });
     }
 }

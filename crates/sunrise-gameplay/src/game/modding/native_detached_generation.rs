@@ -226,9 +226,10 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         }
         let mut worker = self.state.checkout(&terrain);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut out = Vec::with_capacity(columns.len());
-            for &(x, z) in columns {
-                let sample = match terrain.detached_surface(&mut worker, x, z) {
+            let surfaces = terrain.detached_surfaces(&mut worker, columns);
+            let mut out = Vec::with_capacity(surfaces.len());
+            for surface in surfaces {
+                let sample = match surface {
                     None => None,
                     Some(surface) => {
                         let state = self.states.to_api(surface.state).map_err(|error| {
@@ -634,6 +635,39 @@ mod tests {
                 Some(0),
                 "deep underground has skylight 0"
             );
+
+            // 4b. Overworld batched `sample_surface_columns` matches scalar `detached_surface` across dense, negative, and repeated columns.
+            let mut surface_cols = Vec::with_capacity(68);
+            for z in -4..4 {
+                for x in -4..4 {
+                    surface_cols.push((x, z));
+                }
+            }
+            surface_cols.extend([(48, -80), (-4, -4), (48, -80), (1024, -1024)]);
+            let batched_surfaces = generator
+                .sample_surface_columns(&surface_cols)
+                .expect("overworld surface batch");
+            assert_eq!(batched_surfaces.len(), surface_cols.len());
+            let states = api_values::block_state::current().unwrap();
+            let biomes = world_biomes!(game);
+            let mut scalar_worker = overworld_terrain.new_worker();
+            for (&(x, z), got) in surface_cols.iter().zip(&batched_surfaces) {
+                let want = overworld_terrain
+                    .detached_surface(&mut scalar_worker, x, z)
+                    .map(|s| {
+                        let block = states.to_api(s.state).unwrap().block();
+                        (
+                            s.height,
+                            block,
+                            s.water.map(|(h, _)| h),
+                            biomes.name(s.biome),
+                        )
+                    });
+                let actual = got
+                    .as_ref()
+                    .map(|c| (c.height, c.block, c.water, c.biome.as_str()));
+                assert_eq!(actual, want, "detached surface mismatch at ({x}, {z})");
+            }
 
             // 5. Nether parked level (`sky_light == false`, `LevelShape::NETHER` 0..256):
             // open Nether, attach its VanillaTerrain, park it behind Overworld, and obtain its

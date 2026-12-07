@@ -652,7 +652,7 @@ impl MovementSweep {
             let delta = movement.to.subtract(movement.from);
             let to = match movement.original {
                 Some(original) if delta.length_squared() > 0.0 => {
-                    let axes = Axis::step_order(original);
+                    let axes = original.step_order();
                     let mut to = None;
                     while let Some(&axis) = axes.get(self.axis) {
                         self.axis += 1;

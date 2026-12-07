@@ -466,6 +466,9 @@ fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
     first + alpha * (second - first)
 }
 impl DensitySampler for InterpolatedSampler {
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        Some((self.cell_size[1], vec![&self.input]))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -559,6 +562,125 @@ impl DensitySampler for InterpolatedSampler {
                             [x, y, z][i] * volume.steps()[i] as usize
                         }));
                         output[(x + z * sx) * sy + y] = samples[source.unwrap()];
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+    fn sample_needed(
+        &self,
+        context: &mut SamplerContext,
+        output: &mut [f32],
+        volume: DensityVolume,
+        needed: &[u64],
+    ) -> Result<(), SampleError> {
+        check_buffer(output, volume)?;
+        let Some(needed) = usable_mask(needed, volume) else {
+            return self.sample_volume(context, output, volume);
+        };
+        if context.sparse
+            || context.capture.is_some()
+            || volume.steps() != [1; 3]
+            || (0..3).any(|i| {
+                volume.minimum()[i]
+                    .checked_add(volume.sizes()[i] as i32 - 1)
+                    .is_none()
+            })
+            || (0..3).all(|i| {
+                (volume.steps()[i] == self.cell_size[i] || volume.sizes()[i] == 1)
+                    && volume.minimum()[i].rem_euclid(self.cell_size[i]) == 0
+            })
+        {
+            return self.sample_volume(context, output, volume);
+        }
+        let [vx, vy, vz] = volume.sizes();
+        let columns = vx * vz;
+        let any_needed = needed[..columns].iter().any(|&mask| mask != 0);
+        let minimum = volume.minimum();
+        let maximum = volume.maximum();
+        let first: [i32; 3] = std::array::from_fn(|i| minimum[i].div_euclid(self.cell_size[i]));
+        let counts: [i32; 3] = std::array::from_fn(|i| {
+            maximum[i]
+                .div_euclid(self.cell_size[i])
+                .wrapping_sub(first[i])
+                .wrapping_add(1)
+        });
+        let sizes = std::array::from_fn(|i| {
+            counts[i].wrapping_add(i32::from(maximum[i].rem_euclid(self.cell_size[i]) != 0))
+        });
+        let coarse = DensityVolume::new(
+            sizes,
+            std::array::from_fn(|i| first[i].wrapping_mul(self.cell_size[i])),
+            self.cell_size,
+        )?;
+        let [cx, cy, cz] = coarse.sizes();
+        if cy > 64 {
+            return self.sample_volume(context, output, volume);
+        }
+        let mut coarse_needed = vec![0u64; cx * cz];
+        if any_needed {
+            let next = |index: usize, size: usize| (index + 1).min(size - 1);
+            let [cell_x, cell_y, cell_z] = self.cell_size;
+            let [min_x, min_y, min_z] = minimum;
+            let [first_x, first_y, first_z] = first;
+            for z in 0..vz {
+                let gz = (min_z.wrapping_add(z as i32).div_euclid(cell_z) - first_z) as usize;
+                let gz1 = next(gz, cz);
+                for x in 0..vx {
+                    let mut mask = needed[x + z * vx];
+                    if mask == 0 {
+                        continue;
+                    }
+                    let gx = (min_x.wrapping_add(x as i32).div_euclid(cell_x) - first_x) as usize;
+                    let gx1 = next(gx, cx);
+                    let mut coarse_y_mask = 0u64;
+                    while mask != 0 {
+                        let y = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if y >= vy {
+                            break;
+                        }
+                        let gy =
+                            (min_y.wrapping_add(y as i32).div_euclid(cell_y) - first_y) as usize;
+                        coarse_y_mask |= (1u64 << gy) | (1u64 << next(gy, cy));
+                    }
+                    coarse_needed[gx + gz * cx] |= coarse_y_mask;
+                    coarse_needed[gx1 + gz * cx] |= coarse_y_mask;
+                    coarse_needed[gx + gz1 * cx] |= coarse_y_mask;
+                    coarse_needed[gx1 + gz1 * cx] |= coarse_y_mask;
+                }
+            }
+        }
+        context.with_buffer(coarse.size(), |context, samples| {
+            if !any_needed {
+                self.input
+                    .sample_needed(context, samples, coarse, &coarse_needed)?;
+                return Ok(());
+            }
+            if !self.samples_from_lattice(context, samples, coarse)? {
+                self.input
+                    .sample_needed(context, samples, coarse, &coarse_needed)?;
+            }
+            if self.fill_whole_cells(output, volume, coarse, samples) {
+                return Ok(());
+            }
+            let [size_x, size_y, size_z] = coarse.sizes();
+            let [count_x, count_y, count_z] = counts.map(|count| count.max(0) as usize);
+            let next = |index: usize, size: usize| (index + 1).min(size - 1);
+            for z in 0..count_z {
+                let zs = [z, next(z, size_z)];
+                for x in 0..count_x {
+                    let xs = [x, next(x, size_x)];
+                    let columns: [usize; 4] =
+                        std::array::from_fn(|i| (xs[i & 1] + zs[i >> 1] * size_x) * size_y);
+                    for y in 0..count_y {
+                        let ys = [y, next(y, size_y)];
+                        let corners = std::array::from_fn(|corner| {
+                            samples[columns[(corner & 1) | ((corner >> 1) & 2)]
+                                + ys[(corner >> 1) & 1]]
+                        });
+                        self.fill_cell(output, volume, coarse, [x, y, z], corners)?;
                     }
                 }
             }

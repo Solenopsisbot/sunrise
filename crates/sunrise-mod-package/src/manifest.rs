@@ -673,11 +673,14 @@ fn toml_error(text: &str, e: &toml::de::Error) -> String {
         return format!("{MANIFEST}: the field {field} is missing{at}; add {example}");
     }
     if let Some(field) = quoted("unknown field `") {
+        // A hint is at most two edits away, so skip keys whose length differs by more.
+        let length = field.chars().count();
         let nearest = message
             .split("expected ")
             .nth(1)
             .into_iter()
             .flat_map(|list| list.split('`').skip(1).step_by(2))
+            .filter(|key| length.abs_diff(key.chars().count()) <= 2)
             .map(|key| (edit_distance(&field, key), key))
             .min()
             .filter(|(distance, key)| *distance <= (key.len() / 3).clamp(1, 2));
@@ -2191,6 +2194,16 @@ capabilities = ["registries"]
         assert!(typo.contains("did you mean `version`?"), "{typo}");
         let far = Manifest::parse(&format!("{EXAMPLE}zzzzzzzz = 1\n")).unwrap_err();
         assert!(!far.contains("did you mean"), "{far}");
+    }
+
+    #[test]
+    fn a_huge_unknown_field_is_refused_without_a_hint() {
+        let huge = Manifest::parse(&format!("{EXAMPLE}{} = 1\n", "x".repeat(1 << 20))).unwrap_err();
+        assert!(
+            huge.starts_with(&format!("{MANIFEST}: unknown field")),
+            "{huge:.80}"
+        );
+        assert!(!huge.contains("did you mean"), "{huge:.80}");
     }
 
     #[test]

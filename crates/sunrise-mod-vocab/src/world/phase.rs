@@ -443,6 +443,15 @@ impl RegistrationData {
     pub fn initial_config_dir() -> Option<Arc<std::path::Path>> {
         registration_data()?.config_dir
     }
+    /// A built-in registry's names from the startup registration snapshot, when published.
+    pub fn initial_registry(name: &str) -> Option<Arc<[String]>> {
+        let data = registration_data()?;
+        let at = data
+            .registries
+            .binary_search_by(|(known, _)| known.as_str().cmp(name))
+            .ok()?;
+        Some(Arc::clone(&data.registries[at].1))
+    }
     /// The startup `config/` directory from the published registration snapshot,
     /// falling back to `<current_dir>/config` in isolated tests with no snapshot.
     pub fn resolved_config_dir() -> Arc<std::path::Path> {

@@ -2,8 +2,8 @@
 //! ([`ItemResource`]), and a [`ResourceHandler`] is the indexed contents of one holder, written
 //! only inside a transaction.
 use crate::{
-    Backend, BackendRef, Capability, Host, HostTransaction, ItemStack, ItemStackView, ServerHost,
-    StorageSlot, Tag, TransactionContext, TransactionError, backend_of,
+    Backend, BackendRef, Host, HostTransaction, ItemStack, ItemStackView, ServerHost, StorageSlot,
+    Tag, TransactionContext, TransactionError, backend_of,
 };
 use std::{fmt, ops::Range};
 use sunrise_core::nbt::JavaString;
@@ -874,11 +874,40 @@ pub struct Overanswered {
     pub owner: Option<String>,
 }
 
-/// The two ends of a move and where it is, for warnings.
-pub(crate) struct Ends<'a, A: ?Sized, B: ?Sized> {
-    pub from: &'a Capability<A>,
-    pub to: &'a Capability<B>,
+/// Move endpoints (optional provider names) and location for warnings and [`Overanswered`] attribution.
+pub(crate) struct Ends<'a> {
+    pub from: Option<&'static str>,
+    pub to: Option<&'static str>,
     pub at: &'a dyn fmt::Debug,
+}
+
+fn attribute_overanswer(
+    owner: Option<&'static str>,
+    mut error: TransactionError<Overanswered>,
+) -> TransactionError<Overanswered> {
+    if let TransactionError::Aborted(over) = &mut error
+        && over.owner.is_none()
+    {
+        over.owner = owner.map(str::to_owned);
+    }
+    error
+}
+
+fn check_move_answer<N: PartialOrd>(
+    owner: Option<&'static str>,
+    answer: N,
+    asked: N,
+    at: &dyn fmt::Debug,
+) -> Result<N, TransactionError<Overanswered>> {
+    if answer > asked {
+        if let Some(owner) = owner {
+            crate::block::item_place::warn_broken(Some(owner), at);
+        }
+        return Err(TransactionError::Aborted(Overanswered {
+            owner: owner.map(str::to_owned),
+        }));
+    }
+    Ok(answer)
 }
 
 /// One move of up to `want` by `extract` out of `ends.from` and `insert` into `ends.to`, all or
@@ -887,9 +916,9 @@ pub(crate) struct Ends<'a, A: ?Sized, B: ?Sized> {
 /// (NeoForge's `move` commits only what moved); a handler answering more than it was asked has
 /// its move undone and gives [`Overanswered`]. The fluid pickup, `move_energy` and the 64-bit
 /// `transfer` keep this order; the resource-handler kit has its own probe-before-insert contract.
-pub(crate) fn move_once<A: ?Sized, B: ?Sized, N: Copy + PartialOrd + Default>(
+pub(crate) fn move_once<N: Copy + PartialOrd + Default>(
     host: &mut dyn ServerHost,
-    ends: Ends<'_, A, B>,
+    ends: Ends<'_>,
     want: N,
     extract: impl Fn(
         &mut dyn ServerHost,
@@ -906,19 +935,15 @@ pub(crate) fn move_once<A: ?Sized, B: ?Sized, N: Copy + PartialOrd + Default>(
     // `Err(Ok(took))`: `to` took only that much; `Err(Err(_))`: the transfer failed.
     let step = |host: &mut dyn ServerHost, want: N| {
         host.transaction(|host, tx| {
-            let extracted = extract(host, tx, want).map_err(Err)?;
-            let Some(out) = from.checked(extracted, want, at) else {
-                return Err(Err(TransactionError::Aborted(Overanswered {
-                    owner: Some(from.owner()),
-                })));
-            };
-            let took = insert(host, tx, out).map_err(Err)?;
-            match to.checked(took, out, at) {
-                None => Err(Err(TransactionError::Aborted(Overanswered {
-                    owner: Some(to.owner()),
-                }))),
-                Some(took) if took == out && took > N::default() => Ok(out),
-                Some(took) => Err(Ok(took)),
+            let extracted =
+                extract(host, tx, want).map_err(|error| Err(attribute_overanswer(from, error)))?;
+            let out = check_move_answer(from, extracted, want, at).map_err(Err)?;
+            let took =
+                insert(host, tx, out).map_err(|error| Err(attribute_overanswer(to, error)))?;
+            match check_move_answer(to, took, out, at) {
+                Err(error) => Err(Err(error)),
+                Ok(took) if took == out && took > N::default() => Ok(out),
+                Ok(took) => Err(Ok(took)),
             }
         })
     };

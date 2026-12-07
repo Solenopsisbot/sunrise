@@ -310,6 +310,29 @@ pub(crate) fn installed_recipe_serializers() -> Vec<(String, String)> {
     })
 }
 
+/// Whether an enabled mod registered `name` as a recipe type.
+pub(crate) fn has_installed_recipe_type(name: &str) -> bool {
+    installed()
+        .and_then(|installed| installed.keys.recipe_types.get(name))
+        .is_some_and(|owner| crate::mod_index_on(*owner))
+}
+
+/// Visit each enabled mod-registered recipe type ID.
+pub(crate) fn visit_installed_recipe_types(
+    visit: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>,
+) -> std::ops::ControlFlow<()> {
+    let Some(installed) = installed() else {
+        return std::ops::ControlFlow::Continue(());
+    };
+    installed
+        .keys
+        .recipe_types
+        .iter()
+        .filter(|(_, owner)| crate::mod_index_on(**owner))
+        .map(|(id, _)| id.as_ref())
+        .try_for_each(visit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

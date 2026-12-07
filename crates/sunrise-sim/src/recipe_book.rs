@@ -455,11 +455,11 @@ impl Book {
         if let Some(requirements) = self.server_requirements.get(&entry.display_id) {
             return requirements
                 .as_ref()
-                .is_some_and(|r| stock.can_craft(&r.iter().collect::<Vec<_>>()));
+                .is_some_and(|r| stock.can_craft_owned(r));
         }
-        self.placements.get(&entry.id).is_some_and(|p| {
-            !p.impossible() && stock.can_craft(&p.ingredients.iter().collect::<Vec<_>>())
-        })
+        self.placements
+            .get(&entry.id)
+            .is_some_and(|p| !p.impossible() && stock.can_craft_owned(&p.ingredients))
     }
     /// Numbers the entries as `RecipeManager.unpackRecipeInfo` numbers the
     /// displays: every recipe in id order, each with its displays.

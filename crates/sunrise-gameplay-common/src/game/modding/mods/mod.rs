@@ -996,22 +996,28 @@ pub(in crate::game) fn content_overlay_with_refusals(
         {
             return Err(e.into());
         }
-        let known = match &mut known {
-            Some(types) => types,
-            None => match mod_content::known_components(root) {
-                Ok(types) => known.insert(types),
-                Err(e) => {
-                    log::warn!("Sunrise: content mods not loaded: {e}");
-                    return Err(e);
+        let empty_known = std::collections::BTreeSet::new();
+        let known_ref: &std::collections::BTreeSet<String> =
+            if mod_content::needs_known_components(&content) {
+                match &mut known {
+                    Some(types) => types,
+                    None => match mod_content::known_components(root) {
+                        Ok(types) => known.insert(types),
+                        Err(e) => {
+                            log::warn!("Sunrise: content mods not loaded: {e}");
+                            return Err(e);
+                        }
+                    },
                 }
-            },
-        };
+            } else {
+                &empty_known
+            };
         let candidate = ContentMod {
             id: m.id.clone(),
             content,
             jars: m.jar.clone(),
         };
-        match mod_content::accept_mod(&mut mods, candidate, known) {
+        match mod_content::accept_mod(&mut mods, candidate, known_ref) {
             Ok(_) => {}
             Err(e) if m.served_by.is_some() => {
                 return Err(Box::new(ServedContentLoadError {

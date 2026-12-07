@@ -50,6 +50,10 @@ pub mod engine_platform;
 mod journal;
 #[path = "testing/level.rs"]
 mod level;
+#[path = "testing/menus.rs"]
+mod menus;
+#[path = "testing/payloads.rs"]
+mod payloads;
 #[path = "testing/players.rs"]
 mod players;
 #[path = "testing/registries.rs"]
@@ -66,6 +70,8 @@ pub use level::{
     FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
     FakeTank,
 };
+pub use menus::{FakeMenus, FakeModMenu};
+pub use payloads::FakePayload;
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
 pub use registries::FakeRegistries;
 pub use services::{FakeCommands, FakeMessages};
@@ -141,6 +147,23 @@ impl Drop for RestoreParts {
             crate::parts::TEST_PARTS.set(self.previous);
         }
     }
+}
+
+/// Run `f` with `mods` and their installed Parts on this thread, restoring prior scopes on exit, refusal or unwind.
+// hidden: the API-owned `with_registered_mods` uses this boundary; not API for mod authors.
+#[doc(hidden)]
+pub fn with_registered_parts<R>(
+    mods: Mods,
+    install: impl FnOnce(&[crate::ModEntry]) -> Result<(), Vec<String>>,
+    f: impl FnOnce() -> R,
+) -> Result<R, Vec<String>> {
+    let _restore_parts = RestoreParts::fresh();
+    let _restore_controllers = RestoreControllers(TEST_CONTROLLERS.replace(None));
+    let _restore_poses = crate::content::arm_pose::clear_test_table();
+    with_dispatch(mods.clone(), || {
+        install(&mods)?;
+        Ok(f())
+    })
 }
 
 /// Probe registrations with no frozen test Parts, then run with the caller's lookup snapshot.
@@ -240,9 +263,7 @@ impl Drop for RestoreControllers {
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// A server and client host for tests, composed of one fake per service: the registries, the
-/// players, one level, the commands and messages services, and the transaction journal, which
-/// keeps the players and the level on each transaction and puts them back when it aborts.
+/// A server and client test host composed of per-service fakes (including menus and payload sends) and a journal.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
@@ -258,14 +279,18 @@ pub struct FakeHost {
     pub players: FakePlayers,
     /// The one level.
     pub level: FakeLevel,
+    /// The blockless mod menus opened, and their live data.
+    pub menus: FakeMenus,
     /// The command service.
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
-    /// The transaction journal over the players, the level and the holders' attachments.
+    /// The transaction journal over players, level, opened menus, payload sends, and attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
+        FakeMenus,
+        Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
@@ -273,8 +298,14 @@ pub struct FakeHost {
     pub sounds: Vec<FakeSound>,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
+    /// Queued payload sends in order (one per bundle entry), rolled back on transaction abort.
+    pub payloads: Vec<FakePayload>,
     /// The holders' attachments: a lone map answers for any holder.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
+    pub client_side: bool,
+    /// Open world folder returned by [`crate::prelude::ConfigServerHost::world_dir`] (`None` until set; never created on disk).
+    pub world_dir: Option<std::path::PathBuf>,
     scratch: scratch::FakeScratch,
 }
 
@@ -425,19 +456,26 @@ impl FakeHost {
                 (
                     host.players.clone(),
                     host.level.clone(),
+                    host.menus.clone(),
+                    host.payloads.clone(),
                     host.attachments.clone(),
                 )
             },
-            |host, (players, level, attachments)| {
+            |host, (players, level, menus, payloads, attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
+                host.menus = menus;
+                host.payloads = payloads;
                 host.attachments = attachments;
             },
             |host, tx| run(host, tx, slot),
         )?;
         let published = guard.finish(committed);
-        // The outermost commit plays what waited for it; an abort already restored `level`.
+        // Settle staged menu actions and queued fluid effects at the outermost commit.
         if self.journal.depth() == 0 {
+            if committed {
+                self.menus.commit_staged(&self.players);
+            }
             for queued in std::mem::take(&mut self.level.fluid_effects) {
                 self.play_fluid_effects(queued);
             }
@@ -501,6 +539,9 @@ impl Host for FakeHost {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
     }
+    fn is_client_side(&self) -> bool {
+        self.client_side
+    }
 }
 impl crate::prelude::BlockEntitiesHost for FakeHost {
     fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
@@ -510,6 +551,9 @@ impl crate::prelude::BlockEntitiesHost for FakeHost {
             position: pos,
             generation,
         })
+    }
+    fn block_entity_identity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+        self.block_entity(level, pos)
     }
 }
 impl crate::prelude::EntitiesHost for FakeHost {
@@ -569,6 +613,12 @@ impl crate::prelude::LevelsHost for FakeHost {
         self.registries.is_loaded(id)
     }
 }
+impl crate::prelude::KeysHost for FakeHost {
+    /// The menu types this fake declared, in declaration order; other reads fail by name.
+    fn menu_keys(&self) -> Vec<crate::MenuKey> {
+        self.registries.menu_keys()
+    }
+}
 crate::impl_host_areas!(
     FakeHost,
     except(
@@ -576,8 +626,10 @@ crate::impl_host_areas!(
         block_states,
         entities,
         items,
+        keys,
         levels,
         mod_state,
+        payload_tokens,
         players,
         tags
     )
@@ -683,7 +735,13 @@ impl crate::prelude::ServicesServerHost for FakeHost {
         &self.players
     }
 }
-crate::impl_server_host_areas!(FakeHost, except(mod_state, services));
+/// Answers `host.world_dir`; other `ConfigServerHost` methods keep panicking by name.
+impl crate::prelude::ConfigServerHost for FakeHost {
+    fn world_dir(&self) -> Option<std::path::PathBuf> {
+        self.world_dir.clone()
+    }
+}
+crate::impl_server_host_areas!(FakeHost, except(config, mod_state, payloads, services));
 impl ClientHost for FakeHost {}
 crate::impl_client_host_areas!(FakeHost);
 
@@ -694,6 +752,23 @@ impl crate::LevelHost for FakeHost {
     }
     fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef> {
         crate::prelude::BlockEntitiesHost::block_entity(self, self.level.level(), pos)
+    }
+    fn block_entity_part_holder(
+        &self,
+        entity: BlockEntityRef,
+    ) -> Result<crate::Holder, crate::PartStateError> {
+        if self.level.level() != entity.level {
+            return Err(crate::PartStateError::OtherLevel);
+        }
+        if crate::prelude::BlockEntitiesHost::block_entity_identity(
+            self,
+            entity.level,
+            entity.position,
+        ) != Some(entity)
+        {
+            return Err(crate::PartStateError::Stale);
+        }
+        Ok(crate::Holder::BlockEntity(entity.position))
     }
     fn block_state(&self, pos: [i32; 3]) -> Option<crate::BlockState> {
         let name = self
@@ -963,6 +1038,10 @@ impl crate::prelude::KeysBackend for FakeHost {
     fn item_key_id(&self, key: crate::ItemKey) -> Option<&str> {
         crate::content::registry_keys::item_id(key)
     }
+
+    fn menu_key_id(&self, key: crate::MenuKey) -> Option<crate::RegistryName> {
+        crate::content::registry_keys::menu_key_id(key)
+    }
 }
 impl crate::prelude::PlayerInventoryBackend for FakeHost {
     fn player_selected_slot(&self, player: PlayerRef) -> Option<usize> {
@@ -1062,6 +1141,7 @@ crate::impl_backend_areas!(
         level_blocks,
         level_ticking,
         player_inventory,
+        player_menus,
         player_modes,
         player_session,
         player_world
@@ -1441,6 +1521,9 @@ crate::impl_backend_mut_areas!(
         items,
         level_effects,
         level_ticking,
+        menus,
+        payloads,
+        player_menus,
         player_messages
     )
 );
@@ -1544,9 +1627,17 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
+#[path = "testing/config_tests.rs"]
+mod config_tests;
+
+#[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
 mod handle_level_tests;
 
 #[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]
 mod player_authority_tests;
+
+#[cfg(test)]
+#[path = "testing/host_side_tests.rs"]
+mod host_side_tests;

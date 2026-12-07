@@ -883,6 +883,21 @@ impl VanillaTerrain {
         }
         Some(self.client_surface(worker.surface_sample(x, z)?))
     }
+    /// Batched [`Self::detached_surface`] sharing batch-local noise, aquifer, biome, and material setup across `columns`.
+    pub fn detached_surfaces(
+        &self,
+        worker: &mut GeneratorWorker,
+        columns: &[(i32, i32)],
+    ) -> Vec<Option<crate::columns::Surface>> {
+        if self.mod_terrain {
+            return vec![None; columns.len()];
+        }
+        worker
+            .surface_samples(columns)
+            .into_iter()
+            .map(|sample| sample.map(|surface| self.client_surface(surface)))
+            .collect()
+    }
     /// Generate one detached chunk purely in memory up to `stage` using a caller-owned worker,
     /// without touching `World`, `Streaming`, or `SaveDir`. Returns `(chunk, has_light)`.
     pub fn detached_chunk(

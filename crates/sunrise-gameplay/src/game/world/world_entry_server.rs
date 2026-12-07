@@ -693,6 +693,8 @@ impl crate::game::ServerGame<'_> {
             )
             .ok()
         };
+        // The items' structure tags bind against these holders too (`bind_world_registry_tags`).
+        let mut structure_holders = None;
         if let Some(generator) = generator {
             const STRUCTURES: &str = "minecraft:worldgen/structure";
             let mut holders = std::collections::BTreeSet::new();
@@ -703,7 +705,8 @@ impl crate::game::ServerGame<'_> {
                 })
                 .is_some()
             {
-                view.ids.insert(STRUCTURES.to_owned(), holders);
+                view.ids.insert(STRUCTURES.to_owned(), holders.clone());
+                structure_holders = Some(holders);
                 bind_tags(STRUCTURES, &mut view)?;
             }
             // Placed features are holders too: the decoded ones (the codecs live generation
@@ -864,6 +867,7 @@ impl crate::game::ServerGame<'_> {
             &tag_files,
             &overlay,
             &biomes.table,
+            structure_holders.as_ref(),
         )?;
         if reload {
             items.retain_unbound_tags(self.items());

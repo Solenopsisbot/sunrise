@@ -33,8 +33,8 @@ pub trait MapRegistries {
     fn known(&self, registry: &str) -> bool;
     /// Whether `entry` is in `registry`; true where the registry's ids aren't listed.
     fn contains(&self, registry: &str, entry: &str) -> bool;
-    /// The members of `tag` (`minecraft:logs`) in `registry`; none for an unknown tag.
-    fn tag(&self, registry: &str, tag: &str) -> Vec<String>;
+    /// Bound members of `tag` in `registry` (`Some(vec![])` when bound empty, `None` when unbound).
+    fn tag(&self, registry: &str, tag: &str) -> Option<Vec<String>>;
 }
 
 /// A world's registries while its server tables build: candidate IDs, the
@@ -152,24 +152,22 @@ impl MapRegistries for WorldRegistries<'_> {
         // A typed registry the sync did not list: no source says its entries.
         true
     }
-    fn tag(&self, registry: &str, tag: &str) -> Vec<String> {
+    fn tag(&self, registry: &str, tag: &str) -> Option<Vec<String>> {
         use sunrise_items::items::TagRegistry;
         let ordered_or_sorted = |ordered: Option<&[String]>,
                                  fallback: &HashMap<String, HashSet<String>>|
-         -> Vec<String> {
+         -> Option<Vec<String>> {
             if let Some(members) = ordered {
-                return members.to_vec();
+                return Some(members.to_vec());
             }
-            let mut members: Vec<String> = fallback
-                .get(tag)
-                .map(|set| set.iter().cloned().collect())
-                .unwrap_or_default();
+            let mut members: Vec<String> = fallback.get(tag)?.iter().cloned().collect();
             members.sort();
-            members
+            Some(members)
         };
         if self.declared(registry) {
-            return self.datapack.map_or_else(Vec::new, |set| {
-                mod_api::__private::game::datapack_tag_members(set, registry, tag).to_vec()
+            return self.datapack.and_then(|set| {
+                mod_api::__private::game::datapack_tag_members(set, registry, tag)
+                    .map(<[String]>::to_vec)
             });
         }
         match registry {
@@ -190,14 +188,31 @@ impl MapRegistries for WorldRegistries<'_> {
                 self.items.entity_type_tags.members(),
             ),
             _ => {
+                if let Some(tag_registry) = match registry {
+                    "minecraft:worldgen/biome" => Some(TagRegistry::Biome),
+                    "minecraft:enchantment" => Some(TagRegistry::Enchantment),
+                    "minecraft:worldgen/structure" => Some(TagRegistry::Structure),
+                    "minecraft:potion" => Some(TagRegistry::Potion),
+                    "minecraft:damage_type" => Some(TagRegistry::DamageType),
+                    "minecraft:world_clock" => Some(TagRegistry::WorldClock),
+                    _ => None,
+                } && self.items.tags_loaded(tag_registry)
+                {
+                    return self
+                        .items
+                        .tag_members(tag_registry, tag)
+                        .map(<[String]>::to_vec);
+                }
                 if let Some(tags) = self.bound_tags.and_then(|tags| {
                     tags.get(registry)
                         .or_else(|| tags.get(folder(registry).as_str()))
                 }) {
                     return tags
                         .get(tag)
-                        .map(|members| members.iter().cloned().collect())
-                        .unwrap_or_default();
+                        .map(|members| members.iter().cloned().collect());
+                }
+                if !self.known(registry) {
+                    return None;
                 }
                 let mut loaded = self.tags.borrow_mut();
                 let tags = loaded.entry(registry.to_owned()).or_insert_with(|| {
@@ -207,6 +222,20 @@ impl MapRegistries for WorldRegistries<'_> {
                             dir.tag_directory(),
                             self.overlay,
                             |id| dir.contains_id(id),
+                        )
+                        .unwrap_or_else(|e| {
+                            log::warn!("Sunrise: the {registry} tags data maps read: {e}");
+                            HashMap::new()
+                        })
+                    } else if let Some(ids) = self
+                        .candidate
+                        .and_then(|candidate| candidate.ids.get(registry))
+                    {
+                        sunrise_world::tag_layers::load(
+                            self.root,
+                            &folder(registry),
+                            self.overlay,
+                            |id| ids.contains(id),
                         )
                         .unwrap_or_else(|e| {
                             log::warn!("Sunrise: the {registry} tags data maps read: {e}");
@@ -230,7 +259,7 @@ impl MapRegistries for WorldRegistries<'_> {
                             })
                     }
                 });
-                tags.get(tag).cloned().unwrap_or_default()
+                tags.get(tag).cloned()
             }
         }
     }
@@ -284,9 +313,16 @@ pub fn load_maps<V: Clone, R>(
     registries: &dyn MapRegistries,
     decode_value: impl Fn(&str, &Value) -> Result<V, String>,
     decode_remover: impl Fn(&str, &Value) -> Result<R, String>,
-    merge: impl Fn(&mod_api::__private::RegisteredDataMap, &str, &V, &V) -> Result<V, String>,
+    merge: impl Fn(
+        &mod_api::__private::RegisteredDataMap,
+        &dyn mod_api::DataMapContext,
+        &str,
+        &V,
+        &V,
+    ) -> Result<V, String>,
     remove_partial: impl Fn(
         &mod_api::__private::RegisteredDataMap,
+        &dyn mod_api::DataMapContext,
         &str,
         &V,
         &R,
@@ -307,6 +343,10 @@ pub fn load_maps<V: Clone, R>(
             log::warn!("Sunrise: data map {map_id} registered twice: the first is kept");
             continue;
         }
+        let context = MapContext {
+            registries,
+            registry: reg.registry_id(),
+        };
         let map = data_map_files::load_registered(
             reg.id(),
             registry,
@@ -317,19 +357,47 @@ pub fn load_maps<V: Clone, R>(
             },
             data_map_files::LayerPolicy {
                 supports_tags: reg.supports_tags(),
-                tags: |tag: &str| registries.tag(registry, tag),
+                tags: |tag: &str| registries.tag(registry, tag).unwrap_or_default(),
                 known: |entry: &str| registries.contains(registry, entry),
                 merge: |entry: &str, existing: &V, incoming: &V| {
-                    merge(reg, entry, existing, incoming)
+                    merge(reg, &context, entry, existing, incoming)
                 },
                 remove_partial: |entry: &str, existing: &V, remover: &R| {
-                    remove_partial(reg, entry, existing, remover)
+                    remove_partial(reg, &context, entry, existing, remover)
                 },
             },
         );
         by_map.insert(map_id.to_owned(), map);
     }
     maps
+}
+
+/// Candidate-snapshot registry and tag view lent to one data map's merge and partial-removal callbacks.
+struct MapContext<'a> {
+    registries: &'a dyn MapRegistries,
+    registry: &'a Identifier,
+}
+
+impl mod_api::DataMapContext for MapContext<'_> {
+    fn registry(&self) -> &Identifier {
+        self.registry
+    }
+
+    fn contains_entry(&self, registry: &Identifier, entry: &Identifier) -> bool {
+        self.registries.known(registry.as_str())
+            && self.registries.contains(registry.as_str(), entry.as_str())
+    }
+
+    fn tag_members(&self, registry: &Identifier, tag: &Identifier) -> Option<Vec<Identifier>> {
+        if !self.registries.known(registry.as_str()) {
+            return None;
+        }
+        let members = self.registries.tag(registry.as_str(), tag.as_str())?;
+        members
+            .iter()
+            .map(|id| Identifier::parse(id).ok())
+            .collect()
+    }
 }
 
 pub struct Loaded {
@@ -355,15 +423,15 @@ impl DataMaps {
             registries,
             |_, value| to_tag(value).map_err(|_| "value cannot be represented as NBT".to_owned()),
             |_, rem| to_tag(rem).map_err(|_| "remover cannot be represented as NBT".to_owned()),
-            |reg, entry, existing, incoming| {
+            |reg, context, entry, existing, incoming| {
                 let entry_id = Identifier::parse(entry)
                     .map_err(|e| format!("invalid entry id {entry:?}: {e}"))?;
-                reg.merge(&entry_id, existing, incoming)
+                reg.merge(context, &entry_id, existing, incoming)
             },
-            |reg, entry, existing, remover| {
+            |reg, context, entry, existing, remover| {
                 let entry_id = Identifier::parse(entry)
                     .map_err(|e| format!("invalid entry id {entry:?}: {e}"))?;
-                reg.remove_partial(&entry_id, existing, remover)
+                reg.remove_partial(context, &entry_id, existing, remover)
             },
         );
         let mut published = Self::default();
@@ -555,7 +623,7 @@ mod tests {
                 Identifier::parse_namespaced("minecraft:item").unwrap(),
                 Identifier::parse_namespaced("test:order_panic").unwrap(),
                 mod_api::RawDataMap::new("minecraft:item", "test:order_panic").merge(
-                    |entry, existing, incoming| {
+                    |_, entry, existing, incoming| {
                         if entry.to_string() == "minecraft:stick" {
                             panic!("stick merger fails");
                         }

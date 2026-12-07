@@ -256,7 +256,7 @@ fn resolve_collider_movement<C: Collider>(
         return movement;
     }
     let mut result = [0.0; 3];
-    for axis in Axis::step_order(movement) {
+    for axis in movement.step_order() {
         let amount = movement.component(axis);
         if amount == 0.0 {
             continue;

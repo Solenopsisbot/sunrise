@@ -1317,3 +1317,471 @@ fn interpolation_reuses_captured_lattice_samples_bit_for_bit() {
         .unwrap();
     assert!(output.iter().all(|v| *v == 5.0));
 }
+
+#[test]
+fn interpolated_binary_bounds_and_cache_sample_needed_match_unmasked_bit_for_bit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CountingSpoiled {
+        inner: Arc<dyn DensitySampler>,
+        calls: AtomicUsize,
+        spoiled: AtomicUsize,
+    }
+    impl DensitySampler for CountingSpoiled {
+        fn sample_value(&self, c: &mut SamplerContext, p: [i32; 3]) -> Result<f32, SampleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.sample_value(c, p)
+        }
+        fn sample_volume(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+        ) -> Result<(), SampleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.sample_volume(context, buffer, volume)
+        }
+        fn sample_needed(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+            needed: &[u64],
+        ) -> Result<(), SampleError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.sample_volume(context, buffer, volume)?;
+            let size_y = volume.sizes()[1];
+            for (index, value) in buffer[..volume.size()].iter_mut().enumerate() {
+                if (needed[index / size_y] >> (index % size_y)) & 1 == 0 {
+                    *value = f32::NAN;
+                    self.spoiled.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let noise = |seed: i64| -> Arc<dyn DensitySampler> {
+        Arc::new(NoiseSampler {
+            noise: Arc::new(PerlinNoise::new(&mut LegacyRandom::new(seed))),
+            xz_scale: 0.09,
+            y_scale: 0.13,
+        })
+    };
+
+    // 1. InterpolatedSampler::sample_needed skips unmasked coarse cells and short-circuits all-zero masks.
+    let child = Arc::new(CountingSpoiled {
+        inner: noise(11),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let interp = InterpolatedSampler::new(child.clone(), 4, 8).unwrap();
+    let volume = DensityVolume::new([12, 32, 8], [-5, -16, 3], [1; 3]).unwrap();
+    let mut full = vec![0.0; volume.size()];
+    interp
+        .sample_volume(&mut SamplerContext::default(), &mut full, volume)
+        .unwrap();
+    child.calls.store(0, Ordering::Relaxed);
+    child.spoiled.store(0, Ordering::Relaxed);
+    let cols = volume.sizes()[0] * volume.sizes()[2];
+    let zero_mask = vec![0u64; cols];
+    let mut untouched = vec![42.0; volume.size()];
+    interp
+        .sample_needed(
+            &mut SamplerContext::default(),
+            &mut untouched,
+            volume,
+            &zero_mask,
+        )
+        .unwrap();
+    // All-zero mask propagates an all-zero coarse mask to the child while skipping writes.
+    assert_eq!(child.calls.load(Ordering::Relaxed), 1);
+    assert!(child.spoiled.load(Ordering::Relaxed) > 0);
+    assert!(untouched.iter().all(|&v| v == 42.0));
+    child.spoiled.store(0, Ordering::Relaxed);
+
+    // Only request top 8 blocks of a few columns; coarse lower cells must be skipped while every needed block is bit-exact.
+    let mut partial_mask = vec![0u64; cols];
+    for c in [0, 7, cols / 2, cols - 1] {
+        partial_mask[c] = 0xFFu64 << 24;
+    }
+    let mut actual = vec![-99.0; volume.size()];
+    interp
+        .sample_needed(
+            &mut SamplerContext::default(),
+            &mut actual,
+            volume,
+            &partial_mask,
+        )
+        .unwrap();
+    assert!(child.spoiled.load(Ordering::Relaxed) > 0);
+    let sy = volume.sizes()[1];
+    for (col, &mask) in partial_mask.iter().enumerate() {
+        for y in 0..sy {
+            if (mask >> y) & 1 != 0 {
+                let idx = col * sy + y;
+                assert_eq!(
+                    actual[idx].to_bits(),
+                    full[idx].to_bits(),
+                    "col={col} y={y}"
+                );
+            }
+        }
+    }
+
+    // 2. BinarySampler Minimum/Maximum bulk paths match unshortcircuited vanilla semantics, including special floats.
+    let right_min_child = Arc::new(CountingSpoiled {
+        inner: Arc::new(UnarySampler {
+            input: noise(23),
+            operation: UnaryOp::Clamp {
+                min: 0.25,
+                max: 1.5,
+            },
+        }),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let min_sampler = BinarySampler {
+        left: noise(19),
+        right: right_min_child.clone(),
+        operation: BinaryOp::Minimum { right_min: 0.25 },
+    };
+    let max_right_child = Arc::new(CountingSpoiled {
+        inner: Arc::new(UnarySampler {
+            input: noise(31),
+            operation: UnaryOp::Clamp {
+                min: -1.5,
+                max: -0.25,
+            },
+        }),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let max_sampler = BinarySampler {
+        left: noise(29),
+        right: max_right_child.clone(),
+        operation: BinaryOp::Maximum { right_max: -0.25 },
+    };
+    let vol = DensityVolume::new([4, 32, 4], [0, -64, 0], [1; 3]).unwrap();
+    let full_vol_mask = vec![(1u64 << 32) - 1; 4 * 4];
+    let mut ctx = SamplerContext::default();
+    for (sampler, child) in [
+        (&min_sampler, &right_min_child),
+        (&max_sampler, &max_right_child),
+    ] {
+        let mut got = vec![0.0; vol.size()];
+        sampler
+            .sample_needed(&mut ctx, &mut got, vol, &full_vol_mask)
+            .unwrap();
+        let mut lhs = vec![0.0; vol.size()];
+        let mut rhs = vec![0.0; vol.size()];
+        sampler.left.sample_volume(&mut ctx, &mut lhs, vol).unwrap();
+        child.inner.sample_volume(&mut ctx, &mut rhs, vol).unwrap();
+        for i in 0..vol.size() {
+            let expected = match sampler.operation {
+                BinaryOp::Minimum { .. } => lhs[i].min(rhs[i]),
+                BinaryOp::Maximum { .. } => lhs[i].max(rhs[i]),
+                _ => unreachable!(),
+            };
+            assert_eq!(got[i].to_bits(), expected.to_bits(), "index {i}");
+        }
+    }
+
+    // Vanilla `BinaryFunction.sampleVolume` never short-circuits on `right_max`/`right_min`, even with out-of-range bounds.
+    let untrusted_max = BinarySampler {
+        left: Arc::new(ConstantSampler(0.0)),
+        right: Arc::new(ConstantSampler(f32::from_bits(962_090_128))),
+        operation: BinaryOp::Maximum {
+            right_max: f32::from_bits(0xdbf6_7bbe),
+        },
+    };
+    let single = DensityVolume::new([1, 2, 1], [0; 3], [1; 3]).unwrap();
+    let mut untrusted_out = vec![0.0; single.size()];
+    untrusted_max
+        .sample_volume(&mut ctx, &mut untrusted_out, single)
+        .unwrap();
+    assert_eq!(
+        untrusted_out
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        vec![962_090_128, 962_090_128],
+        "sample_volume must match vanilla unshortcircuited bulk max"
+    );
+    let mut untrusted_needed = vec![0.0; single.size()];
+    untrusted_max
+        .sample_needed(&mut ctx, &mut untrusted_needed, single, &[0b11])
+        .unwrap();
+    assert_eq!(
+        untrusted_needed
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        vec![962_090_128, 962_090_128],
+        "sample_needed must match vanilla unshortcircuited bulk max"
+    );
+
+    // Also verify special float values (-0.0, +0.0, +/-Inf, NaN) on Minimum/Maximum bulk paths.
+    #[derive(Debug)]
+    struct TableSampler(Vec<f32>);
+    impl DensitySampler for TableSampler {
+        fn sample_value(&self, _: &mut SamplerContext, p: [i32; 3]) -> Result<f32, SampleError> {
+            Ok(self.0[p[1] as usize])
+        }
+        fn sample_volume(
+            &self,
+            _: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+        ) -> Result<(), SampleError> {
+            buffer[..volume.size()].copy_from_slice(&self.0[..volume.size()]);
+            Ok(())
+        }
+    }
+    let specials = vec![
+        -0.0_f32,
+        0.0,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NAN,
+        -1.0,
+        1.0,
+        0.25,
+    ];
+    let special_vol = DensityVolume::new([1, specials.len() as i32, 1], [0; 3], [1; 3]).unwrap();
+    let special_mask = [(1u64 << specials.len()) - 1];
+    let special_right = Arc::new(CountingSpoiled {
+        inner: Arc::new(ConstantSampler(0.25)),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let special_min = BinarySampler {
+        left: Arc::new(TableSampler(specials.clone())),
+        right: special_right,
+        operation: BinaryOp::Minimum { right_min: 0.25 },
+    };
+    let mut got_special = vec![99.0; specials.len()];
+    special_min
+        .sample_needed(&mut ctx, &mut got_special, special_vol, &special_mask)
+        .unwrap();
+    for (i, &lhs) in specials.iter().enumerate() {
+        let want = if 0.25 < lhs { 0.25 } else { lhs };
+        assert_eq!(
+            got_special[i].to_bits(),
+            want.to_bits(),
+            "special min[{i}] lhs={lhs}"
+        );
+    }
+    let special_max_right = Arc::new(CountingSpoiled {
+        inner: Arc::new(ConstantSampler(-0.25)),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let special_max = BinarySampler {
+        left: Arc::new(TableSampler(specials.clone())),
+        right: special_max_right,
+        operation: BinaryOp::Maximum { right_max: -0.25 },
+    };
+    let mut got_special_max = vec![99.0; specials.len()];
+    special_max
+        .sample_needed(&mut ctx, &mut got_special_max, special_vol, &special_mask)
+        .unwrap();
+    for (i, &lhs) in specials.iter().enumerate() {
+        let want = if -0.25 > lhs { -0.25 } else { lhs };
+        assert_eq!(
+            got_special_max[i].to_bits(),
+            want.to_bits(),
+            "special max[{i}] lhs={lhs}"
+        );
+    }
+
+    // 3. CachingDensitySampler::sample_needed skips empty masks when cached and delegates when uncached.
+    let cached_child = Arc::new(CountingSpoiled {
+        inner: Arc::new(ConstantSampler(7.5)),
+        calls: AtomicUsize::new(0),
+        spoiled: AtomicUsize::new(0),
+    });
+    let cached = CachingDensitySampler::new(0, cached_child.clone()).unwrap();
+    let mut cached_ctx = SamplerContext::cached();
+    let small_vol = DensityVolume::new([2, 8, 2], [0, 0, 0], [1; 3]).unwrap();
+    let mut buf = vec![1.0; small_vol.size()];
+    cached
+        .sample_needed(&mut cached_ctx, &mut buf, small_vol, &[0; 4])
+        .unwrap();
+    assert_eq!(cached_child.calls.load(Ordering::Relaxed), 0);
+    cached
+        .sample_volume(&mut cached_ctx, &mut buf, small_vol)
+        .unwrap();
+    assert_eq!(cached_child.calls.load(Ordering::Relaxed), 1);
+    assert!(buf.iter().all(|&v| v == 7.5));
+    let mut uncached_ctx = SamplerContext::default();
+    let mut oversized = vec![0.0; small_vol.size() + 3];
+    cached
+        .sample_needed(&mut uncached_ctx, &mut oversized, small_vol, &[0b1; 4])
+        .unwrap();
+    assert_eq!(cached_child.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(oversized[0], 7.5);
+
+    // Wrapping volumes across i32::MAX fall back cleanly in InterpolatedSampler::sample_needed.
+    let wrap_vol = DensityVolume::new([2, 4, 2], [i32::MAX - 1, 0, 0], [1; 3]).unwrap();
+    let mut wrap_full = vec![0.0; wrap_vol.size()];
+    let mut wrap_masked = vec![0.0; wrap_vol.size()];
+    let mut wrap_ctx = SamplerContext::default();
+    interp
+        .sample_volume(&mut wrap_ctx, &mut wrap_full, wrap_vol)
+        .unwrap();
+    interp
+        .sample_needed(&mut wrap_ctx, &mut wrap_masked, wrap_vol, &[0b1111; 4])
+        .unwrap();
+    assert_eq!(
+        wrap_masked.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        wrap_full.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+
+    // 4. vertical_cell_alignment computes exact LCM across DAGs and returns None for unknown samplers.
+    let interp8: Arc<dyn DensitySampler> =
+        Arc::new(InterpolatedSampler::new(noise(1), 4, 8).unwrap());
+    let interp6: Arc<dyn DensitySampler> =
+        Arc::new(InterpolatedSampler::new(noise(2), 4, 6).unwrap());
+    let combined: Arc<dyn DensitySampler> = Arc::new(BinarySampler {
+        left: interp8.clone(),
+        right: interp6,
+        operation: BinaryOp::Add,
+    });
+    assert_eq!(vertical_cell_alignment(&noise(1)), Some(1));
+    assert_eq!(vertical_cell_alignment(&interp8), Some(8));
+    assert_eq!(vertical_cell_alignment(&combined), Some(24));
+    let unknown: Arc<dyn DensitySampler> = cached_child;
+    assert_eq!(vertical_cell_alignment(&unknown), None);
+}
+
+#[test]
+fn binary_min_max_bulk_respects_active_blender_outside_compiled_range() {
+    use crate::density::graph::{DensityCompiler, DensityGraph, GraphBinary, GraphNode};
+
+    #[derive(Debug)]
+    struct OverrideBlender {
+        value: f32,
+    }
+    impl DensityBlender for OverrideBlender {
+        fn is_empty(&self) -> bool {
+            false
+        }
+        fn blend_density(&self, _position: [i32; 3], _input: f32) -> f32 {
+            self.value
+        }
+    }
+
+    // Compiled Minimum/Maximum graphs with overlapping ranges whose right branch wraps BlendDensity.
+    let mut graph = DensityGraph::new();
+    let left_grad = graph
+        .insert(GraphNode::Gradient {
+            axis: Axis::Y,
+            tiling: TilingMode::ClampToEdge,
+            from: 0,
+            to: 4,
+            low: 0.0,
+            high: 1.0,
+        })
+        .unwrap();
+    let right_hi_input = graph
+        .insert(GraphNode::Gradient {
+            axis: Axis::Y,
+            tiling: TilingMode::ClampToEdge,
+            from: 0,
+            to: 4,
+            low: 0.5,
+            high: 2.0,
+        })
+        .unwrap();
+    let right_hi_blended = graph
+        .insert(GraphNode::BlendDensity(right_hi_input))
+        .unwrap();
+    let min_node = graph
+        .insert(GraphNode::Binary {
+            kind: GraphBinary::Minimum,
+            left: left_grad,
+            right: right_hi_blended,
+        })
+        .unwrap();
+
+    let right_lo_input = graph
+        .insert(GraphNode::Gradient {
+            axis: Axis::Y,
+            tiling: TilingMode::ClampToEdge,
+            from: 0,
+            to: 4,
+            low: -1.0,
+            high: 0.5,
+        })
+        .unwrap();
+    let right_lo_blended = graph
+        .insert(GraphNode::BlendDensity(right_lo_input))
+        .unwrap();
+    let max_node = graph
+        .insert(GraphNode::Binary {
+            kind: GraphBinary::Maximum,
+            left: left_grad,
+            right: right_lo_blended,
+        })
+        .unwrap();
+
+    let mut compiler = DensityCompiler::new(graph);
+    let min_sampler = compiler.get_sampler(min_node).unwrap();
+    let max_sampler = compiler.get_sampler(max_node).unwrap();
+
+    // Volume covers y = 0..5 where left = [0.0, 0.25, 0.5, 0.75, 1.0].
+    let volume = DensityVolume::new([1, 5, 1], [0, 0, 0], [1; 3]).unwrap();
+
+    // Minimum: right_min = 0.5, left[1] = 0.25 <= 0.5, active blender returns -0.5 for every y.
+    let mut min_ctx = SamplerContext::default().with_world_fields(
+        WorldFields::default().with_blender(Arc::new(OverrideBlender { value: -0.5 })),
+    );
+    let mut min_vol = vec![0.0; volume.size()];
+    min_sampler
+        .sample_volume(&mut min_ctx, &mut min_vol, volume)
+        .unwrap();
+    assert_eq!(min_vol, vec![-0.5; 5]);
+
+    let mask = [0b10110u64]; // y = 1 (0.25), y = 2 (0.5), y = 4 (1.0)
+    let mut min_needed = vec![99.0; volume.size()];
+    min_sampler
+        .sample_needed(&mut min_ctx, &mut min_needed, volume, &mask)
+        .unwrap();
+    for y in [1usize, 2, 4] {
+        assert_eq!(min_needed[y], -0.5, "min sample_needed at y={y}");
+    }
+
+    // Maximum: right_max = 0.5, left[3] = 0.75 >= 0.5, active blender returns 1.5 for every y.
+    let mut max_ctx = SamplerContext::default().with_world_fields(
+        WorldFields::default().with_blender(Arc::new(OverrideBlender { value: 1.5 })),
+    );
+    let mut max_vol = vec![0.0; volume.size()];
+    max_sampler
+        .sample_volume(&mut max_ctx, &mut max_vol, volume)
+        .unwrap();
+    assert_eq!(max_vol, vec![1.5; 5]);
+
+    let mut max_needed = vec![-99.0; volume.size()];
+    max_sampler
+        .sample_needed(&mut max_ctx, &mut max_needed, volume, &mask)
+        .unwrap();
+    for y in [1usize, 2, 4] {
+        assert_eq!(max_needed[y], 1.5, "max sample_needed at y={y}");
+    }
+
+    // With EmptyBlender, BlendDensity is identity so min(left, right_hi) and max(left, right_lo) equal left.
+    let mut empty_ctx = SamplerContext::default()
+        .with_world_fields(WorldFields::default().with_blender(Arc::new(EmptyBlender)));
+    let mut unblended_min = vec![0.0; volume.size()];
+    min_sampler
+        .sample_volume(&mut empty_ctx, &mut unblended_min, volume)
+        .unwrap();
+    assert_eq!(unblended_min, vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+    let mut unblended_max = vec![0.0; volume.size()];
+    max_sampler
+        .sample_volume(&mut empty_ctx, &mut unblended_max, volume)
+        .unwrap();
+    assert_eq!(unblended_max, vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+}

@@ -149,6 +149,16 @@ impl SamplerContext {
     pub fn clear_scratch(&mut self) {
         self.scratch.clear();
     }
+    /// Runs `f` with a fresh cache table while keeping fields, sparsity, lattice and scratch.
+    pub fn with_isolated_caches<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.caches.take();
+        if saved.is_some() {
+            self.caches = Some(Vec::new());
+        }
+        let result = f(self);
+        self.caches = saved;
+        result
+    }
 }
 
 pub trait DensitySampler: std::fmt::Debug + Send + Sync {
@@ -193,6 +203,10 @@ pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         None
     }
+    /// `Some((align_y, inputs))` when slicing Y along `align_y` boundaries is bit-identical to full-height sampling.
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        self.pointwise_inputs().map(|inputs| (1, inputs))
+    }
 }
 /// Whether every sampler reachable from `root` is pointwise.
 pub fn is_pointwise(root: &Arc<dyn DensitySampler>) -> bool {
@@ -208,6 +222,37 @@ pub fn is_pointwise(root: &Arc<dyn DensitySampler>) -> bool {
         }
     }
     true
+}
+/// Required Y-boundary alignment for bit-exact horizontal band slicing of `root` with unbound `WorldFields`.
+pub fn vertical_cell_alignment(root: &Arc<dyn DensitySampler>) -> Option<i32> {
+    fn gcd(mut a: i64, mut b: i64) -> i64 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        a.abs()
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    let mut align = 1i64;
+    while let Some(sampler) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(sampler) as *const () as usize) {
+            continue;
+        }
+        let (step, inputs) = sampler.vertical_slice_inputs()?;
+        if step <= 0 {
+            return None;
+        }
+        let step = i64::from(step);
+        let g = gcd(align, step);
+        align = (align / g).checked_mul(step)?;
+        if align > i64::from(i32::MAX) {
+            return None;
+        }
+        stack.extend(inputs);
+    }
+    Some(align as i32)
 }
 /// `sample_needed` with a mask of needed Ys, `sample_volume` without one.
 fn sample_with(

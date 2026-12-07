@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sunrise_game_data::{Result, text::Text};
+use sunrise_gameplay_common::game::LevelAccess as _;
 
 /// A message's structured component as `ComponentSerialization.CODEC` writes it.
 pub fn canonical_component(text: &Text) -> Value {
@@ -48,6 +49,67 @@ pub fn spans(text: &Text) -> Value {
         }
     }
     Value::Array(out.into_iter().map(|(t, s)| json!([t, s])).collect())
+}
+
+/// A raw-JSON integer as Java's `Long.parseLong` reads it: serde_json keeps `-0` as -0.0, so negative zero is 0.
+fn json_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|n| *n == 0.0 && n.is_sign_negative())
+            .map(|_| 0)
+    })
+}
+
+/// A one-position op's `pos`: three integers in the half-open ±30,000,000 horizontal bounds.
+fn op_pos(op: &Value) -> Result<[i32; 3]> {
+    let axes = op
+        .get("pos")
+        .and_then(Value::as_array)
+        .filter(|axes| axes.len() == 3)
+        .ok_or("op: `pos` must be three integers")?;
+    let mut out = [0; 3];
+    for (slot, axis) in out.iter_mut().zip(axes) {
+        let value = json_i64(axis).ok_or("op: `pos` must be three integers")?;
+        *slot = i32::try_from(value).map_err(|_| "op: `pos` coordinate out of range")?;
+    }
+    let [x, _, z] = out;
+    if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+        return Err("op: `pos` outside level bounds".into());
+    }
+    Ok(out)
+}
+
+/// A random-tick target: inside the level's build height and an already loaded chunk.
+fn tick_target(at: [i32; 3], min_y: i32, max_y: i32, loaded: bool) -> Result<()> {
+    if !(min_y..max_y).contains(&at[1]) {
+        return Err("op: `pos` outside level build height".into());
+    }
+    if !loaded {
+        return Err("op: `pos` is in an unloaded chunk".into());
+    }
+    Ok(())
+}
+
+/// A repeat op's `n`: default 1, else an integer in 0..=4096 (the same bound both sides).
+fn op_repeat(op: &Value) -> Result<u32> {
+    let Some(value) = op.get("n") else {
+        return Ok(1);
+    };
+    let n = json_i64(value).ok_or("op: `n` must be an integer")?;
+    if !(0..=4096).contains(&n) {
+        return Err("op: `n` outside 0..=4096".into());
+    }
+    Ok(n as u32)
+}
+
+/// A boolean op field: absent means `default`; anything but a JSON boolean is an error.
+fn op_flag(op: &Value, key: &str, default: bool) -> Result<bool> {
+    match op.get(key) {
+        None => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("op: `{key}` must be a boolean").into()),
+    }
 }
 
 impl ServerGame<'_> {
@@ -1387,6 +1449,41 @@ impl ServerGame<'_> {
                         Ok(())
                     })?;
                 }
+                "random_tick" => {
+                    // A sampled single-position tickChunk kernel: no scheduling, selection or precipitation.
+                    let [x, y, z] = op_pos(&op)?;
+                    let at = sunrise_core::position::BlockPos::new(x, y, z);
+                    let n = op_repeat(&op)?;
+                    let record = op_flag(&op, "record", false)?;
+                    self.harness_owner(|g| {
+                        g.with_level_access(false, |_, level, _| {
+                            tick_target(
+                                [x, y, z],
+                                level.min_y(),
+                                level.max_y(),
+                                level.is_loaded(at),
+                            )
+                        })?;
+                        for _ in 0..n {
+                            g.with_level_access(false, |b, level, ticks| -> Result<()> {
+                                b.random_tick(level, ticks, at);
+                                Ok(())
+                            })?;
+                            // Drain per level: the tick queued its effects on the owner's level, not the restored one.
+                            g.server_process_level_events()?;
+                        }
+                        Ok(())
+                    })?;
+                    if record {
+                        let record = json!({
+                            "cmd": format!("#random_tick {x} {y} {z} {n}"),
+                            "messages": [],
+                            "results": [],
+                        });
+                        out.push_str(&record.to_string());
+                        out.push('\n');
+                    }
+                }
                 "crafter_tick" => {
                     let [x, y, z] =
                         std::array::from_fn(|i| op["pos"][i].as_i64().unwrap_or(0) as i32);
@@ -1403,12 +1500,9 @@ impl ServerGame<'_> {
                     })?;
                 }
                 "sync_randoms" => {
-                    // docs/parity-workflow.md "Randoms that repeat". The script
-                    // runs on the server thread, whose uniquifier this sets.
+                    // docs/parity-workflow.md "Randoms that repeat": this thread's uniquifier, then the owner level's `level_seed` (not the world's).
                     let field = |key: &str| {
-                        op[key]
-                            .as_i64()
-                            .ok_or_else(|| format!("sync_randoms: no {key}"))
+                        json_i64(&op[key]).ok_or_else(|| format!("sync_randoms: no {key}"))
                     };
                     let (uniquifier, entity_id, level_seed) = (
                         field("uniquifier")?,
@@ -1419,8 +1513,7 @@ impl ServerGame<'_> {
                     let rand_value = match op.get("rand_value") {
                         None => None,
                         Some(v) => {
-                            let n = v
-                                .as_i64()
+                            let n = json_i64(v)
                                 .ok_or("sync_randoms: `rand_value` must be an integer")?;
                             Some(
                                 i32::try_from(n)
@@ -1432,8 +1525,7 @@ impl ServerGame<'_> {
                     let player_seed = match op.get("player_seed") {
                         None => None,
                         Some(v) => Some(
-                            v.as_i64()
-                                .ok_or("sync_randoms: `player_seed` must be an integer")?,
+                            json_i64(v).ok_or("sync_randoms: `player_seed` must be an integer")?,
                         ),
                     };
                     sunrise_level::random_source::set_thread_uniquifier(uniquifier)?;
@@ -1533,3 +1625,93 @@ use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
+
+#[cfg(test)]
+mod tests {
+    use super::{json_i64, op_flag, op_pos, op_repeat, tick_target};
+    use serde_json::{Value, json};
+
+    fn raw(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn positions_are_validated_not_defaulted() {
+        assert_eq!(
+            op_pos(&json!({"pos": [1, -2032, -30_000_000]})).unwrap(),
+            [1, -2032, -30_000_000]
+        );
+        assert_eq!(op_pos(&raw(r#"{"pos": [-0, 1, -0]}"#)).unwrap(), [0, 1, 0]);
+        for bad in [
+            json!({}),
+            json!({"pos": [1, 2]}),
+            json!({"pos": [1, 2, 3, 4]}),
+            json!({"pos": [1.5, 2, 3]}),
+            json!({"pos": ["1", 2, 3]}),
+            json!({"pos": [1, 2, null]}),
+            json!({"pos": [30_000_000, 0, 0]}),
+            json!({"pos": [0, 0, 30_000_000]}),
+            json!({"pos": [30_000_001, 0, 0]}),
+        ] {
+            assert!(op_pos(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unloaded_and_out_of_height_targets_are_rejected() {
+        // The runner fails here instead of ticking a chunk vanilla would load and generate.
+        assert!(tick_target([0, 0, 0], -64, 320, true).is_ok());
+        assert!(tick_target([0, -64, 0], -64, 320, true).is_ok());
+        assert!(tick_target([0, 319, 0], -64, 320, true).is_ok());
+        for (at, min_y, max_y, loaded) in [
+            ([0, 320, 0], -64, 320, true),
+            ([0, -65, 0], -64, 320, true),
+            ([0, -2032, 0], 0, 256, true),
+            ([0, 209, 0], 0, 256, false),
+        ] {
+            let error = tick_target(at, min_y, max_y, loaded)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("op: `pos`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn negative_zero_reads_as_an_integer() {
+        assert_eq!(json_i64(&raw("-0")), Some(0));
+        assert_eq!(json_i64(&json!(0)), Some(0));
+        assert_eq!(json_i64(&json!(-1)), Some(-1));
+        assert_eq!(json_i64(&raw("0.0")), None);
+        assert_eq!(json_i64(&json!(1.5)), None);
+        assert_eq!(op_repeat(&raw(r#"{"n": -0}"#)).unwrap(), 0);
+    }
+
+    #[test]
+    fn flags_must_be_json_booleans() {
+        assert!(!op_flag(&json!({}), "record", false).unwrap());
+        assert!(op_flag(&json!({"record": true}), "record", false).unwrap());
+        assert!(!op_flag(&json!({"record": false}), "record", true).unwrap());
+        for bad in [
+            json!({"record": "true"}),
+            json!({"record": 1}),
+            json!({"record": null}),
+        ] {
+            assert!(op_flag(&bad, "record", false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn repeat_counts_are_bounded() {
+        assert_eq!(op_repeat(&json!({})).unwrap(), 1);
+        assert_eq!(op_repeat(&json!({"n": 0})).unwrap(), 0);
+        assert_eq!(op_repeat(&json!({"n": 4096})).unwrap(), 4096);
+        for bad in [
+            json!({"n": -1}),
+            json!({"n": 4097}),
+            json!({"n": 1.5}),
+            json!({"n": "4"}),
+        ] {
+            assert!(op_repeat(&bad).is_err(), "{bad}");
+        }
+    }
+}
