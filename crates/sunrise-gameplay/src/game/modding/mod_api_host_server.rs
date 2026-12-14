@@ -375,9 +375,6 @@ impl crate::game::ServerGame<'_> {
         let conn = self
             .attachment_player_connection(uuid)
             .ok_or(AttachmentError::MissingHolder)?;
-        if self.server.lan_guest_swaps.contains(&conn) {
-            return Err(AttachmentError::MissingHolder);
-        }
         Ok(LocalAttachmentSlot::Guest(conn))
     }
 
@@ -513,7 +510,10 @@ mod tests {
         )]
         .into();
         mod_platform::testing::with_mods(mods, || {
-            crate::game::native_entity_refs::tests::with_game(|game| {
+            let root = crate::prepared_test_root::prepared_root(&[
+                sunrise_core::prepared_test_support::SERVER_INPUTS,
+            ]);
+            crate::game::native_entity_refs::tests::with_game_at(root, |game| {
                 let key: AttachmentKey<i32> =
                     mod_api::testing::attachment_key("borrowed_test", "mark");
                 game.reset_entity_residency();
@@ -591,7 +591,10 @@ mod tests {
         )]
         .into();
         mod_platform::testing::with_mods(mods, || {
-            crate::game::native_guest_turn_tests::with_guests(|game| {
+            let root = crate::prepared_test_root::prepared_root(&[
+                sunrise_core::prepared_test_support::SERVER_INPUTS,
+            ]);
+            crate::game::native_guest_turn_tests::with_guests_at(root, |game| {
                 let key: AttachmentKey<i32> =
                     mod_api::testing::attachment_key("borrowed_test", "mark");
                 let outer = Holder::Player(12);

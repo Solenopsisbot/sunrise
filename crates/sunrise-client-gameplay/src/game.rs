@@ -1532,21 +1532,30 @@ mod borrowed_attachment_tests {
     #[test]
     #[ignore = "daily"]
     fn disconnected_client_borrowed_read_refuses_missing_holder() {
-        crate::game::native_entity_refs::tests::with_client_game(|game| {
-            assert!(game.client.remote.is_none());
-            assert_eq!(
-                mod_api::AttachmentHost::lent_attachments(&*game, mod_api::Holder::Level)
-                    .map(|map| map.is_some()),
-                Err(mod_api::AttachmentError::MissingHolder)
-            );
-            assert_eq!(
-                game.client_attachment_map(
-                    mod_api::Holder::Level,
-                    mod_api::AttachmentAccess::Existing
-                )
-                .map(|_| ()),
-                Err(mod_api::AttachmentError::MissingHolder)
-            );
-        });
+        use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::STREAMING_INPUTS,
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
+        crate::game::native_entity_refs::tests::with_game_role_client(
+            root,
+            ExecutionRole::Client,
+            |game| {
+                assert!(game.client.remote.is_none());
+                assert_eq!(
+                    mod_api::AttachmentHost::lent_attachments(&*game, mod_api::Holder::Level)
+                        .map(|map| map.is_some()),
+                    Err(mod_api::AttachmentError::MissingHolder)
+                );
+                assert_eq!(
+                    game.client_attachment_map(
+                        mod_api::Holder::Level,
+                        mod_api::AttachmentAccess::Existing
+                    )
+                    .map(|_| ()),
+                    Err(mod_api::AttachmentError::MissingHolder)
+                );
+            },
+        );
     }
 }
