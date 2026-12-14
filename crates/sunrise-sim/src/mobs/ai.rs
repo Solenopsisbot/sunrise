@@ -549,6 +549,25 @@ impl Ai {
     }
 }
 impl Mob {
+    /// `Entity.canSpawnSprintParticle` on both sides, including the rabbit and iron golem overrides.
+    pub fn can_spawn_sprint_particle(&mut self) -> bool {
+        match self.species() {
+            Species::Rabbit => false,
+            Species::IronGolem => {
+                self.core.velocity.horizontal_distance_squared() > f64::from(2.500_000_3e-7_f32)
+                    && self.random.next_int_bound(5).expect("positive bound") == 0
+            }
+            _ => {
+                self.extra.sprinting
+                    && !self.fluids.in_water
+                    && !self.extra.spectator
+                    && self.pose() != mod_api::Pose::Crouching
+                    && (self.first_tick || !self.fluids.in_lava)
+                    && self.alive()
+            }
+        }
+    }
+
     /// `LivingEntity.getCurrentSwingDuration`: 6 ticks unless a swing set its own.
     pub fn swing_duration(&self) -> i32 {
         if self.ai.swing_duration > 0 {
@@ -3333,24 +3352,7 @@ fn base_tick(
     if m.first_tick {
         super::villager::refresh_sleeping_position(m, w);
     }
-    // Entity.canSpawnSprintParticle / spawnSprintParticle (a dashing cat or
-    // ocelot): a server level drops the particle, but its spot is drawn
-    // from the mob's random first.
-    // `IronGolem.canSpawnSprintParticle`: moving, and a one in five draw, sprinting or not.
-    let spawn = if m.species() == Species::IronGolem {
-        let horizontal =
-            m.core.velocity.x * m.core.velocity.x + m.core.velocity.z * m.core.velocity.z;
-        horizontal > f64::from(2.500_000_3e-7_f32)
-            && m.random.next_int_bound(5).expect("positive bound") == 0
-    } else {
-        m.extra.sprinting
-            && m.species() != Species::Rabbit
-            && !m.fluids.in_water
-            && m.pose() != mod_api::Pose::Crouching
-            && (m.first_tick || !m.fluids.in_lava)
-            && m.alive()
-    };
-    if spawn {
+    if m.can_spawn_sprint_particle() {
         let at = m.block_on_legacy(w);
         let state = w.world.block(at[0], at[1], at[2]);
         if w.mob_hooks

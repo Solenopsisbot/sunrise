@@ -82,17 +82,9 @@ impl ClientGame<'_> {
         self.effect_swirls();
     }
 
-    /// `Entity.baseTick`'s `spawnSprintParticle` on a client: dust of the
-    /// block under a sprinting player's feet streams back from them every
-    /// tick, for the window's own player and for the other players it sees.
+    /// `Entity.baseTick` calls `spawnSprintParticle` for the local player and eligible tracked runners.
     fn sprint_dust(&mut self) {
-        // Runner feet, support block, optional mob (id + pre-callback velocity), and entity handle.
-        let mut runners: Vec<(
-            Vec3,
-            Option<[i32; 3]>,
-            Option<(u32, Vec3)>,
-            Option<EntityRef>,
-        )> = Vec::new();
+        let mut runners = Vec::new();
         let epoch = self.common.native_lifecycle.epoch();
         // Entity.canSpawnSprintParticle.
         if let Some(p) = self.common.player.as_ref()
@@ -108,70 +100,26 @@ impl ClientGame<'_> {
                 .and_then(|r| epoch.map(|epoch| EntityRef::new(epoch, r.entity_id as u32)));
             runners.push((p.position, support, None, me));
         }
-        // IronGolem.canSpawnSprintParticle replaces the sprinting test: one
-        // tick in five while it moves at all, in water or not, drawn from the
-        // golem's own random as its client copy's Entity.baseTick does.
         for m in self.common.entities.mobs.iter_mut() {
-            if &*m.kind.id != "minecraft:iron_golem" {
-                continue;
-            }
-            let movement = m.core.position.subtract(m.previous);
-            let moving =
-                movement.x * movement.x + movement.z * movement.z > f64::from(2.5000003E-7_f32);
-            if moving && m.random.next_int_bound(5).unwrap_or(1) == 0 {
+            if !m.removed && m.can_spawn_sprint_particle() {
                 runners.push((
                     m.core.position,
-                    None,
-                    Some((m.core.id, m.core.velocity)),
-                    epoch.map(|epoch| EntityRef::new(epoch, m.core.id)),
-                ));
-            }
-        }
-        for m in self.common.entities.mobs.iter() {
-            // Another player's fluids aren't known here: none where they stand.
-            let feet = [
-                m.core.position.x.floor() as i32,
-                m.core.position.y.floor() as i32,
-                m.core.position.z.floor() as i32,
-            ];
-            if &*m.kind.id == "minecraft:iron_golem" {
-                continue;
-            }
-            if m.extra.sprinting
-                && !m.extra.crouching
-                && m.alive()
-                && &*m.kind.id == "minecraft:player"
-                && self
-                    .common
-                    .res
-                    .facts()
-                    .get(self.common.world.block(feet[0], feet[1], feet[2]))
-                    .fluid_level
-                    == 0
-            {
-                runners.push((
-                    m.core.position,
-                    None,
-                    Some((m.core.id, m.core.velocity)),
+                    m.ground.supporting_block.map(|b| [b.x, b.y, b.z]),
+                    Some(m.core.id),
                     epoch.map(|epoch| EntityRef::new(epoch, m.core.id)),
                 ));
             }
         }
         for (position, support, mob, entity) in runners {
             self.sprint_particle(position, support, entity, |game| match mob {
-                Some((id, before_velocity)) => {
+                Some(id) => {
                     let m = game
                         .common
                         .mob_index
                         .get_mut(&mut game.common.entities.mobs, id)?;
-                    let movement = if m.core.velocity != before_velocity {
-                        m.core.velocity
-                    } else {
-                        m.core.position.subtract(m.previous)
-                    };
                     Some(SprintParticleSample {
                         position: m.core.position,
-                        movement,
+                        movement: m.core.velocity,
                         width: f64::from(m.width()),
                         offsets: (m.random.next_double(), m.random.next_double()),
                     })
@@ -850,19 +798,32 @@ mod add_running_effects_tests {
         }
         with_runner(&["minecraft:stone"], false, true, |game, calls| {
             set(game, FLOOR, "minecraft:stone");
-            let mut runner = mob(game, "minecraft:player", 12, FEET);
-            runner.extra.sprinting = true;
-            assert!(runner.alive());
-            game.common.entities.mobs.push(runner);
+            for (id, kind) in [
+                (12, "minecraft:player"),
+                (13, "minecraft:cat"),
+                (14, "minecraft:rabbit"),
+                (15, "minecraft:player"),
+                (16, "minecraft:ocelot"),
+            ] {
+                let mut runner = mob(game, kind, id, FEET);
+                runner.extra.sprinting = true;
+                runner.extra.spectator = id == 15;
+                runner.fluids.in_water = id == 16;
+                assert!(runner.alive());
+                game.common.entities.mobs.push(runner);
+            }
             arm(game);
             game.sprint_dust();
             let requests = requests(game);
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].0.ty, ParticleType::Heart);
+            assert_eq!(requests.len(), 2);
+            assert!(requests.iter().all(|r| r.0.ty == ParticleType::Heart));
             let calls = calls.lock().unwrap();
-            assert_eq!(calls.len(), 1, "the window's own player is not sprinting");
-            assert_eq!(calls[0].0, "minecraft:stone");
-            assert_eq!(calls[0].2.id(), 12, "the runner's own handle");
+            assert_eq!(
+                calls.iter().map(|call| call.2.id()).collect::<Vec<_>>(),
+                [12, 13],
+                "only the sprinting player and cat kick up dust"
+            );
+            assert!(calls.iter().all(|call| call.0 == "minecraft:stone"));
         });
     }
 
