@@ -433,11 +433,27 @@ mod tests {
             assert_eq!(
                 guest.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, pos_z),
                 Some(BlockedHit {
+                    blocked: 10.0,
+                    damage: 0.0,
+                    shield_damage: 11,
+                }),
+                "+z is exactly on the inclusive 90-degree edge of the guest's shield"
+            );
+            let behind_guest = Some([3.0, 0.0, 3.0]);
+            assert_eq!(
+                guest.resolve_blocked_damage(
+                    game,
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    behind_guest
+                ),
+                Some(BlockedHit {
                     blocked: 0.0,
                     damage: 10.0,
                     shield_damage: 0,
                 }),
-                "+z is sideways/behind a guest facing yaw 90 even with head_yaw 0"
+                "+x/+z is behind yaw 90 but in front of head_yaw 0"
             );
 
             // Guest wear resolves the raised item inside `for_player` and charges the guest's shield.

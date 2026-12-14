@@ -675,6 +675,24 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .is_some_and(|spec| self.damage_type_matches(damage_type, spec))
     }
 
+    /// Match the component's damage type filters identically for the live hit and its preview.
+    fn matched_blocking_reduction(
+        &self,
+        reduction: &sunrise_items::items::BlockReduction,
+        damage_type: &str,
+    ) -> sunrise_world::blocking_rules::DamageReduction<bool> {
+        sunrise_world::blocking_rules::DamageReduction {
+            horizontal_angle: reduction.horizontal_angle,
+            types: reduction.types.as_ref().map(|types| {
+                types
+                    .iter()
+                    .any(|spec| self.damage_type_matches(damage_type, spec))
+            }),
+            base: reduction.base,
+            factor: reduction.factor,
+        }
+    }
+
     /// `LivingEntity.applyItemBlocking` resolution inputs for `component`.
     fn blocking_inputs(
         &self,
@@ -685,7 +703,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         from: Option<[f64; 3]>,
         pierce: bool,
     ) -> sunrise_sim::health::Blocking {
-        use sunrise_world::blocking_rules::{BlockingRules, DamageReduction};
+        use sunrise_world::blocking_rules::BlockingRules;
         // LivingEntity.applyItemBlocking: angle from calculateViewVector(0, yHeadRot) or (float)Math.PI.
         let angle = blocking_angle_for(position, head_yaw, from);
         sunrise_sim::health::Blocking {
@@ -695,15 +713,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 reductions: component
                     .reductions
                     .iter()
-                    .map(|r| DamageReduction {
-                        horizontal_angle: r.horizontal_angle,
-                        types: r
-                            .types
-                            .as_ref()
-                            .map(|t| t.iter().any(|s| self.damage_type_matches(damage_type, s))),
-                        base: r.base,
-                        factor: r.factor,
-                    })
+                    .map(|r| self.matched_blocking_reduction(r, damage_type))
                     .collect(),
                 item_damage: self.item_damage_function(component),
             },
@@ -713,8 +723,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
 
-    /// Zero-allocation `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage`:
-    /// returns `None` when `damage <= 0`, `bypassed_by`, or `pierce` skips the item before wear.
+    /// Resolve the same reductions without collecting them, skipping wear when the hit bypasses the item.
     fn resolve_blocking_component(
         &self,
         component: &sunrise_items::items::BlocksAttacks,
@@ -741,19 +750,10 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             }
         }
         let angle = blocking_angle_for(position, head_yaw, from);
-        let reductions =
-            component
-                .reductions
-                .iter()
-                .map(|r| sunrise_world::blocking_rules::DamageReduction {
-                    horizontal_angle: r.horizontal_angle,
-                    types: r
-                        .types
-                        .as_ref()
-                        .map(|t| t.iter().any(|s| self.damage_type_matches(damage_type, s))),
-                    base: r.base,
-                    factor: r.factor,
-                });
+        let reductions = component
+            .reductions
+            .iter()
+            .map(|r| self.matched_blocking_reduction(r, damage_type));
         let Ok(blocked) = sunrise_world::blocking_rules::resolve_reductions(
             reductions,
             &mut Matched,

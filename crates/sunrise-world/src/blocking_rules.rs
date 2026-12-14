@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_reductions_matches_blocking_rules_without_allocating() {
+    fn reductions_apply_angle_and_type_filters_before_clamping_the_sum() {
         let reductions = [
             DamageReduction {
                 horizontal_angle: 90.0,
@@ -153,13 +153,21 @@ mod tests {
                 factor: 1.0,
             },
         };
-        for angle in [0.0, 0.5, 1.0, 2.0] {
-            for damage in [0.0, 2.0, 10.0] {
+        // Only the first and third reductions match the type. The third stops applying outside 45 degrees.
+        for (angle, expected) in [
+            (0.0, [0.0_f32, 2.0, 10.0, 18.0]),
+            (0.5, [0.0, 2.0, 10.0, 18.0]),
+            (1.0, [0.0, 2.0, 6.0, 11.0]),
+            (std::f64::consts::FRAC_PI_2, [0.0, 2.0, 6.0, 11.0]),
+            (2.0, [0.0, 0.0, 0.0, 0.0]),
+        ] {
+            for (damage, expected) in [0.0, 2.0, 10.0, 20.0].into_iter().zip(expected) {
                 let via_iter =
                     resolve_reductions(reductions.iter().copied(), &mut BoolWorld, damage, angle)
                         .unwrap();
                 let via_rules = rules.resolve(&mut BoolWorld, damage, angle).unwrap();
-                assert_eq!(via_iter.to_bits(), via_rules.to_bits());
+                assert_eq!(via_iter.to_bits(), expected.to_bits());
+                assert_eq!(via_rules.to_bits(), expected.to_bits());
             }
         }
     }
