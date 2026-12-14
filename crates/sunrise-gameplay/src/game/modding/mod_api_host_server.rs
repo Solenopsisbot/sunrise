@@ -516,7 +516,10 @@ mod tests {
             crate::game::native_entity_refs::tests::with_game_at(root, |game| {
                 let key: AttachmentKey<i32> =
                     mod_api::testing::attachment_key("borrowed_test", "mark");
-                game.reset_entity_residency();
+                crate::game::native_entity_refs::tests::fixture_resident_column(
+                    &mut game.world,
+                    (0, 0),
+                );
                 let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
                 game.entities
                     .mobs
