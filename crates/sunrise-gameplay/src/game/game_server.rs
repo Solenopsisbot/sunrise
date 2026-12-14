@@ -1999,7 +1999,12 @@ impl crate::game::ServerGame<'_> {
                 let drops = if let Some(table) = &loot {
                     game.journal_block_loot_random();
                     let actor = game.interacting_loot_entity();
+                    // Draw positions and motion before Unbreaking or another operation can advance the level stream.
+                    let clicked_face = (kind.drop_strategy == "clicked_face").then_some(face);
                     game.interact_loot_at(table, pos, old, Some(actor), Some(request.stack))
+                        .into_iter()
+                        .filter_map(|stack| game.prepare_pop_resource(pos, clicked_face, stack))
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -2100,16 +2105,14 @@ impl crate::game::ServerGame<'_> {
                     .exclude_predicted_guest
                     .then_some(game.server.lan_acting)
                     .flatten();
-                let effects = BlockTransformEffects {
+                let mut effects = BlockTransformEffects {
                     player: request.player,
                     hand: request.hand,
                     stack: request.stack.clone(),
                     pos,
-                    face,
                     old,
                     new,
                     drops,
-                    drop_from_face: kind.drop_strategy == "clicked_face",
                     durability_trigger,
                     broke_tool,
                     consumed_last,
@@ -2125,7 +2128,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     game.after_commit(After::BlockTransform(Box::new(effects)));
                 } else {
-                    game.publish_block_transform_pre_effects(&effects);
+                    game.publish_block_transform_pre_effects(&mut effects);
                     game.set_block_live(pos, new, level_flags::UPDATE_ALL, false);
                     game.server_process_level_events()
                         .map_err(BlockTransformFailure::Io)?;
@@ -2156,18 +2159,19 @@ impl crate::game::ServerGame<'_> {
     /// Publishes deferred block-transformer effects at outermost root commit in the target player's scope.
     pub(in crate::game) fn commit_block_transform_effects(
         &mut self,
-        effects: sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+        mut effects: sunrise_gameplay_common::game::transactions::BlockTransformEffects,
     ) {
-        let run = |game: &mut Self| {
+        let player = effects.player;
+        let mut run = |game: &mut Self| {
             game.with_hand(effects.hand, |game| {
-                game.publish_block_transform_pre_effects(&effects);
+                game.publish_block_transform_pre_effects(&mut effects);
                 game.publish_block_transform_post_effects(&effects);
             });
         };
-        match effects.player {
+        match player {
             Some(player) => {
                 if !self.native_as_player_handle(player, run) {
-                    self.publish_block_transform_world_effects(&effects);
+                    self.publish_block_transform_world_effects(effects);
                 }
             }
             None => run(self),
@@ -2176,7 +2180,7 @@ impl crate::game::ServerGame<'_> {
 
     fn publish_block_transform_pre_effects(
         &mut self,
-        effects: &sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+        effects: &mut sunrise_gameplay_common::game::transactions::BlockTransformEffects,
     ) {
         // BlockTransformer.transformBlock: ITEM_USED_ON_BLOCK evaluated against the pre-swap block state.
         self.trigger_block_with_state(
@@ -2185,12 +2189,8 @@ impl crate::game::ServerGame<'_> {
             &effects.stack,
             effects.old,
         );
-        for drop in &effects.drops {
-            if effects.drop_from_face {
-                self.pop_resource_from_face(effects.pos, effects.face, drop.clone());
-            } else {
-                self.pop_resource(effects.pos, drop.clone());
-            }
+        if !effects.drops.is_empty() {
+            self.publish_block_spawns(std::mem::take(&mut effects.drops), Vec::new());
         }
         if let Some((before, new_damage)) = &effects.durability_trigger {
             self.trigger_item_durability(before, *new_damage);
@@ -2268,15 +2268,9 @@ impl crate::game::ServerGame<'_> {
     /// Fallback when the target player disconnected or died before a deferred transaction committed.
     fn publish_block_transform_world_effects(
         &mut self,
-        effects: &sunrise_gameplay_common::game::transactions::BlockTransformEffects,
+        effects: sunrise_gameplay_common::game::transactions::BlockTransformEffects,
     ) {
-        for drop in &effects.drops {
-            if effects.drop_from_face {
-                self.pop_resource_from_face(effects.pos, effects.face, drop.clone());
-            } else {
-                self.pop_resource(effects.pos, drop.clone());
-            }
-        }
+        self.publish_block_spawns(effects.drops, Vec::new());
         self.transform_particle(None, &effects.particle, effects.pos);
         let at = [
             f64::from(effects.pos[0]) + 0.5,

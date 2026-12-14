@@ -3671,6 +3671,10 @@ pub(crate) mod tests {
         with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
             game.server.lan_acting_name = Some("Paxel".into());
             game.server.lan_acting_permission = Some(0);
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(2.5, 64.0, 3.5),
+            ));
             bind_local_player(game, 20, 123);
             game.start_audio_capture();
             let epoch = game.native_lifecycle.epoch().unwrap();
@@ -3820,6 +3824,40 @@ pub(crate) mod tests {
                 Err(TransformError::UnknownTransformer)
             );
             assert_eq!(game.world.block(log[0], log[1], log[2]), stripped);
+
+            // A rooted-dirt hoe pass draws two position and two velocity offsets before returning, but an abort publishes no item and restores the stream.
+            use sunrise_core::random::RandomSource as _;
+            use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+            let rooted = game.block_state_id("minecraft:rooted_dirt").unwrap();
+            game.world.set(log[0], log[1], log[2], rooted).unwrap();
+            let before = game.world.random.state();
+            let mut vanilla = game.world.random.clone();
+            for _ in 0..4 {
+                vanilla.next_double();
+            }
+            let count = game.entities.dropped.len();
+            let aborted: Result<(), ()> = game.storage_transaction(|game, _| {
+                let result = level
+                    .block_transform_with(
+                        game,
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:hoe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result.loot.as_deref(), Some("minecraft:till/rooted_dirt"));
+                assert_eq!(game.world.random.state(), vanilla.state());
+                assert_eq!(game.entities.dropped.len(), count);
+                Err(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(game.world.random.state(), before);
+            assert_eq!(game.world.block(log[0], log[1], log[2]), rooted);
+            assert_eq!(game.entities.dropped.len(), count);
         });
     }
 
@@ -3838,6 +3876,10 @@ pub(crate) mod tests {
         with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
             native_guest_turn_tests::open_fixture_hub(game);
             native_guest_turn_tests::add_fixture_guests(game);
+            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+                game.motion,
+                sunrise_core::geometry::Vec3::new(2.5, 64.0, 3.5),
+            ));
             bind_local_player(game, 20, 123);
             game.start_audio_capture();
             let level = game.level(game.dim.id()).unwrap();

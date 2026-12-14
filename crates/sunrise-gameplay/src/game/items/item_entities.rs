@@ -1248,18 +1248,47 @@ impl crate::game::ServerGame<'_> {
 
     /// Block.popResource
     pub(in crate::game) fn pop_resource(&mut self, pos: [i32; 3], stack: ItemStack) {
+        if let Some(drop) = self.prepare_pop_resource(pos, None, stack) {
+            self.add_item_entity_prepared(
+                drop.stack,
+                drop.pos,
+                drop.motion,
+                drop.delay,
+                drop.random,
+            );
+        }
+    }
+
+    /// Draw `Block.popResource` or `popResourceFromFace` offsets before checking the gamerule, even if joining the item must wait for commit.
+    pub(in crate::game::server_side) fn prepare_pop_resource(
+        &mut self,
+        pos: [i32; 3],
+        face: Option<[i32; 3]>,
+        stack: ItemStack,
+    ) -> Option<sunrise_gameplay_common::game::spill_common::Spawn> {
+        use sunrise_gameplay_common::game::spill_common::{
+            Spawn, admitted_pop_position, pop_position_from_face, prepare_item_random,
+        };
         let block_drops = self
             .common
             .ui
             .rules
             .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS);
-        if let Some(at) = sunrise_gameplay_common::game::spill_common::admitted_pop_position(
-            &mut self.common.world.random,
+        let random = &mut self.common.world.random;
+        let (pos, motion) = match face {
+            Some(face) => {
+                let (at, velocity) = pop_position_from_face(random, pos, face);
+                block_drops.then_some((at, Some(velocity)))?
+            }
+            None => (admitted_pop_position(random, pos, block_drops)?, None),
+        };
+        Some(Spawn {
+            random: Some(prepare_item_random(motion)),
+            stack,
             pos,
-            block_drops,
-        ) {
-            self.spawn_item_own(stack, at, 10);
-        }
+            motion,
+            delay: 10,
+        })
     }
 
     /// `Containers.dropItemStack`: a crafting remainder leaves from inside the
@@ -1286,31 +1315,6 @@ impl crate::game::ServerGame<'_> {
                 piece.motion,
             );
         }
-    }
-
-    /// `Block.popResourceFromFace`: the loot leaves the clicked face with the
-    /// face's own motion instead of the item's random one.
-    pub(in crate::game::server_side) fn pop_resource_from_face(
-        &mut self,
-        pos: [i32; 3],
-        face: [i32; 3],
-        stack: ItemStack,
-    ) {
-        let (p, v) = sunrise_gameplay_common::game::spill_common::pop_position_from_face(
-            &mut self.common.world.random,
-            pos,
-            face,
-        );
-        // The private overload checks the gamerule after the offsets are drawn.
-        if !self
-            .common
-            .ui
-            .rules
-            .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS)
-        {
-            return;
-        }
-        self.spawn_item(stack, p, v, 10);
     }
 
     /// Player.drop: thrown from the eyes along the view direction. True when
