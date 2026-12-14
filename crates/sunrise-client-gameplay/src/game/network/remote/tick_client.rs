@@ -848,6 +848,8 @@ impl crate::game::ClientGame<'_> {
             let id = self.common.entities.mobs[i].core.id;
             // When Pre is subscribed, each entity takes its fluid step in its own turn after Pre.
             if round.pre() && fluids[i].is_some() && driven != Some(id) {
+                // A canceled turn must not retain a decision from a held ambient pass.
+                self.common.entities.mobs[i].extra.client_sprint_particle = false;
                 continue;
             }
             client_fluid_step(

@@ -101,7 +101,7 @@ impl ClientGame<'_> {
             runners.push((p.position, support, None, me));
         }
         for m in self.common.entities.mobs.iter_mut() {
-            if !m.removed && m.can_spawn_sprint_particle() {
+            if std::mem::take(&mut m.extra.client_sprint_particle) && !m.removed {
                 runners.push((
                     m.core.position,
                     m.ground.supporting_block.map(|b| [b.x, b.y, b.z]),
@@ -804,14 +804,27 @@ mod add_running_effects_tests {
                 (14, "minecraft:rabbit"),
                 (15, "minecraft:player"),
                 (16, "minecraft:ocelot"),
+                (17, "minecraft:cat"),
             ] {
                 let mut runner = mob(game, kind, id, FEET);
                 runner.extra.sprinting = true;
                 runner.extra.spectator = id == 15;
+                // The cat on its first tick ignores lava. The two runners
+                // leaving water and lava still see their previous contact.
+                runner.first_tick = id != 16 && id != 17;
                 runner.fluids.in_water = id == 16;
+                runner.fluids.in_lava = matches!(id, 13 | 17);
                 assert!(runner.alive());
                 game.common.entities.mobs.push(runner);
             }
+            game.tick_remote_entities(true);
+            assert!(
+                game.common
+                    .entities
+                    .mobs
+                    .iter()
+                    .all(|m| !m.first_tick && !m.fluids.in_water && !m.fluids.in_lava)
+            );
             arm(game);
             game.sprint_dust();
             let requests = requests(game);

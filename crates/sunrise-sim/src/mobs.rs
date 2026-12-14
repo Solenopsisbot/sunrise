@@ -592,6 +592,8 @@ pub struct Extra {
     /// player raises; a cat or ocelot dashing (`Cat/Ocelot.customServerAiStep`),
     /// which `LivingEntity.setSprinting`'s speed modifier makes faster.
     pub sprinting: bool,
+    /// A tracked runner's sprint-particle decision, consumed by the client's ambient pass.
+    pub client_sprint_particle: bool,
     pub passenger: bool,
     /// AgeableMob.age: negative while a baby (a tadpole counts up to 24000).
     pub age: i32,

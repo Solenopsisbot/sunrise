@@ -654,6 +654,10 @@ pub fn client_fluid_step(
     own: Option<i32>,
     fx: &mut Vec<sunrise_sim::mobs::MobEvent>,
 ) {
+    // Entity.baseTick checks the preceding fluid contact and firstTick before
+    // updateFluidInteraction. A frozen mob has no base tick or golem random draw.
+    m.extra.client_sprint_particle =
+        fluids.is_some() && !m.removed && m.can_spawn_sprint_particle();
     if let Some(fluids) = fluids {
         let was = m.fluids.in_water;
         let first = m.first_tick;
