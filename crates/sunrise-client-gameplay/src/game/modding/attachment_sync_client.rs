@@ -11,12 +11,15 @@ impl ClientGame<'_> {
         };
         if let Holder::Menu { window, opening } = message.holder {
             let remote = self.client.remote.as_mut().unwrap();
-            if !remote
-                .menu
-                .apply_attachment_sync(window, opening, message.replace, message.changes)
-            {
+            if !remote.menu.apply_attachment_sync(
+                remote.registries.menu_extra_revision,
+                window,
+                opening,
+                message.replace,
+                message.changes,
+            ) {
                 log::warn!(
-                    "Sunrise: received attachment sync for stale menu opening ({window}, {opening})"
+                    "Sunrise: received attachment sync for an unnegotiated or stale menu opening ({window}, {opening})"
                 );
             }
             return;

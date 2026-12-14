@@ -643,15 +643,17 @@ impl ClientMenu {
         (self.generation == opening && current == window).then_some(&mut self.attachments)
     }
 
-    /// Apply synced menu attachments only when `(window, opening)` matches the active server opening.
+    /// Apply negotiated menu attachments only to the matching server opening.
     pub fn apply_attachment_sync(
         &mut self,
+        revision: u8,
         window: i32,
         opening: u64,
         replace: bool,
         changes: Vec<sunrise_mod_runtime::attachments::AttachmentSync>,
     ) -> bool {
-        let matches = window != 0
+        let matches = revision >= sunrise_protocol::menu_extra::ATTACHMENT_REVISION
+            && window != 0
             && self.opening == Some(opening)
             && self.current.as_ref().is_some_and(|(w, _)| *w == window);
         if !matches {

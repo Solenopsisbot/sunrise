@@ -141,6 +141,7 @@ fn client_menu_attachment_sync_applies_only_to_matching_server_opening() {
     use sunrise_mod_runtime::attachments::{
         AttachmentError, AttachmentSync, AttachmentSyncCodec, AttachmentType, CodecContext,
     };
+    use sunrise_protocol::menu_extra::{ATTACHMENT_REVISION, OPENING_REVISION};
 
     fn encode_sync(
         v: &u32,
@@ -181,23 +182,25 @@ fn client_menu_attachment_sync_applies_only_to_matching_server_opening() {
         opening: client_gen,
     };
 
-    assert!(menu.apply_attachment_sync(7, 42, false, vec![delta(Some(12))]));
+    assert!(menu.apply_attachment_sync(ATTACHMENT_REVISION, 7, 42, false, vec![delta(Some(12))]));
     assert_eq!(
         SYNCED.get_existing(menu.attachments(7, client_gen).unwrap(), client_holder),
         Ok(Some(12))
     );
 
+    // An opening token alone does not authorize a replacement snapshot.
+    assert!(!menu.apply_attachment_sync(OPENING_REVISION, 7, 42, true, vec![]));
     // Stale opening id, wrong window, or window 0 are refused without mutating the active map.
-    assert!(!menu.apply_attachment_sync(7, 41, false, vec![delta(Some(99))]));
-    assert!(!menu.apply_attachment_sync(8, 42, false, vec![delta(Some(99))]));
-    assert!(!menu.apply_attachment_sync(0, 42, false, vec![delta(Some(99))]));
+    assert!(!menu.apply_attachment_sync(ATTACHMENT_REVISION, 7, 41, false, vec![delta(Some(99))]));
+    assert!(!menu.apply_attachment_sync(ATTACHMENT_REVISION, 8, 42, false, vec![delta(Some(99))]));
+    assert!(!menu.apply_attachment_sync(ATTACHMENT_REVISION, 0, 42, false, vec![delta(Some(99))]));
     assert_eq!(
         SYNCED.get_existing(menu.attachments(7, client_gen).unwrap(), client_holder),
         Ok(Some(12))
     );
 
     // Removal delta clears the synced value on the matching opening.
-    assert!(menu.apply_attachment_sync(7, 42, false, vec![delta(None)]));
+    assert!(menu.apply_attachment_sync(ATTACHMENT_REVISION, 7, 42, false, vec![delta(None)]));
     assert_eq!(
         SYNCED.get_existing(menu.attachments(7, client_gen).unwrap(), client_holder),
         Ok(None)
@@ -207,7 +210,7 @@ fn client_menu_attachment_sync_applies_only_to_matching_server_opening() {
     menu.set(Some((7, "minecraft:generic_9x3".to_owned())));
     menu.set_opening(Some(43));
     let replaced_gen = menu.generation;
-    assert!(!menu.apply_attachment_sync(7, 42, true, vec![delta(Some(55))]));
+    assert!(!menu.apply_attachment_sync(ATTACHMENT_REVISION, 7, 42, true, vec![delta(Some(55))]));
     assert_eq!(
         SYNCED.get_existing(
             menu.attachments(7, replaced_gen).unwrap(),
@@ -222,7 +225,7 @@ fn client_menu_attachment_sync_applies_only_to_matching_server_opening() {
     // Closing back to inventory refuses late packets for the closed container opening.
     menu.set(None);
     let inv_gen = menu.generation;
-    assert!(!menu.apply_attachment_sync(7, 43, true, vec![delta(Some(77))]));
+    assert!(!menu.apply_attachment_sync(ATTACHMENT_REVISION, 7, 43, true, vec![delta(Some(77))]));
     assert_eq!(
         SYNCED.get_existing(
             menu.attachments(0, inv_gen).unwrap(),
