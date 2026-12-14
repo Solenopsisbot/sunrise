@@ -1455,7 +1455,7 @@ pub(crate) mod sweep_tests {
         use sunrise_core::{
             geometry::Vec3,
             nbt::{Compound, Tag},
-            random::RandomSource,
+            random::{LegacyRandom, RandomSource},
         };
         use sunrise_level::chunk::Chunk;
         use sunrise_sim::{
@@ -1466,6 +1466,8 @@ pub(crate) mod sweep_tests {
             ticket_levels::Sources,
         };
 
+        const ZOMBIE_DAMAGE_ONLY: u32 = 198;
+        const COW_DAMAGE_ONLY: u32 = 197;
         #[derive(Clone, Default)]
         struct LavaHurtPart {
             results: Arc<Mutex<Vec<(u32, bool)>>>,
@@ -1480,7 +1482,11 @@ pub(crate) mod sweep_tests {
                 let entity = event.entity as u32;
                 let results = Arc::clone(&self.results);
                 event.run_after(mod_api::InsideEffect::LavaIgnite, move |view| {
-                    let hit = view.lava_hurt();
+                    let hit = if matches!(entity, ZOMBIE_DAMAGE_ONLY | COW_DAMAGE_ONLY) {
+                        view.hurt("minecraft:lava", 4.0)
+                    } else {
+                        view.lava_hurt()
+                    };
                     results.lock().unwrap().push((entity, hit));
                 });
             }
@@ -1659,9 +1665,18 @@ pub(crate) mod sweep_tests {
                     )
                 };
 
-                // Control ticks outside the stone block establish baseTick's own RNG state.
-                let (_, _, zombie_control_rng, _) =
-                    tick_one_mob(game, "minecraft:zombie", 198, 6.5, true);
+                // Ordinary hurt draws the voice pitch even when silent. Compare with the same landed hit without the lava burn sound.
+                let damage_only =
+                    |game: &mut sunrise_gameplay::game::ServerGame<'_>, species: &str, id| {
+                        let (res, dealt, rng, burns) = tick_one_mob(game, species, id, 1.5, true);
+                        assert_eq!(res, vec![(id, true)]);
+                        assert!(dealt > 0.0);
+                        assert!(burns.is_empty());
+                        LegacyRandom::from_state(rng)
+                    };
+                let mut zombie_rng = damage_only(game, "minecraft:zombie", ZOMBIE_DAMAGE_ONLY);
+                let zombie_control_rng = zombie_rng.state();
+                let mut cow_rng = damage_only(game, "minecraft:cow", COW_DAMAGE_ONLY);
                 let (_, _, blaze_control_rng, _) =
                     tick_one_mob(game, "minecraft:blaze", 199, 6.5, false);
 
@@ -1673,19 +1688,21 @@ pub(crate) mod sweep_tests {
                 assert_eq!(burns.len(), 1);
                 assert_eq!(burns[0].source, mod_api::SoundSource::Hostile.index());
                 assert_eq!(burns[0].volume, 0.4);
-                assert!((2.0..2.4).contains(&burns[0].pitch));
-                assert_ne!(rng_after, zombie_control_rng);
+                assert_eq!(burns[0].pitch, 2.0 + zombie_rng.next_float() * 0.4);
+                assert_eq!(rng_after, zombie_rng.state());
 
                 // Neutral mob (cow): SoundSource::Neutral.
-                let (res, dealt, _, burns) = tick_one_mob(game, "minecraft:cow", 201, 1.5, false);
+                let (res, dealt, rng_after, burns) =
+                    tick_one_mob(game, "minecraft:cow", 201, 1.5, false);
                 assert_eq!(res, vec![(201, true)]);
                 assert_eq!(dealt, 4.0);
                 assert_eq!(burns.len(), 1);
                 assert_eq!(burns[0].source, mod_api::SoundSource::Neutral.index());
                 assert_eq!(burns[0].volume, 0.4);
-                assert!((2.0..2.4).contains(&burns[0].pitch));
+                assert_eq!(burns[0].pitch, 2.0 + cow_rng.next_float() * 0.4);
+                assert_eq!(rng_after, cow_rng.state());
 
-                // Silent hostile mob: hit lands, no burn sound and no RNG draw beyond baseTick.
+                // Silent hostile mob: hit lands without the burn sound or its pitch draw.
                 let (res, dealt, rng_after, burns) =
                     tick_one_mob(game, "minecraft:zombie", 202, 1.5, true);
                 assert_eq!(res, vec![(202, true)]);
