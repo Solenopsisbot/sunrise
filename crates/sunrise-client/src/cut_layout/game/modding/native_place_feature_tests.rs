@@ -395,7 +395,7 @@ fn a_top_feature_is_checked_against_the_biome() {
         );
         for (placed, top) in [
             ("minecraft:iceberg_blue", "mymod:no_such_feature"),
-            ("minecraft:iceberg_blue", "minecraft:oak"),
+            ("minecraft:iceberg_blue", "minecraft:azalea_tree"),
         ] {
             assert_eq!(
                 level.place_placed_feature(

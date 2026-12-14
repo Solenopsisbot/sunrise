@@ -577,6 +577,21 @@ fn placed_feature_placement_takes_the_callers_random_and_top_feature() {
         ),
         Some(Ok(true))
     );
+    // An allowed freeze_top_layer reaches both live weather queries and writes the result to the world.
+    let mut cold = World::new(f, 11);
+    cold.level.biome = "minecraft:snowy_plains";
+    cold.floor("grass_block", 16);
+    let pond = BlockPos::new(1, 63, 0);
+    cold.put(pond, cold.id("water", &[]));
+    assert_eq!(
+        place(
+            &mut cold,
+            PlacedFeaturePlacement::new(None, Some("minecraft:freeze_top_layer"))
+        ),
+        Some(Ok(true))
+    );
+    assert_eq!(cold.name(pond), "minecraft:ice");
+    assert_eq!(cold.name(origin), "minecraft:snow");
     // A placed feature `minecraft:plains` does not add: the filter leaves no position.
     assert_eq!(
         place(
@@ -994,7 +1009,20 @@ fn live_biome_filter_matches_placed_feature_values_and_direct_holders() {
         ("test:marker_b".into(), marker_a.into()),
         ("test:direct_target".into(), marker_a.into()),
     ]);
+    let with_zeros = |offset: f64, mean: f32| {
+        serde_json::json!({
+            "feature": "test:marker_a",
+            "placement": [
+                {"type": "noise_based_count", "noise_to_count_ratio": 1, "noise_factor": 1.0, "noise_offset": offset},
+                {"type": "count", "count": {"type": "clamped_normal", "mean": mean, "deviation": 1.0, "min_inclusive": 0, "max_inclusive": 2}}
+            ]
+        })
+        .to_string()
+    };
     let placed = BTreeMap::from([
+        ("test:positive_zeros".into(), with_zeros(0.0, 0.0)),
+        ("test:negative_offset".into(), with_zeros(-0.0, 0.0)),
+        ("test:negative_mean".into(), with_zeros(0.0, -0.0)),
         (
             "test:named_in_biome".into(),
             r#"{"feature":"test:marker_a","placement":[{"type":"minecraft:biome"}]}"#.into(),
@@ -1037,6 +1065,7 @@ fn live_biome_filter_matches_placed_feature_values_and_direct_holders() {
     let biomes = BTreeMap::from([(
         "minecraft:plains".into(),
         synthetic_biome_json(serde_json::json!([[
+            "test:positive_zeros",
             "test:named_in_biome",
             {"feature": "test:direct_target", "placement": [{"type": "minecraft:count", "count": 2}, {"type": "minecraft:biome"}]},
             {"feature": {"type": "minecraft:no_op"}, "placement": [{"type": "minecraft:biome"}]}
@@ -1065,6 +1094,10 @@ fn live_biome_filter_matches_placed_feature_values_and_direct_holders() {
             .unwrap()
             .unwrap()
     };
+    // NoiseBasedCountPlacement and ClampedNormalInt both preserve a field's zero sign in record equality.
+    assert!(allows("test:positive_zeros"));
+    assert!(!allows("test:negative_offset"));
+    assert!(!allows("test:negative_mean"));
     assert!(allows("test:named_in_biome"));
     assert!(allows("test:alias_equal"));
     assert!(allows("test:matches_direct"));

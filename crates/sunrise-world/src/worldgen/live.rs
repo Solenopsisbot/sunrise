@@ -5,6 +5,7 @@
 //! worldgen bundle as decoration and cached.
 use super::{
     biome::BiomeId,
+    biome_weather::BiomeWeatherBindings,
     block_feature::FeatureBlockBindings,
     feature::{FeatureBlocks, FeatureWorld},
     feature_catalog::{BiomePlacedFeature, FeatureCatalog},
@@ -69,6 +70,7 @@ pub struct LiveFeatures {
     catalog: FeatureCatalog,
     bindings: FeatureBlockBindings<'static>,
     blocks: FeatureBlocks,
+    pub(crate) weather: Option<BiomeWeatherBindings>,
     configured: Cache<FeatureDefinition>,
     placed: Cache<PlacedFeatureDefinition>,
     configured_ids: OnceLock<BTreeSet<String>>,
@@ -229,6 +231,7 @@ impl LiveFeatures {
             temperatures,
             data: data.clone(),
             catalog,
+            weather: BiomeWeatherBindings::new(&bindings).ok(),
             bindings,
             blocks: FeatureBlocks::from_registry(registry)?,
             configured: Mutex::new(HashMap::new()),

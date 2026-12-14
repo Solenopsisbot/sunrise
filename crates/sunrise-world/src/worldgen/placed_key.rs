@@ -232,10 +232,9 @@ impl CanonicalJson {
     }
 }
 
+// Java record equality canonicalizes NaNs but distinguishes +0.0 and -0.0 for both float and double fields.
 fn f32_bits(value: f32) -> u32 {
-    if value == 0.0 {
-        0.0_f32.to_bits()
-    } else if value.is_nan() {
+    if value.is_nan() {
         f32::NAN.to_bits()
     } else {
         value.to_bits()
@@ -243,9 +242,7 @@ fn f32_bits(value: f32) -> u32 {
 }
 
 fn f64_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0.0_f64.to_bits()
-    } else if value.is_nan() {
+    if value.is_nan() {
         f64::NAN.to_bits()
     } else {
         value.to_bits()
