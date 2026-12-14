@@ -3310,20 +3310,7 @@ fn flush_mob_effects<'a>(
             .copied();
         let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         // Villager hits send on accept; flush enabled non-villager damage events in hit order.
-        for (source, recorded_cause) in m.pending_damage_events.drain(..) {
-            use sunrise_sim::mobs::Who;
-            let kind = sunrise_gameplay_common::game::creatures::source_damage_type(source);
-            let cause = recorded_cause.or_else(|| {
-                source.attacker.and_then(|who| match who {
-                    Who::Player => host
-                        .mob_players
-                        .get(&m.core.id)
-                        .and_then(|conn| host.hub.guest(*conn))
-                        .map(|g| g.entity_id),
-                    Who::Mob(id) => Some(id as i32),
-                })
-            });
-            let direct = cause.filter(|_| super::combat::melee(source.kind));
+        for (kind, cause, direct) in m.pending_damage_events.drain(..) {
             host.hub
                 .damage_event(m.core.id as i32, kind, cause, direct, at);
         }
@@ -5356,7 +5343,7 @@ pub(in crate::game) mod sources_tests {
         use sunrise_core::geometry::Vec3;
         use sunrise_protocol::packets::play::Clientbound;
         use sunrise_sim::{
-            health::{DamageHooks, DamageLevel, Hurting, TestLevel},
+            health::{Attack, DamageHooks, DamageLevel, Hurting, TestLevel},
             lan::{
                 Joined, Lan, NetConfig, Out, PlayerSender,
                 chunks::ChunkEncoder,
@@ -5374,12 +5361,14 @@ pub(in crate::game) mod sources_tests {
             sunrise_protocol::registry::Ids::from_names(vec![
                 "minecraft:mob_attack".to_owned(),
                 "minecraft:magic".to_owned(),
+                "minecraft:arrow".to_owned(),
             ]),
         );
         let mob_attack_id = sync
             .id("minecraft:damage_type", "minecraft:mob_attack")
             .unwrap();
         let magic_id = sync.id("minecraft:damage_type", "minecraft:magic").unwrap();
+        let arrow_id = sync.id("minecraft:damage_type", "minecraft:arrow").unwrap();
         let sync = Arc::new(sync);
         let net = NetConfig {
             listen: false,
@@ -5540,6 +5529,35 @@ pub(in crate::game) mod sources_tests {
             None,
         );
         assert!(decode_damage().is_empty());
+
+        // An ownerless arrow is its own cause and direct entity even if a later, suppressed player hit changes the mob's target.
+        mob.health = 20.0;
+        mob.invulnerable = 0;
+        let arrow = Attack {
+            projectile: Some(80),
+            ..Attack::default()
+        };
+        assert!(mob.damage(
+            &mut plain.level().attacked_by(&arrow),
+            2.0,
+            Damage::of(DamageKind::Arrow),
+        ));
+        assert!(mob.damage(
+            &mut plain.level(),
+            6.0,
+            Damage {
+                attacker: Some(Who::Player),
+                ..hit_b
+            }
+        ));
+        host.mob_players.insert(mob.core.id, 1);
+        super::flush_mob_effects(
+            &mut host,
+            super::super::Dim::Overworld,
+            std::slice::from_mut(&mut mob),
+            None,
+        );
+        assert_eq!(decode_damage(), vec![(77, arrow_id, Some(80), Some(80))]);
     }
     include!("sulfur_cube_meta_tests.rs");
 }

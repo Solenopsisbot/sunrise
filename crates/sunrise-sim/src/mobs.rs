@@ -1151,7 +1151,7 @@ pub struct Mob {
     /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
     pub hurt_animation_time: i32,
     /// Enabled damage-event hits waiting for the LAN flush, in hit order.
-    pub pending_damage_events: Vec<(Damage, Option<i32>)>,
+    pub pending_damage_events: Vec<(&'static str, Option<i32>, Option<i32>)>,
     /// `LivingEntity.damageCooldownTime`: 20 after a hit, counting down;
     /// while it is above 10 a weaker hit does only the difference.
     pub invulnerable: i32,
@@ -4342,16 +4342,17 @@ impl Mob {
         // `onBlocked` requires a raised `BlocksAttacks` item (no mob has one), so synthetic blocks still broadcast.
         if knock {
             self.hurt_animation_time = 10;
-            let attacker = level.attack().attacker;
-            let cause = match source.attacker {
-                Some(Who::Mob(id)) => Some(id as i32),
-                Some(Who::Player) if attacker != 0 => Some(attacker),
-                _ => None,
-            };
+            let hit = crate::health::mob_source(&source, level.attack());
+            let cause = (hit.causing != 0).then_some(hit.causing);
             if self.species() == Species::Villager {
                 villager::ext_mut(self).pending_hurt_damage = Some((source, cause));
             } else {
-                self.pending_damage_events.push((source, cause));
+                // Capture both identities while the attack is lent. The mob may target a different guest by the flush.
+                self.pending_damage_events.push((
+                    crate::health::source_damage_type(source),
+                    cause,
+                    (hit.direct != 0).then_some(hit.direct),
+                ));
             }
         }
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
@@ -8832,9 +8833,10 @@ mod live_damage_reduction_tests {
         assert_eq!(mob.health, health - 4.0);
         assert_eq!(mob.hurt_time, 10);
         assert_eq!(mob.hurt_animation_time, 10);
-        assert_eq!(mob.pending_damage_events.len(), 1);
-        assert_eq!(mob.pending_damage_events[0].0.kind, DamageKind::MobAttack);
-        assert_eq!(mob.pending_damage_events[0].1, Some(77));
+        assert_eq!(
+            mob.pending_damage_events,
+            [("minecraft:mob_attack", Some(77), Some(77))]
+        );
         assert!(mob.core.velocity.x < 0.0);
     }
 }
