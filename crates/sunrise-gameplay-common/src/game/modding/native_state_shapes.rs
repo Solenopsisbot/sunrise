@@ -325,25 +325,29 @@ pub(in crate::game) fn outline_boxes(
     base: [f64; 3],
 ) -> impl Iterator<Item = [f64; 6]> + '_ {
     let (owned_voxel, voxel, dynamic, defaults) = match outline {
-        Outline::Part(shape) => (shape.boxes().to_vec(), &[][..], None, &[][..]),
+        Outline::Part(shape) => (Some(shape), &[][..], None, &[][..]),
         Outline::Published(shape) | Outline::Declared(shape, _) => {
-            (Vec::new(), shape.boxes(), None, &[][..])
+            (None, shape.boxes(), None, &[][..])
         }
-        Outline::Dynamic(bounds) => (Vec::new(), &[][..], Some(bounds), &[][..]),
-        Outline::Default(facts) => (Vec::new(), &[][..], None, &facts.outline[..]),
+        Outline::Dynamic(bounds) => (None, &[][..], Some(bounds), &[][..]),
+        Outline::Default(facts) => (None, &[][..], None, &facts.outline[..]),
     };
     let to_array = |b: sunrise_core::geometry::Aabb| {
         let min = b.min_position();
         let max = b.max_position();
         [min.x, min.y, min.z, max.x, max.y, max.z]
     };
-    owned_voxel
-        .into_iter()
-        .map(to_array)
-        .chain(voxel.iter().copied().map(to_array))
-        .chain(dynamic)
-        .chain(defaults.iter().copied())
-        .map(move |b| std::array::from_fn(|i| base[i % 3] + b[i]))
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        let b = *owned_voxel.as_ref()?.boxes().get(index)?;
+        index += 1;
+        Some(b)
+    })
+    .chain(voxel.iter().copied())
+    .map(to_array)
+    .chain(dynamic)
+    .chain(defaults.iter().copied())
+    .map(move |b| std::array::from_fn(|i| base[i % 3] + b[i]))
 }
 
 use crate::game::GameGameExt1 as _;

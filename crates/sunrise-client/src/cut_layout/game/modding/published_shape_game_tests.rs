@@ -511,7 +511,10 @@ fn an_aborted_publish_restores_the_shape_and_notifies_the_neighbours() {
 #[test]
 #[ignore = "daily"]
 fn outline_shape_part_targets_and_draws_for_held_configurator() {
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
     if fresh("outline_shape_part_targets_and_draws_for_held_configurator") {
         return;
     }
@@ -522,11 +525,8 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
     const NEIGHBOR_BOX: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 0.25, 1.0];
     const STRIDER_BOX: [f64; 6] = [0.125, 0.0, 0.125, 0.875, 0.875, 0.875];
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    static LAST_ENTITY: AtomicU32 = AtomicU32::new(0);
-    static LAST_HELD_CONFIG: AtomicBool = AtomicBool::new(false);
+    static FIRST_QUERY: Mutex<Option<(Option<u32>, bool)>> = Mutex::new(None);
     CALLS.store(0, Ordering::SeqCst);
-    LAST_ENTITY.store(0, Ordering::SeqCst);
-    LAST_HELD_CONFIG.store(false, Ordering::SeqCst);
 
     struct TransmitterPart;
     #[mod_api::sunrise_part]
@@ -537,8 +537,10 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
             event: &mut mod_api::OutlineShapeEvent<'_>,
         ) {
             CALLS.fetch_add(1, Ordering::SeqCst);
-            LAST_ENTITY.store(event.query.entity().unwrap_or(0), Ordering::SeqCst);
-            LAST_HELD_CONFIG.store(event.query.is_holding_item(CONFIGURATOR), Ordering::SeqCst);
+            FIRST_QUERY.lock().unwrap().get_or_insert((
+                event.query.entity(),
+                event.query.is_holding_item(CONFIGURATOR),
+            ));
             let (mod_api::LevelSide::Server(host) | mod_api::LevelSide::Client(host)) = level;
             let above = [event.pos.x, event.pos.y + 1, event.pos.z];
             if host.block_state(above).and_then(|s| host.state_block(s)) == Some("minecraft:stone")
@@ -740,13 +742,15 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
         // Server side: selection, LevelRef::clip (reach + strider + live level), and LAN guest aim.
         with_game_at(root.prepared().to_path_buf(), |game| {
             game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+            sunrise_gameplay::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                game,
+                sunrise_core::position::ChunkPos::new(0, 0),
+            );
             game.player = Some(sunrise_sim::motion::PlayerMotion::new(
                 game.motion,
                 Vec3::new(2.5, 66.0, 2.5),
             ));
+            sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
             game.update_chunk_tickets();
             let pos = [2, 64, 2];
             let plain_pos = [5, 64, 2];
@@ -763,7 +767,7 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
             game.inventory[0] = Some(sunrise_items::items::ItemStack::new(CONFIGURATOR, 1));
             game.inventory[1] = Some(sunrise_items::items::ItemStack::new("minecraft:stick", 1));
             let level = game.level(game.dim.id()).unwrap();
-            let player_ref = game.entity(game.player.as_ref().unwrap().entity_id as u32);
+            let player_ref = game.entity(20).expect("resident player");
 
             // Exact-endpoint agreement between `clip_ray` and `LevelRef::clip(Outline)`.
             game.selected = 0;
@@ -777,32 +781,30 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
                     .is_none(),
                 "server clip_ray misses exact endpoint"
             );
-            if let Some(player_ref) = player_ref {
-                assert!(
-                    found(game.level_clip(
-                        level,
-                        [2.5, 65.75, 2.5],
-                        [2.5, 64.75, 2.5],
-                        ClipBlock::Outline,
-                        ClipFluid::None,
-                        CollisionContext::Entity(player_ref),
-                    ))
-                    .is_none(),
-                    "LevelRef::clip(Outline) misses exact endpoint"
-                );
-                assert_eq!(
-                    found(game.level_clip(
-                        level,
-                        [2.5, 65.75, 2.5],
-                        [2.5, 64.74, 2.5],
-                        ClipBlock::Outline,
-                        ClipFluid::None,
-                        CollisionContext::Entity(player_ref),
-                    ))
-                    .map(|h| h.location[1]),
-                    Some(64.75)
-                );
-            }
+            assert_eq!(
+                game.level_clip(
+                    level,
+                    [2.5, 65.75, 2.5],
+                    [2.5, 64.75, 2.5],
+                    ClipBlock::Outline,
+                    ClipFluid::None,
+                    CollisionContext::Entity(player_ref),
+                ),
+                Ok(ClipOutcome::Miss),
+                "LevelRef::clip(Outline) misses exact endpoint"
+            );
+            assert_eq!(
+                found(game.level_clip(
+                    level,
+                    [2.5, 65.75, 2.5],
+                    [2.5, 64.74, 2.5],
+                    ClipBlock::Outline,
+                    ClipFluid::None,
+                    CollisionContext::Entity(player_ref),
+                ))
+                .map(|h| h.location[1]),
+                Some(64.75)
+            );
             assert!(
                 game.clip_ray([2.1, 66.0, 2.1], [0.0, -1.0, 0.0], 5.0)
                     .is_none()
@@ -892,7 +894,7 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
                 .expect("server ray falls back to published HALF box");
             assert_eq!(hit.point[1], 64.5);
 
-            // LAN guest attack aiming ray uses guest's identity and held item, not host's.
+            // Mob interactions call look_at_entity before the guest swap. Attacks on mobs bypass it.
             let target_mob = game
                 .level_summon(level, "minecraft:pig", [4.5, 64.0, 2.5], Default::default())
                 .expect("summon pig")
@@ -908,11 +910,10 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
             // Host holds stick (slot 1), guest holds configurator (slot 0).
             game.selected = 1;
             game.sync_main_hand();
-            LAST_ENTITY.store(0, Ordering::SeqCst);
-            LAST_HELD_CONFIG.store(false, Ordering::SeqCst);
-            let _ = game.guest_attack(1, 0, target_mob.id() as i32);
-            assert_eq!(LAST_ENTITY.load(Ordering::SeqCst), 99);
-            assert!(LAST_HELD_CONFIG.load(Ordering::SeqCst));
+            *FIRST_QUERY.lock().unwrap() = None;
+            game.guest_interact(1, 0, target_mob.id() as i32, Hand::Main, [0.0, 0.5, 0.0])
+                .expect("guest interaction is in range");
+            assert_eq!(*FIRST_QUERY.lock().unwrap(), Some((Some(99), true)));
         });
     });
 }
