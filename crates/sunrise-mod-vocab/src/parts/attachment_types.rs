@@ -1287,6 +1287,34 @@ mod tests {
     }
 
     #[test]
+    fn level_handle_attachments_refuse_stale_fake_levels() {
+        let key = install_attachment_fixture(
+            "mod_a",
+            AttachmentDescriptor::new("mod_a:radiation", || 0i32),
+        );
+        let mut host = crate::testing::FakeHost::default();
+        let active = host.level.level();
+        let stale_epoch = crate::WorldEpoch::new(active.epoch().get() + 1);
+        for dimension in [active.dimension(), crate::DimensionKey::NETHER] {
+            for stale in [
+                LevelRef::new(stale_epoch, dimension),
+                LevelRef::with_generation(active.epoch(), dimension, 1),
+            ] {
+                assert_eq!(
+                    stale.set_attachment(&mut host, &key, 7),
+                    Err(AttachmentError::MissingHolder)
+                );
+                assert_eq!(
+                    stale.get_attachment(&mut host, &key, Clone::clone),
+                    Err(AttachmentError::MissingHolder)
+                );
+            }
+        }
+        assert!(host.level_attachments.is_empty());
+        assert_eq!(active.has_attachment(&mut host, &key), Ok(false));
+    }
+
+    #[test]
     fn level_handle_attachments_roll_back_active_parked_and_nested_transactions_in_fake_host() {
         use crate::HostTransaction as _;
 

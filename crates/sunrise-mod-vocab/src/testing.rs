@@ -728,8 +728,12 @@ impl crate::prelude::ModStateBackendMut for FakeHost {
         level: LevelRef,
         visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
     ) -> Result<(), mod_api::AttachmentError> {
-        // The level in place uses the host map; every other level keeps its own.
-        let map = if level == self.level.level() {
+        // FakeLevel models one world open and no runtime level generations.
+        let active = self.level.level();
+        if level.epoch() != active.epoch() || level.generation() != 0 {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        }
+        let map = if level == active {
             &mut self.attachments
         } else {
             self.level_attachments.entry(level).or_default()
