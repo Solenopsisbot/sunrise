@@ -1032,7 +1032,7 @@ impl ServerGame<'_> {
             let Ok(one) = resource.as_stack().try_into_engine(self.items()) else {
                 continue;
             };
-            if part.amount(self, slot) == 0 || self.part_move_canceled(at, into, &one.item) {
+            if part.amount(self, slot) <= 0 || self.part_move_canceled(at, into, &one.item) {
                 continue;
             }
             let moved = self.storage_transaction(|game, tx| {
