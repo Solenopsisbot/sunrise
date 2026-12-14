@@ -546,15 +546,17 @@ mod tests {
                 );
                 game.entities.mobs.put_back(0, taken);
 
-                // Malformed compound refuses with Decode even before initialization and while constructing.
+                // Reject a malformed namespace both before and during construction.
                 game.common.persist.raw.insert(
                     410,
                     Tag::Compound(Compound::from([(ATTACHMENTS_KEY.into(), Tag::Int(9))])),
                 );
                 assert_eq!(
                     key.read(&*game, entity, |v| v.copied()),
-                    Err(AttachmentError::Decode)
+                    Err(AttachmentError::InvalidNamespace)
                 );
+                // Construction marks the holder initialized before dispatching the hook.
+                game.common.entity_initialization.initialized.insert(entity);
                 game.common.entity_initialization.active = Some(
                     sunrise_gameplay_common::game::entity_initialization_common::Construction::Holder(
                         entity,
@@ -562,13 +564,17 @@ mod tests {
                 );
                 assert_eq!(
                     key.read(&*game, entity, |v| v.copied()),
-                    Err(AttachmentError::Decode)
+                    Err(AttachmentError::InvalidNamespace)
                 );
                 assert_eq!(
                     key.get_existing(game, entity, |v| v.copied()),
-                    Err(AttachmentError::Decode)
+                    Err(AttachmentError::InvalidNamespace)
                 );
                 game.common.entity_initialization.active = None;
+                game.common
+                    .entity_initialization
+                    .initialized
+                    .remove(&entity);
                 game.common.persist.raw.remove(&410);
 
                 // Uninitialized entity refuses borrowed read with NeedsMutableHost until mutable access constructs it.
