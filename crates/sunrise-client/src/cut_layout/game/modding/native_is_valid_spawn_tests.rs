@@ -10,6 +10,7 @@ use std::sync::{
 use sunrise_core::{geometry::Vec3, position::BlockPos, random::LegacyRandom};
 use sunrise_gameplay::game::native_entity_refs::tests::with_game_at;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
+use sunrise_level::chunk::Light;
 use sunrise_sim::mobs::{
     Species, spawn_rules,
     spawn_selection::{Category, Event, SpawnCluster, SpawnPlayer, SpawnState},
@@ -215,6 +216,9 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             for cx in -2..=4 {
                 for cz in -2..=4 {
                     let mut chunk = sunrise_level::chunk::Chunk::empty(cx, cz);
+                    // Empty sections start in full daylight, which would veto the zombie before the second spawn check.
+                    let section = chunk.section_index(64).unwrap();
+                    Arc::make_mut(&mut chunk.sections[section]).light = Light::Uniform(0);
                     chunk.lit = true;
                     game.world.chunks.insert((cx, cz), Arc::new(chunk));
                 }
