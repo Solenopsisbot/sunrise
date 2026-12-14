@@ -21,6 +21,8 @@ const AT: (i32, i32, i32) = (1, 64, 2);
 const OTHER: (i32, i32, i32) = (3, 64, 2);
 /// The type the mod declares for its subscribed press.
 const KIND: &str = "set_removed:press";
+/// A replaceable block owned by the same block entity type.
+const FLOWER: &str = "set_removed:flower";
 /// A second mod block entity type without a `set_removed` subscriber.
 const SILENT_KIND: &str = "set_removed:silent";
 /// One notice: the position, the departing handle, and the type.
@@ -67,9 +69,17 @@ struct Mod {
 #[mod_api::__subscriptions]
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
-        let kind = r.block_entity_type("press").blocks(&[]).build();
+        let kind = r.block_entity_type("press").blocks(&[KIND, FLOWER]).build();
         let _silent = r.block_entity_type("silent").blocks(&[]).build();
         r.block_entity_part(&kind, self.press.clone()).unwrap();
+    }
+
+    fn blocks(&self, _: &mod_api::RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
+        for (id, template) in [(KIND, "minecraft:stone"), (FLOWER, "minecraft:poppy")] {
+            event
+                .register(mod_api::Block::new(id, template).with_item(false))
+                .unwrap();
+        }
     }
 }
 
@@ -91,7 +101,12 @@ fn with_press(name: &str, test: impl FnOnce(&mut sunrise_gameplay::game::ServerG
     )]
     .into();
     let root = crate::prepared_test_root::prepared_root(&[]);
-    mod_platform::testing::with_mods(mods, || {
+    mod_platform::testing::with_mods(mods.clone(), || {
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let root = sunrise_gameplay_common::game::mods::content_root(&root, &Default::default())
+            .unwrap()
+            .prepared()
+            .to_path_buf();
         sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
             game.options.dedicated = Some(Vec::new());
             game.world
@@ -347,8 +362,16 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         game.set_allow_commands(true);
         let level = game.level(game.dim.id()).unwrap();
 
+        // Use the declared factory on placement and removal. The stone template itself
+        // carries no block entity and does not need tracking during a bulk edit.
+        let place = |game: &mut sunrise_gameplay::game::ServerGame<'_>, block: &str, at| {
+            let edit = single_cell_edit(game, at, block);
+            assert_eq!(level.edit_blocks(game, &edit), Ok(1));
+            BlockEntitiesHost::block_entity(game, level, vec3(at)).unwrap()
+        };
+
         // Immediate strict bulk fill fires `set_removed` once with the departing handle.
-        let bulk_immediate = place_press(game, "minecraft:stone", AT);
+        let bulk_immediate = place(game, KIND, AT);
         let to_air = single_cell_edit(game, AT, "minecraft:air");
         assert_eq!(level.edit_blocks(game, &to_air), Ok(1));
         assert_eq!(
@@ -357,7 +380,7 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         );
 
         // Transactional strict bulk fill is silent on abort and fires once on root commit.
-        let bulk_tx = place_press(game, "minecraft:stone", AT);
+        let bulk_tx = place(game, KIND, AT);
         let aborted: Result<(), TransactionError<()>> =
             (game as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(level.edit_blocks(host, &to_air), Ok(1));
@@ -388,13 +411,13 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
 
         // `/setblock` (normal and strict) retires the old handle exactly once.
         press.removed.lock().unwrap().clear();
-        let cmd_normal = place_press(game, "minecraft:stone", AT);
+        let cmd_normal = place(game, KIND, AT);
         assert!(game.run_command("setblock 1 64 2 minecraft:air"));
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(AT), cmd_normal, kind())]
         );
-        let cmd_strict = place_press(game, "minecraft:stone", AT);
+        let cmd_strict = place(game, KIND, AT);
         assert!(game.run_command("setblock 1 64 2 minecraft:dirt strict"));
         assert_eq!(
             *press.removed.lock().unwrap(),
@@ -406,8 +429,8 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
 
         // Same-state `/clone` displacement retires the prior destination generation once.
         press.removed.lock().unwrap().clear();
-        let _source = place_press(game, "minecraft:stone", AT);
-        let displaced = place_press(game, "minecraft:stone", OTHER);
+        let source = place(game, KIND, AT);
+        let displaced = place(game, KIND, OTHER);
         assert!(game.run_command("clone 1 64 2 1 64 2 3 64 2"));
         assert_eq!(
             *press.removed.lock().unwrap(),
@@ -415,6 +438,10 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         );
         let newcomer = BlockEntitiesHost::block_entity(game, level, vec3(OTHER)).unwrap();
         assert_ne!(newcomer, displaced);
+        assert_eq!(
+            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
+            Some(source)
+        );
 
         // Transactional fluid replacement is silent on abort and retires once on root commit.
         press.removed.lock().unwrap().clear();
@@ -425,11 +452,12 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
             }
         }
         let water = mod_api::__private::fluid_key("minecraft:water").unwrap();
-        let fluid_press = place_press(game, "minecraft:poppy", AT);
+        let flower = (2, 64, 2);
+        let fluid_press = place(game, FLOWER, flower);
         let fluid_abort: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
             .transaction(|host, tx| {
                 assert_eq!(
-                    level.place_fluid(host, vec3(AT), water, None, false, tx),
+                    level.place_fluid(host, vec3(flower), water, None, false, tx),
                     Ok(true)
                 );
                 assert!(press.removed.lock().unwrap().is_empty());
@@ -438,14 +466,14 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         assert_eq!(fluid_abort, Err(TransactionError::Aborted(())));
         assert!(press.removed.lock().unwrap().is_empty());
         assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
+            BlockEntitiesHost::block_entity(game, level, vec3(flower)),
             Some(fluid_press)
         );
 
         let fluid_commit: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
             .transaction(|host, tx| {
                 assert_eq!(
-                    level.place_fluid(host, vec3(AT), water, None, false, tx),
+                    level.place_fluid(host, vec3(flower), water, None, false, tx),
                     Ok(true)
                 );
                 assert!(press.removed.lock().unwrap().is_empty());
@@ -454,17 +482,26 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         assert_eq!(fluid_commit, Ok(()));
         assert_eq!(
             *press.removed.lock().unwrap(),
-            [(vec3(AT), fluid_press, kind())]
+            [(vec3(flower), fluid_press, kind())]
+        );
+
+        assert_eq!(
+            BlockEntitiesHost::block_entity(game, level, vec3(flower)),
+            None
         );
 
         // Chunk unload and level clear do not fire `set_removed`.
         press.removed.lock().unwrap().clear();
-        let _unloaded = place_press(game, "minecraft:stone", AT);
+        assert_eq!(
+            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
+            Some(source)
+        );
         game.world.block_entities.unload_column((0, 0));
+        assert_eq!(BlockEntitiesHost::block_entity(game, level, vec3(AT)), None);
         game.with_level(|_, level, _| level.drain_retired_mod_block_entities());
         assert!(press.removed.lock().unwrap().is_empty());
 
-        let _cleared = place_press(game, "minecraft:stone", AT);
+        let _cleared = place(game, KIND, (4, 64, 2));
         game.world.block_entities.clear();
         game.with_level(|_, level, _| level.drain_retired_mod_block_entities());
         assert!(press.removed.lock().unwrap().is_empty());

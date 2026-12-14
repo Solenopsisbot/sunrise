@@ -53,6 +53,8 @@ impl ServerGame<'_> {
             watched.get(s as usize).copied().unwrap_or(false)
                 || f.block_entity
                 || stateful.get(s as usize).copied().unwrap_or(false)
+                // A declared native factory can own a plain template with no stock entity.
+                || sunrise_game_data::block_entity_types::type_for(&f.name).is_some()
                 || BlockEntity::for_block(&f.name).is_some()
         };
         let mut steps = StrictBlockSteps::new();
