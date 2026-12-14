@@ -398,7 +398,9 @@ impl BlockEntities {
     }
     /// Open a transaction retirement scope so tentative removals wait for root commit.
     pub fn push_retirement_frame(&mut self) {
-        self.deferred_retired_mods.push(Vec::new());
+        if self.set_removed_filter.is_some() {
+            self.deferred_retired_mods.push(Vec::new());
+        }
     }
     /// Settle the innermost transaction retirement scope: merge or publish on commit, drop on abort.
     pub fn close_retirement_frame(&mut self, commit: bool) {
@@ -409,24 +411,10 @@ impl BlockEntities {
             return;
         }
         if let Some(outer) = self.deferred_retired_mods.last_mut() {
-            for entry in frame {
-                if !outer
-                    .iter()
-                    .any(|kept| kept.pos == entry.pos && kept.generation == entry.generation)
-                {
-                    outer.push(entry);
-                }
-            }
+            outer.extend(frame);
         } else {
             for entry in frame {
-                if self.generation(&entry.pos) == Some(entry.generation) {
-                    continue;
-                }
-                if !self
-                    .retired_mods
-                    .iter()
-                    .any(|kept| kept.pos == entry.pos && kept.generation == entry.generation)
-                {
+                if self.generation(&entry.pos) != Some(entry.generation) {
                     self.retired_mods.push_back(entry);
                 }
             }
@@ -465,18 +453,10 @@ impl BlockEntities {
             kind,
             generation,
         };
+        // Removal consumes the generation. Restoring it cancels the pending notice before it can leave again.
         if let Some(frame) = self.deferred_retired_mods.last_mut() {
-            if !frame
-                .iter()
-                .any(|kept| kept.pos == entry.pos && kept.generation == entry.generation)
-            {
-                frame.push(entry);
-            }
-        } else if !self
-            .retired_mods
-            .iter()
-            .any(|kept| kept.pos == entry.pos && kept.generation == entry.generation)
-        {
+            frame.push(entry);
+        } else {
             self.retired_mods.push_back(entry);
         }
     }
@@ -767,7 +747,6 @@ impl BlockEntities {
     /// in this transaction, as it was then, still bound: a removed block entity a later write
     /// in the same transaction put back.
     pub fn reattach_retired(&mut self, pos: Pos, generation: u64) {
-        self.cancel_deferred_retirement(pos, generation);
         if self.generation(&pos) != Some(generation) || self.attachments.contains_key(&pos) {
             return;
         }
@@ -1553,7 +1532,11 @@ impl BlockEntities {
         if !std::mem::take(&mut self.freed) && self.out.is_empty() {
             return Arc::clone(&self.tickers);
         }
-        self.retire_taken(|_| true);
+        // Expired leases are live removals. Keep the taken type available until removal captures it.
+        let expired: smallvec::SmallVec<[Pos; 4]> = self.out.keys().copied().collect();
+        for pos in expired {
+            self.remove(&pos);
+        }
         self.freed = false;
         let (live, map) = (&mut self.live, &self.map);
         Arc::make_mut(&mut self.tickers).retain(|(p, slot)| {

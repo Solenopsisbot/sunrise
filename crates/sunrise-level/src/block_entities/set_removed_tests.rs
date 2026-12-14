@@ -166,6 +166,41 @@ fn live_removal_and_displacement_capture_only_subscribed_types_and_skip_unloads(
 }
 
 #[test]
+fn expired_lease_retires_once_but_a_returned_or_unloaded_lease_stays_silent() {
+    with_fixture(|press, _| {
+        let mut entities = filtered_entities();
+        entities.set_states(vec![Ticking::Yes]);
+        let pos = (1, 64, 1);
+        entities.insert(pos, mod_entity(PRESS));
+        let generation = entities.generation(&pos).unwrap();
+        let (lease, row) = entities.take(&pos).unwrap();
+        assert!(entities.put(lease, row));
+        entities.tickers(|_| 0);
+        assert!(!entities.has_retired_mods());
+
+        let (lease, row) = entities.take(&pos).unwrap();
+        entities.tickers(|_| 0);
+        assert!(!entities.put(lease, row));
+        entities.tickers(|_| 0);
+        assert_eq!(
+            drain_all(&mut entities),
+            [RetiredModBlockEntity {
+                pos,
+                kind: press,
+                generation
+            }]
+        );
+
+        entities.insert(pos, mod_entity(PRESS));
+        let (lease, row) = entities.take(&pos).unwrap();
+        entities.unload(|p| *p == pos);
+        entities.tickers(|_| 0);
+        assert!(!entities.put(lease, row));
+        assert!(!entities.has_retired_mods());
+    });
+}
+
+#[test]
 fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort() {
     with_fixture(|press, _silent| {
         let mut entities = filtered_entities();
@@ -225,5 +260,34 @@ fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort()
         entities.reattach_retired(b, gb);
         entities.close_retirement_frame(true);
         assert!(!entities.has_retired_mods());
+
+        // Commit replay temporarily restores B, then removes it again after C.
+        entities.insert(c, mod_entity(PRESS));
+        let gc = entities.generation(&c).unwrap();
+        entities.push_retirement_frame();
+        let row = entities.remove(&b).unwrap();
+        entities.remove(&c);
+        entities.insert(b, row);
+        entities.restore_generation(b, gb);
+        entities.push_retirement_frame();
+        entities.remove(&b);
+        entities.close_retirement_frame(true);
+        assert!(!entities.has_retired_mods());
+        entities.close_retirement_frame(true);
+        assert_eq!(
+            drain_all(&mut entities),
+            [
+                RetiredModBlockEntity {
+                    pos: c,
+                    kind: press,
+                    generation: gc
+                },
+                RetiredModBlockEntity {
+                    pos: b,
+                    kind: press,
+                    generation: gb
+                },
+            ]
+        );
     });
 }
