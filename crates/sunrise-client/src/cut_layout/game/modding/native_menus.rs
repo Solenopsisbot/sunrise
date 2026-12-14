@@ -1489,6 +1489,28 @@ pub(crate) mod tests {
                         .map(|s| (s.item.as_ref(), s.count)),
                     Some(("minecraft:stone", 16))
                 );
+
+                // Binding both hands locks the off hand as well as the selected hotbar slot.
+                game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    g.offhand = Some(ItemStack::new("minecraft:shulker_box", 1));
+                });
+                let places = [Hand::Main, Hand::Off]
+                    .into_iter()
+                    .map(|hand| MenuSlotPlace::HeldItem { hand, slot: 0 })
+                    .collect();
+                assert_eq!(menu.back_slots(game, places), Ok(()));
+                for slot in [29, 42] {
+                    assert_eq!(menu.slot_gives(game, slot), Some(false));
+                    assert_eq!(menu.slot_holds(game, slot, stone.as_stack()), Some(0));
+                    shift_click(game, slot as i16);
+                }
+                let guest = game.server.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                assert_eq!(guest.menu.as_ref().unwrap().window, window);
+                assert_eq!(
+                    guest.offhand,
+                    Some(ItemStack::new("minecraft:shulker_box", 1))
+                );
+                assert!(guest.inventory[9].is_none());
             });
         });
     }

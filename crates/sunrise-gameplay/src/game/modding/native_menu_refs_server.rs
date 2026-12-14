@@ -512,17 +512,8 @@ impl crate::game::ServerGame<'_> {
         resource: &ItemResource,
         amount: u32,
     ) -> Option<(bool, bool, u32)> {
-        let (_, _, locked) = self.menu_places_of(conn)?;
-        let size = self
-            .server
-            .lan
-            .as_ref()?
-            .hub
-            .guest(conn)?
-            .menu
-            .as_ref()?
-            .size;
-        Some(self.place_menu_rules(conn, size, locked, slot, resource, amount))
+        self.menu_places_of(conn)?;
+        Some(self.place_menu_rules(conn, slot, resource, amount))
     }
 
     pub(in crate::game) fn menu_slot_gives_with_stack(

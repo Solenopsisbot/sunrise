@@ -20,7 +20,7 @@ use sunrise_gameplay_common::game::native_menu_values::MenuSlotPlaces;
 use sunrise_items::items::ItemStack;
 use sunrise_sim::lan::{
     guest::Guest,
-    menu::{NativeMenuEvent, Slots},
+    menu::{Menu, NativeMenuEvent, Slots},
 };
 use sunrise_sim::menu::{SlotContext, SlotRules, apply_menu_slot_rules, item_max_stack};
 
@@ -36,6 +36,14 @@ fn held_identity(stack: &ItemStack) -> ItemStack {
     }
     stack.tidy();
     stack
+}
+
+/// The player slot a backed menu shows, including equipment when declared.
+fn player_index(open: &Menu, slot: usize) -> Option<usize> {
+    match open.mod_type {
+        Some(kind) => kind.player_index(slot),
+        None => native_menu_inventory_slot(open.size, i32::try_from(slot).ok()?),
+    }
 }
 
 impl ServerGame<'_> {
@@ -93,7 +101,6 @@ impl ServerGame<'_> {
                 held[usize::from(hand == Hand::Off)] = stack.map(|s| (index, held_identity(s)));
             }
         }
-        let selected = self.held_by(guest, Hand::Main).0;
         let conn = guest.conn;
         let size = open.size;
         let acting = self.server.lan_acting == Some(conn);
@@ -107,18 +114,6 @@ impl ServerGame<'_> {
         {
             return Err(MenuSlotBackRefusal::PlaceUnresolved { index });
         }
-        let locked = places
-            .iter()
-            .any(|place| {
-                matches!(
-                    place,
-                    MenuSlotPlace::HeldItem {
-                        hand: Hand::Main,
-                        ..
-                    }
-                )
-            })
-            .then_some(selected);
         let transactional = !self.common.transactions.is_empty();
         if transactional {
             self.journal_menus(player);
@@ -137,7 +132,6 @@ impl ServerGame<'_> {
         *entry = (count > 0).then(|| MenuSlotPlaces {
             window,
             places,
-            locked,
             held,
             // A notice belongs to the window, not the backing that happened to queue it.
             noticed: lan.hub.native_menu_events.iter().any(|event| {
@@ -192,10 +186,10 @@ impl ServerGame<'_> {
         backed.places.get(n).copied()
     }
 
-    /// The backing of `conn`'s menu: its window, how many slots and the locked hotbar slot.
-    pub fn menu_places_of(&self, conn: u32) -> Option<(i32, usize, Option<usize>)> {
+    /// The window and number of backed slots in `conn`'s menu.
+    pub fn menu_places_of(&self, conn: u32) -> Option<(i32, usize)> {
         let backed = self.active_menu_places(conn)?;
-        Some((backed.window, backed.places.len(), backed.locked))
+        Some((backed.window, backed.places.len()))
     }
 
     fn active_menu_places(&self, conn: u32) -> Option<&MenuSlotPlaces> {
@@ -250,7 +244,7 @@ impl ServerGame<'_> {
     /// resolving or a held place's stack is no longer the bound one. False when it closed or was
     /// not open.
     fn refresh_menu_places(&mut self, conn: u32, menu: MenuRef) -> bool {
-        let Some((window, count, _)) = self.menu_places_of(conn) else {
+        let Some((window, count)) = self.menu_places_of(conn) else {
             return false;
         };
         let player = menu.fields().player;
@@ -386,18 +380,15 @@ impl ServerGame<'_> {
         let Some(open) = &guest.menu else {
             return true;
         };
-        let locked = self
-            .server
-            .lan
-            .as_ref()
-            .and_then(|host| host.menus.get(&guest.conn)?.slot_places.as_ref())
-            .filter(|backed| backed.window == open.window && open.slots == Slots::Native)
-            .and_then(|backed| backed.locked);
-        !locked.is_some_and(|locked| {
-            i32::try_from(slot)
-                .ok()
-                .and_then(|slot| native_menu_inventory_slot(open.size, slot))
-                == Some(locked)
+        let Some(index) = player_index(open, slot) else {
+            return true;
+        };
+        !self.active_menu_places(guest.conn).is_some_and(|backed| {
+            backed
+                .held
+                .iter()
+                .flatten()
+                .any(|(bound, _)| *bound == index)
         })
     }
 
@@ -408,21 +399,19 @@ impl ServerGame<'_> {
     pub(super) fn place_menu_rules(
         &self,
         conn: u32,
-        size: usize,
-        locked: Option<usize>,
         slot: usize,
         resource: &ItemResource,
         amount: u32,
     ) -> (bool, bool, u32) {
-        if locked.is_some() && native_menu_inventory_slot(size, slot as i32) == locked {
-            return (false, false, 0);
-        }
         let Some(guest) = self.server.lan.as_ref().and_then(|lan| lan.hub.guest(conn)) else {
             return (false, false, 0);
         };
         let Some(open) = guest.menu.as_ref() else {
             return (false, false, 0);
         };
+        if !self.backed_menu_slot_enabled(guest, slot) {
+            return (false, false, 0);
+        }
         if !self.listens(&open.registry_id) {
             return (true, true, u32::MAX);
         }
@@ -435,15 +424,12 @@ impl ServerGame<'_> {
         apply_menu_slot_rules(
             Some(self),
             &open.registry_id,
-            open.mod_type
-                .and_then(|kind| kind.player_index(slot))
-                .or_else(|| native_menu_inventory_slot(size, slot as i32))
-                .unwrap_or(slot),
+            player_index(open, slot).unwrap_or(slot),
             &stack,
             SlotContext::blockless(
                 guest,
                 open.pos.map(|(x, y, z)| [x, y, z]),
-                if slot < size {
+                if slot < open.size {
                     MenuContainer::Main
                 } else {
                     MenuContainer::Player
@@ -469,7 +455,7 @@ impl ServerGame<'_> {
     ) -> Option<bool> {
         use sunrise_gameplay_common::game::lan_menu_data::ClickReply;
         let conn = self.native_conn(uuid)?;
-        let (backed_window, count, locked) = self.menu_places_of(conn)?;
+        let (backed_window, count) = self.menu_places_of(conn)?;
         if backed_window != window {
             return None;
         }
@@ -487,17 +473,17 @@ impl ServerGame<'_> {
         if !(pickup || mode == 1) || (count..size).contains(&at) || at >= total {
             return None;
         }
-        let inventory = native_menu_inventory_slot(size, slot);
         // The held backpack's own slot takes no click, so it can't go into itself.
-        let applied = if at < count
-            && (ItemPlace::MenuSlot { menu, slot: at }).amount(self) > 0
-            && menu.probe_slot_gives(self, at) != Ok(Some(true))
+        let applied = if !self.backed_menu_slot_enabled(guest, at)
+            || (at < count
+                && (ItemPlace::MenuSlot { menu, slot: at }).amount(self) > 0
+                && menu.probe_slot_gives(self, at) != Ok(Some(true)))
         {
             true
-        } else if inventory.is_none() || inventory != locked {
+        } else {
             let accepts =
                 |game: &crate::game::ServerGame<'_>, slot, resource: &ItemResource, amount| {
-                    game.place_menu_rules(conn, size, locked, slot, resource, amount)
+                    game.place_menu_rules(conn, slot, resource, amount)
                 };
             if pickup {
                 click_pickup(self, menu, at, button == 1, accepts)
@@ -515,8 +501,6 @@ impl ServerGame<'_> {
                     accepts,
                 )
             }
-        } else {
-            true
         };
         if applied {
             self.after_commit(
