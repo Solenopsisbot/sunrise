@@ -1,7 +1,7 @@
 //! The energy capability (arismoko/horizon#41 §7): [`ENERGY`], as NeoForge 26.3's
 //! `Capabilities.Energy.BLOCK`, an [`EnergyHandler`]: an amount and a capacity, with no resource,
 //! written only inside a transaction.
-use crate::content::resource::{Ends, move_once};
+use crate::content::resource::{Ends, move_once, read_as_int, transfer_amount};
 use crate::{
     BlockSide, Capability, CapabilityKey, ItemCapabilityKey, Overanswered, ServerHost,
     TransactionContext, TransactionError,
@@ -14,16 +14,16 @@ use std::marker::PhantomData;
 /// `TransactionError::InvalidContext` without calling the provider.
 pub trait EnergyHandler: Send + Sync {
     /// How much it holds (`getAmountAsLong`).
-    fn amount(&self, host: &mut dyn ServerHost) -> u64;
-    /// The amount as a signed int, capped at `i32::MAX` (`getAmountAsInt`).
+    fn amount(&self, host: &mut dyn ServerHost) -> i64;
+    /// The amount clamped to the signed int range (`getAmountAsInt`).
     fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
-        self.amount(host).min(i32::MAX as u64) as i32
+        read_as_int(self.amount(host))
     }
     /// How much it holds when full (`getCapacityAsLong`).
-    fn capacity(&self, host: &mut dyn ServerHost) -> u64;
-    /// The capacity as a signed int, capped at `i32::MAX` (`getCapacityAsInt`).
+    fn capacity(&self, host: &mut dyn ServerHost) -> i64;
+    /// The capacity clamped to the signed int range (`getCapacityAsInt`).
     fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {
-        self.capacity(host).min(i32::MAX as u64) as i32
+        read_as_int(self.capacity(host))
     }
     /// Puts up to `amount` in, in transaction `tx`: how much went. Never more than `amount`.
     /// A mismatched `tx` returns `Err(TransactionError::InvalidContext)`.
@@ -75,13 +75,13 @@ impl Capability<dyn EnergyHandler> {
 }
 
 impl EnergyHandler for Capability<dyn EnergyHandler> {
-    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
         self.handler.amount(host)
     }
     fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
         self.handler.amount_int(host)
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
+    fn capacity(&self, host: &mut dyn ServerHost) -> i64 {
         self.handler.capacity(host)
     }
     fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {
@@ -157,15 +157,15 @@ pub const ITEM_ENERGY: ItemCapabilityKey<dyn EnergyHandler> =
 /// The game's own [`ENERGY`]: a mod block entity's buffer, as `.side` reaches it.
 struct GameEnergy(BlockSide);
 impl EnergyHandler for GameEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
-        u64::from(
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
+        i64::from(
             crate::backend_of(host)
                 .and_then(|backend| backend.energy_amount(self.0))
                 .unwrap_or(0),
         )
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
-        u64::from(crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.0)))
+    fn capacity(&self, host: &mut dyn ServerHost) -> i64 {
+        i64::from(crate::backend_of(host).map_or(0, |backend| backend.energy_capacity(self.0)))
     }
     fn insert(
         &self,
@@ -233,7 +233,7 @@ pub fn move_energy<'a>(
         return Err(TransactionError::InvalidContext);
     }
     let (from, to) = (from.into(), to.into());
-    let want = u64::from(max).min(from.handler.amount(host)) as u32;
+    let want = max.min(transfer_amount(from.handler.amount(host)));
     if want == 0 {
         return Ok(0);
     }
@@ -263,10 +263,10 @@ impl dyn EnergyHandler {
     pub fn comparator_signal(&self, host: &mut dyn ServerHost) -> u8 {
         let amount = self.amount(host);
         let capacity = self.capacity(host);
-        if amount == 0 || capacity == 0 {
+        if amount <= 0 || capacity <= 0 {
             return 0;
         }
-        (1 + 14 * u128::from(amount.min(capacity)) / u128::from(capacity)) as u8
+        (1 + 14 * i128::from(amount.min(capacity)) / i128::from(capacity)) as u8
     }
 }
 
@@ -276,10 +276,10 @@ impl dyn EnergyHandler {
 // exhaustive: a unit marker
 pub struct EmptyEnergyHandler;
 impl EnergyHandler for EmptyEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+    fn amount(&self, _: &mut dyn ServerHost) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
         0
     }
     fn insert(
@@ -313,11 +313,11 @@ impl EnergyHandler for EmptyEnergyHandler {
 // exhaustive: a unit marker
 pub struct InfiniteEnergyHandler;
 impl EnergyHandler for InfiniteEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::MAX
+    fn amount(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::MAX
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::MAX
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::MAX
     }
     fn insert(
         &self,
@@ -349,11 +349,11 @@ impl EnergyHandler for InfiniteEnergyHandler {
 // exhaustive: a unit marker
 pub struct VoidingEnergyHandler;
 impl EnergyHandler for VoidingEnergyHandler {
-    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+    fn amount(&self, _: &mut dyn ServerHost) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::MAX
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::MAX
     }
     fn insert(
         &self,
@@ -400,13 +400,13 @@ impl LimitingEnergyHandler {
     }
 }
 impl EnergyHandler for LimitingEnergyHandler {
-    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
         self.inner.amount(host)
     }
     fn amount_int(&self, host: &mut dyn ServerHost) -> i32 {
         self.inner.amount_int(host)
     }
-    fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
+    fn capacity(&self, host: &mut dyn ServerHost) -> i64 {
         self.inner.capacity(host)
     }
     fn capacity_int(&self, host: &mut dyn ServerHost) -> i32 {

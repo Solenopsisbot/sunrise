@@ -242,10 +242,10 @@ pub mod tests {
         fn resource(&self, host: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
             self.held(host).map(|(chemical, _)| chemical)
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u64 {
-            u64::from(self.held(host).map_or(0, |(_, amount)| amount))
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> i64 {
+            i64::from(self.held(host).map_or(0, |(_, amount)| amount))
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u64 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
             1000
         }
         fn insert_at(
@@ -949,10 +949,10 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
             0
         }
         fn insert_at(
@@ -986,11 +986,11 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
-            u64::MAX
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
+            i64::MAX
         }
         fn insert_at(
             &self,
@@ -1667,14 +1667,20 @@ pub mod tests {
             let mut host = FakeHost::new();
             host.registries.resolve_items([stone_id.clone()]).unwrap();
             let level = host.level.level();
-            host.level.block_entity(SRC_POS).of_type("test:infinite_src");
+            host.level
+                .block_entity(SRC_POS)
+                .of_type("test:infinite_src");
             host.level.block_entity(DST_POS).of_type("test:voiding_dst");
             let src_items = level.capability(&mut host, &ITEMS, SRC_POS, None).unwrap();
             host.transaction(|host, tx| src_items.insert_at(host, tx, 1, &stone, 1))
                 .unwrap();
 
-            let from = level.capability(&mut host, &STORAGE, SRC_POS, None).unwrap();
-            let to = level.capability(&mut host, &STORAGE, DST_POS, None).unwrap();
+            let from = level
+                .capability(&mut host, &STORAGE, SRC_POS, None)
+                .unwrap();
+            let to = level
+                .capability(&mut host, &STORAGE, DST_POS, None)
+                .unwrap();
             assert_eq!(from.amount(&mut host, &stone), Ok(u64::MAX));
             assert_eq!(to.space_for(&mut host, &stone), Ok(u64::MAX));
             assert_eq!(
@@ -1833,11 +1839,11 @@ pub mod tests {
         /// An energy handler that only tells which provider made it, by its capacity.
         struct Gauge(u32);
         impl EnergyHandler for Gauge {
-            fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+            fn amount(&self, _: &mut dyn ServerHost) -> i64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-                u64::from(self.0)
+            fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+                i64::from(self.0)
             }
             fn insert(
                 &self,

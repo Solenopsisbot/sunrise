@@ -293,19 +293,19 @@ impl ResourceHandler<ItemResource> for BundleItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         Some(ItemResource::of(&self.slot(host, index)?))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-        u64::from(self.slot(host, index).map_or(0, |stack| stack.count()))
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(self.slot(host, index).map_or(0, |stack| stack.count()))
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u64 {
+    ) -> i64 {
         let Some(resource) = resource else {
-            return if index < self.size(host) { u64::MAX } else { 0 };
+            return if index < self.size(host) { i64::MAX } else { 0 };
         };
-        u64::from(
+        i64::from(
             self.0
                 .with_stack(host, |stack| stack.project())
                 .flatten()

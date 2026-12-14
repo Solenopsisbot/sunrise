@@ -31,10 +31,10 @@ impl ResourceHandler<ItemResource> for Empty {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u64 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
         0
     }
     fn insert_at(

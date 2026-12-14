@@ -210,7 +210,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.resource(host, index)
     }
 
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.handler.amount(host, index)
     }
 
@@ -218,7 +218,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.amount_int(host, index)
     }
 
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u64 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.handler.capacity(host, index, resource)
     }
 
@@ -459,8 +459,8 @@ impl ResourceHandler<ItemResource> for GameItems {
             },
         )?
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-        u64::from(
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
             backend_of(&*host)
                 .and_then(|backend| {
                     read_stack_view(
@@ -479,8 +479,8 @@ impl ResourceHandler<ItemResource> for GameItems {
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u64 {
-        u64::from(backend_of(&*host).map_or(0, |backend| {
+    ) -> i64 {
+        i64::from(backend_of(&*host).map_or(0, |backend| {
             backend.container_capacity(self.0, index, resource.map(ItemResource::as_stack))
         }))
     }

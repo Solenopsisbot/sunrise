@@ -116,11 +116,11 @@ impl ItemComponentEnergy {
 }
 
 impl EnergyHandler for ItemComponentEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
-        u64::from(self.held(host))
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
+        i64::from(self.held(host))
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::from(self.capacity)
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::from(self.capacity)
     }
     fn insert(
         &self,
@@ -260,16 +260,16 @@ impl ResourceHandler<FluidResource> for ItemComponentFluidTank {
         let held = self.held(host).filter(|_| index == 0)?;
         Some(FluidResource::of(&held))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-        u64::from(
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
             self.held(host)
                 .filter(|_| index == 0)
                 .map_or(0, |held| held.amount),
         )
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> u64 {
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&FluidResource>) -> i64 {
         if index == 0 {
-            u64::from(self.capacity)
+            i64::from(self.capacity)
         } else {
             0
         }

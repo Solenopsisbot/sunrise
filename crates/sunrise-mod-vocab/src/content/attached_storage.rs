@@ -194,17 +194,17 @@ impl<R: StackedResource> ResourceHandler<R> for AttachedStacks<R> {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R> {
         self.with_entry(host, index, |(resource, _)| resource.clone())
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-        u64::from(
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
             self.with_entry(host, index, |(_, amount)| *amount)
                 .unwrap_or(0),
         )
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u64 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         // The physical limit of an in-range index; capacity is not permission to insert
         // (`is_valid` is), and extraction does not look at it.
         if index < self.size {
-            u64::from(resource.map_or(self.capacity, |resource| {
+            i64::from(resource.map_or(self.capacity, |resource| {
                 resource.limit(host, self.capacity)
             }))
         } else {
@@ -322,11 +322,11 @@ impl AttachedEnergy {
 }
 
 impl EnergyHandler for AttachedEnergy {
-    fn amount(&self, host: &mut dyn ServerHost) -> u64 {
-        u64::from(self.held(host))
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
+        i64::from(self.held(host))
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::from(self.capacity)
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::from(self.capacity)
     }
     fn insert(
         &self,

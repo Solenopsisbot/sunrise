@@ -997,9 +997,9 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         let standing = self.level.standing(at.level, at.pos)?;
         standing.tanks.get(tank)?.held.clone()
     }
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u64 {
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> i64 {
         let standing = self.level.standing(at.level, at.pos);
-        u64::from(
+        i64::from(
             standing
                 .and_then(|standing| standing.tanks.get(tank))
                 .map_or(0, |tank| tank.capacity),

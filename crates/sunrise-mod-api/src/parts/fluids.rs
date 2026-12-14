@@ -284,8 +284,8 @@ pub mod tests {
                 &crate::backend_of(host).and_then(|backend| backend.fluid_tank(self.at, index))?,
             ))
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-            u64::from(
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+            i64::from(
                 crate::backend_of(host)
                     .and_then(|backend| backend.fluid_tank(self.at, index))
                     .map_or(0, |held| held.amount),
@@ -296,7 +296,7 @@ pub mod tests {
             host: &mut dyn ServerHost,
             index: usize,
             resource: Option<&FluidResource>,
-        ) -> u64 {
+        ) -> i64 {
             crate::backend_of(host).map_or(0, |backend| {
                 backend.fluid_tank_capacity(
                     self.at,
@@ -489,8 +489,8 @@ pub mod tests {
             BlockSide { pos, .. }: BlockSide,
             _: usize,
             _: Option<&FluidStack>,
-        ) -> u64 {
-            u64::from(
+        ) -> i64 {
+            i64::from(
                 self.tanks
                     .get(&pos)
                     .filter(|tank| tank.fills)

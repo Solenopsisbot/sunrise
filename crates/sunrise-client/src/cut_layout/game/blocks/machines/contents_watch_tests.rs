@@ -19,7 +19,7 @@ struct Notice {
     observer: Option<BlockEntityRef>,
     pos: [i32; 3],
     state: BlockState,
-    amount: u64,
+    amount: i64,
 }
 
 #[derive(Clone, Copy, Default)]

@@ -119,15 +119,15 @@ pub mod tests {
 
     pub(crate) struct EntityBattery(pub(crate) EntityRef, pub(crate) AttachmentKey<u32>);
     impl EnergyHandler for EntityBattery {
-        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
-            u64::from(
+        fn amount(&self, host: &mut dyn ServerHost) -> i64 {
+            i64::from(
                 self.1
                     .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
                     .unwrap()
                     .unwrap_or(0),
             )
         }
-        fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
             1000
         }
         fn insert(
@@ -173,8 +173,8 @@ pub mod tests {
                 ))
             })
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u64 {
-            u64::from(
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> i64 {
+            i64::from(
                 self.1
                     .get_existing(host, Holder::Entity(self.0.id()), |value| value.copied())
                     .unwrap()
@@ -186,7 +186,7 @@ pub mod tests {
             _: &mut dyn ServerHost,
             index: usize,
             resource: Option<&FluidResource>,
-        ) -> u64 {
+        ) -> i64 {
             if index == 0
                 && resource.is_none_or(|fluid| {
                     *fluid

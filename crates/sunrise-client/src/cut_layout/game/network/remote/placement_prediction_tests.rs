@@ -199,7 +199,7 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for StoragePort {
     fn resource(&self, _: &mut dyn mod_api::ServerHost, _: usize) -> Option<mod_api::ItemResource> {
         None
     }
-    fn amount(&self, _: &mut dyn mod_api::ServerHost, _: usize) -> u64 {
+    fn amount(&self, _: &mut dyn mod_api::ServerHost, _: usize) -> i64 {
         0
     }
     fn capacity(
@@ -207,7 +207,7 @@ impl mod_api::ResourceHandler<mod_api::ItemResource> for StoragePort {
         _: &mut dyn mod_api::ServerHost,
         _: usize,
         _: Option<&mod_api::ItemResource>,
-    ) -> u64 {
+    ) -> i64 {
         0
     }
     fn insert_at(

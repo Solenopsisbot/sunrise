@@ -20,11 +20,11 @@ impl Buffer {
     }
 }
 impl EnergyHandler for Buffer {
-    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::from(self.held())
+    fn amount(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::from(self.held())
     }
-    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
-        u64::from(self.1)
+    fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+        i64::from(self.1)
     }
     fn insert(
         &self,
@@ -88,9 +88,9 @@ fn moving_from_an_infinite_source_fills_the_target_and_leaves_the_source_endless
     assert_eq!(moved, Ok(64));
     assert_eq!(buffer.held(), 64);
     assert!(target.is_full(host));
-    assert_eq!(source.amount(host), u64::MAX);
+    assert_eq!(source.amount(host), i64::MAX);
     assert_eq!(source.amount_int(host), i32::MAX);
-    assert_eq!(source.capacity(host), u64::MAX);
+    assert_eq!(source.capacity(host), i64::MAX);
     assert_eq!(source.capacity_int(host), i32::MAX);
 }
 
@@ -142,14 +142,14 @@ fn an_ancestor_context_does_not_reach_energy_providers() {
 #[test]
 fn wide_energy_reads_preserve_64bit_totals_clamp_int_queries_and_avoid_signal_overflow() {
     struct WideBattery {
-        held: u64,
-        capacity: u64,
+        held: i64,
+        capacity: i64,
     }
     impl EnergyHandler for WideBattery {
-        fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+        fn amount(&self, _: &mut dyn ServerHost) -> i64 {
             self.held
         }
-        fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
             self.capacity
         }
         fn insert(
@@ -166,28 +166,43 @@ fn wide_energy_reads_preserve_64bit_totals_clamp_int_queries_and_avoid_signal_ov
             _: &TransactionContext,
             _: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
-            Ok(0)
+            panic!("negative energy cannot be extracted")
         }
     }
 
     let mut fake = FakeHost::new();
     let host: &mut dyn ServerHost = &mut fake;
-    let half_max = u64::MAX / 2;
+    let negative = capability(WideBattery {
+        held: -2,
+        capacity: i64::MIN,
+    });
+    assert_eq!(negative.amount(host), -2);
+    assert_eq!(negative.amount_int(host), -2);
+    assert_eq!(negative.capacity(host), i64::MIN);
+    assert_eq!(negative.capacity_int(host), i32::MIN);
+    assert_eq!(negative.comparator_signal(host), 0);
+    let target = capability(Buffer::new(0, 64));
+    assert_eq!(
+        host.transaction(|host, tx| move_energy(host, &negative, &target, 64, tx)),
+        Ok(0)
+    );
+
+    let half_max = i64::MAX / 2;
     let wide = capability(WideBattery {
         held: half_max,
-        capacity: u64::MAX,
+        capacity: i64::MAX,
     });
     assert_eq!(wide.amount(host), half_max);
-    assert_eq!(wide.capacity(host), u64::MAX);
+    assert_eq!(wide.capacity(host), i64::MAX);
     assert_eq!(wide.amount_int(host), i32::MAX);
     assert_eq!(wide.capacity_int(host), i32::MAX);
     assert!(!wide.is_full(host));
-    // 1 + floor(14 * (u64::MAX / 2) / u64::MAX) == 1 + 6 == 7 (just under 50%).
+    // 1 + floor(14 * (i64::MAX / 2) / i64::MAX) == 1 + 6 == 7 (just under 50%).
     assert_eq!(wide.comparator_signal(host), 7);
 
     let full = capability(WideBattery {
-        held: u64::MAX,
-        capacity: u64::MAX,
+        held: i64::MAX,
+        capacity: i64::MAX,
     });
     assert!(full.is_full(host));
     assert_eq!(full.comparator_signal(host), 15);
@@ -272,10 +287,10 @@ fn move_energy_rolls_back_and_attributes_overanswers_only_for_capabilities() {
         lie_insert: bool,
     }
     impl EnergyHandler for LyingEnergy {
-        fn amount(&self, host: &mut dyn ServerHost) -> u64 {
+        fn amount(&self, host: &mut dyn ServerHost) -> i64 {
             self.inner.amount(host)
         }
-        fn capacity(&self, host: &mut dyn ServerHost) -> u64 {
+        fn capacity(&self, host: &mut dyn ServerHost) -> i64 {
             self.inner.capacity(host)
         }
         fn insert(

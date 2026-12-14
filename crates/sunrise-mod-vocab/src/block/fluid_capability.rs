@@ -281,8 +281,8 @@ impl ResourceHandler<FluidResource> for GameFluids {
         let held = crate::backend_of(host).and_then(|backend| backend.fluid_tank(self.0, index))?;
         Some(FluidResource::of(&held))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
-        u64::from(
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
             crate::backend_of(host)
                 .and_then(|backend| backend.fluid_tank(self.0, index))
                 .map_or(0, |held| held.amount),
@@ -293,7 +293,7 @@ impl ResourceHandler<FluidResource> for GameFluids {
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&FluidResource>,
-    ) -> u64 {
+    ) -> i64 {
         crate::backend_of(host).map_or(0, |backend| {
             backend.fluid_tank_capacity(self.0, index, resource.map(|r| r.to_stack(1)).as_ref())
         })
@@ -427,9 +427,9 @@ impl ResourceHandler<FluidResource> for GameBucket {
         let fluid = self.held(host).filter(|_| index == 0)?;
         Some(FluidResource::of(&FluidStack::new(fluid, 1)))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         match self.resource(host, index) {
-            Some(_) => u64::from(BUCKET),
+            Some(_) => i64::from(BUCKET),
             None => 0,
         }
     }
@@ -438,9 +438,9 @@ impl ResourceHandler<FluidResource> for GameBucket {
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&FluidResource>,
-    ) -> u64 {
+    ) -> i64 {
         if index == 0 && resource.is_none_or(|fluid| Self::bucket_of(host, fluid).is_some()) {
-            u64::from(BUCKET)
+            i64::from(BUCKET)
         } else {
             0
         }

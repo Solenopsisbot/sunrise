@@ -1703,7 +1703,7 @@ fn refusal_with(entry: &Entry, result_err: &'static str) -> Result<&'static str,
         Some("bool") => Ok("false"),
         Some("EntityResidency") => Ok("EntityResidency::Gone"),
         Some("Result") => Ok(result_err),
-        Some("u64" | "u32" | "i32" | "u16" | "u8" | "usize") => Ok("0"),
+        Some("u64" | "i64" | "u32" | "i32" | "u16" | "u8" | "usize") => Ok("0"),
         _ => Err(format!("{name}: cannot refuse its backend return type")),
     }
 }

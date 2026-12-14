@@ -303,6 +303,14 @@ impl Slots {
     }
 }
 
+/// The unsigned bulk view ignores negative counts and translates the handler's unbounded sentinel.
+fn storage_count(value: i64) -> u64 {
+    match value {
+        i64::MAX => u64::MAX,
+        _ => u64::try_from(value).unwrap_or(0),
+    }
+}
+
 /// Sums per-slot counts while treating `u64::MAX` on a single slot as an unbounded sentinel.
 enum SlotTotal {
     Finite(u64),
@@ -358,7 +366,7 @@ impl ItemStorage for Slots {
         let mut indices = 0..self.0.size(host);
         while let Some(index) = advance_transfer_index(&self.0, host, &mut indices, None) {
             if self.holds(host, index, resource)
-                && held.add_slots(self.0.amount(host, index), 1)
+                && held.add_slots(storage_count(self.0.amount(host, index)), 1)
             {
                 return Ok(u64::MAX);
             }
@@ -375,16 +383,16 @@ impl ItemStorage for Slots {
             let index = slots.start;
             let here = match held {
                 Some(held) if held == *resource => {
-                    let capacity = self.0.capacity(host, index, Some(resource));
+                    let capacity = storage_count(self.0.capacity(host, index, Some(resource)));
                     if capacity == u64::MAX {
                         u64::MAX
                     } else {
-                        capacity.saturating_sub(self.0.amount(host, index))
+                        capacity.saturating_sub(storage_count(self.0.amount(host, index)))
                     }
                 }
                 Some(_) => 0,
                 None if self.0.is_valid(host, index, resource) => {
-                    self.0.capacity(host, index, Some(resource))
+                    storage_count(self.0.capacity(host, index, Some(resource)))
                 }
                 None => 0,
             };
@@ -466,8 +474,8 @@ impl ItemStorage for Slots {
         let mut indices = 0..self.0.size(host);
         while let Some(index) = advance_transfer_index(&self.0, host, &mut indices, None) {
             if let Some(resource) = self.0.resource(host, index) {
-                let amount = self.0.amount(host, index);
-                if visitor(&resource, amount).is_break() {
+                let amount = storage_count(self.0.amount(host, index));
+                if amount > 0 && visitor(&resource, amount).is_break() {
                     break;
                 }
             }
@@ -806,15 +814,15 @@ mod tests {
                 self.reads.resources.borrow_mut().push(index);
                 self.entries[index].as_ref().map(|(kind, _)| kind.clone())
             }
-            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u64 {
+            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
                 self.reads.amounts.borrow_mut().push(index);
-                u64::from(
+                i64::from(
                     self.entries[index]
                         .as_ref()
                         .map_or(0, |(_, amount)| *amount),
                 )
             }
-            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u64 {
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
                 unreachable!("a visit does not ask for capacity")
             }
             fn insert_at(
@@ -1164,8 +1172,8 @@ mod tests {
         /// Fixed read-only slots for testing finite overflow and unbounded runs.
         struct FixedSlots {
             count: usize,
-            held: Option<(ItemResource, u64)>,
-            capacity: u64,
+            held: Option<(ItemResource, i64)>,
+            capacity: i64,
             uniform: bool,
         }
         impl ResourceHandler<ItemResource> for FixedSlots {
@@ -1188,7 +1196,7 @@ mod tests {
                     .then(|| self.held.as_ref().map(|(r, _)| r.clone()))
                     .flatten()
             }
-            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u64 {
+            fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
                 if index < self.count {
                     self.held.as_ref().map_or(0, |(_, n)| *n)
                 } else {
@@ -1200,7 +1208,7 @@ mod tests {
                 _: &mut dyn ServerHost,
                 index: usize,
                 _: Option<&ItemResource>,
-            ) -> u64 {
+            ) -> i64 {
                 if index < self.count { self.capacity } else { 0 }
             }
             fn insert_at(
@@ -1246,11 +1254,32 @@ mod tests {
         chest(&mut host, [1, 64, 0], &[None]);
         chest(&mut host, [2, 64, 0], &[Some((stone, 1))]);
         chest(&mut host, [3, 64, 0], &[None]);
-        let one_stone_a = level.capability(&mut host, &ITEMS, [0, 64, 0], None).unwrap();
-        let empty_a = level.capability(&mut host, &ITEMS, [1, 64, 0], None).unwrap();
-        let one_stone_b = level.capability(&mut host, &ITEMS, [2, 64, 0], None).unwrap();
-        let empty_b = level.capability(&mut host, &ITEMS, [3, 64, 0], None).unwrap();
+        let one_stone_a = level
+            .capability(&mut host, &ITEMS, [0, 64, 0], None)
+            .unwrap();
+        let empty_a = level
+            .capability(&mut host, &ITEMS, [1, 64, 0], None)
+            .unwrap();
+        let one_stone_b = level
+            .capability(&mut host, &ITEMS, [2, 64, 0], None)
+            .unwrap();
+        let empty_b = level
+            .capability(&mut host, &ITEMS, [3, 64, 0], None)
+            .unwrap();
         let host: &mut dyn ServerHost = &mut host;
+
+        // A negative count creates neither an unsigned stockpile nor extra insertion space.
+        let negative = wrap(Box::new(FixedSlots {
+            count: 1,
+            held: Some((stone.clone(), i64::MIN)),
+            capacity: 64,
+            uniform: false,
+        }));
+        assert_eq!(negative.amount(host, stone), Ok(0));
+        assert_eq!(negative.space_for(host, stone), Ok(64));
+        negative
+            .visit_entries(host, &mut |_, _| panic!("negative stock"))
+            .unwrap();
 
         // Infinite + finite slot in both orders compose to u64::MAX and allow bounded transfers.
         let inf_first = wrap(Box::new(CombinedResourceHandler::new(
@@ -1296,7 +1325,7 @@ mod tests {
         let uniform_void = wrap(Box::new(FixedSlots {
             count: 4,
             held: None,
-            capacity: u64::MAX,
+            capacity: i64::MAX,
             uniform: true,
         }));
         assert_eq!(uniform_void.space_for(host, stone), Ok(u64::MAX));
@@ -1306,7 +1335,7 @@ mod tests {
                 Box::new(FixedSlots {
                     count: 1,
                     held: Some((stone.clone(), 500)),
-                    capacity: u64::MAX,
+                    capacity: i64::MAX,
                     uniform: false,
                 }),
                 Box::new(FixedSlots {
@@ -1324,15 +1353,15 @@ mod tests {
             host,
             vec![
                 Box::new(FixedSlots {
-                    count: 1,
-                    held: Some((stone.clone(), u64::MAX - 5)),
-                    capacity: u64::MAX - 5,
+                    count: 2,
+                    held: Some((stone.clone(), i64::MAX - 5)),
+                    capacity: i64::MAX - 5,
                     uniform: false,
                 }),
                 Box::new(FixedSlots {
                     count: 1,
-                    held: Some((stone.clone(), 10)),
-                    capacity: 10,
+                    held: Some((stone.clone(), 20)),
+                    capacity: 20,
                     uniform: false,
                 }),
             ],
@@ -1345,15 +1374,15 @@ mod tests {
             host,
             vec![
                 Box::new(FixedSlots {
-                    count: 1,
+                    count: 2,
                     held: None,
-                    capacity: u64::MAX - 5,
+                    capacity: i64::MAX - 5,
                     uniform: false,
                 }),
                 Box::new(FixedSlots {
                     count: 1,
                     held: None,
-                    capacity: 10,
+                    capacity: 20,
                     uniform: false,
                 }),
             ],
@@ -1368,15 +1397,15 @@ mod tests {
             host,
             vec![
                 Box::new(FixedSlots {
-                    count: 1,
-                    held: Some((stone.clone(), u64::MAX - 5)),
-                    capacity: u64::MAX - 5,
+                    count: 2,
+                    held: Some((stone.clone(), i64::MAX - 5)),
+                    capacity: i64::MAX - 5,
                     uniform: false,
                 }),
                 Box::new(FixedSlots {
                     count: 1,
-                    held: Some((stone.clone(), 10)),
-                    capacity: 10,
+                    held: Some((stone.clone(), 20)),
+                    capacity: 20,
                     uniform: false,
                 }),
                 Box::new(InfiniteResourceHandler::new(stone.clone())),
@@ -1387,20 +1416,23 @@ mod tests {
             host,
             vec![
                 Box::new(FixedSlots {
-                    count: 1,
+                    count: 2,
                     held: None,
-                    capacity: u64::MAX - 5,
+                    capacity: i64::MAX - 5,
                     uniform: false,
                 }),
                 Box::new(FixedSlots {
                     count: 1,
                     held: None,
-                    capacity: 10,
+                    capacity: 20,
                     uniform: false,
                 }),
                 Box::new(VoidingResourceHandler),
             ],
         )));
-        assert_eq!(space_overflow_then_void.space_for(host, stone), Ok(u64::MAX));
+        assert_eq!(
+            space_overflow_then_void.space_for(host, stone),
+            Ok(u64::MAX)
+        );
     }
 }

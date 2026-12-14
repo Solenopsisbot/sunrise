@@ -568,6 +568,16 @@ impl fmt::Debug for ItemResource {
     }
 }
 
+/// A handler's signed read narrowed for a Java int query.
+pub(crate) fn read_as_int(value: i64) -> i32 {
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// A handler's signed read bounded for an unsigned stack count or a single transfer.
+pub(crate) fn transfer_amount(value: i64) -> u32 {
+    value.clamp(0, i64::from(u32::MAX)) as u32
+}
+
 /// The contents of one holder (a block entity as one side reaches it, an item where it lives),
 /// numbered from 0, as NeoForge's `ResourceHandler`: a provider makes one for its holder, so it
 /// knows where its contents live. It holds no borrow of the game: each call is given the host,
@@ -619,17 +629,17 @@ pub trait ResourceHandler<R> {
     }
     /// What index `index` holds, if anything.
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R>;
-    /// How much of it (`getAmountAsLong`; `u64::MAX` when unbounded).
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u64;
-    /// The amount as a signed int, capped at `i32::MAX` (`getAmountAsInt`).
+    /// How much of it (`getAmountAsLong`; `i64::MAX` when unbounded).
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64;
+    /// The amount clamped to the signed int range (`getAmountAsInt`).
     fn amount_int(&self, host: &mut dyn ServerHost, index: usize) -> i32 {
-        self.amount(host, index).min(i32::MAX as u64) as i32
+        read_as_int(self.amount(host, index))
     }
-    /// Capacity for `resource` (`getCapacityAsLong`; `None` general, `u64::MAX` unbounded, not free space).
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u64;
-    /// The capacity as a signed int, capped at `i32::MAX` (`getCapacityAsInt`).
+    /// Capacity for `resource` (`getCapacityAsLong`; `None` general, `i64::MAX` unbounded, not free space).
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64;
+    /// The capacity clamped to the signed int range (`getCapacityAsInt`).
     fn capacity_int(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i32 {
-        self.capacity(host, index, resource).min(i32::MAX as u64) as i32
+        read_as_int(self.capacity(host, index, resource))
     }
     /// Whether `resource` may go in index `index` at all (`isValid`). The default uses capacity;
     /// a handler with separate acceptance rules overrides this and enforces them in `insert_at`.
