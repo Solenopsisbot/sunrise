@@ -33,11 +33,10 @@ use sunrise_protocol::{
 use sunrise_world::component_value::consume_effects::Admitted;
 use sunrise_world::native_load_context::LoopContext;
 
-/// Unique across reconnects and server instances in this process, even when
-/// the protocol's container id wraps back to the same number.
 static NEXT_MENU_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-fn menu_generation() -> u64 {
+/// Allocate an opening identity unique across server and client menus, reconnects and reused window ids in this process.
+pub fn next_menu_generation() -> u64 {
     let mut generation = NEXT_MENU_GENERATION.load(Ordering::Relaxed);
     loop {
         let next = generation
@@ -777,11 +776,16 @@ impl Guest {
         }
     }
 
+    /// End the previous opening, invalidating retained holders even when both windows are inventory (zero).
+    pub(super) fn renew_menu_generation(&mut self) {
+        self.menu_generation = next_menu_generation();
+        self.menu_attachments = None;
+    }
+
     /// Allocate the next protocol window and a non-reusable menu identity.
     pub fn next_menu_window(&mut self) -> i32 {
         self.next_container_counter();
-        self.menu_generation = menu_generation();
-        self.menu_attachments = None;
+        self.renew_menu_generation();
         self.inactive_inventory_carried = self.carried.take();
         self.open_carried_sent = Some((self.next_window, None));
         self.next_window
@@ -1156,7 +1160,7 @@ impl Guest {
             dimension: "minecraft:overworld".into(),
             menu: None,
             next_window: 0,
-            menu_generation: menu_generation(),
+            menu_generation: next_menu_generation(),
             drag: None,
             saved: None,
             attachments: Default::default(),

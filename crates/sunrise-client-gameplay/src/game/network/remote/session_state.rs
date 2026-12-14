@@ -1,10 +1,7 @@
 use super::{break_prediction::Prediction, general, level_format};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 use sunrise_client_lib::net::Session;
@@ -600,26 +597,6 @@ pub(in crate::game) const BACKLOG_LIMIT: Duration = Duration::from_millis(50);
 /// How long a tick about to run waits for one chunk column still decoding;
 /// past it the column, and what came after it, wait for the next frame.
 pub(in crate::game) const TICK_DECODE_WAIT: Duration = Duration::from_millis(250);
-/// Non-reusable across menu openings and reconnections in this process.
-static NEXT_CLIENT_MENU_GENERATION: AtomicU64 = AtomicU64::new(1);
-
-fn next_client_menu_generation() -> u64 {
-    let mut generation = NEXT_CLIENT_MENU_GENERATION.load(Ordering::Relaxed);
-    loop {
-        let next = generation
-            .checked_add(1)
-            .expect("client menu generation exhausted");
-        match NEXT_CLIENT_MENU_GENERATION.compare_exchange_weak(
-            generation,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return generation,
-            Err(current) => generation = current,
-        }
-    }
-}
 
 pub struct ClientMenu {
     pub(in crate::game) current: Option<(i32, String)>,
@@ -633,7 +610,7 @@ impl Default for ClientMenu {
     fn default() -> Self {
         Self {
             current: None,
-            generation: next_client_menu_generation(),
+            generation: sunrise_sim::lan::guest::next_menu_generation(),
             opening: None,
             attachments: Default::default(),
         }
@@ -642,7 +619,7 @@ impl Default for ClientMenu {
 
 impl ClientMenu {
     pub fn set(&mut self, current: Option<(i32, String)>) {
-        self.generation = next_client_menu_generation();
+        self.generation = sunrise_sim::lan::guest::next_menu_generation();
         self.current = current;
         self.opening = None;
         self.attachments = Default::default();

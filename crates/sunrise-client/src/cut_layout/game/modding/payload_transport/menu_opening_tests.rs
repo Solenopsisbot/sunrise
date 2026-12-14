@@ -14,7 +14,7 @@ use sunrise_gameplay_common::game::{
     transactions::TransactionsGameExt as _,
 };
 use sunrise_level::containers::BlockEntity;
-use sunrise_protocol::menu_extra::{LIVE_DATA_REVISION, OPENING_REVISION};
+use sunrise_protocol::menu_extra::{LIVE_DATA_REVISION, OPENING_REVISION, REVISION};
 
 const POS: (i32, i32, i32) = (1, 64, 1);
 
@@ -156,7 +156,7 @@ fn typed_menu_edits_resolve_only_the_current_valid_opening() {
                 ));
                 let host = server.server.lan.as_ref().unwrap();
                 let guest = host.hub.online_players().find(|g| g.uuid == uuid).unwrap();
-                assert_eq!(guest.sender.menu_extra_rev, OPENING_REVISION);
+                assert_eq!(guest.sender.menu_extra_rev, REVISION);
                 guest.conn
             });
             let inventory = current(pair);
@@ -187,7 +187,7 @@ fn typed_menu_edits_resolve_only_the_current_valid_opening() {
                     .unwrap()
                     .registries
                     .menu_extra_revision,
-                OPENING_REVISION
+                REVISION
             );
             client_revision(pair, LIVE_DATA_REVISION);
             server_revision(pair, LIVE_DATA_REVISION);

@@ -785,7 +785,7 @@ impl Hub {
         };
         self.guests.update(i, |g| {
             if g.menu_generation == generation && g.menu.is_none() {
-                g.menu_attachments = None;
+                g.renew_menu_generation();
             }
         });
     }
@@ -1870,6 +1870,27 @@ mod tests {
             AttachmentError::MissingHolder
         );
         assert!(hub.guests.menu_attachments(0, gen1).unwrap().is_none());
+
+        // Player removal retires the inventory opening even when the same guest row survives.
+        let inventory = Holder::Menu {
+            window: 0,
+            opening: gen1,
+        };
+        PAGE.set(
+            hub.guests.menu_attachments_mut(0, gen1).unwrap(),
+            inventory,
+            11,
+        )
+        .unwrap();
+        hub.retire_inventory_menu_attachments(conn, gen1);
+        let fresh = hub.guest(conn).unwrap().menu_generation;
+        assert_ne!(fresh, gen1);
+        assert_eq!(
+            hub.guests.menu_attachments(0, gen1).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
+        assert!(hub.guests.menu_attachments_mut(0, gen1).is_none());
+        assert!(hub.guests.menu_attachments(0, fresh).unwrap().is_none());
 
         // A replacement opened during close callbacks keeps its own map when the outer close finishes.
         let w2 = hub

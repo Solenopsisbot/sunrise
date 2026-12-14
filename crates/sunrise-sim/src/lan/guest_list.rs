@@ -11,6 +11,7 @@ pub struct GuestList {
     rows: Vec<Guest>,
     simulation: Vec<usize>,
     connections: FxHashMap<u32, usize>,
+    menu_openings: FxHashMap<u64, usize>,
     identities: FxHashMap<(u128, u32), usize>,
     /// Block positions currently viewed through an open block-backed mod menu, mapped to row
     /// indexes in join order so external container writes can skip unviewed blocks in O(1).
@@ -73,6 +74,7 @@ impl GuestList {
     /// not scan the collection or rebuild its indexes.
     pub fn update<T>(&mut self, index: usize, update: impl FnOnce(&mut Guest) -> T) -> T {
         let before = index_fields(&self.rows[index]);
+        let opening = self.rows[index].menu_generation;
         let before_block_menu = block_mod_menu_pos(&self.rows[index]);
         let registration = self.rows[index].attachments.registration();
         let dimension = self
@@ -85,6 +87,7 @@ impl GuestList {
             list: self,
             index,
             before,
+            opening,
             before_block_menu,
             registration,
             dimension,
@@ -260,6 +263,11 @@ impl GuestList {
         Some(&mut self.rows.get_mut(index)?.native_menu)
     }
 
+    pub(super) fn menu_viewer(&self, opening: u64) -> Option<&Guest> {
+        let index = *self.menu_openings.get(&opening)?;
+        Some(&self.rows[index])
+    }
+
     /// Read the attachment map of the player whose active menu opening is `window`/`opening`.
     pub fn menu_attachments(
         &self,
@@ -269,12 +277,9 @@ impl GuestList {
         Option<&sunrise_mod_runtime::attachments::Attachments>,
         sunrise_mod_runtime::attachments::AttachmentError,
     > {
-        let index = self
-            .rows
-            .iter()
-            .position(|guest| guest.menu_generation == opening)
-            .ok_or(sunrise_mod_runtime::attachments::AttachmentError::MissingHolder)?;
-        self.rows[index].menu_attachments(window, opening)
+        self.menu_viewer(opening)
+            .ok_or(sunrise_mod_runtime::attachments::AttachmentError::MissingHolder)?
+            .menu_attachments(window, opening)
     }
 
     /// Borrow the attachment map of the player whose active menu opening is `window`/`opening`.
@@ -283,10 +288,7 @@ impl GuestList {
         window: i32,
         opening: u64,
     ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
-        let index = self
-            .rows
-            .iter()
-            .position(|guest| guest.menu_generation == opening)?;
+        let index = *self.menu_openings.get(&opening)?;
         self.rows[index].menu_attachments_mut(window, opening)
     }
 
@@ -358,6 +360,7 @@ impl GuestList {
     pub fn push(&mut self, guest: Guest) {
         let index = self.rows.len();
         self.connections.entry(guest.conn).or_insert(index);
+        self.menu_openings.insert(guest.menu_generation, index);
         self.identities
             .entry((guest.uuid, guest.entity_id as u32))
             .or_insert(index);
@@ -421,6 +424,7 @@ impl GuestList {
         self.rows.clear();
         self.simulation.clear();
         self.connections.clear();
+        self.menu_openings.clear();
         self.identities.clear();
         self.block_mod_menus.clear();
     }
@@ -431,6 +435,7 @@ impl GuestList {
     fn reindex(&mut self) {
         self.simulation.clear();
         self.connections.clear();
+        self.menu_openings.clear();
         self.identities.clear();
         self.block_mod_menus.clear();
         for (index, guest) in self.rows.iter().enumerate() {
@@ -438,6 +443,7 @@ impl GuestList {
                 self.simulation.push(index);
             }
             self.connections.entry(guest.conn).or_insert(index);
+            self.menu_openings.insert(guest.menu_generation, index);
             self.identities
                 .entry((guest.uuid, guest.entity_id as u32))
                 .or_insert(index);
@@ -477,6 +483,7 @@ struct Edit<'a> {
     list: &'a mut GuestList,
     index: usize,
     before: (u32, u128, i32, bool),
+    opening: u64,
     before_block_menu: Option<crate::block_entities::Pos>,
     registration: Option<sunrise_mod_runtime::attachments::AttachmentRegistration>,
     dimension: Option<mod_api::DimensionKey>,
@@ -540,7 +547,14 @@ impl Drop for Edit<'_> {
         }
         if after != self.before {
             self.list.reindex();
-        } else if after_block_menu != self.before_block_menu {
+            return;
+        }
+        let opening = self.list.rows[self.index].menu_generation;
+        if self.opening != opening {
+            self.list.menu_openings.remove(&self.opening);
+            self.list.menu_openings.insert(opening, self.index);
+        }
+        if after_block_menu != self.before_block_menu {
             if let Some(old_pos) = self.before_block_menu {
                 self.list.remove_block_mod_menu(old_pos, self.index);
             }
@@ -577,6 +591,10 @@ mod tests {
     fn check(list: &GuestList) {
         for (index, guest) in list.iter().enumerate() {
             assert_eq!(list.connection_index(guest.conn), Some(index));
+            assert_eq!(
+                list.menu_viewer(guest.menu_generation).map(|g| g.conn),
+                Some(guest.conn)
+            );
             assert_eq!(
                 list.identity_index(guest.uuid, guest.entity_id as u32),
                 Some(index)

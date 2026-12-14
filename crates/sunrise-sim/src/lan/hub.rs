@@ -1327,7 +1327,14 @@ impl Hub {
             Holder::Player(uuid) => self.holder_guest(uuid, &self.config.dimension),
             _ => None,
         };
-        self.guests.iter().filter(move |g| {
+        let candidates = match holder {
+            Holder::Menu { opening, .. } => self
+                .guests
+                .menu_viewer(opening)
+                .map_or(&[][..], std::slice::from_ref),
+            _ => self.guests.as_slice(),
+        };
+        candidates.iter().filter(move |g| {
             let sees = match holder {
                 Holder::Entity(id) => self.watches(g) && g.tracker.is_tracking(id as i32),
                 Holder::Player(_) => owner.is_some_and(|o| {
@@ -1347,7 +1354,8 @@ impl Hub {
                         && g.menu
                             .as_ref()
                             .is_some_and(|menu| menu.window == window && !menu.removed)
-                        && g.sender.menu_extra_rev >= sunrise_protocol::menu_extra::OPENING_REVISION
+                        && g.sender.menu_extra_rev
+                            >= sunrise_protocol::menu_extra::ATTACHMENT_REVISION
                 }
                 _ => false,
             };
@@ -7985,7 +7993,7 @@ pub(super) mod tests {
             transport.finish_configuration().unwrap();
             let (mut sender, _queued) =
                 crate::lan::PlayerSender::payload_executor_test_sender(transport);
-            sender.menu_extra_rev = menu_extra::OPENING_REVISION;
+            sender.menu_extra_rev = menu_extra::ATTACHMENT_REVISION;
             sender
         };
 
@@ -8058,14 +8066,15 @@ pub(super) mod tests {
             .is_empty()
         );
 
-        // Peers without menu_extra opening revision receive no menu attachment sync.
-        hub.guests.update(0, |g| {
-            g.sender.menu_extra_rev = menu_extra::OPENING_REVISION - 1
-        });
-        assert!(recipients(&hub, bob_holder).is_empty());
+        // Knowing the opening id alone does not imply support for attachment holder kind 5.
         hub.guests.update(0, |g| {
             g.sender.menu_extra_rev = menu_extra::OPENING_REVISION
         });
+        assert!(recipients(&hub, bob_holder).is_empty());
+        hub.guests.update(0, |g| {
+            g.sender.menu_extra_rev = menu_extra::ATTACHMENT_REVISION
+        });
+        assert_eq!(recipients(&hub, bob_holder), vec![bob_conn]);
 
         // Removing or closing the opening stops routing sync to the viewer.
         assert!(hub.remove_container_menu(bob_conn, bob_window).is_some());
