@@ -126,6 +126,51 @@ pub struct RetiredModBlockEntity {
     pub generation: u64,
 }
 
+/// Nested transactions share one ordered log. Restoring an identity leaves a hole so later removals keep their order.
+#[derive(Default)]
+struct DeferredRetirements {
+    starts: Vec<usize>,
+    entries: Vec<Option<RetiredModBlockEntity>>,
+    slots: FxHashMap<(Pos, u64), usize>,
+}
+
+impl DeferredRetirements {
+    fn push(&mut self, entry: RetiredModBlockEntity) {
+        let previous = self
+            .slots
+            .insert((entry.pos, entry.generation), self.entries.len());
+        debug_assert!(previous.is_none());
+        self.entries.push(Some(entry));
+    }
+
+    fn cancel(&mut self, pos: Pos, generation: u64) {
+        if let Some(slot) = self.slots.remove(&(pos, generation)) {
+            self.entries[slot] = None;
+        }
+    }
+
+    fn close(&mut self, commit: bool, mut publish: impl FnMut(RetiredModBlockEntity)) {
+        let Some(start) = self.starts.pop() else {
+            return;
+        };
+        if commit && !self.starts.is_empty() {
+            return;
+        }
+        for entry in self.entries.drain(start..).flatten() {
+            self.slots.remove(&(entry.pos, entry.generation));
+            if commit {
+                publish(entry);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.starts.clear();
+        self.entries.clear();
+        self.slots.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct BlockEntities {
     map: FxHashMap<Pos, BlockEntity>,
@@ -141,7 +186,7 @@ pub struct BlockEntities {
     /// Committed live mod retirements awaiting `set_removed` dispatch.
     retired_mods: std::collections::VecDeque<RetiredModBlockEntity>,
     /// Per-transaction-frame tentative mod retirements, promoted on root commit and dropped on abort.
-    deferred_retired_mods: Vec<Vec<RetiredModBlockEntity>>,
+    deferred_retired_mods: DeferredRetirements,
     attachments: FxHashMap<Pos, Attachments>,
     attachment_observer: Option<Arc<dyn AttachmentObserver<BlockEntityIdentity>>>,
     /// While a transaction is open (`defer_retirement`): the maps of block entities it
@@ -399,31 +444,17 @@ impl BlockEntities {
     /// Open a transaction retirement scope so tentative removals wait for root commit.
     pub fn push_retirement_frame(&mut self) {
         if self.set_removed_filter.is_some() {
-            self.deferred_retired_mods.push(Vec::new());
+            let pending = &mut self.deferred_retired_mods;
+            pending.starts.push(pending.entries.len());
         }
     }
     /// Settle the innermost transaction retirement scope: merge or publish on commit, drop on abort.
     pub fn close_retirement_frame(&mut self, commit: bool) {
-        let Some(frame) = self.deferred_retired_mods.pop() else {
-            return;
-        };
-        if !commit {
-            return;
-        }
-        if let Some(outer) = self.deferred_retired_mods.last_mut() {
-            outer.extend(frame);
-        } else {
-            for entry in frame {
-                if self.generation(&entry.pos) != Some(entry.generation) {
-                    self.retired_mods.push_back(entry);
-                }
+        self.deferred_retired_mods.close(commit, |entry| {
+            if self.generations.get(&entry.pos) != Some(&entry.generation) {
+                self.retired_mods.push_back(entry);
             }
-        }
-    }
-    fn cancel_deferred_retirement(&mut self, pos: Pos, generation: u64) {
-        for frame in &mut self.deferred_retired_mods {
-            frame.retain(|entry| !(entry.pos == pos && entry.generation == generation));
-        }
+        });
     }
     fn capture_retired_mod(&mut self, pos: Pos) {
         let Some(listens) = self.set_removed_filter else {
@@ -454,10 +485,10 @@ impl BlockEntities {
             generation,
         };
         // Removal consumes the generation. Restoring it cancels the pending notice before it can leave again.
-        if let Some(frame) = self.deferred_retired_mods.last_mut() {
-            frame.push(entry);
-        } else {
+        if self.deferred_retired_mods.starts.is_empty() {
             self.retired_mods.push_back(entry);
+        } else {
+            self.deferred_retired_mods.push(entry);
         }
     }
     /// Queue chunk-payload notices only when gameplay has a subscriber.
@@ -527,7 +558,7 @@ impl BlockEntities {
             );
             self.generations.insert(pos, generation);
         }
-        self.cancel_deferred_retirement(pos, generation);
+        self.deferred_retired_mods.cancel(pos, generation);
     }
     fn new_generation(&mut self, pos: Pos) {
         self.generations.insert(pos, next_token());
@@ -1249,7 +1280,7 @@ impl BlockEntities {
         assert!(!self.map.contains_key(&pos));
         self.replaced.remove(&pos);
         self.generations.insert(pos, snapshot.generation);
-        self.cancel_deferred_retirement(pos, snapshot.generation);
+        self.deferred_retired_mods.cancel(pos, snapshot.generation);
         self.capability_listeners.invalidate_pos(pos);
         self.out.insert(pos, snapshot.taken);
         if snapshot.is_mod {
