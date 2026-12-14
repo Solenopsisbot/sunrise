@@ -783,7 +783,8 @@ impl Ticker<'_, '_, '_, '_> {
         // ProjectileDeflection.REVERSE.
         let rotation = 170.0 + self.p.entity_random().next_float() * 20.0;
         let v = self.p.core.velocity;
-        self.p.core.velocity = Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
+        self.p.core.velocity =
+            Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
         self.p.yaw += rotation;
     }
     /// `onHitEntity` when the entity took no damage: `deflect(REVERSE, 0.2)`,

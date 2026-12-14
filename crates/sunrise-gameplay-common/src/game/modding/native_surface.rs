@@ -81,6 +81,7 @@ impl sunrise_sim::motion::SideLevel for GameSide<'_> {
         let borrows = &self.hit_borrows;
         Some(sunrise_sim::health::HitReads {
             epoch: self.level?.epoch(),
+            behaviours: self.behaviours,
             living_types: borrows.living_types,
             attributes: borrows.attributes,
             player_effects: Some(borrows.player_effects),

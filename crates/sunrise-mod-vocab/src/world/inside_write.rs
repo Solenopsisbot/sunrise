@@ -920,37 +920,47 @@ mod tests {
                 effects.advance_step(0);
                 // Explicit owner from staging works without a crash instrumentation backend.
                 let depth = std::rc::Rc::new(std::cell::Cell::new(0));
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "mod-a", |staged_a| {
-                    staged_a.run_before(InsideEffect::Freeze, |view| {
-                        view.push([1.0, 0.0, 0.0]);
-                    });
-                    let observed_depth = depth.clone();
-                    staged_a.run_after(InsideEffect::Freeze, move |view| {
-                        observed_depth.set(crate::__private::hook_dispatch_depth());
-                        view.push([4.0, 0.0, 0.0]);
-                        panic!("mod-a callback boom");
-                    });
-                    staged_a.run_after(InsideEffect::FireIgnite, |view| {
-                        view.push([2.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "mod-a",
+                    |staged_a| {
+                        staged_a.run_before(InsideEffect::Freeze, |view| {
+                            view.push([1.0, 0.0, 0.0]);
+                        });
+                        let observed_depth = depth.clone();
+                        staged_a.run_after(InsideEffect::Freeze, move |view| {
+                            observed_depth.set(crate::__private::hook_dispatch_depth());
+                            view.push([4.0, 0.0, 0.0]);
+                            panic!("mod-a callback boom");
+                        });
+                        staged_a.run_after(InsideEffect::FireIgnite, |view| {
+                            view.push([2.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
 
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "mod-b", |staged_b| {
-                    staged_b.run_after(InsideEffect::FireIgnite, move |view| {
-                        assert!(!view.set_block([0, 64, 0], invalid));
-                        assert!(
-                            !view.set_block([0, 64, 0], invalid),
-                            "non-panic refusal returns false every time without latching"
-                        );
-                        assert!(
-                            view.set_block([0, 64, 0], valid),
-                            "subsequent valid call succeeds after refusals"
-                        );
-                        view.push([3.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "mod-b",
+                    |staged_b| {
+                        staged_b.run_after(InsideEffect::FireIgnite, move |view| {
+                            assert!(!view.set_block([0, 64, 0], invalid));
+                            assert!(
+                                !view.set_block([0, 64, 0], invalid),
+                                "non-panic refusal returns false every time without latching"
+                            );
+                            assert!(
+                                view.set_block([0, 64, 0], valid),
+                                "subsequent valid call succeeds after refusals"
+                            );
+                            view.push([3.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
                 effects.apply(InsideEffect::Freeze);
                 effects.apply(InsideEffect::FireIgnite);
 
@@ -1013,17 +1023,22 @@ mod tests {
                 // Case 1: death-discard drops remaining queued callback whose capture panics on Drop.
                 let mut effects = InsideEffects::default();
                 effects.advance_step(0);
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "drop-death", |staged| {
-                    staged.run_before(InsideEffect::Freeze, |view| {
-                        view.hurt("minecraft:generic", 100.0);
-                    });
-                    let bomb = PanicOnDrop("death-drop boom");
-                    staged.run_after(InsideEffect::Freeze, move |view| {
-                        let _keep = &bomb;
-                        view.push([1.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "drop-death",
+                    |staged| {
+                        staged.run_before(InsideEffect::Freeze, |view| {
+                            view.hurt("minecraft:generic", 100.0);
+                        });
+                        let bomb = PanicOnDrop("death-drop boom");
+                        staged.run_after(InsideEffect::Freeze, move |view| {
+                            let _keep = &bomb;
+                            view.push([1.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
                 effects.run_after_builtin(
                     InsideEffect::FireIgnite,
                     BuiltinInsideAction::FireHurt(1.0),
@@ -1038,13 +1053,18 @@ mod tests {
                 ));
 
                 // Case 2: rolling back a rejected listener contains panicking Drop.
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "drop-staged", |rejected| {
-                    let bomb = PanicOnDrop("rejected-stage boom");
-                    rejected.run_before(InsideEffect::Extinguish, move |_view| {
-                        let _keep = &bomb;
-                    });
-                    false
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "drop-staged",
+                    |rejected| {
+                        let bomb = PanicOnDrop("rejected-stage boom");
+                        rejected.run_before(InsideEffect::Extinguish, move |_view| {
+                            let _keep = &bomb;
+                        });
+                        false
+                    },
+                );
                 assert!(crate::runtime::poisoned(
                     crate::HookId::EntityInside,
                     "drop-staged"
@@ -1090,20 +1110,30 @@ mod tests {
             || {
                 let mut effects = InsideEffects::default();
                 effects.advance_step(0);
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "double-boom", |bad| {
-                    let bomb = PanicOnDrop("capture-drop boom");
-                    bad.run_before(InsideEffect::Freeze, move |_view| {
-                        let _keep = &bomb;
-                        panic!("body boom");
-                    });
-                    true
-                });
-                effects.stage(crate::HookId::EntityInside, "entity_inside", "survivor", |good| {
-                    good.run_after(InsideEffect::Freeze, |view| {
-                        view.push([2.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "double-boom",
+                    |bad| {
+                        let bomb = PanicOnDrop("capture-drop boom");
+                        bad.run_before(InsideEffect::Freeze, move |_view| {
+                            let _keep = &bomb;
+                            panic!("body boom");
+                        });
+                        true
+                    },
+                );
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "survivor",
+                    |good| {
+                        good.run_after(InsideEffect::Freeze, |view| {
+                            view.push([2.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
 
                 let mut access = RecordingAccess::new();
                 effects.apply_and_clear(&mut access);

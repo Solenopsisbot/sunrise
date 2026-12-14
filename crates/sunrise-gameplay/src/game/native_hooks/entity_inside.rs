@@ -48,75 +48,43 @@ pub mod sweep_tests {
         with_stuck_pass: bool,
     ) -> (f64, f64, bool) {
         use sunrise_sim::motion::MotionWorld;
+        fn with_motion<R>(
+            game: &mut crate::game::ServerGame<'_>,
+            run: impl FnOnce(&mut MotionWorld<'_, '_, '_>) -> R,
+        ) -> R {
+            let side = server_game_side!(game);
+            run(&mut MotionWorld {
+                side: &side,
+                tag_items: Some(server_world_items!(game)),
+                block_registries: Some(&game.common.pack.block_registries),
+                loop_context: &game.common.loop_context,
+                damage_hooks: &game.common.damage_hooks,
+                entities: &[],
+                player: game.common.player.as_mut().unwrap(),
+                scene: &mut game.common.world,
+                assets: &game.common.pack.assets,
+                collision_binding: game.common.collision,
+                resources: game.common.motion,
+                health: &game.common.health_resources,
+            })
+        }
         let before = game.player.as_ref().unwrap().velocity.x;
-        let effects = {
-            let sunrise_gameplay_common::game::CommonGame {
-                world,
-                pack,
-                motion,
-                health_resources,
-                damage_hooks,
-                loop_context,
-                collision,
-                player,
-                ..
-            } = &mut game.common;
-            let entities: [sunrise_core::geometry::Aabb; 0] = [];
+        let effects = with_motion(game, |w| {
             sunrise_sim::block_contact::in_level(
                 sunrise_sim::parallel::TickThread::mint(),
                 Some("minecraft:overworld"),
                 || {
-                    let mut w = MotionWorld {
-                        side: sunrise_sim::motion::dry_side(),
-                        tag_items: None,
-                        block_registries: Some(&pack.block_registries),
-                        loop_context,
-                        damage_hooks,
-                        entities: &entities,
-                        player: player.as_mut().unwrap(),
-                        scene: world,
-                        assets: &pack.assets,
-                        collision_binding: collision,
-                        resources: motion,
-                        health: health_resources,
-                    };
                     if with_stuck_pass {
                         w.server_stuck_in_blocks(from).unwrap();
                     }
                     w.collect_server_block_damage(from).unwrap()
                 },
             )
-        };
+        });
         game.flush_player_inside(effects);
-        {
-            let sunrise_gameplay_common::game::CommonGame {
-                world,
-                pack,
-                motion,
-                health_resources,
-                damage_hooks,
-                loop_context,
-                collision,
-                player,
-                ..
-            } = &mut game.common;
-            let entities: [sunrise_core::geometry::Aabb; 0] = [];
-            let mut w = MotionWorld {
-                side: sunrise_sim::motion::dry_side(),
-                tag_items: None,
-                block_registries: Some(&pack.block_registries),
-                loop_context,
-                damage_hooks,
-                entities: &entities,
-                player: player.as_mut().unwrap(),
-                scene: world,
-                assets: &pack.assets,
-                collision_binding: collision,
-                resources: motion,
-                health: health_resources,
-            };
+        with_motion(game, |w| {
             let _ = w.finish_server_block_damage_freezing();
-        }
+        });
         let player = game.player.as_ref().unwrap();
         (before, player.velocity.x, player.health.dead_or_dying())
     }
@@ -173,7 +141,15 @@ mod tests {
             event: &mut mod_api::FluidEntityInsideEvent<'_>,
         ) {
             let contacts = match level {
-                mod_api::LevelRandomSide::Server(_) => self.server.clone(),
+                mod_api::LevelRandomSide::Server(host) => {
+                    let pos = [event.pos.x, event.pos.y, event.pos.z];
+                    let state = host.fluid_state(pos).expect("resident oil source");
+                    assert_eq!((state.source, state.amount), (true, 8));
+                    assert!(host.fluid_state([0, 100, 0]).unwrap().is_empty());
+                    assert!(host.fluid_state([-1, 100, 0]).is_none());
+                    assert!(host.fluid_state([1, host.min_y() - 1, 0]).is_none());
+                    self.server.clone()
+                }
                 mod_api::LevelRandomSide::Client(_) => self.client.clone(),
             };
             event.run_after(mod_api::InsideEffect::LavaIgnite, move |player| {
@@ -295,17 +271,26 @@ mod tests {
         impl mod_api::FluidPart for ArrowOil {
             fn fluid_entity_inside(
                 &self,
-                _: mod_api::LevelRandomSide<'_>,
+                level: mod_api::LevelRandomSide<'_>,
                 event: &mut mod_api::FluidEntityInsideEvent<'_>,
             ) {
                 let hits = self.hits.clone();
                 let fluid = event.fluid.to_owned();
                 let pos = [event.pos.x, event.pos.y, event.pos.z];
+                let mod_api::LevelRandomSide::Server(host) = level else {
+                    panic!("arrow contacts are server-owned");
+                };
+                let state = host.fluid_state(pos).expect("resident oil");
+                let expected = if pos[0] == 1 { (true, 8) } else { (false, 7) };
+                assert_eq!((state.source, state.amount), expected);
                 event.apply(mod_api::InsideEffect::LavaIgnite);
                 event.run_after(mod_api::InsideEffect::LavaIgnite, move |entity| {
-                    hits.lock()
-                        .unwrap()
-                        .push((entity.id(), entity.kind().into(), fluid.clone(), pos));
+                    hits.lock().unwrap().push((
+                        entity.id(),
+                        entity.kind().into(),
+                        fluid.clone(),
+                        pos,
+                    ));
                 });
             }
         }

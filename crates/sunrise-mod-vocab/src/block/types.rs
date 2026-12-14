@@ -1,6 +1,6 @@
 // Types that lived in the API root before the domain split.
-use crate::*;
 use crate::world::inside_write::inside_effect_queue;
+use crate::*;
 
 /// A block requested once through [`Registrar::block_key`](BlocksRegistrar::block_key). Its load-owned slot survives reload.
 // no wire: decoding validates the u32 slot with BlockKey::from_slot on the host.

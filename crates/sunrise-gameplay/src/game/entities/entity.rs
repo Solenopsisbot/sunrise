@@ -2342,6 +2342,7 @@ macro_rules! hit_reads_of {
             .epoch()
             .map(|epoch| sunrise_sim::health::HitReads {
                 epoch,
+                behaviours: $game.common.res.behaviours(),
                 living_types: $game.common.res.living_type_keys(),
                 attributes: $game.common.motion.attributes(),
                 player_effects: Some(&$game.common.potions.effects),

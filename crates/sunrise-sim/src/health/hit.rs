@@ -472,6 +472,8 @@ impl LivingTypeKeys {
 #[derive(Clone, Copy)]
 pub struct HitReads<'a> {
     pub epoch: mod_api::WorldEpoch,
+    /// The level's resolved per-state facts for fluid reads during entity contact.
+    pub behaviours: &'a sunrise_world::level::Behaviours,
     /// The accepted resources' keys of the player, the armor stand and the dragon.
     pub living_types: LivingTypeKeys,
     pub attributes: &'a std::sync::Arc<sunrise_world::attributes::entity::Catalog>,
@@ -1002,11 +1004,18 @@ impl<'a> DamageLevel<'a> {
     }
     /// The block state at `pos`: air where no chunk is loaded, as `World::block`.
     pub fn block(&self, pos: [i32; 3]) -> sunrise_world::registry::BlockStateId {
-        self.chunks
-            .get(&(pos[0] >> 4, pos[2] >> 4))
-            .map_or(self.air, |chunk| {
-                chunk.block(pos[0] & 15, pos[1], pos[2] & 15)
-            })
+        self.resident_block(pos).unwrap_or(self.air)
+    }
+    fn resident_block(&self, [x, y, z]: [i32; 3]) -> Option<sunrise_world::registry::BlockStateId> {
+        Some(self.chunks.get(&(x >> 4, z >> 4))?.block(x & 15, y, z & 15))
+    }
+    /// Read a resident cell's fluid without treating a missing column as empty fluid.
+    pub fn fluid_state(&self, pos: [i32; 3]) -> Option<sunrise_world::fluid::FluidState> {
+        if !self.shape.contains_y(pos[1]) {
+            return None;
+        }
+        let state = self.resident_block(pos)?;
+        Some(self.reads.as_ref()?.behaviours.fluid(state))
     }
     /// The registry naming the level's block states.
     pub fn registry(&self) -> &'a sunrise_world::registry::BlockRegistry {

@@ -837,6 +837,10 @@ impl mod_api::LevelHost for super::native_hooks::HitLevel<'_> {
         self.0.block(pos).try_into_api().ok()
     }
     #[inline]
+    fn fluid_state(&self, pos: [i32; 3]) -> Option<mod_api::FluidState> {
+        super::native_world_read_common::api_fluid_state(self.0.fluid_state(pos)?)
+    }
+    #[inline]
     fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
         self.0
             .registry()
