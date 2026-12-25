@@ -7,9 +7,16 @@ use sunrise_gameplay_common::game::maps::{
 
 impl ClientGame<'_> {
     /// `CartographyTableScreen.extractBackground` after the background.
-    pub(in crate::game) fn draw_cartography(&mut self, batch: &mut HudBatch, ox: f32, oy: f32) {
-        let Some((map, extra)) = self
+    pub(in crate::game) fn draw_cartography(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        batch: &mut HudBatch,
+        ox: f32,
+        oy: f32,
+    ) {
+        let Some((map, extra)) = lp
             .common
+            .pl
             .station
             .as_ref()
             .map(|s| (s.inputs[0].clone(), s.inputs[1].clone()))
@@ -76,7 +83,7 @@ impl ClientGame<'_> {
             {
                 let size = 128.0 * scale;
                 batch.rect_uv(ox + x, oy + y, size, size, rect, u32::MAX);
-                game.draw_map_decorations(batch, id, ox + x, oy + y, scale);
+                game.draw_map_decorations(lp, batch, id, ox + x, oy + y, scale);
             }
         };
         if scaling && !locked {
@@ -101,7 +108,15 @@ impl ClientGame<'_> {
     /// `(x, y)` drawn `scale` GUI pixels per map pixel. Only those with
     /// `renderOnFrame` (`MapDecorationType.showOnItemFrame`) are drawn: the
     /// screen's `map` skips the player arrows and the two markers.
-    fn draw_map_decorations(&self, batch: &mut HudBatch, id: i32, x: f32, y: f32, scale: f32) {
+    fn draw_map_decorations(
+        &self,
+        lp: &crate::game::ClientTurn,
+        batch: &mut HudBatch,
+        id: i32,
+        x: f32,
+        y: f32,
+        scale: f32,
+    ) {
         let Some(map) = self.common.maps.data.get(&id) else {
             return;
         };
@@ -139,7 +154,7 @@ impl ClientGame<'_> {
             }
         }
         // A native mod's own icons (`native_map_decorations`).
-        for d in self.mod_map_decorations(id, true) {
+        for d in self.mod_map_decorations(lp, id, true) {
             let Some(s) = self.client.gui.atlas.gui_rect(d.sprite.as_str()).copied() else {
                 continue;
             };

@@ -48,6 +48,7 @@ sunrise-threads = { path = "../sunrise-threads", features = ["test-allocation-co
 mod_api = { package = "sunrise-mod-vocab", path = "../sunrise-mod-vocab", features = ["testing"] }
 sunrise-items = { path = "../sunrise-items", features = ["test-support"] }
 sunrise-world = { path = "../sunrise-world", features = ["test-support"] }
+sunrise-sim = { path = "../sunrise-sim", features = ["test-support"] }
 
 [lints]
 workspace = true

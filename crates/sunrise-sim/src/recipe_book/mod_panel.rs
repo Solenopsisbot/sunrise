@@ -25,7 +25,7 @@ impl ModBookIndex {
 }
 
 impl<'a> ModBookPanel<'a> {
-    /// Stable category order with each category's load-resolved tab icons.
+    /// Declared category order with each category's load-resolved tab icons.
     pub fn category_tabs(
         &self,
     ) -> impl Iterator<Item = (&'a RecipeBookCategory, &'a TabIcon)> + '_ {
