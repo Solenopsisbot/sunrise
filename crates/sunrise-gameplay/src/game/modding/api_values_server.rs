@@ -4,6 +4,7 @@ use sunrise_items::items::ItemStack as EngineStack;
 impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn api_grindstone_place(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         player: u128,
         entity: i32,
         pos: [i32; 3],
@@ -26,10 +27,10 @@ impl crate::game::ServerGame<'_> {
         };
         let tx_depth = self.common.transactions.len();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.native_grindstone_place(player, entity, pos, &inputs, &mut edits, cancel);
+            self.native_grindstone_place(lp, player, entity, pos, &inputs, &mut edits, cancel);
         }))
         .is_err();
-        self.abort_abandoned_transactions(tx_depth);
+        self.abort_abandoned_transactions(lp, tx_depth);
         if panicked {
             log::error!("grindstone_place: listener panicked at {pos:?}");
             *cancel = false;
@@ -52,6 +53,7 @@ impl crate::game::ServerGame<'_> {
     }
     pub(in crate::game) fn api_grindstone_take(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         player: u128,
         entity: i32,
         pos: [i32; 3],
@@ -63,9 +65,13 @@ impl crate::game::ServerGame<'_> {
         let initial_xp = if take.xp >= 0 {
             take.xp
         } else {
-            let amount = take.vanilla_amount(&self.menu_env());
-            self.journal_level_random();
-            sunrise_sim::stations::grindstone_xp_roll(amount, &mut self.common.world.random) as i32
+            let amount = take.vanilla_amount(&self.menu_env(
+                lp,
+                &sunrise_gameplay_common::game::SideGame::at_ref(&*self, lp),
+            ));
+            self.journal_level_random(lp);
+            sunrise_sim::stations::grindstone_xp_roll(amount, lp.common.lv.world.random.get_mut())
+                as i32
         };
         let Ok([top, bottom]) = [take.top.as_ref(), take.bottom.as_ref()].try_into_api() else {
             return sunrise_sim::menu::GrindstoneTakeEdits::initial(initial_xp);
@@ -81,10 +87,10 @@ impl crate::game::ServerGame<'_> {
         };
         let tx_depth = self.common.transactions.len();
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.native_grindstone_take(player, entity, pos, &inputs, &mut edits, cancel);
+            self.native_grindstone_take(lp, player, entity, pos, &inputs, &mut edits, cancel);
         }))
         .is_err();
-        self.abort_abandoned_transactions(tx_depth);
+        self.abort_abandoned_transactions(lp, tx_depth);
         if panicked {
             log::error!("grindstone_take: listener panicked at {pos:?}");
             *cancel = false;
@@ -164,27 +170,20 @@ impl crate::game::ServerGame<'_> {
             );
     }
 
-    /// Plain `Copy` pass state for `block_entity_update_tag` in `dim`, or `None` if unsubscribed.
+    /// Plain `Copy` pass state for `block_entity_update_tag` in the active turn, or `None` if unsubscribed.
     pub(in crate::game) fn encoder_send_level(
         &self,
-        dim: sunrise_gameplay_common::game::Dim,
+        lp: &crate::game::server_side::ServerTurn,
     ) -> Option<sunrise_sim::lan::chunks::ModSendLevel> {
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityUpdateTag) {
             return None;
         }
-        let level = self.common.native_lifecycle.epoch().and_then(|epoch| {
-            let key = dim.key();
-            let id = mod_api::__private::dimension_id(key)?;
-            Some(mod_api::LevelRef::with_generation(
-                epoch,
-                key,
-                self.server.levels.0.runtime.generation_of(id),
-            ))
-        })?;
+        let epoch = self.common.native_lifecycle.epoch()?;
+        let level = self.level_ref(epoch, lp.common.lv.dim().key());
         Some(sunrise_sim::lan::chunks::ModSendLevel {
             level,
-            game_time: self.common.world.game_time,
-            day_time: self.common.world.day_time,
+            game_time: self.common.level_data.game_time,
+            day_time: self.common.day_time(&lp.common.lv),
             tick_frozen: self.common.clock.frozen(),
             server_tick_deadline: self.server.server_tick_deadline,
         })
@@ -259,9 +258,10 @@ impl crate::game::ServerGame<'_> {
     /// Refresh a detached/borrowed encoder's send level and shared host config before encoding.
     pub(in crate::game) fn sync_chunk_encoder_send_level(
         &mut self,
+        lp: &crate::game::server_side::ServerTurn,
         encoder: &mut sunrise_sim::lan::chunks::ChunkEncoder,
     ) {
-        let Some(send) = self.encoder_send_level(self.common.dim) else {
+        let Some(send) = self.encoder_send_level(lp) else {
             return;
         };
         self.refresh_send_config_cache();
@@ -272,11 +272,11 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Refresh the LAN encoder's send level and shared host config before a send pass.
-    pub fn sync_encoder_send_level(&mut self) {
+    pub fn sync_encoder_send_level(&mut self, lp: &crate::game::server_side::ServerTurn) {
         if self.server.lan.is_none() {
             return;
         }
-        let Some(send) = self.encoder_send_level(self.common.dim) else {
+        let Some(send) = self.encoder_send_level(lp) else {
             return;
         };
         self.refresh_send_config_cache();

@@ -7,7 +7,6 @@ pub(crate) mod tests {
         BlockEntityPart, BlockEntityUpdateTagEvent, DimensionKey, Hooks, ItemStack, LevelRef,
         ModEntry, SettingKey, SettingSpec,
     };
-    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -18,6 +17,7 @@ pub(crate) mod tests {
     use sunrise_gameplay_common::game::server_side::view_pass::tests::sent as sent_viewed;
     use sunrise_level::chunk::Chunk;
     use sunrise_level::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields};
+    use sunrise_level::fast_hash::FxHashMap;
     use sunrise_protocol::buf::Reader;
     use sunrise_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
     use sunrise_protocol::registry::Builtin;
@@ -26,6 +26,15 @@ pub(crate) mod tests {
     use sunrise_sim::lan::chunks::{ChunkEncoder, ModSendLevel};
     use sunrise_sim::lan::guest::InboxItem;
     use sunrise_sim::lan::viewed_levels::areas::{ChunkArea, ChunkAreaMode};
+
+    fn with_server_turn(
+        test: impl FnOnce(
+            &mut sunrise_gameplay::game::ServerGame<'_>,
+            &mut sunrise_gameplay::game::server_side::ServerTurn,
+        ),
+    ) {
+        with_game(|game| game.with_turn(test));
+    }
 
     /// Decode plain play packets sent to a guest receiver.
     fn sent_play(rx: &std::sync::mpsc::Receiver<Out>) -> Vec<C> {
@@ -48,7 +57,6 @@ pub(crate) mod tests {
         pos: [i32; 3],
         level: LevelRef,
         dimension: &'static str,
-        in_place: bool,
         game_time: Option<i64>,
         day_time: Option<i64>,
         frozen: Option<bool>,
@@ -103,7 +111,6 @@ pub(crate) mod tests {
                 pos: event.pos,
                 level: event.level,
                 dimension: event.level.dimension_id(),
-                in_place: event.level.in_place(host),
                 game_time: event.level.game_time(host),
                 day_time,
                 frozen,
@@ -153,7 +160,10 @@ pub(crate) mod tests {
     }
 
     /// Install a `ChunkEncoder` declaring `test:probe` alongside the game's real states.
-    fn install_probe_encoder(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
+    fn install_probe_encoder(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        lp: &sunrise_gameplay::game::server_side::ServerTurn,
+    ) -> u32 {
         let prod_callback = game
             .server
             .lan
@@ -198,7 +208,7 @@ pub(crate) mod tests {
             ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types), Default::default());
         test_encoder.mod_update_tag = Some(prod_callback);
         game.server.lan.as_mut().unwrap().hub.encoder = test_encoder;
-        game.sync_encoder_send_level();
+        game.sync_encoder_send_level(lp);
         probe_state
     }
 
@@ -218,7 +228,7 @@ pub(crate) mod tests {
         )]
         .into();
         mod_platform::testing::with_mods(mods.clone(), || {
-            with_game(|game| {
+            with_server_turn(|game, lp| {
                 mod_api::__private::resolve_block_entity_types(["test:probe"], |_| Some(()))
                     .expect("probe block entity type resolves");
                 assert!(mod_api::__private::has_part_hook(
@@ -237,30 +247,30 @@ pub(crate) mod tests {
                         "allocation counter did not observe its control"
                     );
                     let (_, sync_allocs) = sunrise_threads::allocation_count::measure(|| {
-                        game.sync_encoder_send_level();
+                        game.sync_encoder_send_level(lp);
                     });
                     assert_eq!(sync_allocs, 0, "non-LAN sync_encoder_send_level allocated");
                     let (_, drain_allocs) = sunrise_threads::allocation_count::measure(|| {
-                        game.tick_lan_packets();
+                        game.tick_lan_ingress(lp);
                     });
-                    assert_eq!(drain_allocs, 0, "non-LAN tick_lan_packets allocated");
+                    assert_eq!(drain_allocs, 0, "non-LAN tick_lan_ingress allocated");
                 }
                 #[cfg(any(feature = "system-allocator", feature = "alloc-census"))]
                 {
-                    game.sync_encoder_send_level();
-                    game.tick_lan_packets();
+                    game.sync_encoder_send_level(lp);
+                    game.tick_lan_ingress(lp);
                 }
                 assert!(seen.lock().unwrap().is_empty());
 
                 // 2. Subscribed LAN refresh performs zero heap allocations and dispatches nothing alone.
-                let _rx = host_a_viewer(game);
-                game.world.game_time = 321;
-                game.world.day_time = 654;
+                let _rx = host_a_viewer(game, lp);
+                game.common.level_data.game_time = 321;
+                game.common.set_day_time(&lp.common.lv, 654);
                 game.clock.set_frozen(false);
                 #[cfg(not(any(feature = "system-allocator", feature = "alloc-census")))]
                 {
                     let (_, sync_allocs) = sunrise_threads::allocation_count::measure(|| {
-                        game.sync_encoder_send_level();
+                        game.sync_encoder_send_level(lp);
                     });
                     assert_eq!(
                         sync_allocs, 0,
@@ -268,7 +278,7 @@ pub(crate) mod tests {
                     );
                 }
                 #[cfg(any(feature = "system-allocator", feature = "alloc-census"))]
-                game.sync_encoder_send_level();
+                game.sync_encoder_send_level(lp);
 
                 let epoch = game
                     .native_lifecycle
@@ -288,12 +298,12 @@ pub(crate) mod tests {
                 assert!(seen.lock().unwrap().is_empty());
 
                 // 3. Dispatch chunk send and single-block update across dimensions via production hook.
-                let probe_state = install_probe_encoder(game);
+                let probe_state = install_probe_encoder(game, lp);
                 let config_dir = game.config_root.to_path_buf();
 
                 // Empty chunk never dispatches even with the production callback wired.
                 let empty_chunk = Chunk::empty(0, 0);
-                let empty_entities: HashMap<(i32, i32, i32), BlockEntity> = HashMap::new();
+                let empty_entities: FxHashMap<(i32, i32, i32), BlockEntity> = FxHashMap::default();
                 assert!(
                     game.server
                         .lan
@@ -301,7 +311,11 @@ pub(crate) mod tests {
                         .unwrap()
                         .hub
                         .encoder
-                        .encode(&empty_chunk, &empty_entities)
+                        .encode(
+                            sunrise_level::chunk::LevelShape::OVERWORLD,
+                            &empty_chunk,
+                            &empty_entities
+                        )
                         .chunk
                         .block_entities
                         .is_empty()
@@ -314,7 +328,8 @@ pub(crate) mod tests {
                 chunk.set(pos.0, pos.1, pos.2, probe_state);
                 let entity =
                     ModBlockEntity::new("test:probe".into(), ModBlockEntityFields::default());
-                let entities = HashMap::from([(pos, BlockEntity::Mod(Box::new(entity.clone())))]);
+                let entities =
+                    FxHashMap::from_iter([(pos, BlockEntity::Mod(Box::new(entity.clone())))]);
                 let infos = game
                     .server
                     .lan
@@ -322,7 +337,11 @@ pub(crate) mod tests {
                     .unwrap()
                     .hub
                     .encoder
-                    .encode(&chunk, &entities)
+                    .encode(
+                        sunrise_level::chunk::LevelShape::OVERWORLD,
+                        &chunk,
+                        &entities,
+                    )
                     .chunk
                     .block_entities;
                 assert_eq!(infos.len(), 1);
@@ -337,14 +356,14 @@ pub(crate) mod tests {
                 );
 
                 // Single-block update in Nether sees refreshed times, freeze state, and zero-alloc sync.
-                game.enter_level(Dim::Nether).unwrap();
-                game.world.game_time = 900;
-                game.world.day_time = 1_200;
+                game.set_root_dim(lp, Dim::Nether).unwrap();
+                game.common.level_data.game_time = 900;
+                game.common.set_day_time(&lp.common.lv, 1_200);
                 game.clock.set_frozen(true);
                 #[cfg(not(any(feature = "system-allocator", feature = "alloc-census")))]
                 {
                     let (_, sync_allocs) = sunrise_threads::allocation_count::measure(|| {
-                        game.sync_encoder_send_level();
+                        game.sync_encoder_send_level(lp);
                     });
                     assert_eq!(
                         sync_allocs, 0,
@@ -352,7 +371,7 @@ pub(crate) mod tests {
                     );
                 }
                 #[cfg(any(feature = "system-allocator", feature = "alloc-census"))]
-                game.sync_encoder_send_level();
+                game.sync_encoder_send_level(lp);
 
                 let nether = game.level_ref(epoch, DimensionKey::NETHER);
                 entity.set_client_update_fields(Compound::from([("pulse".into(), Tag::Int(9))]));
@@ -383,7 +402,6 @@ pub(crate) mod tests {
                             pos: [pos.0, pos.1, pos.2],
                             level: overworld,
                             dimension: "minecraft:overworld",
-                            in_place: true,
                             game_time: Some(321),
                             day_time: Some(654),
                             frozen: Some(false),
@@ -398,7 +416,6 @@ pub(crate) mod tests {
                             pos: [pos.0, pos.1, pos.2],
                             level: nether,
                             dimension: "minecraft:the_nether",
-                            in_place: true,
                             game_time: Some(900),
                             day_time: Some(1_200),
                             frozen: Some(true),
@@ -430,28 +447,29 @@ pub(crate) mod tests {
         )]
         .into();
         mod_platform::testing::with_mods(mods, || {
-            with_game(|game| {
+            with_server_turn(|game, lp| {
                 mod_api::__private::resolve_block_entity_types(["test:probe"], |_| Some(()))
                     .expect("probe block entity type resolves");
                 game.set_allow_commands(true);
-                let rx = host_a_viewer(game);
-                let probe_state = install_probe_encoder(game);
+                let rx = host_a_viewer(game, lp);
+                let probe_state = install_probe_encoder(game, lp);
 
                 // Seat the viewer holding chunk (0, 0) and cover its 5x5 radius so only our block broadcasts.
                 let pos = (1, 64, 3);
                 let mut chunk = Chunk::empty(0, 0);
                 chunk.set(pos.0, pos.1, pos.2, probe_state);
                 chunk.lit = true;
-                game.world.chunks.insert((0, 0), Arc::new(chunk));
-                game.world.block_entities.insert(
+                lp.common.lv.world.chunks.insert((0, 0), Arc::new(chunk));
+                lp.common.lv.world.block_entities.insert(
                     pos,
                     BlockEntity::Mod(Box::new(ModBlockEntity::new(
                         "test:probe".into(),
                         ModBlockEntityFields::default(),
                     ))),
                 );
+                let key = game.server.lan.as_ref().unwrap().hub.guests.as_slice()[0].player;
+                game.server.players.get_mut(key).unwrap().server.permission = 4;
                 game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
-                    g.permission = 4;
                     g.view_distance = 2;
                     g.center = Some((0, 0));
                     g.sent_chunks
@@ -459,8 +477,8 @@ pub(crate) mod tests {
                 });
 
                 // Start unfrozen at day_time 200, then drain guest `/tick freeze` and `/time set 6000`.
-                game.world.game_time = 100;
-                game.world.day_time = 200;
+                game.common.level_data.game_time = 100;
+                game.common.set_day_time(&lp.common.lv, 200);
                 game.clock.set_frozen(false);
                 {
                     let inbox = game
@@ -485,10 +503,11 @@ pub(crate) mod tests {
                         None,
                     ));
                 }
-                game.tick_lan_packets();
+                game.tick_lan_ingress(lp);
                 assert!(game.clock.frozen(), "packet drain executed /tick freeze");
                 assert_eq!(
-                    game.world.day_time, 6_000,
+                    game.common.day_time(&lp.common.lv),
+                    6_000,
                     "packet drain executed /time set"
                 );
                 // Before `lan_broadcast_changes`, the encoder still carries packet-drain's earlier snapshot.
@@ -500,7 +519,7 @@ pub(crate) mod tests {
                     .hub
                     .encoder
                     .mod_send_level
-                    .expect("tick_lan_packets captured initial snapshot");
+                    .expect("tick_lan_ingress captured initial snapshot");
                 assert!(!pre_broadcast.tick_frozen);
                 assert_eq!(pre_broadcast.day_time, 200);
 
@@ -514,8 +533,8 @@ pub(crate) mod tests {
                     .insert("disabled_mod".into());
                 game.server.server_tick_deadline = Some(Instant::now() - Duration::from_secs(1));
                 let _ = sent_play(&rx);
-                game.world.block_log = Some(vec![pos]);
-                game.lan_broadcast_changes();
+                lp.common.lv.world.block_log = Some(vec![pos]);
+                game.lan_broadcast_changes(lp);
 
                 let first_tag = sent_play(&rx)
                     .into_iter()
@@ -540,7 +559,7 @@ pub(crate) mod tests {
                 #[cfg(not(any(feature = "system-allocator", feature = "alloc-census")))]
                 {
                     let (_, steady_allocs) = sunrise_threads::allocation_count::measure(|| {
-                        game.sync_encoder_send_level();
+                        game.sync_encoder_send_level(lp);
                     });
                     assert_eq!(
                         steady_allocs, 0,
@@ -550,11 +569,11 @@ pub(crate) mod tests {
 
                 // Re-enable the mod, unfreeze, advance time, and verify a second broadcast still fires.
                 game.server.settings.mods.disabled.remove("disabled_mod");
-                assert!(game.run_command("tick unfreeze"));
-                assert!(game.run_command("time set 9000"));
+                assert!(game.run_command(lp, "tick unfreeze"));
+                assert!(game.run_command(lp, "time set 9000"));
                 game.server.server_tick_deadline = Some(Instant::now() + Duration::from_secs(60));
-                game.world.block_log = Some(vec![pos]);
-                game.lan_broadcast_changes();
+                lp.common.lv.world.block_log = Some(vec![pos]);
+                game.lan_broadcast_changes(lp);
 
                 let records = seen.lock().unwrap();
                 assert_eq!(
@@ -594,11 +613,11 @@ pub(crate) mod tests {
         )]
         .into();
         mod_platform::testing::with_mods(mods, || {
-            with_game(|game| {
+            with_server_turn(|game, lp| {
                 mod_api::__private::resolve_block_entity_types(["test:probe"], |_| Some(()))
                     .expect("probe block entity type resolves");
-                let rx = host_a_viewer(game);
-                let probe_state = install_probe_encoder(game);
+                let rx = host_a_viewer(game, lp);
+                let probe_state = install_probe_encoder(game, lp);
                 game.set_allow_commands(true);
                 game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                     g.view_distance = 2;
@@ -610,7 +629,7 @@ pub(crate) mod tests {
 
                 // Place a lit 3x3 Nether neighbourhood with `test:probe` at (0, 0) and open a viewed area.
                 let pos = (1, 64, 3);
-                game.enter_level(Dim::Nether).unwrap();
+                game.set_root_dim(lp, Dim::Nether).unwrap();
                 for cx in -1..=1 {
                     for cz in -1..=1 {
                         let mut chunk = Chunk::empty(cx, cz);
@@ -618,17 +637,17 @@ pub(crate) mod tests {
                             chunk.set(pos.0, pos.1, pos.2, probe_state);
                         }
                         chunk.lit = true;
-                        game.world.chunks.insert((cx, cz), Arc::new(chunk));
+                        lp.common.lv.world.chunks.insert((cx, cz), Arc::new(chunk));
                     }
                 }
-                game.world.block_entities.insert(
+                lp.common.lv.world.block_entities.insert(
                     pos,
                     BlockEntity::Mod(Box::new(ModBlockEntity::new(
                         "test:probe".into(),
                         ModBlockEntityFields::default(),
                     ))),
                 );
-                game.enter_level(Dim::Overworld).unwrap();
+                game.set_root_dim(lp, Dim::Overworld).unwrap();
                 let area = ChunkArea {
                     level: Dim::Nether.id().into(),
                     center: (0, 0),
@@ -646,8 +665,8 @@ pub(crate) mod tests {
                 // Advance server ticks until the viewed Nether chunk (0, 0) has been sent to the viewer.
                 let mut sent_chunk = false;
                 for _ in 0..8 {
-                    game.tick_server(false).unwrap();
-                    assert!(!game.levels_to_tick().contains(&Dim::Nether));
+                    game.tick_server(lp, false).unwrap();
+                    assert!(!game.levels_to_tick(lp).contains(&Dim::Nether));
                     if sent_viewed(&rx).chunks.contains(&(0, 0)) {
                         sent_chunk = true;
                         break;
@@ -657,12 +676,12 @@ pub(crate) mod tests {
                 seen.lock().unwrap().clear();
 
                 // Queue a Nether block-entity change, freeze the clock, set time, and tick the server.
-                game.enter_level(Dim::Nether).unwrap();
-                game.world.block_log = Some(vec![pos]);
-                game.enter_level(Dim::Overworld).unwrap();
-                assert!(game.run_command("tick freeze"));
-                assert!(game.run_command("time set 11000"));
-                game.tick_server(false).unwrap();
+                game.set_root_dim(lp, Dim::Nether).unwrap();
+                lp.common.lv.world.block_log = Some(vec![pos]);
+                game.set_root_dim(lp, Dim::Overworld).unwrap();
+                assert!(game.run_command(lp, "tick freeze"));
+                assert!(game.run_command(lp, "time set 11000"));
+                game.tick_server(lp, false).unwrap();
 
                 let viewed_tag = sent_viewed(&rx)
                     .others
@@ -693,7 +712,6 @@ pub(crate) mod tests {
                 assert!(
                     records.iter().any(|s| {
                         s.level == nether
-                            && s.in_place
                             && s.day_time == Some(11_000)
                             && s.frozen == Some(true)
                             && s.self_on

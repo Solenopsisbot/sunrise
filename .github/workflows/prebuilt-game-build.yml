@@ -8,7 +8,7 @@ on:
         type: string
         default: ''
       legs:
-        description: Which legs to build, `all`, `linux` (both Linux legs) or `windows-macos`
+        description: Which legs to build, `all`, `linux`, `windows-macos`, `windows`, `macos` or `no-macos`
         type: string
         default: all
       c_source_test:
@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       dev:
-        description: A Dev release's build (nightly-build.yml kind dev), whose legs BLACKSMITH_DEV and BLACKSMITH_DEV_MACOS may move and DEV_ON_DYNA_LINUX, DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS cross-build on Dyna's runners
+        description: A Dev release's build (nightly-build.yml kind dev)
         type: boolean
         default: false
     outputs:
@@ -40,41 +40,55 @@ jobs:
       matrix: ${{ steps.legs.outputs.matrix }}
       checks: ${{ steps.legs.outputs.checks }}
     steps:
-      - id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then echo needed=false; else echo needed=true; fi >> "$GITHUB_OUTPUT"
-      # The build's matrix: every leg, or the Linux ones or the others alone. The daily run calls the two groups
-      # separately, so its fn-replace-check, which reads only the Linux legs, does not wait for macOS.
+      - if: inputs.legs == 'macos'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tools/ci
+            tools/release_train.py
+            crates/sunrise-mod-package/src/sdk/package-format
+      # The build's matrix: every leg, or a subset so Linux tests never wait on macOS.
       - id: legs
         env:
           LEGS: ${{ inputs.legs }}
-          # The Windows and macOS legs a Dev build cross-builds on Dyna's runners, whose programs `cross-check` runs on
-          # their own platform.
-          CROSS_WINDOWS: ${{ inputs.dev && vars.DEV_ON_DYNA_WINDOWS || '' }}
-          CROSS_MACOS: ${{ inputs.dev && vars.DEV_ON_DYNA_MACOS || '' }}
-          # The launcher builds native mods with the windows-gnu toolchain and its own MinGW linker.
+          CROSS_WINDOWS: ${{ vars.CUSTOM_RUNNER_WINDOWS || '' }}
+          CROSS_MACOS: ${{ vars.CUSTOM_RUNNER_MACOS || '' }}
           ALL: >-
-            [{"name": "linux", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04", "blacksmith": "blacksmith-16vcpu-ubuntu-2204",
+            [{"name": "linux", "dyna": "CUSTOM_RUNNER_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "linkage": true},
-            {"name": "linux-server", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04", "blacksmith": "blacksmith-16vcpu-ubuntu-2204",
+            {"name": "linux-server", "dyna": "CUSTOM_RUNNER_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "server": true},
-            {"name": "windows", "dyna": "DEV_ON_DYNA_WINDOWS", "os": "windows-latest", "blacksmith": "blacksmith-16vcpu-windows-2025",
+            {"name": "windows", "dyna": "CUSTOM_RUNNER_WINDOWS", "os": "windows-latest",
               "target": "x86_64-pc-windows-gnu", "linkage": true},
-            {"name": "macos", "dyna": "DEV_ON_DYNA_MACOS", "os": "macos-15", "blacksmith": "blacksmith-6vcpu-macos-15", "target": "aarch64-apple-darwin"}]
+            {"name": "macos", "dyna": "CUSTOM_RUNNER_MACOS", "os": "macos-15", "target": "aarch64-apple-darwin"}]
         run: |
           case "$LEGS" in
             all) pick='.' ;;
             linux) pick='map(select(.os == "ubuntu-22.04"))' ;;
+            windows) pick='map(select(.name == "windows"))' ;;
+            macos) pick='map(select(.name == "macos"))' ;;
+            no-macos) pick='map(select(.name != "macos"))' ;;
             windows-macos) pick='map(select(.os != "ubuntu-22.04"))' ;;
-            *) echo "::error::legs is all, linux or windows-macos, not '$LEGS'"; exit 1 ;;
+            *) echo "::error::legs is all, linux, windows, macos, no-macos or windows-macos, not '$LEGS'"; exit 1 ;;
           esac
           echo "matrix=$(jq -c "{include: $pick}" <<< "$ALL")" >> "$GITHUB_OUTPUT"
           echo "checks=$(jq -c --arg windows "$CROSS_WINDOWS" --arg macos "$CROSS_MACOS" \
-            "{include: $pick | map(select((.dyna == \"DEV_ON_DYNA_WINDOWS\" and \$windows == \"on\") or (.dyna == \"DEV_ON_DYNA_MACOS\" and \$macos == \"on\")))}" \
+            "{include: $pick | map(select((.dyna == \"CUSTOM_RUNNER_WINDOWS\" and \$windows == \"on\") or (.dyna == \"CUSTOM_RUNNER_MACOS\" and \$macos == \"on\")))}" \
             <<< "$ALL")" >> "$GITHUB_OUTPUT"
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LEGS: ${{ inputs.legs }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+        run: |
+          if [ "$LEGS" = macos ]; then
+            if python3 tools/ci/nightly.py sdk-complete-meta "$COMMIT"; then echo needed=false; else echo needed=true; fi >> "$GITHUB_OUTPUT"
+          else
+            if gh release view "$TAG" > /dev/null 2>&1; then echo needed=false; else echo needed=true; fi >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     needs: fresh
@@ -83,27 +97,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.fresh.outputs.matrix) }}
-    # Blacksmith's machines (owner, 2026-11-18): 16 vCPUs for Linux and Windows, the M4 Mac, the same images as
-    # GitHub's with the Rust cache beside them. The repository variable BLACKSMITH=off puts every leg back on `os`.
-    # BLACKSMITH_DEV=on (the owner's switch; unset or anything else is off) puts every leg of a Dev release back on
-    # Blacksmith while BLACKSMITH stays off (the Windows leg took 68m on GitHub's windows-latest on 2026-11-25);
-    # BLACKSMITH_DEV_MACOS=on does so for its macOS leg alone (88m36 on GitHub's macos-15 the same day).
-    # DEV_ON_DYNA_LINUX (both Linux legs), DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS (the owner's switches; unset or
-    # anything but `on` is off) build that leg of a Dev release on Dyna's Linux runners instead (docs/release-flow.md):
-    # Linux against glibc 2.35 with zig, the windows-gnu and macOS legs cross-compiled (tools/ci/cross/). `cross-check`
-    # below runs what needs the leg's own platform, on GitHub's runner.
-    runs-on: >-
-      ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' ||
-      (vars.BLACKSMITH != 'off' || (inputs.dev && (vars.BLACKSMITH_DEV == 'on' || (matrix.name == 'macos' && vars.BLACKSMITH_DEV_MACOS == 'on'))))
-      && matrix.blacksmith || matrix.os }}
-    # Hosted macOS runner speed varies: 41 to 90+ minutes observed. Windows without its build cache (the first run after
-    # a lock or toolchain change saves it) takes over 85 minutes in "Build and collect" alone.
+    # Route to sunrise-large when CUSTOM_RUNNER_* is 'on', otherwise GitHub-hosted runners.
+    runs-on: ${{ vars[matrix.dyna] == 'on' && 'sunrise-large' || matrix.os }}
     timeout-minutes: ${{ (matrix.os == 'macos-15' && 120) || (matrix.os == 'windows-latest' && 180) || 90 }}
     env:
-      # `on` when this Dev leg is cross-built on Dyna's runner, empty otherwise.
-      CROSS: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'on' || '' }}
-      # tools/prebuilt_game.py builds for this target, not the computer's (a cross build); empty on a hosted runner.
-      SUNRISE_PREBUILT_TARGET: ${{ inputs.dev && vars[matrix.dyna] == 'on' && matrix.target || '' }}
+      CROSS: ${{ vars[matrix.dyna] == 'on' && 'on' || '' }}
+      SUNRISE_PREBUILT_TARGET: ${{ vars[matrix.dyna] == 'on' && matrix.target || '' }}
     defaults:
       run:
         shell: bash
@@ -113,13 +112,20 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.commit }}
       - name: Build in the runner's persistent target
-        # Dyna's runner points CARGO_TARGET_DIR at its persistent build folder; the steps below read target/.
+        # Use a per-leg and per-Minecraft-version target dir under SUNRISE_TARGET_ROOT so parallel lines stay isolated.
         if: env.CROSS == 'on'
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
         run: |
-          mkdir -p "${CARGO_TARGET_DIR:?}"
+          set -euo pipefail
+          game_version=$(python3 -c 'import pathlib, re, sys; m = re.search("^pub const VERSION_ID: [^=]+= \"([^\"]+)\";$", pathlib.Path("crates/sunrise-core/src/version.rs").read_text(encoding="utf-8"), re.M); v = m.group(1) if m else ""; sys.exit("::error::missing or invalid VERSION_ID in crates/sunrise-core/src/version.rs") if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?", v, re.ASCII) else print(v)')
+          target_dir="${SUNRISE_TARGET_ROOT:+$SUNRISE_TARGET_ROOT/sdk-${MATRIX_NAME}-${game_version}}"
+          target_dir="${target_dir:-${CARGO_TARGET_DIR:?}}"
+          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
+          mkdir -p "$target_dir"
           if [ ! -e target ] && [ ! -L target ]; then
-            ln -s "$CARGO_TARGET_DIR" target
-          elif [ ! target -ef "$CARGO_TARGET_DIR" ]; then
+            ln -s "$target_dir" target
+          elif [ ! target -ef "$target_dir" ]; then
             echo '::error::Existing target path does not point to CARGO_TARGET_DIR; refusing to replace it.'
             exit 1
           fi
@@ -161,15 +167,18 @@ jobs:
         if: env.CROSS == 'on'
         run: >-
           tools/ci/cross/setup.sh ${{ matrix.name == 'windows' && 'x86_64-pc-windows-gnu' || matrix.target }}
-      # Saved by main's runs only, which every branch restores from: a branch's copy (about 700 MB a leg) serves no
-      # other ref and pushed main's out of the repository's 10 GB, so main's daily legs found no cache at all.
+      - name: Minecraft target version
+        id: game-version
+        if: env.CROSS != 'on'
+        run: |
+          version=$(python -c 'import pathlib, re, sys; m = re.search("^pub const VERSION_ID: [^=]+= \"([^\"]+)\";$", pathlib.Path("crates/sunrise-core/src/version.rs").read_text(encoding="utf-8"), re.M); v = m.group(1) if m else ""; sys.exit("::error::missing or invalid VERSION_ID in crates/sunrise-core/src/version.rs") if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?", v, re.ASCII) else print(v)')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Scoped per Minecraft target so parallel version lines keep separate warm caches without slowing Dev legs.
       - uses: Swatinem/rust-cache@v2
         if: env.CROSS != 'on'
         with:
-          shared-key: prebuilt-${{ matrix.name }}
-          # Not a Dev build's: saving took 3m56 at the end of the Windows leg the Dev build of 2026-11-25 waited for,
-          # and the daily run's legs save the same keys.
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.dev }}
+          shared-key: prebuilt-${{ matrix.name }}-${{ steps.game-version.outputs.version }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/dev/') || startsWith(github.ref, 'refs/heads/nightly/') || startsWith(github.ref, 'refs/heads/release/')) && !inputs.dev }}
       - name: ALSA and udev headers
         if: runner.os == 'Linux' && env.CROSS != 'on'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
@@ -271,32 +280,78 @@ jobs:
       # as a signed release folder (the Linux legs' run of the same test is book-quickstart.yml's). `cc` must find the
       # compiler of the leg's target: MinGW's GCC for windows-gnu, the system's clang on macOS.
       - name: A native mod with a C source builds through the mod tool
-        if: inputs.c_source_test && (matrix.name == 'windows' || matrix.name == 'macos')
+        if: inputs.c_source_test && env.CROSS != 'on' && (matrix.name == 'windows' || matrix.name == 'macos')
         run: |
+          set -euo pipefail
+          py=$(command -v python || command -v python3)
           commit=$(git rev-parse HEAD)
+          game=$("$py" -c 'import pathlib, re, sys; m = re.search("^pub const VERSION_ID: [^=]+= \"([^\"]+)\";$", pathlib.Path("crates/sunrise-core/src/version.rs").read_text(encoding="utf-8"), re.M); v = m.group(1) if m else ""; sys.exit("::error::missing or invalid VERSION_ID in crates/sunrise-core/src/version.rs") if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?", v, re.ASCII) else print(v)')
           scratch="$RUNNER_TEMP/c-source"
           rm -rf "$scratch"
           mkdir -p "$scratch/legs"
           cp -R dist "$scratch/legs/sdk-leg-${{ matrix.name }}"
-          python tools/prebuilt_game.py gather "$scratch/legs" "$scratch/release"
-          python tools/sdk_api_source.py build "$scratch/api-source"
-          python tools/sdk_api_source.py archive "$scratch/api-source" "$scratch/release/api-source.tar.xz"
-          python tools/prebuilt_game.py index "$scratch/release"
+          "$py" tools/prebuilt_game.py gather "$scratch/legs" "$scratch/release"
+          "$py" tools/sdk_api_source.py build "$scratch/api-source"
+          "$py" tools/sdk_api_source.py archive "$scratch/api-source" "$scratch/release/api-source.tar.xz"
+          "$py" tools/prebuilt_game.py index "$scratch/release"
           if [[ "$RUNNER_OS" == macOS ]]; then
             # The system openssl can reject the signer's Ed25519 pkeyutl -rawin option.
             OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
             "$OPENSSL" version
             export OPENSSL
           fi
-          EPHEMERAL=yes bash tools/ci/sign_release.sh "sdk-$commit" "$scratch"/release/*
-          echo "SUNRISE_SDK_TRUSTED_KEY=$(cat "$scratch/release/ephemeral.pub")" >> "$GITHUB_ENV"
-          rm "$scratch/release/ephemeral.pub"
-          mkdir -p "$scratch/sdk-base/nightly"
-          mv "$scratch/release" "$scratch/sdk-base/sdk-$commit"
-          cp "$scratch/sdk-base/sdk-$commit/sdk.json" "$scratch/sdk-base/nightly/sdk.json"
+          if [[ "$game" == "26.3" ]]; then
+            EPHEMERAL=yes bash tools/ci/sign_release.sh "sdk-$commit" "$scratch"/release/*
+            echo "SUNRISE_SDK_TRUSTED_KEY=$(cat "$scratch/release/ephemeral.pub")" >> "$GITHUB_ENV"
+            rm "$scratch/release/ephemeral.pub"
+            mkdir -p "$scratch/sdk-base/nightly"
+            mv "$scratch/release" "$scratch/sdk-base/sdk-$commit"
+            cp "$scratch/sdk-base/sdk-$commit/sdk.json" "$scratch/sdk-base/nightly/sdk.json"
+          else
+            # Use an ephemeral DER key file because native Windows OpenSSL cannot open Git Bash /dev/fd paths.
+            openssl=${OPENSSL:-openssl}
+            if command -v sha256sum > /dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+            key_dir="$scratch/ephemeral-key"
+            trap 'rm -rf "$key_dir"' EXIT
+            (umask 077 && mkdir -p "$key_dir")
+            key_der="$key_dir/ephemeral.der"
+            "$openssl" genpkey -algorithm ed25519 -outform DER -out "$key_der"
+            pub_b64=$("$openssl" pkey -in "$key_der" -inform DER -pubout -outform DER | tail -c 32 | base64 | tr -d '\r\n')
+            sign_dir() {
+              local tag=$1 also=$2 dir=$3
+              shift 3
+              local names=() f
+              for f in "$@"; do names+=("$(basename "$f")"); done
+              rm -f "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS.v2.sig"
+              (cd "$dir" && "${sha[@]}" -- "${names[@]}") > "$dir/SHA256SUMS"
+              { printf 'horizon release %s\n' "$tag"; cat "$dir/SHA256SUMS"; } > "$key_dir/msg"
+              "$openssl" pkeyutl -sign -rawin -inkey "$key_der" -keyform DER -in "$key_dir/msg" -out "$key_dir/sig"
+              base64 < "$key_dir/sig" | tr -d '\r\n' > "$dir/SHA256SUMS.sig"
+              printf '\n' >> "$dir/SHA256SUMS.sig"
+              if [[ -n "$also" ]]; then
+                { printf 'horizon release %s\n' "$also"; cat "$dir/SHA256SUMS"; } > "$key_dir/msg.v2"
+                "$openssl" pkeyutl -sign -rawin -inkey "$key_der" -keyform DER -in "$key_dir/msg.v2" -out "$key_dir/sig.v2"
+                base64 < "$key_dir/sig.v2" | tr -d '\r\n' > "$dir/SHA256SUMS.v2.sig"
+                printf '\n' >> "$dir/SHA256SUMS.v2.sig"
+              fi
+              rm -f "$key_dir/msg" "$key_dir/msg.v2" "$key_dir/sig" "$key_dir/sig.v2"
+            }
+            sign_dir "sdk-$commit" "" "$scratch/release" "$scratch"/release/*
+            mkdir -p "$scratch/sdk-base"
+            mv "$scratch/release" "$scratch/sdk-base/sdk-$commit"
+            today=$(date -u +%Y-%m-%d)
+            build_id="nightly-$game-$today-${commit:0:7}"
+            nightly_dir="$scratch/sdk-base/nightly-$game"
+            mkdir -p "$nightly_dir"
+            cp "$scratch/sdk-base/sdk-$commit/sdk.json" "$nightly_dir/sdk.json"
+            "$py" tools/release_file.py write --channel nightly --date "$today" --commit "$commit" --build "$build_id" "$nightly_dir/sunrise-release.json"
+            sign_dir "nightly-$game" "$build_id" "$nightly_dir" "$nightly_dir/sdk.json" "$nightly_dir/sunrise-release.json"
+            rm -rf "$key_dir"
+            echo "SUNRISE_SDK_TRUSTED_KEY=$pub_b64" >> "$GITHUB_ENV"
+          fi
           echo "SUNRISE_SDK_BASE=$scratch/sdk-base" >> "$GITHUB_ENV"
       - name: The mod tool compiles the C source
-        if: inputs.c_source_test && (matrix.name == 'windows' || matrix.name == 'macos')
+        if: inputs.c_source_test && env.CROSS != 'on' && (matrix.name == 'windows' || matrix.name == 'macos')
         run: >-
           cargo test --locked -p cargo-sunrise-mod --test build_errors --
           --ignored --exact a_native_mod_compiles_its_c_source_with_cc_from_its_build_script

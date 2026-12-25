@@ -16,7 +16,6 @@ mod tests {
     use std::time::{Duration, Instant};
     use sunrise_core::nbt::{Compound, Tag};
     use sunrise_level::containers::{ModBlockEntity, ModBlockEntityFields};
-    use sunrise_level::world::World;
     use sunrise_sim::lan::chunks::{ModSendBoundary, ModSendConfig, ModSendLevel};
 
     /// Observations recorded by the probe listener during `block_entity_update_tag`.
@@ -25,7 +24,6 @@ mod tests {
         pos: [i32; 3],
         level: LevelRef,
         dimension: &'static str,
-        in_place: bool,
         game_time: Option<i64>,
         day_time: Option<i64>,
         frozen: Option<bool>,
@@ -45,7 +43,6 @@ mod tests {
                 pos: event.pos,
                 level: event.level,
                 dimension: event.level.dimension_id(),
-                in_place: event.level.in_place(host),
                 game_time: event.level.game_time(host),
                 day_time: event.level.day_time(host),
                 frozen: host.tick_rate_is_frozen(),
@@ -112,11 +109,14 @@ mod tests {
     fn the_update_tag_is_asked_with_its_own_level_and_its_send_boundary_host() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         with_probe(&seen, || {
-            let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
-            world.game_time = 1_234;
-            world.day_time = 5_678;
             let nether = LevelRef::with_generation(WorldEpoch::new(9), DimensionKey::NETHER, 3);
-            let host = ChunkSendHost::new(nether, &world, false);
+            let host = ChunkSendHost::from_send_level(ModSendLevel {
+                level: nether,
+                game_time: 1234,
+                day_time: 5678,
+                tick_frozen: false,
+                server_tick_deadline: None,
+            });
             assert_eq!(host.level(), nether);
 
             let tag = ask(&host, nether, [4, 70, -2]);
@@ -133,7 +133,6 @@ mod tests {
                     pos: [4, 70, -2],
                     level: nether,
                     dimension: "minecraft:the_nether",
-                    in_place: true,
                     game_time: Some(1_234),
                     day_time: Some(5_678),
                     frozen: Some(false),
@@ -150,7 +149,6 @@ mod tests {
                     pos: [0, 64, 0],
                     level: overworld,
                     dimension: "minecraft:overworld",
-                    in_place: false,
                     game_time: None,
                     day_time: None,
                     frozen: Some(false),
@@ -164,20 +162,27 @@ mod tests {
     fn a_later_pass_hands_the_hook_the_levels_new_time_and_freeze_state() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         with_probe(&seen, || {
-            let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
-            world.game_time = 20;
-            world.day_time = 21;
             let nether = LevelRef::with_generation(WorldEpoch::new(9), DimensionKey::NETHER, 0);
             ask(
-                &ChunkSendHost::new(nether, &world, false),
+                &ChunkSendHost::from_send_level(ModSendLevel {
+                    level: nether,
+                    game_time: 20,
+                    day_time: 21,
+                    tick_frozen: false,
+                    server_tick_deadline: None,
+                }),
                 nether,
                 [0, 64, 0],
             );
 
-            world.game_time = 4_000;
-            world.day_time = 6_000;
             ask(
-                &ChunkSendHost::new(nether, &world, true),
+                &ChunkSendHost::from_send_level(ModSendLevel {
+                    level: nether,
+                    game_time: 4000,
+                    day_time: 6000,
+                    tick_frozen: true,
+                    server_tick_deadline: None,
+                }),
                 nether,
                 [0, 64, 0],
             );
@@ -205,9 +210,14 @@ mod tests {
                 .expect("the probe's part installs");
             mod_api::__private::resolve_items(["minecraft:stone"])
                 .expect("the item table resolves");
-            let world = World::new(sunrise_world::registry::BlockStateId(0), 0);
             let nether = LevelRef::with_generation(WorldEpoch::new(3), DimensionKey::NETHER, 0);
-            let host = ChunkSendHost::new(nether, &world, false);
+            let host = ChunkSendHost::from_send_level(ModSendLevel {
+                level: nether,
+                game_time: 0,
+                day_time: 0,
+                tick_frozen: false,
+                server_tick_deadline: None,
+            });
 
             let stone = mod_api::Identifier::parse("minecraft:stone").unwrap();
             let key = host
@@ -231,10 +241,10 @@ mod tests {
     /// `ChunkEncoder` builds `ChunkSendHost` on the stack only when a matching block entity dispatches.
     #[test]
     fn chunk_send_and_single_block_update_build_host_only_at_dispatch() {
-        use std::collections::HashMap;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use sunrise_level::chunk::{Chunk, MIN_Y};
         use sunrise_level::containers::BlockEntity;
+        use sunrise_level::fast_hash::FxHashMap;
         use sunrise_protocol::registry::Builtin;
         use sunrise_sim::block_entity_types::BlockEntityTypes;
         use sunrise_sim::lan::chunks::ChunkEncoder;
@@ -292,8 +302,12 @@ mod tests {
 
             // Empty chunk never constructs `ChunkSendHost`.
             let empty_chunk = Chunk::empty(0, 0);
-            let empty_entities: HashMap<(i32, i32, i32), BlockEntity> = HashMap::new();
-            let empty_packet = encoder.encode(&empty_chunk, &empty_entities);
+            let empty_entities: FxHashMap<(i32, i32, i32), BlockEntity> = FxHashMap::default();
+            let empty_packet = encoder.encode(
+                sunrise_level::chunk::LevelShape::OVERWORLD,
+                &empty_chunk,
+                &empty_entities,
+            );
             assert!(empty_packet.chunk.block_entities.is_empty());
             assert_eq!(BUILT_HOSTS.load(Ordering::SeqCst), 0);
             assert!(seen.lock().unwrap().is_empty());
@@ -303,8 +317,16 @@ mod tests {
             let pos = (2, MIN_Y + 4, 5);
             chunk.set(pos.0, pos.1, pos.2, 1);
             let entity = ModBlockEntity::new("test:probe".into(), ModBlockEntityFields::default());
-            let entities = HashMap::from([(pos, BlockEntity::Mod(Box::new(entity.clone())))]);
-            let infos = encoder.encode(&chunk, &entities).chunk.block_entities;
+            let entities =
+                FxHashMap::from_iter([(pos, BlockEntity::Mod(Box::new(entity.clone())))]);
+            let infos = encoder
+                .encode(
+                    sunrise_level::chunk::LevelShape::OVERWORLD,
+                    &chunk,
+                    &entities,
+                )
+                .chunk
+                .block_entities;
             assert_eq!(infos.len(), 1);
             assert_eq!(
                 infos[0].tag,
@@ -340,7 +362,6 @@ mod tests {
                         pos: [pos.0, pos.1, pos.2],
                         level: nether,
                         dimension: "minecraft:the_nether",
-                        in_place: true,
                         game_time: Some(500),
                         day_time: Some(900),
                         frozen: Some(false),
@@ -349,7 +370,6 @@ mod tests {
                         pos: [pos.0, pos.1, pos.2],
                         level: nether,
                         dimension: "minecraft:the_nether",
-                        in_place: true,
                         game_time: Some(700),
                         day_time: Some(1_100),
                         frozen: Some(true),

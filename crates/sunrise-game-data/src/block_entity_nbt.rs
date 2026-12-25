@@ -8,11 +8,146 @@
 //! vault data, sculk cursors, sign and banner components, profiles) are carried as
 //! loaded. The common `BaseContainerBlockEntity` fields (`CustomName`, `lock`) and the
 //! `RandomizableContainer` loot table fields are handled for every container type.
+//! It reads a live save: a lectern's `Page` and a beacon's `Levels` stay as the tag has them.
 //!
 //! [`overlay`] merges a block entity Sunrise models (and re-encodes from its own,
 //! partial state) with the NBT it was loaded from, so fields Sunrise does not model
-//! survive and only what the game changed is replaced.
+//! survive and only what the game changed is replaced; it reads that NBT as vanilla loads it.
 use sunrise_core::nbt::{Compound, Tag};
+
+/// Whether a declared item-list path is the top-level `Items` (an empty path is).
+pub fn default_items_path(path: &[String]) -> bool {
+    matches!(path, [] | [_]) && path.first().is_none_or(|key| key == "Items")
+}
+
+fn put_path(map: &mut Compound, path: &[String], value: Tag) -> Result<(), Tag> {
+    let Some((first, rest)) = path.split_first() else {
+        return Err(value);
+    };
+    if rest.is_empty() {
+        if map
+            .get_str(first)
+            .is_some_and(|existing| !matches!(existing, Tag::List(_)))
+        {
+            return Err(value);
+        }
+        map.insert(first.as_str().into(), value);
+        return Ok(());
+    }
+    if map.get_str(first).is_none() {
+        map.insert(first.as_str().into(), Tag::Compound(Compound::new()));
+    }
+    match map.get_str_mut(first) {
+        Some(Tag::Compound(child)) => put_path(child, rest, value),
+        _ => Err(value),
+    }
+}
+
+fn take_path(map: &mut Compound, path: &[String]) -> Option<Tag> {
+    let (first, rest) = path.split_first()?;
+    if rest.is_empty() {
+        return matches!(map.get_str(first), Some(Tag::List(_)))
+            .then(|| map.remove_str(first))
+            .flatten();
+    }
+    let Some(Tag::Compound(child)) = map.get_str_mut(first) else {
+        return None;
+    };
+    let taken = take_path(child, rest);
+    if taken.is_some() && child.is_empty() {
+        map.remove_str(first);
+    }
+    taken
+}
+
+/// The keys leading to a container's list: the declared path, or the top-level `Items`.
+fn items_keys(path: &[String]) -> std::borrow::Cow<'_, [String]> {
+    match path {
+        [] => vec!["Items".to_string()].into(),
+        path => path.into(),
+    }
+}
+
+/// Remove an empty list at a container's `path`, and the compounds that removal leaves empty.
+pub fn drop_empty_items(map: &mut Compound, path: &[String]) {
+    let keys = items_keys(path);
+    let mut at = &*map;
+    let Some((leaf, parents)) = keys.split_last() else {
+        return;
+    };
+    for key in parents {
+        let Some(Tag::Compound(child)) = at.get_str(key) else {
+            return;
+        };
+        at = child;
+    }
+    if matches!(at.get_str(leaf), Some(Tag::List(list)) if list.is_empty()) {
+        take_path(map, &keys);
+    }
+}
+
+/// Put an empty list `from` holds at a container's `path` into `to` as well.
+pub fn carry_empty_items(from: &Compound, to: &mut Compound, path: &[String]) {
+    let keys = items_keys(path);
+    let Some((leaf, parents)) = keys.split_last() else {
+        return;
+    };
+    let mut at = from;
+    for key in parents {
+        let Some(Tag::Compound(child)) = at.get_str(key) else {
+            return;
+        };
+        at = child;
+    }
+    if matches!(at.get_str(leaf), Some(Tag::List(list)) if list.is_empty()) {
+        // A blocked path holds no list to carry.
+        let _ = put_path(to, &keys, Tag::List(Vec::new()));
+    }
+}
+
+/// Save form: move the engine's top-level `Items` list (any other tag is the mod's own) to the declared nested `path`, beside that
+/// compound's other fields. A path blocked by a non-compound or a non-list leaf keeps the top-level list (nothing is
+/// lost) and returns false.
+pub fn nest_items(map: &mut Compound, path: &[String]) -> bool {
+    if default_items_path(path) {
+        return true;
+    }
+    if !matches!(map.get_str("Items"), Some(Tag::List(_))) {
+        return true;
+    }
+    let Some(items) = map.remove_str("Items") else {
+        return true;
+    };
+    match put_path(map, path, items) {
+        Ok(()) => true,
+        Err(items) => {
+            map.insert("Items".into(), items);
+            false
+        }
+    }
+}
+
+/// Load form: lift the list (never another tag) at the declared nested `path` to the top-level `Items`, replacing a
+/// stale top-level list and dropping compounds it leaves empty. Without a nested list — or when
+/// the nested list is empty beside a non-empty legacy top-level `Items` — the legacy list stays
+/// and moves to `path` on the next save.
+pub fn lift_items(map: &mut Compound, path: &[String]) {
+    if default_items_path(path) {
+        return;
+    }
+    if let Some(items) = take_path(map, path) {
+        let keep_legacy = matches!(&items, Tag::List(list) if list.is_empty())
+            && matches!(map.get_str("Items"), Some(Tag::List(legacy)) if !legacy.is_empty());
+        if !keep_legacy {
+            map.insert("Items".into(), items);
+        }
+    }
+}
+
+/// `keepPacked` as the source saved it: a packed record stays packed.
+fn keep_packed(tag: &Tag) -> Tag {
+    Tag::Byte(i8::from(flag(tag.get("keepPacked")).unwrap_or(false)))
+}
 
 /// The unsigned-byte slot addressed by a saved `Items` row, if it names one.
 pub fn saved_item_slot(entry: &Tag) -> Option<usize> {
@@ -48,10 +183,11 @@ fn int(tag: Option<&Tag>) -> Option<i32> {
         _ => return None,
     })
 }
+/// `CompoundTag.getLongOr`: a float truncates and a double floors.
 fn long(tag: Option<&Tag>) -> Option<i64> {
     Some(match tag? {
         Tag::Long(v) => *v,
-        Tag::Float(b) => f32::from_bits(*b).floor() as i64,
+        Tag::Float(b) => f32::from_bits(*b) as i64,
         Tag::Double(b) => f64::from_bits(*b).floor() as i64,
         other => i64::from(int(Some(other))?),
     })
@@ -80,10 +216,21 @@ fn f32_tag(v: f32) -> Tag {
     Tag::Float(v.to_bits())
 }
 
-/// `TheEndGatewayBlockEntity.loadAdditional`: BlockPos.CODEC and Level.isInSpawnableBounds.
+/// `TheEndGatewayBlockEntity.loadAdditional`: `BlockPos.CODEC` (`Util.fixedSize(3)` keeps
+/// the first three numbers of a longer list/array under `TagValueInput.read`) and
+/// `Level.isInSpawnableBounds`.
 pub fn gateway_exit(tag: &Tag) -> Option<[i32; 3]> {
-    let Tag::IntArray(v) = tag else { return None };
-    let p: [i32; 3] = v.as_slice().try_into().ok()?;
+    let v: Vec<i32> = match tag {
+        Tag::IntArray(v) => v.clone(),
+        Tag::ByteArray(v) => v.iter().map(|b| i32::from(*b as i8)).collect(),
+        Tag::LongArray(v) => v.iter().map(|l| *l as i32).collect(),
+        Tag::List(v) => v
+            .iter()
+            .map(sunrise_core::nbt::numeric_int)
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let p: [i32; 3] = v.get(..3)?.try_into().ok()?;
     ((-30_000_000..30_000_000).contains(&p[0])
         && (-20_000_000..20_000_000).contains(&p[1])
         && (-30_000_000..30_000_000).contains(&p[2]))
@@ -221,7 +368,7 @@ pub fn component(tag: &Tag) -> Option<Tag> {
         Tag::String(_) | Tag::List(_) => Some(tag.clone()),
         Tag::Compound(c) => {
             if c.len() == 1
-                && let Some(t @ Tag::String(_)) = c.get(&"text".into())
+                && let Some(t @ Tag::String(_)) = c.get_str("text")
             {
                 return Some(t.clone());
             }
@@ -313,13 +460,20 @@ fn empty_sign_side() -> Tag {
         ("has_glowing_text", boolean(false)),
     ])
 }
+/// Whether `tag` decodes as a `SignText` under `SignText.CODEC` (`listOf(4, 4)`): `messages`
+/// is a list with at least four valid text components.
+pub fn sign_side_readable(tag: Option<&Tag>) -> bool {
+    match tag.and_then(|t| t.get("messages")) {
+        Some(Tag::List(list)) => list.iter().filter_map(component).take(4).count() == 4,
+        _ => false,
+    }
+}
 /// The loaded `SignText` of one side, or the empty text.
 pub fn sign_side(tag: Option<&Tag>) -> Tag {
-    // `SignText.DIRECT_CODEC`: `messages` is a component list (an entry that
-    // fails is dropped, `ListCodec`'s partial result) cut to 4 lines by
-    // `Util.fixedSize`. Fewer than 4 valid lines fail the side, and
-    // `SignBlockEntity.loadAdditional` then loads an empty one; more keep the
-    // first 4 with the side's colour and glow.
+    // `SignText.CODEC` (`listOf(4, 4)`): `messages` is a component list (an entry
+    // that fails is dropped, `ListCodec`'s partial result) of 4 lines. Fewer than
+    // 4 valid lines fail the side, and `SignBlockEntity.loadAdditional` then loads
+    // an empty one; more keep the first 4 with the side's colour and glow.
     let lines: Option<Vec<Tag>> = match tag.and_then(|t| t.get("messages")) {
         Some(Tag::List(list)) => {
             let lines: Vec<Tag> = list.iter().filter_map(component).take(4).collect();
@@ -419,20 +573,45 @@ pub fn is_known_type(id: &str) -> bool {
     TYPES.iter().chain(&NEWEST).any(|k| *k == id) || crate::block_entity_types::declared(id)
 }
 
-/// The block entity as vanilla would save it after loading `tag` (a full block
-/// entity compound with `id`, `x`, `y`, `z`); None for an unknown type or a tag
-/// without a position.
+/// `tag`, a live block entity's save with `id`, `x`, `y`, `z`, as vanilla writes it; else None.
 pub fn canonical(tag: &Tag) -> Option<Tag> {
     canonical_with_stack(tag, &stack, None).map(Tag::Compound)
 }
 
-/// Canonical block entity fields with the caller's saved-stack codec.
+/// Canonical chunk-save block entity fields with the caller's saved-stack codec.
 /// Only actual stack fields use this codec; templates and opaque metadata stay intact.
 /// A save snapshot may carry already-encoded live items alongside pending loot.
 pub fn canonical_with_stack(
     tag: &Tag,
     stack: &dyn Fn(&Tag) -> Option<Tag>,
     live_items: Option<Tag>,
+) -> Option<Compound> {
+    let mut out = saved_fields(tag, stack, live_items, Origin::Live)?;
+    out.insert("keepPacked".into(), keep_packed(tag));
+    Some(out)
+}
+
+/// Full-metadata view fields (`BlockEntity.saveWithFullMetadata`), without chunk-only
+/// `keepPacked` so the fresh `Compound` preserves vanilla's `HashMap` bucket capacity/order.
+pub fn viewed_with_stack(tag: &Tag, stack: &dyn Fn(&Tag) -> Option<Tag>) -> Option<Compound> {
+    saved_fields(tag, stack, None, Origin::Live)
+}
+
+/// Where the tag [`saved_fields`] reads comes from.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// A live block entity's save, whose `Page` and `Levels` are kept as they are.
+    Live,
+    /// Disk: vanilla loads it into a new block entity, which is then saved.
+    Disk,
+}
+
+/// [`canonical_with_stack`] of a tag from `origin`.
+fn saved_fields(
+    tag: &Tag,
+    stack: &dyn Fn(&Tag) -> Option<Tag>,
+    live_items: Option<Tag>,
+    origin: Origin,
 ) -> Option<Compound> {
     let id = id(tag)?;
     let (x, y, z) = (int(tag.get("x"))?, int(tag.get("y"))?, int(tag.get("z"))?);
@@ -441,17 +620,18 @@ pub fn canonical_with_stack(
         out: Compound::new(),
         stack,
     };
-    // A mod's type: its own fields as loaded (`saveAdditional`), the
-    // position, and its component patch only when it has one, as a mod block
-    // entity is saved in a chunk.
+    // A mod's type: its own fields as loaded (`saveAdditional`), its component patch (empty
+    // when it has none), and the position; chunk callers add `keepPacked`.
     if crate::block_entity_types::declared(&id) {
         f.custom(tag);
         let mut out = f.out;
-        if let Some(c @ Tag::Compound(patch)) = tag.get("components")
-            && !patch.is_empty()
-        {
-            out.insert("components".into(), c.clone());
-        }
+        out.insert(
+            "components".into(),
+            match tag.get("components") {
+                Some(c @ Tag::Compound(_)) => c.clone(),
+                _ => Tag::Compound(Compound::new()),
+            },
+        );
         write_metadata(&mut out, &id, [x, y, z]);
         return Some(out);
     }
@@ -519,7 +699,9 @@ pub fn canonical_with_stack(
         }
         "minecraft:end_gateway" => {
             f.long("Age", 0);
-            f.keep("exit_portal", |t| gateway_exit(t).is_some());
+            if let Some(exit) = tag.get("exit_portal").and_then(gateway_exit) {
+                f.put("exit_portal", Tag::IntArray(exit.to_vec()));
+            }
             if flag(tag.get("ExactTeleport")) == Some(true) {
                 f.put("ExactTeleport", boolean(true));
             }
@@ -530,7 +712,7 @@ pub fn canonical_with_stack(
                 && let Some(ticks) = tag
                     .get("ticks_since_song_started")
                     .and_then(|t| long(Some(t)))
-                && let Some(Tag::Compound(c)) = f.out.get(&"RecordItem".into())
+                && let Some(Tag::Compound(c)) = f.out.get_str("RecordItem")
                 && is_record(c)
             {
                 f.put("ticks_since_song_started", Tag::Long(ticks));
@@ -555,7 +737,7 @@ pub fn canonical_with_stack(
             f.keep_compound("SpawnData");
             let potentials = match tag.get("SpawnPotentials") {
                 Some(t @ Tag::List(_)) => t.clone(),
-                _ => match f.out.get(&"SpawnData".into()) {
+                _ => match f.out.get_str("SpawnData") {
                     Some(data) => Tag::List(vec![Tag::compound([
                         ("data", data.clone()),
                         ("weight", Tag::Int(1)),
@@ -604,7 +786,11 @@ pub fn canonical_with_stack(
                     f.put(key, string(&effect));
                 }
             }
-            f.int("Levels", 0);
+            // Never loaded: the next eligible 80-tick update with beam sections sets `Levels`.
+            match origin {
+                Origin::Live => f.int("Levels", 0),
+                Origin::Disk => f.put("Levels", Tag::Int(0)),
+            }
             f.component("CustomName");
             f.lock();
         }
@@ -667,7 +853,16 @@ pub fn canonical_with_stack(
         }
         "minecraft:lectern" => {
             if f.item("Book") {
-                f.int("Page", 0);
+                match origin {
+                    // `setBook` sets page 0 even for a book with no pages, and saves it.
+                    Origin::Live => f.int("Page", 0),
+                    Origin::Disk => {
+                        // `loadAdditional`: `Mth.clamp(Page, 0, getPageCount(book) - 1)`.
+                        let pages = f.out.get(&"Book".into()).map_or(0, book_pages);
+                        let page = int(tag.get("Page")).unwrap_or(0).max(0).min(pages - 1);
+                        f.put("Page", Tag::Int(page));
+                    }
+                }
             }
         }
         "minecraft:jigsaw" => {
@@ -821,7 +1016,6 @@ pub fn canonical_with_stack(
         },
     );
     write_metadata(&mut out, &id, [x, y, z]);
-    out.insert("keepPacked".into(), Tag::Byte(0));
     Some(out)
 }
 
@@ -842,15 +1036,29 @@ fn listener() -> Compound {
     .into_iter()
     .collect()
 }
+/// `LecternBlockEntity.getPageCount`: written content's pages, else writable content's, else 0.
+fn book_pages(book: &Tag) -> i32 {
+    let components = book.get("components");
+    let content = [
+        "minecraft:written_book_content",
+        "minecraft:writable_book_content",
+    ]
+    .into_iter()
+    .find_map(|key| components?.get(key));
+    match content.and_then(|content| content.get("pages")) {
+        Some(Tag::List(pages)) => pages.len() as i32,
+        _ => 0,
+    }
+}
 /// Whether a stack plays a song (`JukeboxSong.fromStack`): a music disc or an item
 /// with the `jukebox_playable` component.
 fn is_record(item: &Compound) -> bool {
-    let id = match item.get(&"id".into()) {
+    let id = match item.get_str("id") {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => return false,
     };
     id.starts_with("minecraft:music_disc_")
-        || matches!(item.get(&"components".into()), Some(Tag::Compound(c)) if c.contains_key(&"minecraft:jukebox_playable".into()))
+        || matches!(item.get_str("components"), Some(Tag::Compound(c)) if c.contains_key(&"minecraft:jukebox_playable".into()))
 }
 
 /// Three-way merge of a block entity: `original` is the NBT it was loaded from,
@@ -861,7 +1069,21 @@ fn is_record(item: &Compound) -> bool {
 /// table follows the live writer; unchanged values keep their original tables.
 /// A slotless mod's `Items` field is payload, not inventory: the current value
 /// (or its absence) is authoritative, including the order of any list it holds.
+/// An unchanged number field is saved as vanilla saves the loaded block entity
+/// (`original` loaded as from disk): in its field's type, through vanilla's conversion.
 pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: bool) -> Tag {
+    let saved = saved_fields(original, &stack, None, Origin::Disk);
+    merge(original, loaded, current, items_are_payload, saved.as_ref())
+}
+
+/// [`overlay`] of one compound level; `saved` is vanilla's save of `original` at the top level.
+fn merge(
+    original: &Tag,
+    loaded: &Tag,
+    current: &Tag,
+    items_are_payload: bool,
+    saved: Option<&Compound>,
+) -> Tag {
     match (original, loaded, current) {
         (Tag::Compound(o), Tag::Compound(l), Tag::Compound(c)) => {
             let payload_key = items_are_payload.then(|| "Items".into());
@@ -870,7 +1092,7 @@ pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: b
                 if payload_key.as_ref() != Some(key)
                     && let (Some(ov), Some(lv)) = (o.get(key), l.get(key))
                 {
-                    *value = overlay_value(ov, lv, value);
+                    *value = overlay_value(ov, lv, value, saved.and_then(|s| s.get(key)));
                 }
             });
             // Keys the game never models (or models only when present) survive;
@@ -883,17 +1105,22 @@ pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: b
             }
             Tag::Compound(out)
         }
-        _ => overlay_value(original, loaded, current),
+        _ => overlay_value(original, loaded, current, None),
     }
 }
 
-fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
+/// One value of [`merge`]; `saved` is vanilla's save of this field, when it saves one.
+fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag, saved: Option<&Tag>) -> Tag {
     if current == loaded {
+        // `TransferCooldown:23s` saves as 23 and `is_waxed:2b` as 1b.
+        if let Some(saved) = saved.filter(|s| is_number(s) && is_number(loaded)) {
+            return saved.clone();
+        }
         return original.clone();
     }
     match (original, loaded, current) {
         (Tag::Compound(_), Tag::Compound(_), Tag::Compound(_)) => {
-            overlay(original, loaded, current, false)
+            merge(original, loaded, current, false, None)
         }
         (Tag::List(o), Tag::List(l), Tag::List(c)) if keyed_by_slot(c) && keyed_by_slot(l) => {
             // A row's identity is its whole `Slot` tag, type and value: an `Int` row and a
@@ -914,7 +1141,7 @@ fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
                             take(o, &mut taken_original, slot),
                             take(l, &mut taken_loaded, slot),
                         ) {
-                            (Some(ov), Some(lv)) => overlay_value(ov, lv, cv),
+                            (Some(ov), Some(lv)) => overlay_value(ov, lv, cv, None),
                             _ => cv.clone(),
                         }
                     })
@@ -923,6 +1150,12 @@ fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
         }
         _ => current.clone(),
     }
+}
+fn is_number(tag: &Tag) -> bool {
+    matches!(
+        tag,
+        Tag::Byte(_) | Tag::Short(_) | Tag::Int(_) | Tag::Long(_) | Tag::Float(_) | Tag::Double(_)
+    )
 }
 fn keyed_by_slot(list: &[Tag]) -> bool {
     list.iter().all(|t| t.get("Slot").is_some())
@@ -1169,6 +1402,57 @@ mod tests {
         assert_eq!(merged.get("extra"), original.get("extra"));
     }
 
+    /// An unchanged number saves as vanilla's `get*Or` read it, whatever Sunrise's decoder made of it.
+    #[test]
+    fn an_unchanged_number_saves_as_vanilla_saves_it() {
+        let saved = |id: &str, original: &str, loaded: &str, key: &str| {
+            let tag =
+                |field: &str| snbt(&format!(r#"{{id:"minecraft:{id}",x:1,y:2,z:3,{field}}}"#));
+            let loaded = tag(loaded);
+            overlay(&tag(original), &loaded, &loaded, false)
+                .get(key)
+                .cloned()
+        };
+        let cooldown = |original: &str, loaded: &str| {
+            saved(
+                "hopper",
+                &format!("TransferCooldown:{original}"),
+                &format!("TransferCooldown:{loaded}"),
+                "TransferCooldown",
+            )
+        };
+        assert_eq!(cooldown("23s", "23"), Some(Tag::Int(23)));
+        assert_eq!(cooldown("-1.5f", "-2"), Some(Tag::Int(-2)));
+        assert_eq!(
+            cooldown(r#""wrong""#, "-1"),
+            Some(Tag::Int(-1)),
+            "a string reads as the default"
+        );
+        assert_eq!(
+            saved(
+                "shelf",
+                "align_items_to_bottom:256",
+                "align_items_to_bottom:1b",
+                "align_items_to_bottom"
+            ),
+            Some(Tag::Byte(0)),
+            "a flag is its number's byte"
+        );
+        assert_eq!(
+            saved("mob_spawner", "Delay:10000000000d", "Delay:-7168s", "Delay"),
+            Some(Tag::Short(-1)),
+            "a double floors to an int before it is cut to a short"
+        );
+        let age =
+            |original: &str| saved("end_gateway", &format!("Age:{original}"), "Age:-1L", "Age");
+        assert_eq!(age("-1.5d"), Some(Tag::Long(-2)), "a double floors");
+        assert_eq!(age("-1.5f"), Some(Tag::Long(-1)), "a float truncates");
+        assert_eq!(
+            saved("sign", "is_waxed:2b", "is_waxed:1b", "is_waxed"),
+            Some(Tag::Byte(1))
+        );
+    }
+
     #[test]
     fn overlay_merges_container_slots() {
         let item = |slot: i8, count: i32, extra: &str| {
@@ -1213,6 +1497,112 @@ mod tests {
         assert_eq!(saved_item_slot(&snbt("{Slot:256}")), None);
         assert_eq!(saved_item_slot(&snbt("{raw:1}")), None);
     }
+
+    #[test]
+    fn items_nest_and_lift_round_trip_default_and_nested_paths() {
+        let parse = |s: &str| parse_snbt(s).expect("valid input NBT").0;
+        let path = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let row = parse(r#"{Slot:0b,id:"minecraft:stone",count:2}"#);
+        let nested = path(&["Inventory", "Items"]);
+        for default in [path(&[]), path(&["Items"])] {
+            let mut map = Compound::new();
+            map.insert("Items".into(), Tag::List(vec![row.clone()]));
+            let before = map.clone();
+            nest_items(&mut map, &default);
+            assert_eq!(map, before);
+            lift_items(&mut map, &default);
+            assert_eq!(map, before);
+        }
+        // Filled: the list leaves the top level and keeps the nested compound's other fields.
+        let mut map = Compound::new();
+        map.insert("energy".into(), Tag::Int(5));
+        map.insert("Inventory".into(), parse("{Extra:1b}"));
+        map.insert("Items".into(), Tag::List(vec![row.clone()]));
+        let saved_form = {
+            let mut m = map.clone();
+            nest_items(&mut m, &nested);
+            m
+        };
+        assert!(saved_form.get_str("Items").is_none());
+        assert_eq!(
+            saved_form.get_str("Inventory"),
+            Some(&parse(
+                r#"{Extra:1b,Items:[{Slot:0b,id:"minecraft:stone",count:2}]}"#
+            ))
+        );
+        let mut lifted = saved_form.clone();
+        lift_items(&mut lifted, &nested);
+        assert_eq!(lifted.get_str("Items"), Some(&Tag::List(vec![row.clone()])));
+        assert_eq!(lifted.get_str("Inventory"), Some(&parse("{Extra:1b}")));
+        // Empty: nothing to place leaves no stray top-level or nested field.
+        let mut empty = Compound::new();
+        nest_items(&mut empty, &nested);
+        assert!(empty.is_empty());
+        lift_items(&mut empty, &nested);
+        assert!(empty.is_empty());
+        // The list was the only field of its compound: lifting drops the compound, nesting remakes it.
+        let mut only = Compound::new();
+        only.insert("Items".into(), Tag::List(vec![row.clone()]));
+        nest_items(&mut only, &nested);
+        let mut back = only.clone();
+        lift_items(&mut back, &nested);
+        assert!(back.get_str("Inventory").is_none());
+        nest_items(&mut back, &nested);
+        assert_eq!(back, only);
+        // A non-compound in the way keeps the list where it was.
+        let mut blocked = Compound::new();
+        blocked.insert("Inventory".into(), Tag::Int(1));
+        blocked.insert("Items".into(), Tag::List(vec![row.clone()]));
+        let before = blocked.clone();
+        nest_items(&mut blocked, &nested);
+        assert_eq!(blocked, before);
+        // The nested list replaces a stale top-level one; a legacy top-level list stays until saved.
+        let mut both = saved_form.clone();
+        both.insert("Items".into(), Tag::List(Vec::new()));
+        lift_items(&mut both, &nested);
+        assert_eq!(both.get_str("Items"), Some(&Tag::List(vec![row.clone()])));
+        // An empty nested list (from an empty container's save base) does not wipe a non-empty legacy list.
+        let mut empty_nested_with_legacy = Compound::new();
+        empty_nested_with_legacy.insert("Inventory".into(), parse("{Items:[]}"));
+        empty_nested_with_legacy.insert("Items".into(), Tag::List(vec![row.clone()]));
+        lift_items(&mut empty_nested_with_legacy, &nested);
+        assert_eq!(
+            empty_nested_with_legacy.get_str("Items"),
+            Some(&Tag::List(vec![row.clone()]))
+        );
+        assert!(empty_nested_with_legacy.get_str("Inventory").is_none());
+        let mut legacy = Compound::new();
+        legacy.insert("Items".into(), Tag::List(vec![row.clone()]));
+        let before = legacy.clone();
+        lift_items(&mut legacy, &nested);
+        assert_eq!(legacy, before);
+        assert!(nest_items(&mut legacy, &nested));
+        assert!(legacy.get_str("Items").is_none());
+        assert!(!nest_items(&mut blocked, &nested));
+        // A malformed leaf neither replaces a legacy list on load nor is overwritten on save.
+        let mut scalar = Compound::new();
+        scalar.insert("Items".into(), Tag::List(vec![row.clone()]));
+        scalar.insert("Inventory".into(), parse("{Items:5}"));
+        let before = scalar.clone();
+        lift_items(&mut scalar, &nested);
+        assert_eq!(scalar, before);
+        assert!(!nest_items(&mut scalar, &nested));
+        assert_eq!(scalar, before);
+        // A slotless mod's scalar `Items` is its own field: it neither moves nor comes back changed.
+        let mut own = Compound::new();
+        own.insert("Items".into(), Tag::Int(5));
+        let before = own.clone();
+        assert!(nest_items(&mut own, &nested));
+        assert_eq!(own, before);
+        lift_items(&mut own, &nested);
+        assert_eq!(own, before);
+        // A packed record stays packed through canonicalization.
+        let packed = canonical(&snbt(
+            r#"{id:"minecraft:furnace",x:1,y:2,z:3,keepPacked:1b}"#,
+        ))
+        .expect("furnace");
+        assert_eq!(packed.get("keepPacked"), Some(&Tag::Byte(1)));
+    }
 }
 
 #[cfg(test)]
@@ -1230,7 +1620,7 @@ mod pot_template_tests {
             let Tag::Compound(root) = &mut tag else {
                 unreachable!()
             };
-            let Some(Tag::Compound(sides)) = root.get_mut(&"sherds".into()) else {
+            let Some(Tag::Compound(sides)) = root.get_str_mut("sherds") else {
                 unreachable!()
             };
             sides.insert("front".into(), parse(front));

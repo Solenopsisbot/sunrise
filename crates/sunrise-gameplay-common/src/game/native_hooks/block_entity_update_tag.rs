@@ -1,6 +1,6 @@
 //! `BlockEntity.getUpdateTag`: update-tag dispatch and the chunk-send boundary read host.
 use super::*;
-use sunrise_level::world::World;
+
 use sunrise_sim::lan::chunks::{ModSendBoundary, ModSendLevel, ModSettingLookup};
 
 /// The scoped read host this hook fires with (see `living_change_target`).
@@ -66,16 +66,6 @@ pub struct ChunkSendHost<'a> {
 }
 
 impl ChunkSendHost<'static> {
-    /// Build a standalone send-boundary host for `level` from `world` and clock freeze state.
-    pub fn new(level: LevelRef, world: &World, tick_frozen: bool) -> Self {
-        Self::from_send_level(ModSendLevel {
-            level,
-            game_time: world.game_time,
-            day_time: world.day_time,
-            tick_frozen,
-            server_tick_deadline: None,
-        })
-    }
     /// Build a standalone send-boundary host from pass values without a server config view.
     pub fn from_send_level(send: ModSendLevel) -> Self {
         Self::from_send_boundary(ModSendBoundary {
@@ -119,14 +109,11 @@ impl<'a> ChunkSendHost<'a> {
     pub fn level(&self) -> LevelRef {
         self.level
     }
-    fn level_in_place(&self, level: LevelRef) -> bool {
-        level == self.level
-    }
     fn level_game_time(&self, level: LevelRef) -> Option<i64> {
-        self.level_in_place(level).then_some(self.game_time)
+        (level == self.level).then_some(self.game_time)
     }
     fn level_day_time(&self, level: LevelRef) -> Option<i64> {
-        self.level_in_place(level).then_some(self.day_time)
+        (level == self.level).then_some(self.day_time)
     }
     fn item_key_id(&self, key: mod_api::ItemKey) -> Option<&str> {
         mod_api::__private::item_key_id(key)
@@ -163,7 +150,6 @@ impl mod_api::Host for ChunkSendHost<'_> {
 mod_api::impl_backend_areas!(
     ChunkSendHost<'_>,
     partial(
-        level_in_place,
         level_game_time,
         level_day_time,
         item_key_id,

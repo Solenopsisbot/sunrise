@@ -16,7 +16,7 @@ def artifact(name, executable, kind='bin'):
 
 class ParityFixturesBuildTests(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.dict(lab._PARITY_FIXTURES, clear=True)
+        patcher = mock.patch.object(lab, '_PARITY_FIXTURES', None)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.target = lab.Path(tempfile.mkdtemp())
@@ -45,20 +45,19 @@ class ParityFixturesBuildTests(unittest.TestCase):
         with mock.patch.object(lab.subprocess, 'run', side_effect=self.cargo(*others)):
             self.assertEqual(lab.parity_fixtures().read_text(), 'fixtures,client')
 
-    def test_each_variant_builds_once_and_keeps_its_binary(self):
+    def test_it_builds_once_and_keeps_its_binary_when_another_build_replaces_cargos(self):
         with mock.patch.object(lab.subprocess, 'run', side_effect=self.cargo()) as cargo:
-            for _ in range(2):
-                client = lab.parity_fixtures()
-                server = lab.parity_fixtures(client=False)
-                # Building the other variant rewrote Cargo's path; each variant's binary stayed its own.
-                self.assertEqual(client.read_text(), 'fixtures,client')
-                self.assertEqual(server.read_text(), 'fixtures')
-        self.assertEqual(cargo.call_count, 2)
-        for call in cargo.call_args_list:
-            command = call.args[0]
-            self.assertEqual(command[command.index('-p') + 1], 'sunrise-parity-fixtures')
-            self.assertEqual(command[command.index('--bin') + 1], 'sunrise-parity-fixtures')
-            self.assertNotIn('test', command[:2])
+            first = lab.parity_fixtures()
+            # Another build of the program (other features) writes Cargo's one path; this build's binary stays.
+            self.uplifted.unlink()
+            self.uplifted.write_text('fixtures')
+            self.assertEqual(lab.parity_fixtures(), first)
+            self.assertEqual(first.read_text(), 'fixtures,client')
+        self.assertEqual(cargo.call_count, 1)
+        command = cargo.call_args.args[0]
+        self.assertEqual(command[command.index('-p') + 1], 'sunrise-parity-fixtures')
+        self.assertEqual(command[command.index('--bin') + 1], 'sunrise-parity-fixtures')
+        self.assertNotIn('test', command[:2])
 
     def test_no_executable_or_several_is_refused(self):
         for rows in ([artifact('sunrise-client', '/t/sunrise-client')],
@@ -67,7 +66,7 @@ class ParityFixturesBuildTests(unittest.TestCase):
             with self.subTest(rows=rows), mock.patch.object(lab.subprocess, 'run', return_value=built):
                 with self.assertRaisesRegex(RuntimeError, 'sunrise-parity-fixtures executables'):
                     lab.parity_fixtures()
-            self.assertEqual(lab._PARITY_FIXTURES, {})
+            self.assertIsNone(lab._PARITY_FIXTURES)
 
 
 class ParityFixturesManifestTests(unittest.TestCase):
