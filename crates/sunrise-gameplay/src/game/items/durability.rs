@@ -25,6 +25,7 @@ pub(in crate::game) struct StackDamagePlan {
 
 pub(in crate::game) struct World<'a, 'g> {
     pub(in crate::game) game: &'a mut crate::game::ServerGame<'g>,
+    pub(in crate::game) lp: &'a mut crate::game::server_side::ServerTurn,
     pub(in crate::game) original: &'a ItemStack,
     pub(in crate::game) wearer: Wearer,
     pub(in crate::game) defer_criterion: bool,
@@ -40,7 +41,7 @@ impl DurabilityWorld for World<'_, '_> {
         error
     }
     fn infinite_materials(&mut self, _: &mut DurabilityStack) -> Result<bool, Infallible> {
-        Ok(self.game.creative)
+        Ok(self.lp.common.pl.creative)
     }
     fn process_enchantments(
         &mut self,
@@ -49,7 +50,7 @@ impl DurabilityWorld for World<'_, '_> {
     ) -> Result<i32, Infallible> {
         let loss = self
             .game
-            .durability_loss(self.original, amount as u32, self.wearer);
+            .durability_loss(self.lp, self.original, amount as u32, self.wearer);
         Ok(loss.min(i32::MAX as u32) as i32)
     }
     fn durability_changed(
@@ -60,7 +61,8 @@ impl DurabilityWorld for World<'_, '_> {
         if self.defer_criterion {
             self.durability_changed = Some(damage);
         } else {
-            self.game.trigger_item_durability(self.original, damage);
+            self.game
+                .trigger_item_durability(self.lp, self.original, damage);
         }
         Ok(())
     }
@@ -77,6 +79,7 @@ impl crate::game::ServerGame<'_> {
     /// the acting player's stack when `player`, else one nobody holds.
     pub fn damage_stack(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         stack: &ItemStack,
         amount: i32,
         player: bool,
@@ -86,21 +89,23 @@ impl crate::game::ServerGame<'_> {
         } else {
             Wearer::Nobody
         };
-        self.damage_stack_worn(stack, amount, wearer)
+        self.damage_stack_worn(lp, stack, amount, wearer)
     }
     /// `damage_stack` for the stack `wearer` wears or uses.
     pub(in crate::game) fn damage_stack_worn(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         stack: &ItemStack,
         amount: i32,
         wearer: Wearer,
     ) -> (Option<ItemStack>, Option<ItemStack>) {
-        let planned = self.plan_stack_damage(stack, amount, wearer, false);
+        let planned = self.plan_stack_damage(lp, stack, amount, wearer, false);
         (planned.updated, planned.broken)
     }
     /// Computes durability wear for `stack`, optionally deferring `item_durability_changed` to the caller.
     pub(in crate::game) fn plan_stack_damage(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         stack: &ItemStack,
         amount: i32,
         wearer: Wearer,
@@ -139,6 +144,7 @@ impl crate::game::ServerGame<'_> {
         let before_damage = projected.damage().max(0) as u32;
         let mut world = World {
             game: self,
+            lp,
             original: stack,
             wearer,
             defer_criterion,
