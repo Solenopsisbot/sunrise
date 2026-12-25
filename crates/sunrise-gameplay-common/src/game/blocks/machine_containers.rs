@@ -20,7 +20,7 @@ use sunrise_level::{
     containers::{BlockEntity, ModBlockEntity, ModContainer, ModEnergyBuffer},
     world::World,
 };
-use sunrise_sim::{mobs::Mob, save};
+use sunrise_sim::save;
 use sunrise_world::{level::Behaviours, registry::BlockStateId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,8 +158,10 @@ pub struct Containers<'a> {
     pub registry: &'static sunrise_world::registry::BlockRegistry,
     /// Brewing recipes, for what a brewing stand accepts (not needed for signals).
     pub brewing: Option<&'a sunrise_level::brewing::Brewing>,
-    /// The level's mobs, for the cat half of `ChestBlock.isChestBlockedAt`.
-    pub mobs: &'a [Mob],
+    /// The level's entity store, for the cat half of `ChestBlock.isChestBlockedAt`.
+    pub store: crate::game::LevelEntities<'a>,
+    /// The level's typed bodies, keyed like `store`.
+    pub bodies: &'a crate::game::resident_state::LevelBodies,
 }
 /// The API snapshots for one offered stack. The offered count may shrink, and an
 /// accepted write (or its notification) may change what the next slot sees.
@@ -394,7 +396,7 @@ impl Containers<'_> {
                 self.behaviours.facts(above).flags
                     & sunrise_world::level::data::state_flags::CONDUCTOR
                     != 0
-                    || cat_sitting_above(self.mobs, p)
+                    || cat_sitting_above(self.store, self.bodies, p)
             };
             if blocked_chests && is_blocked(pos) {
                 return None;
@@ -788,7 +790,8 @@ impl GameLevel<'_> {
             items: self.items,
             registry: self.registry,
             brewing: None,
-            mobs: self.entities().mobs,
+            store: self.store,
+            bodies: &*self.bodies,
         }
     }
 }
@@ -837,8 +840,7 @@ fn valid_resident_position(world: &sunrise_level::world::World, [x, y, z]: [i32;
 /// block declared, with the mod block entity `entity` resident there, where `side` reaches a fill
 /// or a drain (none: every side does). `Some(None)` where the game has none, and `None` where
 /// that cannot be told: a mod block entity is resident but the declared-buffer table is not
-/// built. The table is built only by the server's block entity pass, so a client view, or a
-/// server before its first pass, cannot resolve the game's buffer. The one rule for both
+/// available on a client. The one rule for both
 /// acquisition (the server's `energy_amount`) and presence ([`builtin_energy`]).
 #[inline]
 pub fn mod_energy_buffer<'w>(
