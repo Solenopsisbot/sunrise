@@ -2,9 +2,11 @@
 use mod_api::{
     BlockEdit, BlockEntityPart, BlockEntityRef, BlockPart, BlockRun, BlockUpdateFlags, Hooks,
     HostTransaction, LevelRandomHost, PreRemoveSideEffectsEvent, Registrar, ServerHost,
-    SetRemovedEvent, TransactionError, prelude::BlockEntitiesHost,
+    SetRemovedEvent, TransactionError,
 };
 use std::sync::{Arc, Mutex};
+use sunrise_gameplay::game::server_side::{ServerAt, ServerTurn};
+use sunrise_gameplay_common::game::native_block_entity_read::NativeBlockEntityReadGameExt1 as _;
 use sunrise_gameplay_common::game::{
     GameGameExt1, api_values::TryIntoApi as _, chat_common::ChatCommonGameExt1 as _,
     native_entity_refs_common::NativeEntityRefsCommonGameExt1,
@@ -84,7 +86,10 @@ impl Hooks for Mod {
 }
 
 /// Run `test` with the press part installed in its own process to isolate process-wide part tables.
-fn with_press(name: &str, test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>, &Press)) {
+fn with_press(
+    name: &str,
+    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>, &mut ServerTurn, &Press),
+) {
     if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
         name,
         "SUNRISE_SET_REMOVED_GAME_CHILD",
@@ -100,7 +105,7 @@ fn with_press(name: &str, test: impl FnOnce(&mut sunrise_gameplay::game::ServerG
         }),
     )]
     .into();
-    let root = crate::prepared_test_root::prepared_root(&[]);
+    let root = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         let root = sunrise_gameplay_common::game::mods::content_root(&root, &Default::default())
@@ -108,11 +113,15 @@ fn with_press(name: &str, test: impl FnOnce(&mut sunrise_gameplay::game::ServerG
             .prepared()
             .to_path_buf();
         sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            test(game, &press);
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                test(game, lp, &press);
+            });
         });
     });
 }
@@ -124,37 +133,42 @@ fn default_state(game: &sunrise_gameplay::game::ServerGame<'_>, name: &str) -> B
 /// Place a mod block entity of `entity_kind` on `block` at `address` and return its handle.
 fn place_mod(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
     block: &str,
     address: (i32, i32, i32),
     entity_kind: &str,
 ) -> BlockEntityRef {
     let state = default_state(game, block);
-    game.world
+    lp.common
+        .lv
+        .world
         .set(address.0, address.1, address.2, state)
         .unwrap();
-    game.world.block_entities.insert(
+    lp.common.lv.world.block_entities.insert(
         address,
         BlockEntity::Mod(Box::new(ModBlockEntity::new(
             entity_kind.into(),
             Default::default(),
         ))),
     );
-    let level = game.level(game.dim.id()).unwrap();
-    BlockEntitiesHost::block_entity(game, level, vec3(address)).unwrap()
+    let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
+    game.block_entity(lp, level, vec3(address)).unwrap()
 }
 
 /// Place a subscribed press on `block` at `address` and return its handle.
 fn place_press(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
     block: &str,
     address: (i32, i32, i32),
 ) -> BlockEntityRef {
-    place_mod(game, block, address, KIND)
+    place_mod(game, lp, block, address, KIND)
 }
 
 /// Replace the block at `address` with `block`, under `flags`.
 fn replace_block(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
     address: (i32, i32, i32),
     block: &str,
     flags: i32,
@@ -163,7 +177,8 @@ fn replace_block(
     let to = default_state(game, block);
     let at = BlockPos::new(address.0, address.1, address.2);
     assert!(
-        game.with_level(|b, level, ticks| b.set_block(level, ticks, at, to, flags)),
+        game.with_level(lp, |b, level, ticks| b
+            .set_block(level, ticks, at, to, flags)),
         "the write changes the block at {address:?}"
     );
 }
@@ -200,11 +215,12 @@ fn single_cell_edit(
 #[ignore = "daily"]
 fn a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag() {
     const NAME: &str = "cut_layout::game::native_hooks::set_removed_tests::a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag";
-    with_press(NAME, |game, press| {
-        let handle = place_press(game, "minecraft:stone", AT);
+    with_press(NAME, |game, lp, press| {
+        let handle = place_press(game, lp, "minecraft:stone", AT);
         // Flag 256 suppresses `preRemoveSideEffects`, and still ends the instance.
         replace_block(
             game,
+            lp,
             AT,
             "minecraft:air",
             flags::UPDATE_CLIENTS | flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS,
@@ -221,9 +237,9 @@ fn a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag() {
 
         // An ordinary replacement runs `pre_remove_side_effects` strictly before `set_removed`.
         press.order.lock().unwrap().clear();
-        let replacement = place_press(game, "minecraft:stone", AT);
+        let replacement = place_press(game, lp, "minecraft:stone", AT);
         assert_ne!(replacement, handle, "a new instance, a new handle");
-        replace_block(game, AT, "minecraft:air", flags::UPDATE_ALL);
+        replace_block(game, lp, AT, "minecraft:air", flags::UPDATE_ALL);
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(AT), handle, kind()), (vec3(AT), replacement, kind())]
@@ -236,11 +252,11 @@ fn a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag() {
 
         // A transactional block replacement stays silent until commit and keeps pre-removal before terminal order.
         press.order.lock().unwrap().clear();
-        let tx_replaced = place_press(game, "minecraft:stone", AT);
-        let level = game.level(game.dim.id()).unwrap();
+        let tx_replaced = place_press(game, lp, "minecraft:stone", AT);
+        let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
         let air = default_state(game, "minecraft:air").try_into_api().unwrap();
         let aborted: Result<(), TransactionError<()>> =
-            (game as &mut dyn ServerHost).transaction(|host, _| {
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(
                     level.set_block(
                         host,
@@ -255,12 +271,9 @@ fn a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag() {
             });
         assert_eq!(aborted, Err(TransactionError::Aborted(())));
         assert!(press.order.lock().unwrap().is_empty());
-        assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
-            Some(tx_replaced)
-        );
-        let committed: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
-            .transaction(|host, _| {
+        assert_eq!(game.block_entity(lp, level, vec3(AT)), Some(tx_replaced));
+        let committed: Result<(), TransactionError<()>> =
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(
                     level.set_block(
                         host,
@@ -289,40 +302,47 @@ fn a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag() {
 #[ignore = "daily"]
 fn an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all() {
     const NAME: &str = "cut_layout::game::native_hooks::set_removed_tests::an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all";
-    with_press(NAME, |game, press| {
-        let handle = place_press(game, "minecraft:stone", AT);
-        assert_eq!(handle.remove(game), Ok(()));
+    with_press(NAME, |game, lp, press| {
+        let handle = place_press(game, lp, "minecraft:stone", AT);
+        assert_eq!(handle.remove(&mut ServerAt { g: game, lp }), Ok(()));
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(AT), handle, kind())],
             "an explicit removal leaves the block alone"
         );
         assert_eq!(
-            game.world.block(AT.0, AT.1, AT.2),
+            lp.common.lv.world.block(AT.0, AT.1, AT.2),
             default_state(game, "minecraft:stone")
         );
         // Removing it again is stale, and tells nothing a second time.
-        assert_eq!(handle.remove(game), Err(mod_api::BlockEntityError::Stale));
+        assert_eq!(
+            handle.remove(&mut ServerAt { g: game, lp }),
+            Err(mod_api::BlockEntityError::Stale)
+        );
         assert_eq!(press.removed.lock().unwrap().len(), 1);
 
         // Removing an unsubscribed mod type must skip `with_level` (leaving spill untouched).
-        let silent = place_mod(game, "minecraft:stone", OTHER, SILENT_KIND);
+        let silent = place_mod(game, lp, "minecraft:stone", OTHER, SILENT_KIND);
         game.server
             .spill
             .0
             .removed
             .push(([0, 0, 0], BlockEntity::Chest(vec![])));
-        assert_eq!(silent.remove(game), Ok(()));
+        assert_eq!(silent.remove(&mut ServerAt { g: game, lp }), Ok(()));
         assert_eq!(game.server.spill.0.removed.len(), 1);
         game.server.spill.0.removed.clear();
         assert_eq!(press.removed.lock().unwrap().len(), 1);
 
         // A removal inside a transaction stays silent until root commit and never fires on abort.
-        let transaction = place_press(game, "minecraft:stone", AT);
-        let level = game.level(game.dim.id()).unwrap();
+        let transaction = place_press(game, lp, "minecraft:stone", AT);
+        let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
         let aborted: Result<(), TransactionError<()>> =
-            (game as &mut dyn ServerHost).transaction(|host, _| {
-                assert_eq!(transaction.remove(host), Ok(()));
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
+                let inner: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    assert_eq!(transaction.remove(host), Ok(()));
+                    Ok(())
+                });
+                assert_eq!(inner, Ok(()));
                 assert_eq!(host.block_entity(level, vec3(AT)), None);
                 assert_eq!(press.removed.lock().unwrap().len(), 1);
                 Err(())
@@ -334,13 +354,13 @@ fn an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all() {
             "an abort tells no removal"
         );
         assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
+            game.block_entity(lp, level, vec3(AT)),
             Some(transaction),
             "and the instance is back under the same handle"
         );
 
-        let committed: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
-            .transaction(|host, _| {
+        let committed: Result<(), TransactionError<()>> =
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(transaction.remove(host), Ok(()));
                 assert_eq!(press.removed.lock().unwrap().len(), 1);
                 Ok(())
@@ -357,45 +377,51 @@ fn an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all() {
 #[ignore = "daily"]
 fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
     const NAME: &str = "cut_layout::game::native_hooks::set_removed_tests::strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement";
-    with_press(NAME, |game, press| {
+    with_press(NAME, |game, lp, press| {
         game.build_registries();
         game.set_allow_commands(true);
-        let level = game.level(game.dim.id()).unwrap();
+        let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
 
         // Use the declared factory on placement and removal. The stone template itself
         // carries no block entity and does not need tracking during a bulk edit.
-        let place = |game: &mut sunrise_gameplay::game::ServerGame<'_>, block: &str, at| {
+        let place = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                     lp: &mut ServerTurn,
+                     block: &str,
+                     at| {
             let edit = single_cell_edit(game, at, block);
-            assert_eq!(level.edit_blocks(game, &edit), Ok(1));
-            BlockEntitiesHost::block_entity(game, level, vec3(at)).unwrap()
+            assert_eq!(
+                level.edit_blocks(&mut ServerAt { g: game, lp }, &edit),
+                Ok(1)
+            );
+            game.block_entity(lp, level, vec3(at)).unwrap()
         };
 
         // Immediate strict bulk fill fires `set_removed` once with the departing handle.
-        let bulk_immediate = place(game, KIND, AT);
+        let bulk_immediate = place(game, lp, KIND, AT);
         let to_air = single_cell_edit(game, AT, "minecraft:air");
-        assert_eq!(level.edit_blocks(game, &to_air), Ok(1));
+        assert_eq!(
+            level.edit_blocks(&mut ServerAt { g: game, lp }, &to_air),
+            Ok(1)
+        );
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(AT), bulk_immediate, kind())]
         );
 
         // Transactional strict bulk fill is silent on abort and fires once on root commit.
-        let bulk_tx = place(game, KIND, AT);
+        let bulk_tx = place(game, lp, KIND, AT);
         let aborted: Result<(), TransactionError<()>> =
-            (game as &mut dyn ServerHost).transaction(|host, _| {
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(level.edit_blocks(host, &to_air), Ok(1));
                 assert_eq!(press.removed.lock().unwrap().len(), 1);
                 Err(())
             });
         assert_eq!(aborted, Err(TransactionError::Aborted(())));
         assert_eq!(press.removed.lock().unwrap().len(), 1);
-        assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
-            Some(bulk_tx)
-        );
+        assert_eq!(game.block_entity(lp, level, vec3(AT)), Some(bulk_tx));
 
-        let committed: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
-            .transaction(|host, _| {
+        let committed: Result<(), TransactionError<()>> =
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, _| {
                 assert_eq!(level.edit_blocks(host, &to_air), Ok(1));
                 assert_eq!(press.removed.lock().unwrap().len(), 1);
                 Ok(())
@@ -411,14 +437,14 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
 
         // `/setblock` (normal and strict) retires the old handle exactly once.
         press.removed.lock().unwrap().clear();
-        let cmd_normal = place(game, KIND, AT);
-        assert!(game.run_command("setblock 1 64 2 minecraft:air"));
+        let cmd_normal = place(game, lp, KIND, AT);
+        assert!(game.run_command(lp, "setblock 1 64 2 minecraft:air"));
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(AT), cmd_normal, kind())]
         );
-        let cmd_strict = place(game, KIND, AT);
-        assert!(game.run_command("setblock 1 64 2 minecraft:dirt strict"));
+        let cmd_strict = place(game, lp, KIND, AT);
+        assert!(game.run_command(lp, "setblock 1 64 2 minecraft:dirt strict"));
         assert_eq!(
             *press.removed.lock().unwrap(),
             [
@@ -429,33 +455,30 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
 
         // Same-state `/clone` displacement retires the prior destination generation once.
         press.removed.lock().unwrap().clear();
-        let source = place(game, KIND, AT);
-        let displaced = place(game, KIND, OTHER);
-        assert!(game.run_command("clone 1 64 2 1 64 2 3 64 2"));
+        let source = place(game, lp, KIND, AT);
+        let displaced = place(game, lp, KIND, OTHER);
+        assert!(game.run_command(lp, "clone 1 64 2 1 64 2 3 64 2"));
         assert_eq!(
             *press.removed.lock().unwrap(),
             [(vec3(OTHER), displaced, kind())]
         );
-        let newcomer = BlockEntitiesHost::block_entity(game, level, vec3(OTHER)).unwrap();
+        let newcomer = game.block_entity(lp, level, vec3(OTHER)).unwrap();
         assert_ne!(newcomer, displaced);
-        assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
-            Some(source)
-        );
+        assert_eq!(game.block_entity(lp, level, vec3(AT)), Some(source));
 
         // Transactional fluid replacement is silent on abort and retires once on root commit.
         press.removed.lock().unwrap().clear();
         let dirt = default_state(game, "minecraft:dirt");
         for x in 0..4 {
             for z in 0..4 {
-                game.world.set(x, AT.1 - 1, z, dirt).unwrap();
+                lp.common.lv.world.set(x, AT.1 - 1, z, dirt).unwrap();
             }
         }
         let water = mod_api::__private::fluid_key("minecraft:water").unwrap();
         let flower = (2, 64, 2);
-        let fluid_press = place(game, FLOWER, flower);
-        let fluid_abort: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
-            .transaction(|host, tx| {
+        let fluid_press = place(game, lp, FLOWER, flower);
+        let fluid_abort: Result<(), TransactionError<()>> =
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, tx| {
                 assert_eq!(
                     level.place_fluid(host, vec3(flower), water, None, false, tx),
                     Ok(true)
@@ -466,12 +489,12 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
         assert_eq!(fluid_abort, Err(TransactionError::Aborted(())));
         assert!(press.removed.lock().unwrap().is_empty());
         assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(flower)),
+            game.block_entity(lp, level, vec3(flower)),
             Some(fluid_press)
         );
 
-        let fluid_commit: Result<(), TransactionError<()>> = (game as &mut dyn ServerHost)
-            .transaction(|host, tx| {
+        let fluid_commit: Result<(), TransactionError<()>> =
+            (&mut ServerAt { g: game, lp } as &mut dyn ServerHost).transaction(|host, tx| {
                 assert_eq!(
                     level.place_fluid(host, vec3(flower), water, None, false, tx),
                     Ok(true)
@@ -485,25 +508,19 @@ fn strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement() {
             [(vec3(flower), fluid_press, kind())]
         );
 
-        assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(flower)),
-            None
-        );
+        assert_eq!(game.block_entity(lp, level, vec3(flower)), None);
 
         // Chunk unload and level clear do not fire `set_removed`.
         press.removed.lock().unwrap().clear();
-        assert_eq!(
-            BlockEntitiesHost::block_entity(game, level, vec3(AT)),
-            Some(source)
-        );
-        game.world.block_entities.unload_column((0, 0));
-        assert_eq!(BlockEntitiesHost::block_entity(game, level, vec3(AT)), None);
-        game.with_level(|_, level, _| level.drain_retired_mod_block_entities());
+        assert_eq!(game.block_entity(lp, level, vec3(AT)), Some(source));
+        lp.common.lv.world.block_entities.unload_column((0, 0));
+        assert_eq!(game.block_entity(lp, level, vec3(AT)), None);
+        game.with_level(lp, |_, level, _| level.drain_retired_mod_block_entities());
         assert!(press.removed.lock().unwrap().is_empty());
 
-        let _cleared = place(game, KIND, (4, 64, 2));
-        game.world.block_entities.clear();
-        game.with_level(|_, level, _| level.drain_retired_mod_block_entities());
+        let _cleared = place(game, lp, KIND, (4, 64, 2));
+        lp.common.lv.world.block_entities.clear();
+        game.with_level(lp, |_, level, _| level.drain_retired_mod_block_entities());
         assert!(press.removed.lock().unwrap().is_empty());
     });
 }

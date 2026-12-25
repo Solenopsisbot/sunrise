@@ -201,7 +201,7 @@ fn expired_lease_retires_once_but_a_returned_or_unloaded_lease_stays_silent() {
 }
 
 #[test]
-fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort() {
+fn transaction_journals_defer_deduplicate_cancel_on_restore_and_discard_on_abort() {
     with_fixture(|press, _silent| {
         let mut entities = filtered_entities();
         let a = (1, 64, 1);
@@ -214,11 +214,11 @@ fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort()
         let gb = entities.generation(&b).unwrap();
 
         // Outer frame removes A; nested frame removes B and aborts; outer commits only A.
-        entities.push_retirement_frame();
+        entities.defer_retirement();
         entities.remove(&a);
         assert!(!entities.has_retired_mods());
 
-        entities.push_retirement_frame();
+        let inner = entities.retirement_offset();
         let removed_b = entities.remove(&b).unwrap();
         entities.insert(c, mod_entity(PRESS));
         assert!(!entities.has_retired_mods());
@@ -227,11 +227,11 @@ fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort()
         entities.remove_without_retirement(&c);
         entities.insert(b, removed_b);
         entities.restore_generation(b, gb);
-        entities.close_retirement_frame(false);
+        entities.rewind_retirements(inner);
         assert!(!entities.has_retired_mods());
 
         // Commit outer: only A is promoted.
-        entities.close_retirement_frame(true);
+        entities.publish_retirement();
         assert_eq!(
             drain_all(&mut entities),
             [RetiredModBlockEntity {
@@ -242,38 +242,36 @@ fn transaction_frames_defer_deduplicate_cancel_on_restore_and_discard_on_abort()
         );
 
         // Nested commit inside outer abort stays completely silent.
-        entities.push_retirement_frame();
-        entities.push_retirement_frame();
+        entities.defer_retirement();
+        let outer = entities.retirement_offset();
         let removed_b2 = entities.remove(&b).unwrap();
-        entities.close_retirement_frame(true);
         assert!(!entities.has_retired_mods());
         entities.insert(b, removed_b2);
         entities.restore_generation(b, gb);
-        entities.close_retirement_frame(false);
+        entities.rewind_retirements(outer);
+        entities.publish_retirement();
         assert!(!entities.has_retired_mods());
 
         // Restoring a retired entity during commit cancels its deferred retirement.
-        entities.push_retirement_frame();
+        entities.defer_retirement();
         let removed_b3 = entities.remove(&b).unwrap();
         entities.insert(b, removed_b3);
         entities.restore_generation(b, gb);
         entities.reattach_retired(b, gb);
-        entities.close_retirement_frame(true);
+        entities.publish_retirement();
         assert!(!entities.has_retired_mods());
 
         // Commit replay temporarily restores B, then removes it again after C.
         entities.insert(c, mod_entity(PRESS));
         let gc = entities.generation(&c).unwrap();
-        entities.push_retirement_frame();
+        entities.defer_retirement();
         let row = entities.remove(&b).unwrap();
         entities.remove(&c);
         entities.insert(b, row);
         entities.restore_generation(b, gb);
-        entities.push_retirement_frame();
         entities.remove(&b);
-        entities.close_retirement_frame(true);
         assert!(!entities.has_retired_mods());
-        entities.close_retirement_frame(true);
+        entities.publish_retirement();
         assert_eq!(
             drain_all(&mut entities),
             [

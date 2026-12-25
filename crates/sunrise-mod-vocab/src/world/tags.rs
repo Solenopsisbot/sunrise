@@ -237,7 +237,7 @@ pub trait Tags {
     fn block_tags(&self, _block: BlockKey) -> Option<Vec<Identifier>> {
         None
     }
-    /// Whether `fluid` is in the current fluid tag (`FluidState.is(TagKey)`). An unknown tag
+    /// Whether `fluid` is in the current fluid tag (`FluidState::is(TagKey)`). An unknown tag
     /// is false; unavailable authoritative tags or fluid mappings answer None.
     fn fluid_in_tag(&self, _fluid: FluidKey, _tag: TagKey<FluidKey>) -> Option<bool> {
         unimplemented!("Tags::fluid_in_tag")

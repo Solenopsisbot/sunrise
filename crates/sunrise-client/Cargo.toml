@@ -181,6 +181,7 @@ workspace = true
 [dev-dependencies]
 # The prepared-root boundary and its input lists, for unit tests.
 sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
+sunrise-entity-data = { path = "../sunrise-entity-data", features = ["test-support"] }
 sunrise-gameplay-common = { path = "../sunrise-gameplay-common", features = ["test-support"] }
 # Resource fixtures temporarily publish process-wide palette state.
 sunrise-level = { path = "../sunrise-level", features = ["test-support"] }
