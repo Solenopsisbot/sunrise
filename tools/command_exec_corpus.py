@@ -541,6 +541,65 @@ def player_state():
     ]
 
 
+def random_tick_kernel():
+    """A sampled single-position tickChunk kernel: block step, then the original state's fluid step."""
+    return [
+        *setup('/gamerule random_tick_speed 0',
+               '/fill 0 208 0 8 212 8 minecraft:air',
+               '/setblock 1 208 1 minecraft:farmland[moisture=7]',
+               '/setblock 1 209 1 minecraft:wheat[age=0]'),
+        # A seeded block transition: wheat draws on the level random and matures within 4096 ticks.
+        {'op': 'sync_randoms', 'uniquifier': 7963, 'entity_id': 7_963_000, 'level_seed': 7963},
+        cmd('/execute if block 1 209 1 minecraft:wheat[age=0]', expect_result=1),
+        {'op': 'random_tick', 'pos': [1, 209, 1], 'n': 4096, 'record': True},
+        cmd('/execute if block 1 209 1 minecraft:wheat[age=7]', expect_result=1),
+        # An ineligible block state: stone is not randomly ticking, so the kernel leaves it alone.
+        cmd('/setblock 3 209 3 minecraft:stone', False),
+        {'op': 'random_tick', 'pos': [3, 209, 3], 'n': 64, 'record': True},
+        cmd('/execute if block 3 209 3 minecraft:stone', expect_result=1),
+        # Block step and separate fluid step both run LavaFluid.randomTick: two draws, two fires.
+        *setup('/fill 4 209 4 6 209 6 minecraft:oak_planks',
+               '/setblock 5 209 5 minecraft:lava',
+               '/fill 4 210 4 6 211 6 minecraft:air'),
+        {'op': 'sync_randoms', 'uniquifier': 7964, 'entity_id': 7_964_000, 'level_seed': 3},
+        cmd('/execute if block 5 209 5 minecraft:lava', expect_result=1),
+        cmd('/execute unless block 4 210 4 minecraft:fire', expect_result=1),
+        cmd('/execute unless block 6 210 4 minecraft:fire', expect_result=1),
+        {'op': 'random_tick', 'pos': [5, 209, 5], 'n': 1, 'record': True},
+        cmd('/execute if block 6 210 4 minecraft:fire', expect_result=1),
+        cmd('/execute if block 4 210 4 minecraft:fire', expect_result=1),
+        # The owner's level is the tick's level: the same pair ticks the Nether, not the Overworld.
+        *setup('/execute in minecraft:the_nether run tp @s 8.5 230 8.5'),
+        {'op': 'settle'},
+        *setup('/fill 4 209 4 6 209 6 minecraft:oak_planks',
+               '/setblock 5 209 5 minecraft:lava',
+               '/fill 4 210 4 6 211 6 minecraft:air'),
+        {'op': 'sync_randoms', 'uniquifier': 7965, 'entity_id': 7_965_000, 'level_seed': 3},
+        cmd('/execute if block 5 209 5 minecraft:lava', expect_result=1),
+        cmd('/execute unless block 4 210 4 minecraft:fire', expect_result=1),
+        cmd('/execute unless block 6 210 4 minecraft:fire', expect_result=1),
+        {'op': 'random_tick', 'pos': [5, 209, 5], 'n': 1, 'record': True},
+        cmd('/execute if block 6 210 4 minecraft:fire', expect_result=1),
+        cmd('/execute if block 4 210 4 minecraft:fire', expect_result=1),
+        # The queued push is the owner's level's: dry farmland pushes its stand up in the Nether.
+        *setup('/setblock 9 209 9 minecraft:farmland[moisture=0]',
+               '/fill 8 210 8 10 210 10 minecraft:air',
+               '/summon minecraft:armor_stand 9.5 209.9375 9.5 '
+               '{UUID:[I;7963,0,0,1],NoGravity:1b}'),
+        cmd('/execute if block 9 209 9 minecraft:farmland[moisture=0]', expect_result=1),
+        {'op': 'random_tick', 'pos': [9, 209, 9], 'n': 1, 'record': True},
+        cmd('/execute if block 9 209 9 minecraft:dirt', expect_result=1),
+        cmd('/data get entity 00001f1b-0000-0000-0000-000000000001 Pos[1]'),
+        *setup('/kill @e[type=minecraft:armor_stand,x=8,y=209,z=8,dx=2,dy=4,dz=2]',
+               '/fill 8 209 8 10 210 10 minecraft:air'),
+        *setup('/fill 4 209 4 6 211 6 minecraft:air',
+               '/execute in minecraft:overworld run tp @s 8.5 230 8.5'),
+        {'op': 'settle'},
+        *setup('/fill 0 208 0 8 212 8 minecraft:air',
+               '/gamerule random_tick_speed 3'),
+    ]
+
+
 def world_blocks():
     return [
         cmd('/setblock 2 205 2 minecraft:stone'),
@@ -9781,6 +9840,7 @@ def groups():
         ('item equipment slot access', item_equipment_slot_access()),
         ('experience level boundaries', experience_level_boundaries()),
         ('blocks and border', world_blocks()),
+        ('random tick kernel', random_tick_kernel()),
         ('setblock destroy air', setblock_destroy_air()),
         ('block predicate NBT', block_predicate_nbt()),
         ('forceload query order', forceload_query_order()),

@@ -115,6 +115,9 @@ mod clone_block_ticks_tests;
 #[path = "game/modding/consume_effect_dispatch_tests.rs"]
 mod consume_effect_dispatch_tests;
 #[cfg(test)]
+#[path = "game/modding/consume_effect_incarnation_tests.rs"]
+mod consume_effect_incarnation_tests;
+#[cfg(test)]
 #[path = "game/interface/contained_fluid_tests.rs"]
 mod contained_fluid_tests;
 #[cfg(test)]
@@ -316,11 +319,20 @@ mod native_knockback_credit_site_tests;
 #[path = "game/modding/native_level_block_states_tests.rs"]
 mod native_level_block_states_tests;
 #[cfg(test)]
+#[path = "game/modding/native_level_bonemeal_tests.rs"]
+mod native_level_bonemeal_tests;
+#[cfg(test)]
+#[path = "game/modding/native_level_move_entities_tests.rs"]
+mod native_level_move_entities_tests;
+#[cfg(test)]
 #[path = "game/modding/native_live_holder_tests.rs"]
 mod native_live_holder_tests;
 #[cfg(test)]
 #[path = "game/modding/native_living_renderers_tests.rs"]
 mod native_living_renderers_tests;
+#[cfg(test)]
+#[path = "game/modding/native_push_entities_up_tests.rs"]
+mod native_push_entities_up_tests;
 
 #[cfg(test)]
 #[path = "game/modding/native_living_travel_sweep_tests.rs"]
@@ -427,6 +439,9 @@ mod setblock_order_tests;
 #[cfg(test)]
 #[path = "game/modding/slot_pickup_tests.rs"]
 mod slot_pickup_tests;
+#[cfg(test)]
+#[path = "game/modding/soil_query_guard_tests.rs"]
+mod soil_query_guard_tests;
 #[cfg(test)]
 #[path = "game/mobs/spawn_yaw_tests.rs"]
 mod spawn_yaw_tests;
@@ -606,6 +621,23 @@ pub(crate) fn run_with(
     {
         sunrise_level::spans::record_here(true);
     }
+    #[cfg(feature = "client")]
+    let startup_capture = options
+        .benchmark_profile
+        .filter(|profile| profile.startup && options.execution_role.is_client())
+        .map(|profile| {
+            let mut capture = sunrise_client::client_perf::StartupCapture::start(
+                &sunrise_gameplay_common::game::profile_capture_common::reports_dir(),
+                options
+                    .spikes
+                    .unwrap_or(sunrise_client::client_perf::SLOW_FRAME_MS),
+                profile.threads,
+                sunrise_sim::perf_types::GpuSwitch::Off,
+            )?;
+            capture.mark("startup.resources.begin");
+            Ok::<_, std::io::Error>(capture)
+        })
+        .transpose()?;
     let vanilla_root = options.resources.clone();
     // Saves from before 1.13 upgrade with vanilla's tables, prepared from the player's jar.
     sunrise_world::datafix::set_resources(
@@ -809,7 +841,13 @@ pub(crate) fn run_with(
     let (settings, workers) = match startup {
         #[cfg(feature = "client")]
         StartupSettings::Desktop(early_settings) => {
-            return run_desktop(options, *early_settings, vanilla_root, started);
+            return run_desktop(
+                options,
+                *early_settings,
+                vanilla_root,
+                started,
+                startup_capture,
+            );
         }
         StartupSettings::Server(settings, workers) => (settings, workers.count()),
     };
@@ -853,6 +891,7 @@ fn run_desktop(
     mut early_settings: Settings,
     vanilla_root: std::path::PathBuf,
     started: Instant,
+    mut startup_capture: Option<sunrise_client::client_perf::StartupCapture>,
 ) -> Result<()> {
     let serve_integrated: sunrise_gameplay_common::game::integrated_link::Serve =
         |res, pack, options, settings, launch, flags, tasks, ready, resolver| {
@@ -901,6 +940,9 @@ fn run_desktop(
         &Progress::new(),
         &options.mods,
     )?;
+    if let Some(capture) = &mut startup_capture {
+        capture.mark("startup.resources.end");
+    }
     options.resources = loaded.root.clone();
     let resources = loaded.resources;
     let audio = if !options.execution_role.is_client() || options.headless {
@@ -925,6 +967,7 @@ fn run_desktop(
         std::mem::take(&mut loaded.client_applies),
         loaded.entity_models,
         None,
+        startup_capture,
         serve_integrated,
         run_component_harness_on_server,
         session_verifier(),
@@ -953,9 +996,7 @@ pub mod server_side;
 mod sign_use_tests;
 
 #[cfg(test)]
-pub(crate) use server_side::{
-    entity_server, game_tests, native_entity_refs, native_guest_turn_tests,
-};
+pub(crate) use server_side::{game_tests, native_entity_refs, native_guest_turn_tests};
 
 #[path = "game/runtime/transactions.rs"]
 #[doc(hidden)]

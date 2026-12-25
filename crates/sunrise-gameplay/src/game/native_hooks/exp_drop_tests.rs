@@ -83,37 +83,57 @@ fn a_part_samples_experience_from_the_levels_own_stream() {
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         with_game_at(root, |game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let ore = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:diamond_ore")
-                .unwrap();
-            let pos = BlockPos::new(1, 64, 1);
-            // One break's experience through `Block.dropResources` with no stacks to draw offsets.
-            let break_experience = |game: &mut crate::game::ServerGame<'_>| {
-                game.with_level(|_, level, _| {
-                    let block_entity = level.resident_block_entity(pos);
-                    level.block_dropped(pos, ore, None, None, block_entity, Vec::new(), None)
-                })
-                .experience
-            };
-            game.world.random = LevelRandom::for_level(LegacyRandom::new(7));
-            // Independent expected answers from `LegacyRandom::new(7)` across two consecutive breaks.
-            let mut vanilla = LegacyRandom::new(7);
-            let first = sample(&mut vanilla);
-            let second = sample(&mut vanilla);
-            assert_eq!(break_experience(game), first);
-            assert_eq!(break_experience(game), second);
-            // Both breaks left their draws on the stream the game keeps, and nothing else drew.
-            assert_eq!(
-                game.world.random.clone().next_int_bound(4).unwrap(),
-                vanilla.next_int_bound(4).unwrap()
-            );
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let ore = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:diamond_ore")
+                    .unwrap();
+                let pos = BlockPos::new(1, 64, 1);
+                // One break's experience through `Block.dropResources` with no stacks to draw offsets.
+                let break_experience =
+                    |game: &mut crate::game::ServerGame<'_>,
+                     lp: &mut crate::game::server_side::ServerTurn| {
+                        game.with_level(lp, |_, level, _| {
+                            let block_entity = level.resident_block_entity(pos);
+                            level.block_dropped(
+                                pos,
+                                ore,
+                                None,
+                                None,
+                                block_entity,
+                                Vec::new(),
+                                None,
+                            )
+                        })
+                        .experience
+                    };
+                *lp.common.lv.world.random.get_mut() = LevelRandom::for_level(LegacyRandom::new(7));
+                // Independent expected answers from `LegacyRandom::new(7)` across two consecutive breaks.
+                let mut vanilla = LegacyRandom::new(7);
+                let first = sample(&mut vanilla);
+                let second = sample(&mut vanilla);
+                assert_eq!(break_experience(game, lp), first);
+                assert_eq!(break_experience(game, lp), second);
+                // Both breaks left their draws on the stream the game keeps, and nothing else drew.
+                assert_eq!(
+                    lp.common
+                        .lv
+                        .world
+                        .random
+                        .get_mut()
+                        .next_int_bound(4)
+                        .unwrap(),
+                    vanilla.next_int_bound(4).unwrap()
+                );
+            })
         });
     });
 }
@@ -135,88 +155,116 @@ fn a_player_break_samples_after_item_positions_and_skips_aborted_breaks() {
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         with_game_at(root, |game| {
-            game.options.dedicated = Some(Vec::new());
-            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(1.5, 64.0, 2.5)));
-            game.player.as_mut().unwrap().ground.on_ground = true;
-            game.creative = false;
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(ChunkPos::new(0, 0))
-                .unwrap();
-            let ore = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:diamond_ore")
-                .unwrap();
-            let pos = [1, 64, 1];
-            let pickaxe = ItemStack::new("minecraft:diamond_pickaxe", 1);
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                let mut body = PlayerMotion::new(game.motion, Vec3::new(1.5, 64.0, 2.5));
+                body.ground.on_ground = true;
+                lp.common.pl.player.set_live(body);
+                lp.common.pl.creative = false;
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                lp.common
+                    .lv
+                    .block_ticks
+                    .add_empty_chunk(ChunkPos::new(0, 0))
+                    .unwrap();
+                let ore = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:diamond_ore")
+                    .unwrap();
+                let pos = [1, 64, 1];
+                let pickaxe = ItemStack::new("minecraft:diamond_pickaxe", 1);
 
-            // Accepted survival break: `popResource` draws item offsets before `exp_drop` samples.
-            game.world.set(pos[0], pos[1], pos[2], ore).unwrap();
-            *game.held_mut() = Some(pickaxe.clone());
-            game.entities.dropped.clear();
-            game.entities.orbs.clear();
-            draw.0.lock().unwrap().clear();
-            game.world.random = LevelRandom::for_level(LegacyRandom::new(7));
-            let mut vanilla = LegacyRandom::new(7);
-            let expected_pos = vanilla_pop_position(&mut vanilla, pos);
-            let expected_xp = sample(&mut vanilla);
-            let mut remaining = expected_xp;
-            while remaining > 0 {
-                let split = ExperienceOrb::split(remaining);
-                remaining -= split;
-                let _ = vanilla.next_int_bound(40).unwrap();
-            }
-            assert!(game.player_break_block(pos, None).unwrap());
-            assert_eq!(game.entities.dropped.len(), 1);
-            assert_eq!(&*game.entities.dropped[0].stack.item, "minecraft:diamond");
-            assert_eq!(game.entities.dropped[0].core.position, expected_pos);
-            assert_eq!(draw.0.lock().unwrap().as_slice(), &[expected_xp]);
-            let orb_total: u32 = game
-                .entities
-                .orbs
-                .iter()
-                .map(|orb| orb.value.max(0) as u32 * orb.count)
-                .sum();
-            assert_eq!(orb_total, expected_xp);
-            assert_eq!(game.world.random.next_int(), vanilla.next_int());
+                // Accepted survival break: `popResource` draws item offsets before `exp_drop` samples.
+                lp.common.lv.world.set(pos[0], pos[1], pos[2], ore).unwrap();
+                *game.held_mut(&mut lp.common) = Some(pickaxe.clone());
+                assert!(lp.common.lv.bodies.items.is_empty());
+                assert!(lp.common.lv.bodies.orbs.is_empty());
+                draw.0.lock().unwrap().clear();
+                *lp.common.lv.world.random.get_mut() = LevelRandom::for_level(LegacyRandom::new(7));
+                let mut vanilla = LegacyRandom::new(7);
+                let expected_pos = vanilla_pop_position(&mut vanilla, pos);
+                let expected_xp = sample(&mut vanilla);
+                let mut remaining = expected_xp;
+                while remaining > 0 {
+                    let split = ExperienceOrb::split(remaining);
+                    remaining -= split;
+                    let _ = vanilla.next_int_bound(40).unwrap();
+                }
+                assert!(game.player_break_block(lp, pos, None).unwrap());
+                assert_eq!(lp.common.lv.bodies.items.iter().len(), 1);
+                let (key, item) = lp.common.lv.bodies.items.iter().next().unwrap();
+                assert_eq!(&*item.stack.item, "minecraft:diamond");
+                assert_eq!(
+                    lp.common.lv.store.base(key).unwrap().position(),
+                    expected_pos
+                );
+                assert_eq!(draw.0.lock().unwrap().as_slice(), &[expected_xp]);
+                let orb_total: u32 = lp
+                    .common
+                    .lv
+                    .bodies
+                    .orbs
+                    .iter()
+                    .map(|(_, orb)| orb.value.max(0) as u32 * orb.count)
+                    .sum();
+                assert_eq!(orb_total, expected_xp);
+                assert_eq!(
+                    lp.common.lv.world.random.get_mut().next_int(),
+                    vanilla.next_int()
+                );
 
-            // Canceled `break_block` must neither invoke `exp_drop` nor advance the level random.
-            game.world.set(pos[0], pos[1], pos[2], ore).unwrap();
-            *game.held_mut() = Some(pickaxe.clone());
-            draw.0.lock().unwrap().clear();
-            cancel.store(true, Ordering::Relaxed);
-            game.world.random = LevelRandom::for_level(LegacyRandom::new(11));
-            let mut untouched = LegacyRandom::new(11);
-            assert!(!game.player_break_block(pos, None).unwrap());
-            assert_eq!(game.world.block(pos[0], pos[1], pos[2]), ore);
-            assert!(draw.0.lock().unwrap().is_empty());
-            assert_eq!(game.world.random.next_int(), untouched.next_int());
-            cancel.store(false, Ordering::Relaxed);
+                // Canceled `break_block` must neither invoke `exp_drop` nor advance the level random.
+                lp.common.lv.world.set(pos[0], pos[1], pos[2], ore).unwrap();
+                *game.held_mut(&mut lp.common) = Some(pickaxe.clone());
+                draw.0.lock().unwrap().clear();
+                cancel.store(true, Ordering::Relaxed);
+                *lp.common.lv.world.random.get_mut() =
+                    LevelRandom::for_level(LegacyRandom::new(11));
+                let mut untouched = LegacyRandom::new(11);
+                assert!(!game.player_break_block(lp, pos, None).unwrap());
+                assert_eq!(lp.common.lv.world.block(pos[0], pos[1], pos[2]), ore);
+                assert!(draw.0.lock().unwrap().is_empty());
+                assert_eq!(
+                    lp.common.lv.world.random.get_mut().next_int(),
+                    untouched.next_int()
+                );
+                cancel.store(false, Ordering::Relaxed);
 
-            // Non-harvesting survival break (bare hand) must leave `exp_drop` and level random untouched.
-            game.world.set(pos[0], pos[1], pos[2], ore).unwrap();
-            *game.held_mut() = None;
-            draw.0.lock().unwrap().clear();
-            game.world.random = LevelRandom::for_level(LegacyRandom::new(13));
-            let mut untouched = LegacyRandom::new(13);
-            assert!(game.player_break_block(pos, None).unwrap());
-            assert!(draw.0.lock().unwrap().is_empty());
-            assert_eq!(game.world.random.next_int(), untouched.next_int());
+                // Non-harvesting survival break (bare hand) must leave `exp_drop` and level random untouched.
+                lp.common.lv.world.set(pos[0], pos[1], pos[2], ore).unwrap();
+                *game.held_mut(&mut lp.common) = None;
+                draw.0.lock().unwrap().clear();
+                *lp.common.lv.world.random.get_mut() =
+                    LevelRandom::for_level(LegacyRandom::new(13));
+                let mut untouched = LegacyRandom::new(13);
+                assert!(game.player_break_block(lp, pos, None).unwrap());
+                assert!(draw.0.lock().unwrap().is_empty());
+                assert_eq!(
+                    lp.common.lv.world.random.get_mut().next_int(),
+                    untouched.next_int()
+                );
 
-            // Creative break must leave `exp_drop` and level random untouched.
-            game.world.set(pos[0], pos[1], pos[2], ore).unwrap();
-            game.creative = true;
-            *game.held_mut() = Some(pickaxe);
-            draw.0.lock().unwrap().clear();
-            game.world.random = LevelRandom::for_level(LegacyRandom::new(17));
-            let mut untouched = LegacyRandom::new(17);
-            assert!(game.player_break_block(pos, None).unwrap());
-            assert!(draw.0.lock().unwrap().is_empty());
-            assert_eq!(game.world.random.next_int(), untouched.next_int());
+                // Creative break must leave `exp_drop` and level random untouched.
+                lp.common.lv.world.set(pos[0], pos[1], pos[2], ore).unwrap();
+                lp.common.pl.creative = true;
+                *game.held_mut(&mut lp.common) = Some(pickaxe);
+                draw.0.lock().unwrap().clear();
+                *lp.common.lv.world.random.get_mut() =
+                    LevelRandom::for_level(LegacyRandom::new(17));
+                let mut untouched = LegacyRandom::new(17);
+                assert!(game.player_break_block(lp, pos, None).unwrap());
+                assert!(draw.0.lock().unwrap().is_empty());
+                assert_eq!(
+                    lp.common.lv.world.random.get_mut().next_int(),
+                    untouched.next_int()
+                );
+            })
         });
     });
 }
