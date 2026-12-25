@@ -95,7 +95,7 @@ impl MotionWorld<'_, '_, '_> {
             && (self.player.shift_key_down || !self.can_fit_pose(Pose::Standing)?);
         Ok(())
     }
-    /// Dry Player.updatePlayerPose after movement: crawl when neither standing
+    /// Dry Player::updatePlayerPose after movement: crawl when neither standing
     /// nor crouching fits; leave the current pose if even crawling cannot fit.
     /// A pose a mod holds (`PlayerMotion::held_pose`) is taken as it is, fitting or not: the
     /// mod chose it.
@@ -191,7 +191,7 @@ impl MotionWorld<'_, '_, '_> {
         self.player.fall_flying = false;
         self.player.fall_fly_ticks = 0;
     }
-    /// `Player.updatePlayerPose` for a passenger.
+    /// `Player::updatePlayerPose` for a passenger.
     fn passenger_sits_up(&mut self) -> Result<()> {
         self.update_player_pose()?;
         // A cushion's seat puts the feet in the support block, so neither

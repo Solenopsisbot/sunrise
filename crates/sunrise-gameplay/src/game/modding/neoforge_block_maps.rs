@@ -105,7 +105,7 @@ pub(in crate::game::server_side) fn load_transform_maps<'providers>(
                 let Some(object) = value.as_object() else {
                     return Err("transformable must be an object".into());
                 };
-                let mut entries = BTreeMap::new();
+                let mut entries = BTreeMap::new(); // LOOKUP
                 if let (Some(transformer), Some(data)) =
                     (object.get("transformer"), object.get("transform_data"))
                 {
@@ -206,6 +206,7 @@ pub(in crate::game::server_side) fn load_transform_maps<'providers>(
     if let Some(mut by_map) = loaded.remove("minecraft:block_transformer")
         && let Some(entries) = by_map.remove(BLOCK_TRANSFORM_APPENDERS_ID)
     {
+        // ORDER-FREE: sorted keys
         for (transformer_id, value) in entries {
             if let TransformMapValue::Appender(items) = value {
                 let tag = Tag::List(items.iter().map(Transform::to_tag).collect());
@@ -224,6 +225,7 @@ pub(in crate::game::server_side) fn load_transform_maps<'providers>(
     if let Some(mut by_map) = loaded.remove("minecraft:block")
         && let Some(entries) = by_map.remove(TRANSFORMABLES_ID)
     {
+        // ORDER-FREE: sorted keys
         for (block_id, value) in entries {
             if let TransformMapValue::Transformable(map) = value {
                 let tag = if map.len() == 1 {

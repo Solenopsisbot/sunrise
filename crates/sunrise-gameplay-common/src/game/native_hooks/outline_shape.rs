@@ -1,7 +1,7 @@
 //! The `outline_shape` Part method (vanilla `BlockBehaviour.getShape` with a scoped read host).
 use super::LevelView;
 use crate::game::{
-    api_values::{TryIntoApi, TryIntoEngine, block_state},
+    api_values::{TryIntoApi, block_state},
     mod_api_host::SidedLevel,
     native_level_signals::ReadLevel,
 };
@@ -64,241 +64,14 @@ pub(in crate::game) fn outline_shape_busy() -> bool {
     OUTLINE_BUSY.get()
 }
 
-/// Scoped read-only level host for `BlockPart::outline_shape`, delegating handle reads to `ReadLevel`.
-pub struct OutlineReadLevel<'v, 'g, G: crate::game::SideGame<'g>> {
+/// The level of the caller's turn, including a client whose level is still opening.
+pub fn turn_level<'v, 'g, G: crate::game::SideGame<'g>>(
+    lp: &'v crate::game::Turn<G::TurnSide>,
     game: &'v G,
-    level: Option<mod_api::LevelRef>,
-    world: &'v World,
-    dim: crate::game::Dim,
-    resource: std::marker::PhantomData<&'g ()>,
-}
-
-impl<'v, 'g, G: crate::game::SideGame<'g>> OutlineReadLevel<'v, 'g, G> {
-    pub fn new(
-        game: &'v G,
-        level: Option<mod_api::LevelRef>,
-        world: &'v World,
-        dimension: &str,
-    ) -> Self {
-        Self {
-            game,
-            level,
-            world,
-            dim: crate::game::Dim::from_id(dimension),
-            resource: std::marker::PhantomData,
-        }
-    }
-
-    #[inline]
-    fn read_level(&self) -> Option<ReadLevel<'v, 'g, G>> {
-        self.level
-            .map(|level| ReadLevel::new(self.game, level, self.world))
-    }
-}
-
-crate::game::native_tags::impl_tags!(
-    OutlineReadLevel<'_, 'g, G>,
-    level,
-    level.game.native_tag_items(),
-    level.game.loaded_biome_keys(),
-    level.game.side_custom_tag_source();
-    generics('g, G: crate::game::SideGame<'g>)
-);
-
-impl<'g, G: crate::game::SideGame<'g>> SidedLevel for OutlineReadLevel<'_, 'g, G> {
-    #[inline]
-    fn client_side(&self) -> bool {
-        !self.game.is_logical_server()
-    }
-}
-
-impl<'g, G: crate::game::SideGame<'g>> mod_api::LevelHost for OutlineReadLevel<'_, 'g, G> {
-    #[inline]
-    fn block_states(&self) -> mod_api::BlockStates<'_> {
-        mod_api::BlockStates::of(<G::State as crate::game::Side>::as_block_states_backend(
-            self.game,
-        ))
-    }
-    #[inline]
-    fn block_face_sturdy(
-        &self,
-        pos: [i32; 3],
-        face: mod_api::BlockFace,
-        support: mod_api::SupportType,
-    ) -> Option<bool> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::block_face_sturdy(&r, pos, face, support))
-    }
-    #[inline]
-    fn can_see_sky(&self, pos: [i32; 3]) -> Option<bool> {
-        Some(crate::game::native_world_read_common::can_see_sky(
-            self.world, pos,
-        ))
-    }
-    #[inline]
-    fn block_entity(&self, pos: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::block_entity(&r, pos))
-    }
-    #[inline]
-    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::has_item_capability(&r, pos, side))
-    }
-    #[inline]
-    fn has_energy_capability(
-        &self,
-        pos: [i32; 3],
-        side: Option<mod_api::Direction>,
-    ) -> Option<bool> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::has_energy_capability(&r, pos, side))
-    }
-    #[inline]
-    fn container_size(&self, at: mod_api::BlockSide) -> Option<usize> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::container_size(&r, at))
-    }
-    #[inline]
-    fn lend_container_stack(
-        &self,
-        at: mod_api::BlockSide,
-        slot: usize,
-        read: &mut dyn for<'a> FnMut(mod_api::ItemStackView<'a>),
-    ) {
-        if let Some(r) = self.read_level() {
-            mod_api::LevelHost::lend_container_stack(&r, at, slot, read);
-        }
-    }
-    #[inline]
-    fn attachment_read_scope(&self) -> mod_api::AttachmentReadScope<'_> {
-        self.game.attachment_frame_borrow()
-    }
-    #[inline]
-    fn block_entity_part_snapshot(
-        &self,
-        entity: mod_api::BlockEntityRef,
-        namespace: &str,
-        name: &str,
-    ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
-        match self.read_level() {
-            Some(r) => mod_api::LevelHost::block_entity_part_snapshot(&r, entity, namespace, name),
-            None => Err(mod_api::PartStateError::Stale),
-        }
-    }
-    #[inline]
-    fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::block_entity_data(&r, entity))
-    }
-    #[inline]
-    fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
-        self.world.block(x, y, z).try_into_api().ok()
-    }
-    #[inline]
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
-        self.game
-            .pack
-            .assets
-            .registry
-            .state(state.try_into_engine(&()).ok()?)
-            .map(|s| &*s.name)
-    }
-    #[inline]
-    fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
-        self.game.block_state_id(name)?.try_into_api().ok()
-    }
-    #[inline]
-    fn block_state_default(&self, block: mod_api::BlockKey) -> Option<mod_api::BlockState> {
-        self.game.block_state_default(block)?.try_into_api().ok()
-    }
-    #[inline]
-    fn state_string(&self, state: mod_api::BlockState) -> Option<String> {
-        self.game
-            .block_state_string(state.try_into_engine(&()).ok()?)
-    }
-    #[inline]
-    fn min_y(&self) -> i32 {
-        self.world.shape.min_y
-    }
-    #[inline]
-    fn height(&self) -> i32 {
-        self.world.shape.height
-    }
-    #[inline]
-    fn tags(&self) -> &dyn mod_api::Tags {
-        self
-    }
-    #[inline]
-    fn fluid_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::FluidState> {
-        self.world
-            .is_loaded_at(x, y, z)
-            .then(|| self.world.block(x, y, z))
-            .and_then(|state| {
-                crate::game::native_block_tables::BlockTables::of(self.game.common())
-                    .block_state_fluid_state(state)
-                    .ok()
-                    .flatten()
-            })
-    }
-    #[inline]
-    fn state_with_property(
-        &self,
-        state: mod_api::BlockState,
-        key: &str,
-        value: &str,
-    ) -> Option<mod_api::BlockState> {
-        crate::game::native_hooks::with_property(
-            self.game.pack.assets.registry,
-            state.try_into_engine(&()).ok()?,
-            key,
-            value,
-        )?
-        .try_into_api()
-        .ok()
-    }
-    #[inline]
-    fn brightness(&self, layer: mod_api::LightLayer, pos: [i32; 3]) -> i32 {
-        crate::game::native_world_read_common::world_brightness(self.world, layer, pos)
-    }
-    #[inline]
-    fn raw_brightness(&self, pos: [i32; 3], sky_darken: i32) -> i32 {
-        self.brightness(mod_api::LightLayer::Block, pos).max(
-            self.brightness(mod_api::LightLayer::Sky, pos)
-                .wrapping_sub(sky_darken),
-        )
-    }
-    #[inline]
-    fn is_loaded(&self, [x, y, z]: [i32; 3]) -> bool {
-        self.world.is_loaded_at(x, y, z)
-    }
-    #[inline]
-    fn is_raining_at(&self, pos: [i32; 3]) -> bool {
-        self.read_level()
-            .is_some_and(|r| mod_api::LevelHost::is_raining_at(&r, pos))
-    }
-    #[inline]
-    fn is_raining(&self) -> Option<bool> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::is_raining(&r))
-    }
-    #[inline]
-    fn sky_darken(&self) -> Option<i32> {
-        self.read_level()
-            .and_then(|r| mod_api::LevelHost::sky_darken(&r))
-    }
-    #[inline]
-    fn dimension(&self) -> Option<mod_api::DimensionKey> {
-        Some(self.level.map_or_else(|| self.dim.key(), |l| l.dimension()))
-    }
-    #[inline]
-    fn game_time(&self) -> Option<i64> {
-        Some(self.game.common().world.game_time)
-    }
-    #[inline]
-    fn enabled_features(&self) -> mod_api::FeatureFlags {
-        mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
-    }
+) -> Option<ReadLevel<'v, 'g, G>> {
+    use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+    let level = game.side_level_ref(game.native_lifecycle.epoch()?, game.native_level_key(lp));
+    Some(ReadLevel::new(lp, game, level, &lp.common.lv.world))
 }
 
 impl LevelView<'_> {
@@ -376,23 +149,25 @@ pub fn empty_outline_query(dimension: &str) -> mod_api::CollisionQuery {
     mod_api::CollisionQuery::default().with_dimension(dimension)
 }
 
-/// Builds a [`mod_api::CollisionQuery`] for the acting player in `common`.
+/// Builds a [`mod_api::CollisionQuery`] for the acting player in the current turn.
 pub fn player_outline_query(
-    common: &crate::game::CommonGame<'_>,
+    lp: &crate::game::CommonTurn,
     own_entity_id: i32,
     dimension: &str,
 ) -> mod_api::CollisionQuery {
-    let entity = common
+    let entity = lp
+        .pl
         .player
         .as_ref()
         .map(|p| p.entity_id as u32)
         .filter(|&id| id != 0)
         .or_else(|| (own_entity_id != 0).then_some(own_entity_id as u32));
-    let bottom = common.player.as_ref().map(|p| p.position.y);
-    let descending = common.player.as_ref().is_some_and(|p| p.shift_key_down);
-    let held_item = common
+    let bottom = lp.pl.player.as_ref().map(|p| p.position.y);
+    let descending = lp.pl.player.as_ref().is_some_and(|p| p.shift_key_down);
+    let held_item = lp
+        .pl
         .inventory
-        .get(common.selected)
+        .get(lp.pl.selected)
         .and_then(Option::as_ref)
         .filter(|stack| stack.count > 0)
         .map(|stack| &*stack.item);
@@ -459,7 +234,6 @@ pub(in crate::game) fn with_outline_busy_for_test<R>(f: impl FnOnce() -> R) -> R
 }
 
 use crate::game::side_ops::modapi_modding::ModapiModdingSideGameExt as _;
-use crate::game::tables::WorldTablesExt as _;
 
 #[cfg(test)]
 mod tests {

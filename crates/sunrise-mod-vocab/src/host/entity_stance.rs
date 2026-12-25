@@ -87,7 +87,7 @@ pub trait EntityStanceBackendMut {
     /// client, and for kinds with no sprinting flag.
     fn entity_set_sprinting(&mut self, entity: EntityRef, sprinting: bool) -> bool;
     /// Side: server.
-    /// Sets the entity's pose (`Entity.setPose`): the pose goes out to the clients as the
+    /// Sets the entity's pose (`Entity::setPose`): the pose goes out to the clients as the
     /// synched `DATA_POSE`, and the entity's box and eye height follow
     /// `getDimensions(pose)` at once (`refreshDimensions`): sleeping is the fixed 0.2 box of
     /// every living entity, a player's box follows `Avatar.POSES`, any other pose a mob's
