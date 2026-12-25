@@ -12,6 +12,7 @@ use super::{
 use crate::{fluid::FluidState, registry::BlockStateId};
 use sunrise_core::{
     geometry::{Axis, Direction, Vec3, trig},
+    mth,
     position::BlockPos,
     random::RandomSource,
 };
@@ -213,13 +214,13 @@ pub(crate) fn ordered_by_nearest(yaw: f32, pitch: f32) -> [Direction; 6] {
 
 /// `Direction.fromYRot`.
 pub(crate) fn from_y_rot(yaw: f64) -> Direction {
-    let value = ((yaw / 90.0 + 0.5).floor() as i64 & 3) as i32;
+    let value = mth::floor(yaw / 90.0 + 0.5) & 3;
     super::query::from_2d(value)
 }
 
 /// `RotationSegment.convertToSegment(float)`.
 pub(crate) fn rotation_segment(degrees: f32) -> i32 {
-    ((degrees * (16.0 / 360.0) + 0.5).floor() as i32) & 15
+    mth::floor_f32(degrees * (16.0 / 360.0) + 0.5) & 15
 }
 /// `RotationSegment.convertToSegment(Direction)`.
 fn rotation_segment_of(direction: Direction) -> i32 {
@@ -639,7 +640,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     return Some(None);
                 }
                 let below_state = self.below_state(pos);
-                if !b.in_set(below_state, &t.supports_bamboo) {
+                // NeoForge's `BambooStalkBlock.getStateForPlacement` asks the soil first.
+                let sustains = self
+                    .soil_answer(default, pos, below_state, below(pos), Direction::Up)
+                    .unwrap_or_else(|| b.in_set(below_state, &t.supports_bamboo));
+                if !sustains {
                     None
                 } else if b.is_block(below_state, n.bamboo_sapling) {
                     Some(table.set_int(default, p.age, 0))
@@ -1566,7 +1571,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             let neighbour = self.rel_state(pos, direction);
             let mut connect = b.is_block(neighbour, block) || b.is_block(neighbour, flower);
             if direction == Direction::Down {
-                connect |= b.in_set(neighbour, &b.tags.supports_chorus_plant);
+                // Only the soil's yes adds the connection; a refusal leaves the tag's answer.
+                let sustains = self.soil_answer(state, pos, neighbour, below(pos), Direction::Up);
+                connect = connect
+                    || b.in_set(neighbour, &b.tags.supports_chorus_plant)
+                    || sustains == Some(true);
             }
             result = b
                 .table

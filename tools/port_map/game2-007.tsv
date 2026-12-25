@@ -17,7 +17,7 @@ AbstractBoat.floatBoat	inline	crates/sunrise-gameplay-common/src/game/entities/b
 AbstractBoat.controlBoat	inline	crates/sunrise-gameplay-common/src/game/entities/boats_common.rs::Game::tick_boat	steering, acceleration and paddle flags in the controlled branch of tick_boat
 AbstractBoat.getDismountLocationForPassenger	port	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::boat_dismount_target	gap: minor: no dismount pose check; the floor and water tests are there
 AbstractBoat.clampRotation	port	crates/sunrise-level/src/camera_math.rs::clamp_boat_rotation	the rider's yaw is clamped to 105 degrees off the boat; mobs get the head clamp in boat_passengers.rs seat_boat_mobs
-AbstractBoat.calculatePassengerBodyYRot	inline	crates/sunrise-gameplay/src/game/entities/boat_passengers.rs::Game::seat_boat_mobs	animal turned 90 or 270 degrees when the boat is full
+AbstractBoat.calculatePassengerBodyYRot	inline	crates/sunrise-gameplay-common/src/game/entities/passengers_common.rs::boat_seat_facing	animal turned 90 or 270 degrees when the boat is full
 AbstractBoat.onPassengerTurned	inline	crates/sunrise-client-gameplay/src/game/interface/perspective.rs::Game::apply_player_turn	the rider's view is clamped at the end of each turn
 AbstractBoat.remove	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::hurt_boat	destroyed boats eject mobs and drop the boat; gap: minor: no leash drop, since boats cannot be leashed here
 AbstractBoat.checkFallDamage	missing		minor: boats keep no fall distance; boats take no fall damage either way
@@ -52,7 +52,7 @@ Minecart.positionRider	port	crates/sunrise-gameplay/src/game/entities/minecarts_
 MinecartBehavior.setDeltaMovement	skip:other		behaviour forwarder; Sunrise's Minecart struct holds the velocity directly
 MinecartBehavior.setPos	skip:other		behaviour forwarder; Sunrise's Minecart struct holds the position directly
 MinecartHopper.activateMinecart	port	crates/sunrise-gameplay/src/game/entities/minecarts_server.rs::Game::activate_cart	an unpowered activator rail enables the hopper cart
-MinecartHopper.tryConsumeItems	inline	crates/sunrise-gameplay/src/game/entities/minecarts_server.rs::Game::tick_carts	an enabled hopper cart sucks in once a tick
+MinecartHopper.tryConsumeItems	inline	crates/sunrise-gameplay/src/game/blocks/machines/mod.rs::hopper_cart_tick	an enabled hopper cart sucks in once a tick
 MinecartHopper.suckInItems	port	crates/sunrise-gameplay/src/game/blocks/machines/mod.rs::Game::hopper_cart_suck	container above first, then item entities at the hopper and the cart's box
 MinecartTNT.explode	port	crates/sunrise-gameplay/src/game/entities/minecarts/save_lending_server.rs::ServerGame::explode_cart	power 4 plus speed, with the cart gone before the blast; gap: minor: the saved explosion power and speed factor are not applied
 MinecartTNT.handleEntityEvent	port	crates/sunrise-client-gameplay/src/game/entities/minecarts_client.rs::Game::remote_tnt_cart_event	event 70 sets the client's fuse to 80

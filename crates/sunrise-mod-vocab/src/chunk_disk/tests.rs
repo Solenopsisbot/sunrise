@@ -15,7 +15,7 @@ fn value_codec() -> AttachmentCodec<i32> {
                 Tag::Int(*value),
             )])))
         },
-        decode: |tag, _| match tag.get(&"value".into()) {
+        decode: |tag, _| match tag.get_str("value") {
             Some(Tag::Int(value)) => Ok(*value),
             _ => Err(AttachmentError::Decode),
         },
@@ -330,8 +330,8 @@ fn unknown_attachment_survives_typed_edit() {
     data.set(&value, 8).unwrap();
     let result = data.finish();
     assert_eq!(
-        result.get(&"unknown".into()),
-        opaque(Tag::Int(7)).get(&"unknown".into())
+        result.get_str("unknown"),
+        opaque(Tag::Int(7)).get_str("unknown")
     );
 }
 

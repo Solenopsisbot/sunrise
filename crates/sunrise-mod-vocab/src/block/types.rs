@@ -8,7 +8,7 @@ use crate::*;
 pub struct BlockKey(pub(crate) u32);
 
 impl BlockKey {
-    /// Whether this block is in `tag` (`BlockState.is(TagKey)`), over `tags`'s current
+    /// Whether this block is in `tag` (`BlockState::is(TagKey)`), over `tags`'s current
     /// authoritative snapshot. An unknown tag is `Some(false)`; unavailable tags or mappings
     /// return `None`.
     pub fn is_in_tag(self, tags: &dyn Tags, tag: TagKey<BlockKey>) -> Option<bool> {
