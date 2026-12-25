@@ -3,12 +3,13 @@
 //! visit, staying within its home, trading and leaving after its despawn
 //! delay.
 use super::{
-    Mob, MobEvent, MobWorld, Species,
+    Mob, MobEvent, MobSyncedWork, MobWorld, Species,
     goals::{
         Avoid, AvoidEntity, Cx, Float, Goal, JUMP, LOOK, LookAtPlayer, MOVE, Panic, Stroll,
         goal_clone,
     },
 };
+use crate::store::base::{BaseFlags, EntityBase, RemovalReason};
 use sunrise_core::random::RandomSource;
 
 // Trader state: `point` the wander target, `ints[5]` the despawn delay, `flag2` whether
@@ -106,16 +107,11 @@ impl Goal for DrinkItem {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        // Level.isDarkOutside / isBrightOutside: a dimension with a fixed
-        // time (the Nether and the End) is neither dark nor bright outside,
-        // so neither potion is drunk.
-        if cx.w.dimension_type.has_fixed_time {
-            return false;
-        }
+        // Fixed-time dimensions are neither dark nor bright outside.
         if self.dark {
-            !cx.w.daylight && !invisible(m)
+            cx.w.is_dark_outside() && !invisible(m)
         } else {
-            cx.w.daylight && invisible(m)
+            cx.w.is_bright_outside() && invisible(m)
         }
     }
     #[inline]
@@ -123,7 +119,7 @@ impl Goal for DrinkItem {
         super::spear_use::is_using_item(m)
     }
     #[inline]
-    fn start(&mut self, m: &mut Mob, _: &mut Cx) {
+    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         // The potion of invisibility keeps its contents (the item model tints by them).
         if self.item == "minecraft:potion" {
             m.extra.set_main_hand_stack(Some(
@@ -133,15 +129,20 @@ impl Goal for DrinkItem {
             m.extra.set_main_hand(Some(self.item.into()));
         }
         m.extra.using_item = 1;
-        m.extra.using_off_hand = false;
+        cx.synced.set_using_off_hand(false);
     }
     #[inline]
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         m.extra.set_main_hand(None);
         super::spear_use::stop_using_item(m);
         let pitch = m.random.next_float() * 0.2 + 0.9;
-        cx.events
-            .push(MobEvent::Sound(self.finish_sound, m.center(), 1.0, pitch));
+        let at = m.center(cx.base);
+        cx.events.push(MobEvent::Sound(
+            self.finish_sound,
+            [at.x, at.y, at.z],
+            1.0,
+            pitch,
+        ));
     }
 }
 
@@ -149,6 +150,7 @@ impl Goal for DrinkItem {
 /// `completeUsingItem` belongs to the living tick, before its goal selector.
 pub(super) fn tick_drink(
     m: &mut Mob,
+    base: &EntityBase,
     events: &mut Vec<MobEvent>,
 ) -> Option<crate::items::ItemStack> {
     if m.extra.using_item == 0 {
@@ -165,7 +167,8 @@ pub(super) fn tick_drink(
     } else {
         "entity.wandering_trader.drink_potion"
     };
-    events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
+    let at = m.center(base);
+    events.push(MobEvent::Sound(sound, [at.x, at.y, at.z], 1.0, 1.0));
     Some(stack)
 }
 
@@ -183,14 +186,14 @@ impl Goal for TradeWithPlayer {
         // `TradeWithPlayerGoal.canUse`: alive, dry, on the ground, not hurt
         // recently, and within four blocks of the trading player.
         m.extra.flag2
-            && m.alive()
+            && cx.synced.alive()
             && m.hurt_time <= 0
-            && !m.fluids.in_water
-            && m.ground.on_ground
+            && !cx.base.flags.contains(BaseFlags::IN_WATER)
+            && cx.base.flags.contains(BaseFlags::ON_GROUND)
             && cx
                 .w
                 .selected_player()
-                .is_some_and(|p| m.distance_sqr(p.position) <= 16.0)
+                .is_some_and(|p| m.distance_sqr(cx.base, p.position) <= 16.0)
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
@@ -228,12 +231,11 @@ struct WanderToPosition {
     stop: f64,
     speed: f64,
 }
-fn too_far(m: &Mob, p: [f64; 3], distance: f64) -> bool {
+fn too_far(base: &EntityBase, p: [f64; 3], distance: f64) -> bool {
     // BlockPos.closerToCenterThan.
     let (x, y, z) = (p[0].floor() + 0.5, p[1].floor() + 0.5, p[2].floor() + 0.5);
-    let d = (x - m.core.position.x).powi(2)
-        + (y - m.core.position.y).powi(2)
-        + (z - m.core.position.z).powi(2);
+    let at = base.position();
+    let d = (x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2);
     d >= distance * distance
 }
 impl Goal for WanderToPosition {
@@ -243,8 +245,10 @@ impl Goal for WanderToPosition {
         MOVE
     }
     #[inline]
-    fn can_use(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        m.extra.point.is_some_and(|p| too_far(m, p, self.stop))
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        m.extra
+            .point
+            .is_some_and(|p| too_far(cx.base, p, self.stop))
     }
     #[inline]
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
@@ -257,33 +261,41 @@ impl Goal for WanderToPosition {
         if !m.ai.nav.is_done() {
             return;
         }
-        if too_far(m, p, 10.0) {
+        if too_far(cx.base, p, 10.0) {
+            let from = cx.base.position();
             let d = [
-                p[0].floor() - m.core.position.x,
-                p[1].floor() - m.core.position.y,
-                p[2].floor() - m.core.position.z,
+                p[0].floor() - from.x,
+                p[1].floor() - from.y,
+                p[2].floor() - from.z,
             ];
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
             let at = [
-                d[0] / len * 10.0 + m.core.position.x,
-                d[1] / len * 10.0 + m.core.position.y,
-                d[2] / len * 10.0 + m.core.position.z,
+                d[0] / len * 10.0 + from.x,
+                d[1] / len * 10.0 + from.y,
+                d[2] / len * 10.0 + from.z,
             ];
-            m.nav_move_to(cx.w, at, self.speed);
+            m.nav_move_to(cx.base, cx.synced.read(), cx.w, at, self.speed);
         } else {
-            m.nav_move_to(cx.w, [p[0].floor(), p[1].floor(), p[2].floor()], self.speed);
+            m.nav_move_to(
+                cx.base,
+                cx.synced.read(),
+                cx.w,
+                [p[0].floor(), p[1].floor(), p[2].floor()],
+                self.speed,
+            );
         }
     }
 }
 /// `Mob.isWithinHome`.
-pub fn within_home(m: &Mob) -> bool {
+pub fn within_home(m: &Mob, base: &EntityBase) -> bool {
     let Some((home, radius)) = m.ai.home else {
         return true;
     };
+    let at = base.position();
     let pos = [
-        m.core.position.x.floor() as i32,
-        m.core.position.y.floor() as i32,
-        m.core.position.z.floor() as i32,
+        at.x.floor() as i32,
+        at.y.floor() as i32,
+        at.z.floor() as i32,
     ];
     super::goals::within_home(home, radius, pos)
 }
@@ -316,7 +328,7 @@ impl Goal for MoveTowardsRestriction {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if within_home(m) {
+        if within_home(m, cx.base) {
             return false;
         }
         let Some((h, _)) = m.ai.home else {
@@ -327,7 +339,7 @@ impl Goal for MoveTowardsRestriction {
             f64::from(h[1]),
             f64::from(h[2]) + 0.5,
         ];
-        match m.default_random_pos_towards(cx.w, 16, 7, to, std::f64::consts::FRAC_PI_2) {
+        match m.default_random_pos_towards(cx.base, cx.w, 16, 7, to, std::f64::consts::FRAC_PI_2) {
             Some(p) => {
                 self.wanted = p;
                 true
@@ -341,18 +353,26 @@ impl Goal for MoveTowardsRestriction {
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        m.nav_move_to(cx.w, self.wanted, self.speed);
+        m.nav_move_to(cx.base, cx.synced.read(), cx.w, self.wanted, self.speed);
     }
 }
 /// `WanderingTrader.maybeDespawn` in `aiStep`.
-pub fn ai_step(m: &mut Mob, _w: &MobWorld) {
+pub fn ai_step(m: &mut Mob, synced: &mut MobSyncedWork, _w: &MobWorld) {
     if m.extra.ints[5] > 0 && !m.extra.flag2 {
         m.extra.ints[5] -= 1;
         if m.extra.ints[5] == 0 {
-            m.removed = true;
+            synced.mark_removed(RemovalReason::Discarded);
         }
     }
 }
+#[cfg(test)]
+fn test_base(at: sunrise_core::geometry::Vec3) -> EntityBase {
+    let kind = mod_api::__private::entity_types::vanilla_key("minecraft:wandering_trader")
+        .expect("the wandering trader is a vanilla type");
+    let id = mod_api::EntityId::new(1).expect("a non-zero entity id");
+    EntityBase::new(id, kind, [0; 4], at, crate::store::base::DEFAULT_MAX_AIR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,7 +394,7 @@ mod tests {
         assert!(
             with_test_world(&[], |w, types| {
                 let kind = Arc::new(types.types["minecraft:wandering_trader"].clone());
-                let mut m = Mob::new(1, kind, Vec3::new(0.5, 80.0, 0.5), 0.0);
+                let mut m = Mob::new(kind, 0.0);
                 let mut potion = DrinkItem {
                     item: "minecraft:potion",
                     finish_sound: "entity.wandering_trader.disappeared",
@@ -385,16 +405,20 @@ mod tests {
                     finish_sound: "entity.wandering_trader.reappeared",
                     dark: false,
                 };
-                let decide = |world: &MobWorld,
-                              m: &mut Mob,
-                              potion: &mut DrinkItem,
-                              milk: &mut DrinkItem| {
+                let mut base = test_base(Vec3::new(0.5, 80.0, 0.5));
+                let mut decide = |world: &MobWorld,
+                                  m: &mut Mob,
+                                  potion: &mut DrinkItem,
+                                  milk: &mut DrinkItem| {
                     let mut test_level = crate::health::TestLevel::new(1);
                     let mut events = Vec::new();
+                    let mut synced = crate::mobs::MobSyncedWork::for_mob(m, None);
                     let mut cx = Cx {
                         w: world,
                         level: &mut test_level.level(),
                         events: &mut events,
+                        base: &mut base,
+                        synced: &mut synced,
                     };
                     let dark = potion.can_use(m, &mut cx);
                     let day = milk.can_use(m, &mut cx);
@@ -402,6 +426,7 @@ mod tests {
                 };
                 let mut night = w.clone();
                 night.daylight = false;
+                night.env.sky_darken = 11;
                 night.dimension_type = DimensionFacts::overworld();
                 assert_eq!(
                     decide(&night, &mut m, &mut potion, &mut milk),
@@ -418,6 +443,7 @@ mod tests {
                     .push(crate::mobs::StoredEffect::new(INVISIBILITY, 3600, 0));
                 let mut day = w.clone();
                 day.daylight = true;
+                day.env.sky_darken = 0;
                 day.dimension_type = DimensionFacts::overworld();
                 assert_eq!(decide(&day, &mut m, &mut potion, &mut milk), (false, true));
                 let mut end_bright = day.clone();
@@ -466,7 +492,9 @@ mod tests {
                             false,
                         ),
                     ] {
-                        let mut m = Mob::new(1, kind.clone(), Vec3::new(0.5, 80.0, 0.5), 0.0);
+                        let mut m = Mob::new(kind.clone(), 0.0);
+                        let mut base = test_base(Vec3::new(0.5, 80.0, 0.5));
+                        let mut synced = crate::mobs::MobSyncedWork::for_mob(&m, None);
                         if !dark {
                             m.extra.effects.push(crate::mobs::StoredEffect::new(
                                 INVISIBILITY,
@@ -484,6 +512,7 @@ mod tests {
                         );
                         let mut start_world = w.clone();
                         start_world.daylight = !dark;
+                        start_world.env.sky_darken = if dark { 11 } else { 0 };
                         start_world.dimension_type = DimensionFacts::overworld();
                         let mut fixture = crate::health::TestLevel::new(0);
                         let mut events = Vec::new();
@@ -491,6 +520,8 @@ mod tests {
                         goals.tick(
                             &mut m,
                             &mut Cx {
+                                base: &mut base,
+                                synced: &mut synced,
                                 w: &start_world,
                                 level: &mut fixture.level(),
                                 events: &mut events,
@@ -504,9 +535,12 @@ mod tests {
                         // Flip daylight so DrinkItem stops without restarting; main hand must clear.
                         let mut stop_world = start_world.clone();
                         stop_world.daylight = dark;
+                        stop_world.env.sky_darken = if dark { 0 } else { 11 };
                         goals.tick(
                             &mut m,
                             &mut Cx {
+                                base: &mut base,
+                                synced: &mut synced,
                                 w: &stop_world,
                                 level: &mut fixture.level(),
                                 events: &mut events,
@@ -544,19 +578,23 @@ mod trade_start_tests {
                 ("hurt", 5, 2.0),
                 ("out of reach", 0, 5.0),
             ] {
-                let mut m = Mob::new(1, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
+                let mut m = Mob::new(kind.clone(), 0.0);
+                let mut base = test_base(Vec3::new(0.5, 64.0, 0.5));
                 m.extra.flag2 = true;
-                m.ground.on_ground = true;
+                base.flags.set(BaseFlags::ON_GROUND, true);
                 m.hurt_time = hurt_time;
                 m.ai.goals.add(1, TradeWithPlayer);
                 let mut world = w.clone();
                 world.player = Some(test_player(Vec3::new(0.5 + distance, 64.0, 0.5)));
                 let mut fixture = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
+                let mut synced = crate::mobs::MobSyncedWork::for_mob(&m, None);
                 let mut cx = Cx {
                     w: &world,
                     level: &mut fixture.level(),
                     events: &mut events,
+                    base: &mut base,
+                    synced: &mut synced,
                 };
                 let mut goals = std::mem::take(&mut m.ai.goals);
                 goals.tick(&mut m, &mut cx);
@@ -588,7 +626,7 @@ mod use_overflow_tests {
         assert!(
             with_test_world(&[], |w, types| {
                 let kind = Arc::new(types.types["minecraft:wandering_trader"].clone());
-                let mut m = Mob::new(1, kind, Vec3::new(0.5, 80.0, 0.5), 0.0);
+                let mut m = Mob::new(kind, 0.0);
                 let mut goal = DrinkItem {
                     item: "minecraft:potion",
                     finish_sound: "entity.wandering_trader.disappeared",
@@ -596,16 +634,20 @@ mod use_overflow_tests {
                 };
                 let mut fixture = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
+                let mut base = test_base(Vec3::new(0.5, 80.0, 0.5));
+                let mut synced = crate::mobs::MobSyncedWork::for_mob(&m, None);
                 goal.start(
                     &mut m,
                     &mut Cx {
                         w,
                         level: &mut fixture.level(),
                         events: &mut events,
+                        base: &mut base,
+                        synced: &mut synced,
                     },
                 );
                 m.extra.using_item = i32::MAX;
-                let drink = tick_drink(&mut m, &mut events).unwrap();
+                let drink = tick_drink(&mut m, &base, &mut events).unwrap();
                 assert_eq!(m.extra.using_item, 0);
                 assert_eq!(drink.potion(), Some("minecraft:invisibility"));
             }),

@@ -43,6 +43,15 @@ pub trait RecipesHost {
     /// refused with `RecipeJsonError::InvalidJson`.
 
     fn recipe_ingredient(&self, json: &str) -> Result<Option<Ingredient>, RecipeJsonError>;
+    /// Side: both. Published asset/data read (Setup/Reloading/World): parses `{"ingredient": ..., "amount": n}` (fluid id including the `minecraft:empty` sentinel, `#tag`, list, or `neoforge:compound`/`intersection`/`difference`; no `neoforge:components` or custom kinds; positive `u32` mB defaulting to 1000) against published fluid tags (`Tags::fluids`), returning `Ok(None)` before fluid tags are published or on partial hosts, an empty ingredient for an existing-empty tag, and `Err(RecipeJsonError::InvalidJson)` on invalid JSON.
+    fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<SizedFluidIngredient>, RecipeJsonError> {
+        let _: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| RecipeJsonError::InvalidJson)?;
+        Ok(None)
+    }
     /// Side: both.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// A stack from recipe-file `result` JSON text: `id` (a bare one as

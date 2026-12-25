@@ -77,7 +77,7 @@ impl BiomeSourceDefinition {
     /// Only a mod's registered source reads the world's `seed`.
     pub fn resolve(
         &self,
-        presets: &BTreeMap<String, String>,
+        presets: &BTreeMap<String, String>, // LOOKUP
         seed: i64,
     ) -> Result<ResolvedBiomeSource, BiomeSourceError> {
         Ok(match self {

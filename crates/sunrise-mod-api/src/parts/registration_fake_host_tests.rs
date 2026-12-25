@@ -47,7 +47,7 @@ mod tests {
             level.capability(host, &FLUIDS, [x, 64, 0], None).unwrap()
         };
         let (from, into, lava) = (tank(server, 0), tank(server, 1), tank(server, 2));
-        let any = |_: &FluidResource| true;
+        let any = |_: &dyn crate::Host, _: &FluidResource| true;
         let aborted = server.transaction(|host, tx| {
             let moved = move_resources(host, &from, &into, any, 1000, Some(tx));
             Err::<(), _>(moved)
@@ -95,7 +95,11 @@ mod tests {
     #[test]
     fn living_stop_using_item_declines_on_fake_host() {
         let mut host = FakeHost::new();
-        let living = crate::LivingRef::new(crate::EntityRef::new(crate::WorldEpoch::new(1), 7));
+        let living = crate::LivingRef::new(crate::EntityRef::new(
+            crate::WorldEpoch::new(1),
+            crate::EntityId::new(7).unwrap(),
+            crate::Incarnation::ENTITY,
+        ));
         let server: &mut dyn ServerHost = &mut host;
         assert!(!living.stop_using_item(server));
     }

@@ -2,18 +2,22 @@
 //! mod registered (`RegisterBlockStateModelsEvent::register_model_property`) are asked again
 //! and the loaded sections whose blocks pick a model by a changed one remesh.
 use crate::game::ClientGame;
-use std::collections::HashSet;
+use sunrise_core::fast_hash::FxHashSet;
 
 impl ClientGame<'_> {
     /// Asks every registered block model property for its current value and gives the catalog
     /// the answers. Returns the properties a block state reads whose value changed. A catalog
     /// no select reads (every pack without a `sunrise:select`) asks no mod.
-    pub(in crate::game) fn sync_block_model_properties(&mut self) -> Vec<String> {
+    pub(in crate::game) fn sync_block_model_properties(
+        &mut self,
+        lp: &crate::game::ClientTurn,
+    ) -> Vec<String> {
         let catalog = &self.client.client_pack.render.model_catalog;
         if catalog.model_properties().next().is_none() {
             return Vec::new();
         }
-        let values = sunrise_client_render::mod_block_state_models::model_property_values(&*self);
+        let host = crate::game::client_side::ClientAtRef { g: &*self, lp };
+        let values = sunrise_client_render::mod_block_state_models::model_property_values(&host);
         self.client
             .client_pack
             .render
@@ -23,12 +27,15 @@ impl ClientGame<'_> {
 
     /// [`Self::sync_block_model_properties`], then queues each loaded section holding a block
     /// whose model reads a changed property for remeshing; the others keep their meshes.
-    pub(in crate::game) fn refresh_block_model_properties(&mut self) {
-        let changed = self.sync_block_model_properties();
+    pub(in crate::game) fn refresh_block_model_properties(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+    ) {
+        let changed = self.sync_block_model_properties(lp);
         if changed.is_empty() {
             return;
         }
-        let selecting: HashSet<u32> = self
+        let selecting: FxHashSet<u32> = self // LOOKUP
             .client
             .client_pack
             .render
@@ -37,7 +44,8 @@ impl ClientGame<'_> {
             .into_iter()
             .collect();
         let dirty = sections_holding(
-            self.common
+            lp.common
+                .lv
                 .world
                 .chunks
                 .iter()
@@ -45,7 +53,7 @@ impl ClientGame<'_> {
             &selecting,
         );
         for section in dirty {
-            self.common.world.dirty_sections.insert(section);
+            lp.common.lv.world.dirty_sections.insert(section);
         }
     }
 }
@@ -54,7 +62,7 @@ impl ClientGame<'_> {
 /// `selecting`. A section whose palette holds none is passed over whole.
 fn sections_holding<'a>(
     columns: impl Iterator<Item = ((i32, i32), &'a sunrise_level::chunk::Chunk)>,
-    selecting: &HashSet<u32>,
+    selecting: &FxHashSet<u32>, // LOOKUP
 ) -> Vec<(i32, i32, i32)> {
     let mut found = Vec::new();
     for ((cx, cz), chunk) in columns {
@@ -84,14 +92,14 @@ mod tests {
         gore.set(33, gore.min_y() + 49, -11, 40);
         plain.set(1, plain.min_y() + 16, 1, 41);
         let columns = || [((2, -1), &gore), ((0, 0), &plain)].into_iter();
-        let selecting = HashSet::from([40]);
+        let selecting = FxHashSet::from_iter([40]);
         assert_eq!(
             sections_holding(columns(), &selecting),
             [(2, 1, -1), (2, 3, -1)]
         );
         // No selecting state anywhere: nothing is queued.
-        assert!(sections_holding(columns(), &HashSet::new()).is_empty());
-        assert!(sections_holding(columns(), &HashSet::from([99])).is_empty());
+        assert!(sections_holding(columns(), &FxHashSet::default()).is_empty());
+        assert!(sections_holding(columns(), &FxHashSet::from_iter([99])).is_empty());
     }
 
     /// With no select in the catalog a refresh asks no mod and queues nothing.
@@ -106,10 +114,12 @@ mod tests {
                     crate::prepared_test_root::prepared_root(&[]),
                     sunrise_gameplay_common::game::execution_role::ExecutionRole::Client,
                     |game| {
-                        game.common.world.dirty_sections.clear();
-                        assert!(game.sync_block_model_properties().is_empty());
-                        game.refresh_block_model_properties();
-                        assert!(game.common.world.dirty_sections.is_empty());
+                        game.with_here(|game, lp| {
+                            lp.common.lv.world.dirty_sections.clear();
+                            assert!(game.sync_block_model_properties(lp).is_empty());
+                            game.refresh_block_model_properties(lp);
+                            assert!(lp.common.lv.world.dirty_sections.is_empty());
+                        });
                     },
                 );
             },

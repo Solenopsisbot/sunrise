@@ -1,12 +1,13 @@
 //! Compiled material rule composition, sharing the condition worker's context.
 use super::{
     CachedNoise, Compiled, Context, Facts, MaterialCondition, MaterialConditions,
-    MaterialSurfaceQueries, PossibleBiomes, density::MaterialDensitySources,
+    MaterialSurfaceQueries, PossibleBiomes,
+    density::{DensityBufferPool, MaterialDensitySources},
 };
 use crate::{registry::BlockStateId, worldgen::DecodeError};
 use std::sync::Arc;
 use sunrise_core::{
-    density::DensitySampler,
+    density::{DensitySampler, SamplerContext},
     noise::Noise,
     position::BlockPos,
     random::{PositionalRandom, RandomSource},
@@ -234,6 +235,17 @@ impl<R: RandomSource> CompiledRule<R> {
                 }
                 Ok(None)
             }
+        }
+    }
+    /// Forget every condition's cached result: the rule then applies as one `fold_biomes` copied for a fresh worker.
+    pub(super) fn reset_for_chunk(&mut self) {
+        match self {
+            Self::Condition { condition, rule } => {
+                condition.reset_for_chunk();
+                rule.reset_for_chunk();
+            }
+            Self::Sequence(children) => children.iter_mut().for_each(Self::reset_for_chunk),
+            Self::Empty | Self::Block(_) | Self::OreVein { .. } | Self::Bandlands => {}
         }
     }
 }
@@ -784,6 +796,16 @@ pub struct CompiledSurfaceRule<R: RandomSource> {
     rule: CompiledRule<R>,
     noises: Vec<((String, bool), Arc<dyn Noise>)>,
     densities: Vec<DensityBinding>,
+    /// `rule` as a worker without possible biomes applies it, lent to one at a time and reset before each.
+    unfolded: Option<CompiledRule<R>>,
+    /// Density storage finished workers gave back (`MaterialConditions::finish_shared`).
+    buffers: DensityBufferPool,
+}
+impl<R: RandomSource> CompiledSurfaceRule<R> {
+    /// Free the density storage kept for later chunks; they allocate it again, with the same results.
+    pub fn release_buffers(&mut self) {
+        self.buffers = DensityBufferPool::default();
+    }
 }
 /// A density a rule binds: its root, whether it is sampled over the volume,
 /// and the rows it is read at.
@@ -892,22 +914,62 @@ where
                     rule: compiled,
                     noises,
                     densities,
+                    unfolded: None,
+                    buffers: DensityBufferPool::default(),
                 });
             }
         }
-        let shared = shared.as_ref().expect("compiled above");
-        let possible = self
-            .context
-            .possible_biomes
-            .as_ref()
-            .map(|names| PossibleBiomes { names, ids });
-        let folded = shared.rule.fold_biomes(possible.as_ref());
+        let shared = shared.as_mut().expect("compiled above");
         let index = self.rules.len();
-        self.rules.push(folded);
+        let rule = match &self.context.possible_biomes {
+            Some(names) => shared
+                .rule
+                .fold_biomes(Some(&PossibleBiomes { names, ids })),
+            // Folding without biomes only copies: reuse the copy a returned worker left.
+            None => {
+                let mut rule = match shared.unfolded.take() {
+                    Some(rule) => rule,
+                    None => shared.rule.fold_biomes(None),
+                };
+                rule.reset_for_chunk();
+                self.lent = Some(index);
+                rule
+            }
+        };
+        self.rules.push(rule);
         Ok(index)
     }
 }
+impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {
+    /// Give the rule `add_shared_rule` lent this worker back to `shared`; it no longer applies here.
+    fn return_shared_rule(&mut self, shared: &mut Option<CompiledSurfaceRule<R>>) {
+        if let (Some(index), Some(shared)) = (self.lent.take(), shared.as_mut()) {
+            shared.unfolded = Some(std::mem::replace(
+                &mut self.rules[index],
+                CompiledRule::Empty,
+            ));
+        }
+    }
+}
 impl<R: RandomSource, T: MaterialSurfaceQueries> MaterialConditions<R, MaterialDensitySources<T>> {
+    /// Sample the densities `add_shared_rule` binds next into storage earlier chunks gave back to `shared`.
+    pub fn adopt_shared_buffers(&mut self, shared: &mut Option<CompiledSurfaceRule<R>>) {
+        if let Some(shared) = shared {
+            self.context.surface.adopt_buffers(&mut shared.buffers);
+        }
+    }
+    /// End this worker: `shared` keeps the rule it lent and the density storage for the next chunk; returns the surface and sampler context.
+    pub fn finish_shared(
+        mut self,
+        shared: &mut Option<CompiledSurfaceRule<R>>,
+    ) -> (T, SamplerContext) {
+        self.return_shared_rule(shared);
+        let sources = self.into_surface();
+        match shared {
+            Some(shared) => sources.release_into(&mut shared.buffers),
+            None => sources.into_parts(),
+        }
+    }
     /// Re-target the per-cell density bindings for a reused worker.
     pub fn retarget_surface_densities(&mut self, position: [i32; 3]) -> Result<(), DecodeError> {
         self.context.surface.retarget(position)
@@ -944,5 +1006,317 @@ impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {
             .get_mut(index)
             .ok_or(MaterialRuleError::UnknownRule)?
             .apply(position, &mut self.context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{FIRST_REVISION, Kind};
+    use super::*;
+    use crate::worldgen::anchor::{VerticalAnchor, WorldGenerationContext};
+    use sunrise_core::{
+        density::{SampleError, SamplerContext},
+        noise::NanRange,
+        random::XoroshiroRandom,
+    };
+
+    const BIOMES: [&str; 4] = ["test:a", "test:b", "test:c", "test:d"];
+
+    /// 0..100 from a position and a salt, for answers that vary block to block.
+    fn hash(salt: i32, p: BlockPos) -> usize {
+        (p.x.wrapping_mul(73_856_093)
+            ^ p.y.wrapping_mul(19_349_663)
+            ^ p.z.wrapping_mul(83_492_791)
+            ^ salt.wrapping_mul(2_654_435))
+        .rem_euclid(100) as usize
+    }
+
+    /// Answers every query a rule asks from the position alone.
+    struct Queries {
+        densities: usize,
+    }
+    impl MaterialSurfaceQueries for Queries {
+        fn bind_density(
+            &mut self,
+            _: Arc<dyn DensitySampler>,
+            _: bool,
+        ) -> Result<usize, DecodeError> {
+            self.densities += 1;
+            Ok(self.densities - 1)
+        }
+        fn density(&mut self, index: usize, p: BlockPos) -> Result<f32, MaterialRuleError> {
+            Ok(hash(index as i32, p) as f32 / 50.0 - 1.0)
+        }
+        fn preliminary_surface(&mut self, p: BlockPos) -> Result<f32, MaterialRuleError> {
+            Ok((p.x * 3 - p.z * 5).rem_euclid(40) as f32 + 0.5)
+        }
+        fn biome(&mut self, p: BlockPos) -> Result<Option<Arc<str>>, MaterialRuleError> {
+            Ok(Some(Arc::from(BIOMES[hash(7, p) % 4])))
+        }
+        fn biome_id(&mut self, p: BlockPos) -> Result<Option<u32>, MaterialRuleError> {
+            Ok(Some((hash(7, p) % 4) as u32))
+        }
+        fn biome_index(&self, name: &str) -> Option<Option<u32>> {
+            if name.starts_with("test:unnumbered") {
+                return None;
+            }
+            Some(BIOMES.iter().position(|b| *b == name).map(|i| i as u32))
+        }
+        fn cold_enough_to_snow(
+            &mut self,
+            biome: &str,
+            p: BlockPos,
+            sea: i32,
+        ) -> Result<bool, MaterialRuleError> {
+            Ok((p.y + biome.len() as i32 + sea).rem_euclid(3) == 0)
+        }
+        fn bind_noise(&mut self, name: &str) -> Result<Arc<dyn Noise>, DecodeError> {
+            Ok(Arc::new(Ramp(name.len() as f64)))
+        }
+        fn surface_depth(&mut self, x: i32, z: i32) -> i32 {
+            (x * 7 + z * 13).rem_euclid(9) - 2
+        }
+        fn surface_secondary(&mut self, x: i32, z: i32) -> f64 {
+            (x * 31 + z * 17).rem_euclid(200) as f64 / 100.0 - 1.0
+        }
+        fn band(&mut self, p: BlockPos) -> Result<BlockStateId, MaterialRuleError> {
+            Ok(BlockStateId(100 + p.y.rem_euclid(5) as u32))
+        }
+    }
+    #[derive(Debug)]
+    struct Ramp(f64);
+    impl Noise for Ramp {
+        fn range(&self) -> Result<[f32; 2], NanRange> {
+            Ok([-3.0, 1.0])
+        }
+        fn get2(&self, x: f64, z: f64) -> f32 {
+            self.get3(x, 0.0, z)
+        }
+        fn get3(&self, x: f64, y: f64, z: f64) -> f32 {
+            (((x * 7.0 + y * 3.0 + z * 5.0 + self.0) % 20.0) / 10.0 - 1.0) as f32
+        }
+    }
+    #[derive(Debug)]
+    struct Unread;
+    impl DensitySampler for Unread {
+        fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
+            Ok(0.0)
+        }
+    }
+
+    fn when(if_true: MaterialCondition, then_run: MaterialRule) -> MaterialRule {
+        MaterialRule::Condition {
+            if_true,
+            then_run: Box::new(then_run),
+        }
+    }
+    fn names(names: &[&str]) -> MaterialCondition {
+        MaterialCondition::Biome(names.iter().map(|n| (*n).to_owned()).collect())
+    }
+    fn block(id: u32) -> MaterialRule {
+        MaterialRule::Block(BlockStateId(id))
+    }
+    /// A rule with every condition kind, cached ones tested twice, and an ore vein.
+    fn rule() -> MaterialRule {
+        use MaterialCondition as C;
+        let not = |condition| C::Not(Box::new(condition));
+        let water = || C::Water {
+            offset: -1,
+            surface_depth_multiplier: 0,
+            add_stone_depth: true,
+        };
+        MaterialRule::Sequence(vec![
+            when(not(C::Hole), when(C::Steep, block(1))),
+            when(
+                names(&["test:a", "test:b"]),
+                when(
+                    C::YAbove {
+                        anchor: VerticalAnchor::Absolute(10),
+                        surface_depth_multiplier: 1,
+                        add_stone_depth: true,
+                    },
+                    block(2),
+                ),
+            ),
+            when(
+                names(&["test:unnumbered_x", "test:c"]),
+                when(not(water()), block(3)),
+            ),
+            when(C::Temperature, when(water(), block(4))),
+            when(
+                C::AbovePreliminarySurface,
+                when(
+                    C::StoneDepth {
+                        offset: 0,
+                        add_surface_depth: true,
+                        secondary_depth_range: 6,
+                        ceiling: false,
+                    },
+                    block(5),
+                ),
+            ),
+            when(
+                C::NoiseThreshold {
+                    noise: "test:n".into(),
+                    min: -0.2,
+                    max: 0.3,
+                    is_3d: false,
+                },
+                block(6),
+            ),
+            when(
+                C::NoiseThreshold {
+                    noise: "test:mm".into(),
+                    min: 0.0,
+                    max: 1.0,
+                    is_3d: true,
+                },
+                when(
+                    C::StoneDepth {
+                        offset: 2,
+                        add_surface_depth: false,
+                        secondary_depth_range: 0,
+                        ceiling: true,
+                    },
+                    block(7),
+                ),
+            ),
+            when(
+                C::VerticalGradient {
+                    random_name: "test:g".into(),
+                    true_at_and_below: VerticalAnchor::Absolute(0),
+                    false_at_and_above: VerticalAnchor::Absolute(20),
+                },
+                when(not(C::Steep), block(8)),
+            ),
+            MaterialRule::OreVein {
+                ore: BlockStateId(20),
+                raw_ore: BlockStateId(21),
+                filler: BlockStateId(22),
+                raw_ore_chance: 0.3,
+                density: Arc::new(Unread),
+                richness: Arc::new(Unread),
+                filler_gap: Arc::new(Unread),
+                positive_y: [-30, 40],
+            },
+            when(not(C::Hole), MaterialRule::Bandlands),
+            block(9),
+        ])
+    }
+    fn worker() -> MaterialConditions<XoroshiroRandom, Queries> {
+        MaterialConditions::with_possible_biomes(
+            WorldGenerationContext::new(-64, 384, 63),
+            XoroshiroRandom::new(11).fork_positional(),
+            Queries { densities: 0 },
+            None,
+        )
+    }
+    type Applied = Result<Option<BlockStateId>, MaterialRuleError>;
+    /// Rule `index` applied down columns of `chunk` as the surface walk does, at most `steps` times.
+    fn run(
+        worker: &mut MaterialConditions<XoroshiroRandom, Queries>,
+        index: usize,
+        chunk: [i32; 2],
+        steps: usize,
+    ) -> Vec<Applied> {
+        let mut out = Vec::new();
+        for (i, (lx, lz)) in [(0, 0), (3, 7), (15, 15), (8, 1), (11, 12)]
+            .into_iter()
+            .enumerate()
+        {
+            let (x, z) = (chunk[0] * 16 + lx, chunk[1] * 16 + lz);
+            worker.update_xz(x, z, (lx - 4) * (i as i32 % 3), lz - 8);
+            for y in (-40..60).rev().step_by(3) {
+                let water = if y % 4 == 0 { i32::MIN } else { y + 2 };
+                worker.update_y((60 - y) % 7, (y + 40) % 5 + 1, water, y);
+                let position = BlockPos::new(x, y, z);
+                out.push(worker.try_apply(index, position));
+                // Again at the same revisions: every condition answers from its cache.
+                if y % 2 == 0 {
+                    out.push(worker.try_apply(index, position));
+                }
+                if out.len() >= steps {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+    /// Leave every condition a cache the next fresh worker's first block would read.
+    fn poison(rule: &mut CompiledRule<XoroshiroRandom>) {
+        fn condition(c: &mut Compiled<XoroshiroRandom>) {
+            let column = matches!(
+                c.kind,
+                Kind::Simple(MaterialCondition::Hole | MaterialCondition::Steep)
+            );
+            c.revision = FIRST_REVISION + (if column { 1 } else { 2 });
+            c.result = None;
+            if let Kind::Not(child) = &mut c.kind {
+                condition(child);
+            }
+        }
+        match rule {
+            CompiledRule::Condition { condition: c, rule } => {
+                condition(c);
+                poison(rule);
+            }
+            CompiledRule::Sequence(children) => children.iter_mut().for_each(poison),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_lent_rule_reset_for_each_chunk_applies_as_a_fresh_compile() {
+        let rule = rule();
+        let (mut lending, mut folding) = (None, None);
+        let chunks = [
+            ([0, 0], usize::MAX),
+            ([-3, 5], 40),
+            ([7, -2], usize::MAX),
+            ([-1, -1], 9),
+            ([2, 2], usize::MAX),
+            ([-9, 4], usize::MAX),
+        ];
+        for (i, (chunk, steps)) in chunks.into_iter().enumerate() {
+            let mut compiling = worker();
+            let compiled = compiling.add_rule(rule.clone()).unwrap();
+            let expected = run(&mut compiling, compiled, chunk, steps);
+            // Never returned, so each chunk folds `shared.rule` again, as before reuse.
+            let mut folded = worker();
+            let index = folded.add_shared_rule(&rule, &mut folding).unwrap();
+            assert_eq!(run(&mut folded, index, chunk, steps), expected, "{chunk:?}");
+            let mut lent = worker();
+            let index = lent.add_shared_rule(&rule, &mut lending).unwrap();
+            assert_eq!(lent.lent, Some(index));
+            assert_eq!(run(&mut lent, index, chunk, steps), expected, "{chunk:?}");
+            // A chunk cut short leaves its caches; some leave ones the next chunk would hit.
+            if i % 2 == 1 {
+                poison(&mut lent.rules[index]);
+            }
+            lent.return_shared_rule(&mut lending);
+            assert!(lending.as_ref().unwrap().unfolded.is_some());
+        }
+    }
+
+    #[test]
+    fn a_rule_reused_without_a_reset_reads_the_last_chunks_caches() {
+        let rule = rule();
+        let mut shared = None;
+        let mut control = worker();
+        let index = control.add_shared_rule(&rule, &mut shared).unwrap();
+        let mut stale = control.rules[index].fold_biomes(None);
+        poison(&mut stale);
+        control.rules[index] = stale;
+        assert_eq!(
+            run(&mut control, index, [0, 0], 1),
+            [Err(MaterialRuleError::CachedConditionUnavailable)]
+        );
+        let mut compiling = worker();
+        let compiled = compiling.add_rule(rule).unwrap();
+        let expected = run(&mut compiling, compiled, [0, 0], 1);
+        assert_ne!(
+            expected,
+            [Err(MaterialRuleError::CachedConditionUnavailable)]
+        );
     }
 }
