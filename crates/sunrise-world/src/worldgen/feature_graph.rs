@@ -32,7 +32,7 @@ pub enum FeatureDefinition {
     Basic(BasicFeature),
     NeighborSpread {
         provider: super::state_provider::BlockStateProvider,
-        neighbors: std::sync::Arc<std::collections::BTreeSet<crate::registry::BlockStateId>>,
+        neighbors: std::sync::Arc<std::collections::BTreeSet<crate::registry::BlockStateId>>, // LOOKUP
         can_replace: super::block_predicate::BlockPredicate,
         attempts: super::value_provider::IntProvider,
         xz_offset: super::value_provider::IntProvider,
@@ -202,7 +202,7 @@ impl PlacedFeatureDefinition {
     }
     pub(crate) fn from_catalog_json(
         json: &str,
-        empty_tags: &BTreeSet<String>,
+        empty_tags: &BTreeSet<String>, // LOOKUP
         blocks: Option<&FeatureBlockBindings<'_>>,
     ) -> Result<Self, DecodeError> {
         Self::decode(json, 0, &mut 65536, empty_tags, blocks)
@@ -211,7 +211,7 @@ impl PlacedFeatureDefinition {
         json: &str,
         depth: usize,
         remaining: &mut usize,
-        empty_tags: &BTreeSet<String>,
+        empty_tags: &BTreeSet<String>, // LOOKUP
         blocks: Option<&FeatureBlockBindings<'_>>,
     ) -> Result<Self, DecodeError> {
         visit(depth, remaining)?;
@@ -289,7 +289,7 @@ impl FeatureDefinition {
     }
     pub(crate) fn from_catalog_json(
         json: &str,
-        empty_tags: &BTreeSet<String>,
+        empty_tags: &BTreeSet<String>, // LOOKUP
         blocks: Option<&FeatureBlockBindings<'_>>,
     ) -> Result<Self, DecodeError> {
         Self::decode(json, 0, &mut 65536, empty_tags, blocks)
@@ -298,7 +298,7 @@ impl FeatureDefinition {
         json: &str,
         depth: usize,
         remaining: &mut usize,
-        empty_tags: &BTreeSet<String>,
+        empty_tags: &BTreeSet<String>, // LOOKUP
         blocks: Option<&FeatureBlockBindings<'_>>,
     ) -> Result<Self, DecodeError> {
         visit(depth, remaining)?;

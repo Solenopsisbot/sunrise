@@ -2,7 +2,7 @@ use super::*;
 
 /// `DirectoryLock`: `session.lock` holds "\u{2603}" (UTF-16BE) under an exclusive
 /// file lock for as long as the world is open, so two instances cannot share it.
-pub struct SessionLock(pub(super) fs::File);
+pub struct SessionLock(pub(super) fs::File, PathBuf);
 impl Drop for SessionLock {
     /// `DirectoryLock.close`: release the lock, then close the file. Closing
     /// alone keeps the lock while any copy of the descriptor lives on, such as
@@ -25,7 +25,11 @@ impl SessionLock {
         file.set_len(0)?;
         file.write_all(&[0x26, 0x03])?;
         file.flush()?;
-        Ok(Self(file))
+        Ok(Self(file, world.to_path_buf()))
+    }
+    /// The world directory this lock holds.
+    pub fn world(&self) -> &Path {
+        &self.1
     }
     /// `DirectoryLock.isLocked`: another copy holds the world's `session.lock`.
     /// A world without the file is not locked; one whose file may not be opened

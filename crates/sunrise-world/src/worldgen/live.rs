@@ -21,12 +21,13 @@ use super::{
 use crate::heightmap::HeightmapType;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
 };
+use sunrise_core::fast_hash::FxHashMap;
 use sunrise_core::random::RandomSource;
 
-type Cache<T> = Mutex<HashMap<String, Option<Arc<T>>>>;
+type Cache<T> = Mutex<FxHashMap<String, Option<Arc<T>>>>; // LOOKUP
 
 /// How the active chunk generator adjusts biome generation settings (`ChunkGenerator.getBiomeGenerationSettings`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -47,11 +48,11 @@ const ABSENT_FEATURE: FeatureIdentity = FeatureIdentity(u32::MAX);
 #[derive(Default)]
 struct PlacedFeatureIndex {
     /// Canonical `PlacedFeature` value -> assigned `FeatureIdentity`.
-    keys: HashMap<PlacedFeatureKey, FeatureIdentity>,
+    keys: FxHashMap<PlacedFeatureKey, FeatureIdentity>,
     /// Named `minecraft:worldgen/placed_feature` id -> its value identity.
-    by_name: HashMap<String, FeatureIdentity>,
+    by_name: FxHashMap<String, FeatureIdentity>,
     /// Cached `FlatLevelGeneratorSettings.adjustGenerationSettings` bitset per `(FlatSettings, level_height)`.
-    flat_biomes: HashMap<(FlatSettings, i32), (BiomeId, Arc<Vec<u64>>)>,
+    flat_biomes: FxHashMap<(FlatSettings, i32), (BiomeId, Arc<Vec<u64>>)>,
 }
 
 impl PlacedFeatureIndex {
@@ -73,11 +74,11 @@ pub struct LiveFeatures {
     pub(crate) weather: Option<BiomeWeatherBindings>,
     configured: Cache<FeatureDefinition>,
     placed: Cache<PlacedFeatureDefinition>,
-    configured_ids: OnceLock<BTreeSet<String>>,
-    placed_ids: OnceLock<BTreeSet<String>>,
-    provider_ids: OnceLock<BTreeSet<String>>,
-    configured_tags: OnceLock<BTreeMap<String, Vec<String>>>,
-    placed_tags: OnceLock<BTreeMap<String, Vec<String>>>,
+    configured_ids: OnceLock<BTreeSet<String>>, // LOOKUP
+    placed_ids: OnceLock<BTreeSet<String>>,     // LOOKUP
+    provider_ids: OnceLock<BTreeSet<String>>,   // LOOKUP
+    configured_tags: OnceLock<BTreeMap<String, Vec<String>>>, // LOOKUP
+    placed_tags: OnceLock<BTreeMap<String, Vec<String>>>, // LOOKUP
     /// `BiomeGenerationSettings.getBoneMealFeatures` per biome, in vanilla order.
     bone_meal: Vec<Vec<String>>,
     /// Value-based `PlacedFeature` identities and cached flat-generator overrides (`BiomeGenerationSettings.hasFeature`).
@@ -94,7 +95,7 @@ pub struct LiveFeatures {
 /// feature JSON, depth first (each reference followed by its own children).
 fn nested_features(
     json: &Value,
-    features: &std::collections::BTreeMap<String, String>,
+    features: &std::collections::BTreeMap<String, String>, // LOOKUP
     depth: usize,
     out: &mut Vec<String>,
 ) {
@@ -147,7 +148,7 @@ impl LiveFeatures {
         )?;
         let bindings = data.geometry_feature_bindings(resources)?;
         // Configured-feature tag membership (feature_tags names configured features).
-        let mut bone_meal_tag = BTreeSet::new();
+        let mut bone_meal_tag = BTreeSet::new(); // LOOKUP
         if let Some(json) = resources
             .feature_tags
             .get("minecraft:can_spawn_from_bone_meal")
@@ -160,7 +161,7 @@ impl LiveFeatures {
             }
         }
         let mut bone_meal = Vec::with_capacity(data.biome_names().len());
-        let mut placed_cache = HashMap::new();
+        let mut placed_cache = FxHashMap::default(); // LOOKUP
         let mut placed_index = PlacedFeatureIndex::default();
         let mut biome_step_identities = Vec::with_capacity(data.biome_names().len());
         let mut biome_placed = Vec::with_capacity(data.biome_names().len());
@@ -234,7 +235,7 @@ impl LiveFeatures {
             weather: BiomeWeatherBindings::new(&bindings).ok(),
             bindings,
             blocks: FeatureBlocks::from_registry(registry)?,
-            configured: Mutex::new(HashMap::new()),
+            configured: Mutex::new(FxHashMap::default()),
             placed: Mutex::new(placed_cache),
             configured_ids: OnceLock::new(),
             placed_ids: OnceLock::new(),

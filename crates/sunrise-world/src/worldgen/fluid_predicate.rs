@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone)]
 pub struct FluidPredicateBindings {
     table: Arc<FluidStateTable>,
-    tags: BTreeMap<String, FluidSet>,
-    tag_keys: BTreeMap<String, Vec<String>>,
+    tags: BTreeMap<String, FluidSet>,        // LOOKUP
+    tag_keys: BTreeMap<String, Vec<String>>, // LOOKUP
 }
 impl FluidPredicateBindings {
     pub fn new(registry: &BlockRegistry) -> Result<Self, DecodeError> {
@@ -23,10 +23,11 @@ impl FluidPredicateBindings {
     }
     pub fn with_resolved_tags(
         mut self,
-        tags: &BTreeMap<String, Vec<String>>,
+        tags: &BTreeMap<String, Vec<String>>, // LOOKUP
     ) -> Result<Self, DecodeError> {
-        let mut resolved = BTreeMap::new();
-        let mut resolved_keys = BTreeMap::new();
+        let mut resolved = BTreeMap::new(); // LOOKUP
+        let mut resolved_keys = BTreeMap::new(); // LOOKUP
+        // ORDER-FREE: sorted keys
         for (tag, names) in tags {
             let mut set = FluidSet::default();
             let mut canonical_names = Vec::with_capacity(names.len());

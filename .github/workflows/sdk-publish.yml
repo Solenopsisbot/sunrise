@@ -1,22 +1,5 @@
 name: sdk publish
-# The mod SDK's one publish step (docs/release-flow.md "Mod SDK"; design: /box/shared/sdk-lead/design.md §3): the
-# release `sdk-<sha>` from the packing legs of prebuilt-game-build.yml in the caller's run (their `sdk-leg-*`
-# artifacts). Only `publish` may write; the jobs that read the legs' output have `contents: read`. Called by the daily run
-# after a green summary (daily.yml, sdk-publish), by a Dev build beside its game legs (nightly-build.yml kind dev) and
-# by prebuilt-game.yml's hand dispatch.
-# - `index` (no secrets): gathers every leg's assets once, after checking that each copy of the build data and the
-#   surface is the same (tools/prebuilt_game.py gather), compares the surface with the SDK published before it on
-#   this commit's history (sunrise-stage surface-diff), adds the API source the Linux leg built and checked
-#   (tools/sdk_api_source.py, artifact sdk-api-source), and writes
-#   sdk.json over every asset (prebuilt_game.py index).
-# - `sign` is the only job with the release key, and only on main or release/26.3 with `publish` set (the `release` environment):
-#   it checks out nothing but tools/ci/sign_release.sh, which hashes the assets and signs SHA256SUMS for the tag
-#   `sdk-<sha>`, so the signature never passes for a game release (sunrise-release-sign: sdk_digest), and refuses a
-#   commit that is not on its branch. Any other run signs with a throwaway key.
-# - `publish` checks the signature as the launcher does (tools/ci/nightly.py verify-sums) and that the release holds
-#   exactly the assets a Nightly needs (tools/ci/nightly.py sdk-assets), then creates `sdk-<sha>`: only on main or
-#   release/26.3 with `publish` set. Any other branch's run, or a dry run, publishes nothing. With `draft` (a Dev
-#   build) the release is a draft: nothing public changes until promote-dev.yml makes it public.
+# Signs and publishes sdk-<sha> from prebuilt-game-build.yml leg artifacts on authorized release branches.
 on:
   workflow_call:
     inputs:
@@ -25,7 +8,7 @@ on:
         type: string
         required: true
       publish:
-        description: Sign with the release key and create sdk-<sha> (on main or release/26.3 only); otherwise a throwaway key, nothing published
+        description: Sign with the release key and create sdk-<sha> on an authorized branch; otherwise sign with a throwaway key and publish nothing
         type: boolean
         default: false
       draft:
@@ -36,6 +19,10 @@ on:
         description: Publish Linux and Windows legs now while macOS attaches asynchronously
         type: boolean
         default: false
+    outputs:
+      published:
+        description: Whether sdk-<sha> was published (false on dry runs or when RELEASES_PAUSED == '1')
+        value: ${{ jobs.authorize.outputs.publish }}
 permissions:
   contents: read
 # `shell: bash` runs each step with `-eo pipefail`: a failing command on a pipe's left side fails the step.
@@ -53,11 +40,17 @@ jobs:
     permissions:
       contents: read
     outputs:
-      publish: ${{ steps.authorize.outputs.publish }}
+      publish: ${{ steps.authorize.outputs.publish == 'true' && (inputs.draft || vars.RELEASES_PAUSED != '1') && 'true' || 'false' }}
+      paused: ${{ steps.authorize.outputs.publish == 'true' && !inputs.draft && vars.RELEASES_PAUSED == '1' && 'true' || 'false' }}
+      branch: ${{ steps.authorize.outputs.branch }}
+      target: ${{ steps.authorize.outputs.target }}
+      cutover_branches: ${{ steps.authorize.outputs.cutover_branches }}
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tools/release_train.py
+          sparse-checkout: |
+            tools/release_train.py
+            crates/sunrise-core/src/version.rs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - id: authorize
@@ -66,6 +59,7 @@ jobs:
         run: python3 tools/release_train.py authorize --publish-kind sdk --dry-run "$DRY_INPUT"
 
   index:
+    needs: authorize
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -73,8 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The history, to find the SDK published before this one on it: its commits and trees, without the older
-          # files' contents, which Git fetches if a step reads one (the change notes `git archive` takes).
+          # History without file blobs; git archive fetches change notes on demand.
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -85,11 +78,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust.outputs.version }}
-      # As the legs' caches: main's runs save it, every branch restores it.
+      # Scoped per Minecraft target and saved only on authorized branches.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: sdk-publish
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: sdk-publish-${{ needs.authorize.outputs.target }}
+          save-if: ${{ needs.authorize.outputs.branch != '' }}
       # Each leg's assets in a folder of its own (sdk-leg-<leg>), so a file two legs both made is seen, not
       # overwritten. Only the legs' artifacts: never this workflow's own from an earlier attempt.
       - uses: actions/download-artifact@v4
@@ -113,6 +106,7 @@ jobs:
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
+          SUNRISE_DECOUPLE_MACOS: ${{ vars.DECOUPLE_MACOS == 'on' && 'on' || 'off' }}
         run: |
           set -euo pipefail
           previous=$(python3 tools/ci/nightly.py sdk-previous "$COMMIT" previous-surface.json)
@@ -189,8 +183,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    # The key's only job, and only for a publishing run on main or release/26.3: sign_release.sh hashes the assets and signs with the
-    # runner's OpenSSL, never running what the legs built.
+    # Only job with the release signing key; signs assets via OpenSSL without executing leg outputs.
     environment: ${{ needs.authorize.outputs.publish == 'true' && 'release' || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -201,13 +194,32 @@ jobs:
           # The history without its files' contents: enough for the check below.
           fetch-depth: 0
           filter: blob:none
-      # Where the key is: whatever the caller says, the real key signs only a commit of the branch it runs on.
+      # Real signing requires the commit on this branch with version.rs matching the authorized target.
       - name: The commit is on its branch
         if: ${{ needs.authorize.outputs.publish == 'true' }}
+        env:
+          TARGET: ${{ needs.authorize.outputs.target }}
+          CUTOVER_BRANCHES: ${{ needs.authorize.outputs.cutover_branches }}
         run: |
           git fetch -q --no-tags --filter=blob:none origin "+refs/heads/$GITHUB_REF_NAME:refs/remotes/origin/$GITHUB_REF_NAME"
           git merge-base --is-ancestor "$COMMIT" "refs/remotes/origin/$GITHUB_REF_NAME" \
             || { echo "::error::$COMMIT is not on $GITHUB_REF_NAME: its SDK is not signed"; exit 1; }
+          src=$(git show "$COMMIT:crates/sunrise-core/src/version.rs") \
+            || { echo "::error::refused: could not read $COMMIT:crates/sunrise-core/src/version.rs"; exit 1; }
+          python3 -c 'import re, sys; sha, expected = sys.argv[1], sys.argv[2]; m = re.search("^pub const VERSION_ID: [^=]+= \"([^\"]+)\";$", sys.stdin.read(), re.M); actual = m.group(1) if m else ""; sys.exit(0 if expected and actual == expected else f"::error::refused: commit {sha} targets Minecraft {actual!r}, expected {expected!r}")' "$COMMIT" "$TARGET" <<< "$src"
+          [[ -n "${CUTOVER_BRANCHES:-}" ]] \
+            || { echo "::error::refused: missing cutover_branches output from authorize"; exit 1; }
+          IFS=',' read -r -a cutover_list <<< "$CUTOVER_BRANCHES"
+          (( ${#cutover_list[@]} > 0 )) \
+            || { echo "::error::refused: empty cutover_branches output from authorize"; exit 1; }
+          for branch in "${cutover_list[@]}"; do
+            [[ -n "$branch" ]] || { echo "::error::refused: empty branch in CUTOVER_BRANCHES=$CUTOVER_BRANCHES"; exit 1; }
+            git fetch -q --no-tags --depth=1 origin "refs/heads/$branch" \
+              || { echo "::error::refused: cutover branch $branch does not exist on origin"; exit 1; }
+            branch_src=$(git show "FETCH_HEAD:crates/sunrise-core/src/version.rs") \
+              || { echo "::error::refused: could not read $branch:crates/sunrise-core/src/version.rs"; exit 1; }
+            python3 -c 'import re, sys; ref, expected = sys.argv[1], sys.argv[2]; m = re.search("^pub const VERSION_ID: [^=]+= \"([^\"]+)\";$", sys.stdin.read(), re.M); actual = m.group(1) if m else ""; sys.exit(0 if expected and actual == expected else f"::error::refused: cutover branch {ref} targets Minecraft {actual!r}, expected {expected!r}")' "$branch" "$TARGET" <<< "$branch_src"
+          done
       - uses: actions/download-artifact@v4
         with:
           name: sdk-release
@@ -239,6 +251,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write  # the sdk-<sha> release
+    concurrency:
+      group: sdk-release-write-${{ inputs.commit }}
+      cancel-in-progress: false
+      queue: max
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -297,13 +313,21 @@ jobs:
               gh release download "$TAG" --pattern sdk.json --dir "$released"
               exit 0
             fi
+            python3 tools/ci/nightly.py check-no-recovery "$TAG"
             # A Dev build's draft of this commit, publishing at once: made public as it is when it is complete and
             # signed for $TAG, so the Dev game draft's sdk.json still names its files. Otherwise (an earlier Dev
             # attempt's, perhaps half uploaded) it is replaced, as a Dev build replaces it: nobody sees a draft.
             check="$RUNNER_TEMP/draft"
             rm -rf "$check"
-            if [[ -z "$DRAFT" ]] && gh release download "$TAG" --dir "$check" \
-              && [[ "$(ls "$check" | sort)" == "$(python3 tools/ci/nightly.py sdk-assets ${WITHOUT_MACOS:+--without-macos} | sort)" ]] \
+            draft_ok=false
+            if [[ -z "$DRAFT" ]] && gh release download "$TAG" --dir "$check"; then
+              actual_draft=$(ls "$check" | sort)
+              if [[ "$actual_draft" == "$(python3 tools/ci/nightly.py sdk-assets | sort)" ]] \
+                || { [[ -n "$WITHOUT_MACOS" ]] && [[ "$actual_draft" == "$(python3 tools/ci/nightly.py sdk-assets --without-macos | sort)" ]]; }; then
+                draft_ok=true
+              fi
+            fi
+            if [[ "$draft_ok" == true ]] \
               && python3 tools/ci/nightly.py verify-sums --tag "$TAG" --publishing "$check"; then
               gh release edit "$TAG" --draft=false --prerelease --latest=false
               echo "### Made the draft $TAG public" >> "$GITHUB_STEP_SUMMARY"
@@ -328,17 +352,46 @@ jobs:
           overwrite: true
       - name: Dry run, the SDK that would be published
         if: env.PUBLISH != 'true'
+        env:
+          PAUSED: ${{ needs.authorize.outputs.paused }}
         run: |
-          echo "### Would publish $TAG (a branch or dry run: signed with a throwaway key)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PAUSED" = true ]; then
+            echo "### Skipped publishing $TAG (RELEASES_PAUSED=1: signed with a throwaway key)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Would publish $TAG (a branch or dry run: signed with a throwaway key)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           ls -l dist | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The generated modding book for this commit (modding-book-generated.yml), once sdk-<sha> is public: a Dev build's
   # draft gets it from promote-dev.yml when it is made public.
   book:
     needs: [authorize, publish]
-    if: needs.authorize.outputs.publish == 'true' && !inputs.draft
+    if: needs.authorize.outputs.publish == 'true' && needs.authorize.outputs.branch == 'main' && !inputs.draft
     permissions:
       contents: write  # the orphan branch modding-book-generated
     uses: ./.github/workflows/modding-book-generated.yml
     with:
       commit: ${{ inputs.commit }}
+
+  # Refreshes the signed release index (release-index.yml), also after a failure: a half-finished job may have changed public releases.
+  release-index:
+    needs: [authorize, publish]
+    if: always() && needs.publish.result != 'skipped' && needs.authorize.outputs.publish == 'true' && !inputs.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write  # repository_dispatch
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_PAUSED: 'false'
+        # Never fails the release it follows. release-index.yml also refreshes daily, but not while releases are paused.
+        run: |
+          for wait in 0 5 20 60; do
+            sleep "$wait"
+            if gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-index -f "client_payload[allow_paused]=$ALLOW_PAUSED"; then
+              exit 0
+            fi
+          done
+          echo "::error::the release index was not refreshed: run release-index.yml by hand (allow_paused while releases are paused)"
+          echo "### The release index was not refreshed: run release-index.yml by hand (allow_paused while releases are paused)" >> "$GITHUB_STEP_SUMMARY"

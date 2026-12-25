@@ -170,35 +170,23 @@ impl FlatTerrain {
             void_platform,
         })
     }
-    /// The generator of a level a mod opens with the default superflat layers (`flat = true`:
-    /// bedrock, two dirt, grass block) or with air alone (`flat = false`: the void), over
-    /// the world's resolved biome id. `None` when the registry lacks one of the blocks.
-    pub fn of_layers(
-        registry: &BlockRegistry,
-        shape: LevelShape,
-        flat: bool,
-        biome: u16,
-    ) -> Option<Self> {
-        let names: &[&str] = if flat {
-            &[
-                "minecraft:bedrock",
-                "minecraft:dirt",
-                "minecraft:dirt",
-                "minecraft:grass_block",
-            ]
-        } else {
-            &[]
-        };
-        let layers = names
-            .iter()
-            .map(|name| Some(registry.default_state(name)?.0))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            shape,
-            layers,
+    /// Runtime levels use the default superflat layers or an empty world.
+    pub fn runtime_settings(flat: bool, biome: String) -> FlatSettings {
+        FlatSettings {
+            layers: if flat {
+                vec![
+                    ("minecraft:bedrock".into(), 1),
+                    ("minecraft:dirt".into(), 2),
+                    ("minecraft:grass_block".into(), 1),
+                ]
+            } else {
+                Vec::new()
+            },
             biome,
-            void_platform: None,
-        })
+            structure_overrides: Some(Vec::new()),
+            features: false,
+            lakes: false,
+        }
     }
     /// FlatLevelSource.getSpawnHeight: the top of the layers.
     pub fn spawn_height(&self) -> i32 {
@@ -377,7 +365,7 @@ impl ChunkGenerator for FlatTerrain {
         // no random numbers, so placing it here gives the FEATURES result.
         if let Some(blocks) = self.void_platform {
             let origin = [cx * 16, self.shape.min_y, cz * 16];
-            let mut random = sunrise_core::random::LegacyRandom::new(0);
+            let mut random = sunrise_level::random_source::create(); // draws none, so the seed is moot
             if let Err(e) = BasicFeature::VoidStartPlatform.place(
                 &mut ChunkWorld(&mut chunk),
                 &mut random,

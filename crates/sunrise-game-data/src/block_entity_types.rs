@@ -1,9 +1,10 @@
 //! Accepted native block entity membership, frozen before resources or worlds load.
 use mod_vocab::BlockEntityTypeKey;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
+use sunrise_core::fast_hash::FxHashMap;
 
 /// A block's factory and accepted entity types, frozen together at startup.
 #[derive(Debug, PartialEq, Eq)]
@@ -11,7 +12,7 @@ struct BlockMembership {
     declared: Option<String>,
     template: Option<String>,
     factory_kind: Option<String>,
-    valid: BTreeSet<String>,
+    valid: BTreeSet<String>, // LOOKUP
 }
 
 /// Type information bound at content load and copied into each resident mod block entity.
@@ -25,19 +26,22 @@ pub struct RegisteredBlockEntityType {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BlockEntityTypes {
-    blocks: BTreeMap<String, BlockMembership>,
+    blocks: BTreeMap<String, BlockMembership>, // LOOKUP
     /// Names in protocol order: a reload may not change numeric wire IDs either.
     wire: Vec<Arc<str>>,
-    keys: BTreeSet<Arc<str>>,
-    native: BTreeSet<String>,
+    keys: BTreeSet<Arc<str>>, // LOOKUP
+    native: BTreeSet<String>, // LOOKUP
     /// Each registered name's numeric wire ID and tick subscription.
-    registered: HashMap<Arc<str>, RegisteredBlockEntityType>,
+    registered: FxHashMap<Arc<str>, RegisteredBlockEntityType>, // LOOKUP
+    /// Declared default `(color, glowing)` text for content sign blocks that opt in via
+    /// `sign_text_color` or `sign_text_glow`.
+    sign_defaults: BTreeMap<String, (u8, bool)>, // LOOKUP
 }
 
 impl BlockEntityTypes {
     /// Membership has already been checked by the content plan.
     pub fn new(
-        blocks: BTreeMap<String, String>,
+        blocks: BTreeMap<String, String>, // LOOKUP
         wire: Vec<String>,
         native: impl IntoIterator<Item = String>,
     ) -> Self {
@@ -75,8 +79,9 @@ impl BlockEntityTypes {
             blocks,
             wire,
             keys,
-            native: native.into_iter().collect(),
+            native: native.into_iter().collect(), // ORDER-FREE: sorted keys
             registered,
+            sign_defaults: BTreeMap::new(),
         }
     }
 
@@ -85,6 +90,7 @@ impl BlockEntityTypes {
         &mut self,
         mut bind: impl FnMut(&str) -> (Option<BlockEntityTypeKey>, Option<BlockEntityTypeKey>),
     ) {
+        // ORDER-FREE: each entry bound from its own id
         for (id, kind) in &mut self.registered {
             (kind.server_ticker, kind.client_ticker) = bind(id);
         }
@@ -155,6 +161,7 @@ impl BlockEntityTypes {
 
     /// Deterministic validity entries for connection identity and startup validation.
     pub fn memberships(&self) -> impl Iterator<Item = (&str, &str)> {
+        // ORDER-FREE: sorted keys
         self.blocks.iter().flat_map(|(block, entry)| {
             entry
                 .valid
@@ -165,6 +172,7 @@ impl BlockEntityTypes {
 
     /// Memberships that contribute beyond the built-in vanilla table.
     pub fn identity_memberships(&self) -> impl Iterator<Item = (&str, &str)> {
+        // ORDER-FREE: sorted keys
         self.blocks.iter().flat_map(|(block, entry)| {
             entry
                 .valid
@@ -209,6 +217,16 @@ impl BlockEntityTypes {
     pub fn declares(&self, id: &str) -> bool {
         self.native.contains(id)
     }
+
+    /// Record declared default sign text `(color, glowing)` for a content sign block.
+    pub fn set_sign_text(&mut self, block: String, color: u8, glowing: bool) {
+        self.sign_defaults.insert(block, (color, glowing));
+    }
+
+    /// Declared default sign text `(color, glowing)` for a content sign block, if any.
+    pub fn sign_text(&self, block: &str) -> Option<(u8, bool)> {
+        self.sign_defaults.get(block).copied()
+    }
 }
 
 static TYPES: OnceLock<BlockEntityTypes> = OnceLock::new();
@@ -238,6 +256,11 @@ pub fn factory_block(block: &str) -> &str {
     current()
         .and_then(|types| types.template_for(block))
         .unwrap_or(block)
+}
+
+/// Declared default sign text `(color, glowing)` for a content sign block, if any.
+pub fn sign_text(block: &str) -> Option<(u8, bool)> {
+    current()?.sign_text(block)
 }
 
 pub fn current() -> Option<&'static BlockEntityTypes> {
