@@ -1237,6 +1237,13 @@ impl Renderer {
                 resource: cloud_uniform.as_entire_binding(),
             }],
         });
+        let gpu_clouds = clouds_gpu::GpuClouds::new(
+            &device,
+            &adapter,
+            (frame_format, linear_light),
+            &entity_bindings,
+            &cloud_uniform,
+        );
         let cloud_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Cloud layout"),
             bind_group_layouts: &[Some(&entity_bindings), Some(&cloud_bindings)],
@@ -2384,6 +2391,7 @@ impl Renderer {
             cloud_capacity: 4,
             cloud_uniform,
             cloud_group,
+            gpu_clouds,
             additive_pipeline,
             dragon_rays_pipeline,
             energy_swirl_pipeline,

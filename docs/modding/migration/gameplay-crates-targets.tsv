@@ -5077,7 +5077,7 @@ sunrise_client::game::server_side::lan::Game::lan_log_event	sunrise_gameplay::ga
 sunrise_client::game::server_side::lan::Game::lan_mark_synced	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_mark_synced	moved	body changed
 sunrise_client::game::server_side::lan::Game::lan_note_joined	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_note_joined	moved	body changed
 sunrise_client::game::server_side::lan::Game::lan_open	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_open	moved	
-sunrise_client::game::server_side::lan::Game::lan_pair_joined	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_pair_joined	moved	body changed
+sunrise_client::game::server_side::lan::Game::lan_pair_joined		removed	entities pair at their add point; target lan_add_joined
 sunrise_client::game::server_side::lan::Game::lan_player_chatted	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_player_chatted	moved	body changed
 sunrise_client::game::server_side::lan::Game::lan_record_events	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_record_events	moved	body changed
 sunrise_client::game::server_side::lan::Game::lan_status	sunrise_gameplay::game::server_side::lan::crate::game::ServerGame::lan_status	moved	body changed

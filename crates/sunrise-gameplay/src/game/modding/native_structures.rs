@@ -44,6 +44,7 @@ impl crate::game::ServerGame<'_> {
     /// API @API:structure_template@.
     pub(in crate::game) fn level_visit_structure_template(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         level: LevelRef,
         id: &str,
         at: [i32; 3],
@@ -51,7 +52,7 @@ impl crate::game::ServerGame<'_> {
         mirror: StructureMirror,
         visit: &mut dyn for<'a> FnMut(StructureTemplateBlockView<'a>) -> ControlFlow<()>,
     ) -> Result<[i32; 3], StructureTemplateError> {
-        self.native_level_world_result(level)?;
+        self.native_level_world_result(lp, level)?;
         let rotation =
             engine_rotation(rotation).ok_or(StructureTemplateError::UnsupportedTransform)?;
         let mirror = engine_mirror(mirror).ok_or(StructureTemplateError::UnsupportedTransform)?;

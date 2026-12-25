@@ -33,6 +33,23 @@ fn fake_level_declines_to_lend_a_random_stream() {
 }
 
 #[test]
+fn fake_host_refuses_block_entity_set_ticking_as_stale() {
+    let mut host = FakeHost::new();
+    let level = host.level.level();
+    let pos = [0, 64, 0];
+    host.level.block_entity(pos);
+    let entity = host.block_entity(level, pos).unwrap();
+    assert_eq!(
+        entity.set_ticking(&mut host, false),
+        Err(crate::BlockEntityError::Stale)
+    );
+    assert_eq!(
+        entity.set_ticking(&mut host, true),
+        Err(crate::BlockEntityError::Stale)
+    );
+}
+
+#[test]
 fn player_level_and_dimension_reads() {
     use crate::host::entities::EntitiesHost;
     use crate::host::players::PlayersHost;
@@ -43,15 +60,13 @@ fn player_level_and_dimension_reads() {
     host.join(2, 20).level = nether;
     let p1 = host.player(1).unwrap();
     let p2 = host.player(2).unwrap();
-    let unknown = crate::__private::game::player_ref(p1.entity(), 99);
+    let unknown = crate::__private::game::player_ref(p1.epoch(), p1.record(), 99);
     let stale = crate::__private::game::player_ref(
-        crate::EntityRef::new(
-            crate::WorldEpoch::new(p1.entity().epoch().get() + 1),
-            p1.entity().id(),
-        ),
+        crate::WorldEpoch::new(p1.epoch().get() + 1),
+        p1.record(),
         p1.uuid(),
     );
-    let replaced = crate::__private::game::player_ref(p2.entity(), p1.uuid());
+    let replaced = crate::__private::game::player_ref(p2.epoch(), p2.record(), p1.uuid());
     for invalid in [unknown, stale, replaced] {
         assert_eq!(invalid.level(&host), None);
         assert_eq!(invalid.dimension(&host), None);
@@ -81,7 +96,10 @@ fn fresh_fake_player_kind_has_player_id() {
     host.resolve_entity_types().unwrap();
     host.level.entity(20, "minecraft:player");
     let player = host.player(1).unwrap();
-    let kind = player.entity().kind(&host).unwrap();
+    let entity = crate::prelude::EntitiesBackend::player_body(&host, player)
+        .unwrap()
+        .entity();
+    let kind = entity.kind(&host).unwrap();
     assert_eq!(kind.id(&host).as_deref(), Some("minecraft:player"));
 }
 
@@ -134,6 +152,10 @@ fn fake_living_declines_broadcast_item_break() {
     let id = crate::Identifier::parse("minecraft:diamond_pickaxe").unwrap();
     host.registries.resolve_items([id.clone()]).unwrap();
     let stack = crate::ItemStack::new(host.item_key(&id).unwrap(), 1).unwrap();
-    let living = crate::LivingRef::new(crate::EntityRef::new(host.level.level().epoch(), 7));
+    let living = crate::LivingRef::new(crate::EntityRef::new(
+        host.level.level().epoch(),
+        crate::EntityId::new(7).unwrap(),
+        crate::Incarnation::ENTITY,
+    ));
     assert!(!living.broadcast_item_break(&mut host, crate::EquipmentSlot::MainHand, &stack));
 }

@@ -278,8 +278,8 @@ impl Vec3 {
     }
     /// Return vanilla's (pitch, yaw) float pair in degrees.
     pub fn rotation(self) -> [f32; 2] {
-        let yaw = ((-self.x).atan2(self.z) as f32) * trig::RAD_TO_DEG;
-        let pitch = ((-self.y / self.length()).asin() as f32) * trig::RAD_TO_DEG;
+        let yaw = (crate::jmath::atan2(-self.x, self.z) as f32) * trig::RAD_TO_DEG;
+        let pitch = (crate::jmath::asin(-self.y / self.length()) as f32) * trig::RAD_TO_DEG;
         [pitch, yaw]
     }
     pub fn step_order(self) -> [Axis; 3] {
