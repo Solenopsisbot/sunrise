@@ -1,7 +1,7 @@
 //! The accepted DamageSource and weapon, retained only for listeners that need them.
+use super::CommittedBlow;
 use super::{Attack, HurtSource};
 use crate::items::ItemStack;
-use sunrise_entity_data::damage::Damage;
 
 /// The source/weapon owner shared by mob and player death continuations.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,13 +13,13 @@ pub struct AcceptedHit {
     position: Option<[f64; 3]>,
     pub weapon: Option<ItemStack>,
     /// A mob's committed source; synthetic replacements cannot inherit an old weapon.
-    pub committed: Option<(Damage, i64)>,
+    pub committed: Option<CommittedBlow>,
 }
 impl AcceptedHit {
     pub fn capture(
         source: HurtSource<'_>,
         attack: &Attack,
-        committed: Option<(Damage, i64)>,
+        committed: Option<CommittedBlow>,
     ) -> Self {
         Self {
             damage_type: source.damage_type.to_owned(),
@@ -40,7 +40,7 @@ impl AcceptedHit {
             position: self.position,
         }
     }
-    pub fn belongs_to(&self, damage: Option<(Damage, i64)>) -> bool {
+    pub fn belongs_to(&self, damage: Option<CommittedBlow>) -> bool {
         self.committed == damage
     }
 }

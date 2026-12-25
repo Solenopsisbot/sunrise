@@ -6,14 +6,28 @@ import re
 import subprocess
 import sys
 
-from dyna_ci_pool_watch import pages
 from pr_gate import integration
+
+
+def pages(text):
+    """The JSON values `gh api --paginate` prints, one per page, as a list."""
+    decoder, found, at = json.JSONDecoder(), [], len(text) - len(text.lstrip())
+    while at < len(text):
+        page, end = decoder.raw_decode(text, at)
+        found.append(page)
+        at = len(text) - len(text[end:].lstrip())
+    return found
 
 REPO = "sunrise-org/sunrise"
 REF = "refs/heads/main"
 ACTIONS = f"repos/{REPO}/actions"
 WORKFLOWS = ("daily.yml", "release.yml", "nightly-build.yml", "dyna-ci.yml")
 UNFINISHED = ("queued", "in_progress", "waiting", "pending", "requested")
+MC_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?"
+
+
+def is_heavy_push_branch(branch: str) -> bool:
+    return branch == "main" or bool(re.fullmatch(rf"(?:dev|nightly|release)/{MC_VERSION}", branch, re.ASCII))
 
 
 def listing(path, key):
@@ -43,7 +57,7 @@ def gate_blocker(run, run_id):
     if not isinstance(branch, str) or not branch:
         return "gate routing is unknown"
     if event == "push":
-        return "heavy gate" if branch in ("main", "release/26.3") else None
+        return "heavy gate" if is_heavy_push_branch(branch) else None
     if event != "pull_request":
         return "gate routing is unknown"
     head = run.get("head_repository")

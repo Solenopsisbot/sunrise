@@ -1,12 +1,14 @@
 //! The damage engine's tests, beside the mob body they build.
 
 use crate::health::*;
+use crate::store::base::BaseFlags;
+use crate::store::entity_store::SyncBits;
 #[test]
 fn a_hook_can_refuse_one_damage_type_and_allow_another() {
-    use crate::mobs::{Damage, DamageKind, Mob};
+    use crate::mobs::{Damage, DamageKind, TestMob};
     fn immune_to_generic(_: DamageLevel<'_>, hurting: Hurting<'_>, vanilla: bool) -> bool {
         match hurting {
-            Hurting::Mob(_, hit) if matches!(hit.kind, DamageKind::Generic) => true,
+            Hurting::Mob(_, _, _, hit) if matches!(hit.kind, DamageKind::Generic) => true,
             _ => vanilla,
         }
     }
@@ -16,16 +18,16 @@ fn a_hook_can_refuse_one_damage_type_and_allow_another() {
     };
     let mut test_level = TestLevel::with_hooks(0, hooks);
     let level = &mut test_level.level();
-    let mut mob = Mob::new(
+    let mut mob = TestMob::new(
         9201,
         crate::mobs::sensor_scan_tests::kind(),
         Default::default(),
         0.0,
     );
     assert!(!mob.damage(level, 2.0, Damage::of(DamageKind::Generic)));
-    assert_eq!(mob.health, 10.0);
+    assert_eq!(mob.synced.health(), 10.0);
     assert!(mob.damage(level, 2.0, Damage::of(DamageKind::Fall)));
-    assert_eq!(mob.health, 8.0);
+    assert_eq!(mob.synced.health(), 8.0);
 }
 
 #[test]
@@ -45,104 +47,6 @@ fn the_weapon_is_the_attackers_main_hand_only_for_its_own_hit() {
     assert_eq!(attack.weapon_of(9), None);
     assert_eq!(attack.weapon_of(0), None);
     assert_eq!(NO_ATTACK.weapon_of(0), None);
-}
-
-/// Committed blows keep resolved causing/direct provenance, drop it on entity-free hits, and never leak across `/kill` or `magic()`.
-#[test]
-fn a_committed_blow_keeps_its_direct_entitys_scoreboard_holder() {
-    use crate::mobs::{Damage, DamageKind, Mob, Who};
-    let direct_holder = "00000000-0000-0000-0000-0000000000d1";
-    let cause_holder = "00000000-0000-0000-0000-00000000000a";
-    let attack = Attack {
-        attacker: 41,
-        attacker_type: Some("minecraft:skeleton".into()),
-        attacker_holder: Some(cause_holder.into()),
-        projectile: Some(12),
-        projectile_kind: DirectEntity::Arrow,
-        projectile_type: Some("minecraft:arrow"),
-        direct_holder: Some(direct_holder.into()),
-        ..Default::default()
-    };
-    let mut test_level = TestLevel::with_hooks(0, DamageHooks::NONE);
-    let mut mob = Mob::new(
-        9202,
-        crate::mobs::sensor_scan_tests::kind(),
-        Default::default(),
-        0.0,
-    );
-    let mut arrow = Damage::of(DamageKind::Arrow).with_direct("minecraft:arrow");
-    arrow.attacker = Some(Who::Mob(41));
-    assert!(mob.damage(&mut test_level.level().attacked_by(&attack), 2.0, arrow));
-    let provenance = mob.last_damage_provenance.as_ref().unwrap();
-    assert!(provenance.belongs_to(mob.last_damage));
-    assert_eq!(provenance.causing_id, 41);
-    assert_eq!(provenance.causing_holder.as_deref(), Some(cause_holder));
-    assert_eq!(provenance.direct_id, 12);
-    assert_eq!(provenance.direct_holder.as_deref(), Some(direct_holder));
-    // A subsequent entity-free hit on the same mob replaces the prior projectile provenance.
-    mob.invulnerable = 0;
-    assert!(mob.damage(&mut test_level.level(), 1.0, Damage::of(DamageKind::Fall)));
-    let after_fall = mob.last_damage_provenance.as_ref().unwrap();
-    assert!(after_fall.belongs_to(mob.last_damage));
-    assert_eq!(after_fall.causing_id, 0);
-    assert_eq!(after_fall.direct_id, 0);
-    assert_eq!(after_fall.causing_holder, None);
-    assert_eq!(after_fall.direct_holder, None);
-    // An ownerless wither skull dealing entity-free `magic()` must not leak its projectile holder.
-    let skull_attack = Attack {
-        projectile: Some(77),
-        projectile_kind: DirectEntity::Projectile,
-        projectile_type: Some("minecraft:wither_skull"),
-        direct_holder: Some(direct_holder.into()),
-        ..Default::default()
-    };
-    mob.invulnerable = 0;
-    assert!(mob.damage(
-        &mut test_level.level().attacked_by(&skull_attack),
-        1.0,
-        Damage::of(DamageKind::Magic)
-    ));
-    let after_magic = mob.last_damage_provenance.as_ref().unwrap();
-    assert_eq!(after_magic.causing_id, 0);
-    assert_eq!(after_magic.direct_id, 0);
-    assert_eq!(after_magic.causing_holder, None);
-    assert_eq!(after_magic.direct_holder, None);
-    // `/kill` (`commit_entity_free_damage`) clears prior projectile provenance atomically.
-    mob.invulnerable = 0;
-    assert!(mob.damage(&mut test_level.level().attacked_by(&attack), 1.0, arrow));
-    assert_eq!(
-        mob.last_damage_provenance
-            .as_ref()
-            .and_then(|p| p.direct_holder.as_deref()),
-        Some(direct_holder)
-    );
-    mob.commit_entity_free_damage(Damage::of(DamageKind::GenericKill));
-    assert_eq!(mob.last_damage_provenance, None);
-    // Explicit non-living cause (`explicit_causing`) stays distinct from an arrow direct entity.
-    let cmd_attack = Attack {
-        attacker: 20,
-        explicit_causing: Some(20),
-        attacker_type: Some("minecraft:oak_boat".into()),
-        attacker_holder: Some(cause_holder.into()),
-        direct: Some(12),
-        direct_kind: Some(DirectEntity::Arrow),
-        direct_type: Some("minecraft:arrow".into()),
-        direct_holder: Some(direct_holder.into()),
-        ..Default::default()
-    };
-    mob.invulnerable = 0;
-    assert!(mob.damage(
-        &mut test_level.level().attacked_by(&cmd_attack),
-        1.0,
-        Damage::of(DamageKind::Arrow)
-    ));
-    let cmd_prov = mob.last_damage_provenance.as_ref().unwrap();
-    assert_eq!(cmd_prov.causing_id, 20);
-    assert_eq!(cmd_prov.causing_type.as_deref(), Some("minecraft:oak_boat"));
-    assert_eq!(cmd_prov.causing_holder.as_deref(), Some(cause_holder));
-    assert_eq!(cmd_prov.direct_id, 12);
-    assert_eq!(cmd_prov.direct_type.as_deref(), Some("minecraft:arrow"));
-    assert_eq!(cmd_prov.direct_holder.as_deref(), Some(direct_holder));
 }
 #[test]
 fn magic_during_a_projectile_impact_names_no_direct_entity() {
@@ -226,7 +130,9 @@ fn set_hook() -> (crate::health::DamageHooks, fn(i32) -> Vec<(String, f32)>) {
             | Hurting::Dragon(e, s)
             | Hurting::ArmorStand(e, s)
             | Hurting::Entity(e, _, s) => (e, format!("{} {}", s.damage_type, s.causing)),
-            Hurting::Mob(mob, source) => (mob.core.id as i32, format!("{:?}", source.kind)),
+            Hurting::Mob(_, base, _, source) => {
+                (base.id.get() as i32, format!("{:?}", source.kind))
+            }
         };
         if !matches!(entity, 9001..=9005 | 9011..=9013) {
             return false;
@@ -270,9 +176,9 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
     let (hooks, seen) = set_hook();
     let mut test_level = crate::health::TestLevel::with_hooks(0, hooks);
     let level = &mut test_level.level();
-    use crate::mobs::{Damage, DamageKind, Mob};
+    use crate::mobs::{Damage, DamageKind, TestMob};
     let mob = |id| {
-        Mob::new(
+        TestMob::new(
             id,
             crate::mobs::sensor_scan_tests::kind(),
             Default::default(),
@@ -291,14 +197,14 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
     let mut kept = mob(9001);
     assert!(!kept.damage(level, 2.0, hit));
     assert_eq!(
-        (kept.health, kept.invulnerable, kept.hurt_time),
+        (kept.synced.health(), kept.invulnerable, kept.hurt_time),
         (10.0, 0, 0)
     );
-    assert!(kept.outbox.is_empty() && kept.core.velocity == Default::default());
+    assert!(kept.outbox.is_empty() && kept.base.velocity == Default::default());
     assert_eq!(seen(9001), [("PlayerAttack".to_owned(), 2.0)]);
     let mut doubled = mob(9002);
     assert!(doubled.damage(level, 2.0, hit));
-    assert_eq!(doubled.health, 6.0);
+    assert_eq!(doubled.synced.health(), 6.0);
     // 8 damage on a mob with 1.5 absorption hearts. Armor took none: +1 then x2 is 2, so 6
     // goes on. The hearts would take their 1.5; half of it is 0.75, so 5.25 reaches the
     // health (10 - 5.25) and 0.75 hearts are left.
@@ -306,13 +212,16 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
     modified.add_effect("absorption", 600, 0);
     modified.absorption = 1.5;
     assert!(modified.damage(level, 8.0, hit));
-    assert_eq!((modified.health, modified.absorption), (4.75, 0.75));
+    assert_eq!(
+        (modified.synced.health(), modified.absorption),
+        (4.75, 0.75)
+    );
     // The same hit with no modifier: 8 less the 1.5 hearts.
     let mut plain = mob(9006);
     plain.add_effect("absorption", 600, 0);
     plain.absorption = 1.5;
     assert!(plain.damage(level, 8.0, hit));
-    assert_eq!((plain.health, plain.absorption), (3.5, 0.0));
+    assert_eq!((plain.synced.health(), plain.absorption), (3.5, 0.0));
 }
 
 /// What the knockback hook of these tests saw: the entity, the hit that
@@ -329,10 +238,10 @@ fn set_knockback_hook() -> (
 ) {
     use crate::health::{DamageLevel, Hurting, Knock};
     fn hook(_: DamageLevel<'_>, pushed: Hurting<'_>, knock: &mut Knock) -> bool {
-        let Hurting::Mob(mob, source) = pushed else {
+        let Hurting::Mob(_, base, _, source) = pushed else {
             return false;
         };
-        let entity = mob.core.id as i32;
+        let entity = base.id.get() as i32;
         if !(9101..=9106).contains(&entity) {
             return false;
         }
@@ -370,18 +279,18 @@ fn set_knockback_hook() -> (
 /// gear's modifiers, which the game hands the mob as `gear_knockback`.
 #[test]
 fn a_mobs_gear_resists_knockback() {
-    use crate::mobs::{Damage, Mob};
+    use crate::mobs::{Damage, TestMob};
     let mut test_level = crate::health::TestLevel::new(0);
     let level = &mut test_level.level();
     let hit = Damage::player([3.0, 0.0, 0.0]);
     let mut pushed = |gear: Option<f64>, own: f64| {
-        let mut m = Mob::new(
+        let mut m = TestMob::new(
             9200,
             crate::mobs::sensor_scan_tests::kind(),
             Default::default(),
             0.0,
         );
-        m.ground.on_ground = true;
+        m.base.flags.insert(BaseFlags::ON_GROUND);
         m.attrs.knockback_resistance = own;
         m.extra.gear_knockback = gear.map(|amount| {
             Box::new(crate::mobs::GearKnockback {
@@ -389,8 +298,9 @@ fn a_mobs_gear_resists_knockback() {
                 modifiers: vec![(amount, crate::mobs::finalize::Op::AddValue)],
             })
         });
-        m.knockback(level, 0.4, 3.0, 0.0, &hit, 0.0);
-        m.core.velocity.x
+        m.mob
+            .knockback(&mut m.base, &mut m.synced, level, 0.4, 3.0, 0.0, &hit, 0.0);
+        m.base.velocity.x
     };
     assert_eq!(pushed(None, 0.0), -0.4);
     assert_eq!(pushed(None, 0.5), -0.2);
@@ -409,33 +319,34 @@ fn the_native_knockback_hook_changes_or_cancels_a_mobs_push() {
     let mut test_level = crate::health::TestLevel::with_hooks(0, hooks);
     let level = &mut test_level.level();
     use crate::health::Knock;
-    use crate::mobs::{Damage, Mob};
+    use crate::mobs::{Damage, TestMob};
     let mob = |id, resistance| {
-        let mut m = Mob::new(
+        let mut m = TestMob::new(
             id,
             crate::mobs::sensor_scan_tests::kind(),
             Default::default(),
             0.0,
         );
-        m.ground.on_ground = true;
+        m.base.flags.insert(BaseFlags::ON_GROUND);
         m.attrs.knockback_resistance = resistance;
         m
     };
-    let velocity = |m: &Mob| (m.core.velocity.x, m.core.velocity.y, m.core.velocity.z);
+    let velocity = |m: &TestMob| (m.base.velocity.x, m.base.velocity.y, m.base.velocity.z);
     let hit = Damage::player([3.0, 0.0, 0.0]);
     let mut push = |id, resistance| {
         let mut m = mob(id, resistance);
-        m.knockback(level, 0.4, 3.0, 0.0, &hit, 0.0);
+        m.mob
+            .knockback(&mut m.base, &mut m.synced, level, 0.4, 3.0, 0.0, &hit, 0.0);
         m
     };
     // No mod in the way (the hook leaves 9100 alone): vanilla's push, away from x = 3.
     let plain = push(9100, 0.0);
     assert_eq!(velocity(&plain), (-0.4, 0.4, 0.0));
-    assert!(plain.needs_sync);
+    assert!(plain.synced.sync_requests().contains(SyncBits::NEEDS));
     // Canceled: no motion, no resync. The hook saw the push the game made.
     let kept = push(9101, 0.0);
     assert_eq!(velocity(&kept), (0.0, 0.0, 0.0));
-    assert!(!kept.needs_sync);
+    assert!(!kept.synced.sync_requests().contains(SyncBits::NEEDS));
     let made = Knock {
         strength: 0.4,
         x: 3.0,
@@ -494,4 +405,33 @@ fn resolve_damage_kind_maps_builtins_and_rejects_unknown_without_catalog() {
         Some(DamageKind::Generic)
     );
     assert_eq!(resolve_damage_kind(None, "mod:unknown"), None);
+}
+
+#[test]
+fn only_a_successful_hit_replaces_the_direct_entity_without_listeners() {
+    use crate::mobs::{Damage, DamageKind, TestMob};
+    let mut level = TestLevel::new(0);
+    let mut mob = TestMob::new(
+        9202,
+        crate::mobs::sensor_scan_tests::kind(),
+        Default::default(),
+        0.0,
+    );
+    let attack = Attack {
+        projectile: Some(72),
+        ..Default::default()
+    };
+    assert!(mob.damage(
+        &mut level.level().attacked_by(&attack),
+        2.0,
+        Damage::of(DamageKind::Arrow)
+    ));
+    let committed = mob.last_damage.unwrap();
+    assert_eq!(committed.source.unwrap().direct, 72);
+    assert!(mob.accepted_hit.is_none());
+    assert!(!mob.damage(&mut level.level(), 1.0, Damage::fall()));
+    assert_eq!(mob.last_damage, Some(committed));
+    mob.invulnerable = 0;
+    assert!(mob.damage(&mut level.level(), 1.0, Damage::fall()));
+    assert_eq!(mob.last_damage.unwrap().source.unwrap().direct, 0);
 }

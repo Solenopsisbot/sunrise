@@ -21,7 +21,6 @@ net-trace = ["sunrise-game/net-trace"]
 
 [dependencies]
 mod-api = { package = "sunrise-mod-api", path = "../sunrise-mod-api" }
-jei = { path = "../../extras/mods/jei" }
 sunrise-controllers = { path = "../../extras/mods/controllers" }
 sunrise-inventory = { path = "../../extras/mods/inventory" }
 sunrise-video-plus = { path = "../../extras/mods/video-plus" }

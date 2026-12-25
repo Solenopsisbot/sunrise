@@ -2,8 +2,8 @@
 //! ([`ItemResource`]), and a [`ResourceHandler`] is the indexed contents of one holder, written
 //! only inside a transaction.
 use crate::{
-    Backend, BackendRef, Capability, Host, HostTransaction, ItemStack, ItemStackView, ServerHost,
-    StorageSlot, Tag, TransactionContext, TransactionError, backend_of,
+    Backend, BackendRef, Host, HostTransaction, ItemStack, ItemStackView, ServerHost, StorageSlot,
+    Tag, TransactionContext, TransactionError, backend_of,
 };
 use std::{fmt, ops::Range};
 use sunrise_core::nbt::JavaString;
@@ -348,19 +348,7 @@ impl ItemResource {
     ) -> Option<f32> {
         backend_of(host)?.item_resource_attack_damage_bonus(&self.0, attacker, target, base_damage)
     }
-    /// `EnchantmentHelper.modifyKnockback(level, stack, victim, source, base)`: the knockback
-    /// `base` after this stack's `minecraft:knockback` enchantment effects, as the stack's
-    /// Knockback enchantment adds to an attack on `victim`. The damage source is built the way
-    /// [`EntityRef::hurt`] builds one from a type id and its two entities: `damage_type` is a
-    /// registered id, `direct` dealt the hit and `causing` is responsible for it (a stale handle
-    /// counts as absent, and `causing` falls back to `direct`). As in vanilla, an effect's
-    /// requirements are checked on the level's random and its value is applied on the victim's
-    /// own (`victim.getRandom()`); the read runs on a copy of each, so neither stream moves
-    /// and a later attack draws what the read drew. The victim's, the attacker's and the
-    /// direct entity's fall distance and flying state are read as the attack path reads them.
-    /// The stack is never equipped. Server only: None on a client, for an unknown item, a
-    /// stale victim, an unregistered damage type, and for a victim, `direct` or `causing`
-    /// that is in another level than the one in place.
+    /// `EnchantmentHelper.modifyKnockback` on copies of the level and victim RNGs without equipping the stack; server-only, returns `None` if an entity is parked or has no stored `Entity.random`.
     pub fn modify_knockback(
         &self,
         host: &dyn Host,
@@ -673,6 +661,40 @@ pub trait ResourceHandler<R> {
         resource: &R,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>>;
+    /// Like [`Self::insert_at`], when the transfer comes from a hopper whose last ticked game time
+    /// was `source_ticked_game_time` (`HopperBlockEntity.tickedGameTime`). When the target is a
+    /// vanilla hopper that was empty before this move and is not on a custom cooldown, its
+    /// transfer cooldown becomes 7 if it already ticked at or after `source_ticked_game_time`,
+    /// and 8 otherwise (`HopperBlockEntity.tryMoveInItem`).
+    ///
+    /// The default delegates to [`Self::insert_at`].
+    fn insert_at_from_hopper(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &R,
+        amount: u32,
+        _source_ticked_game_time: i64,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        self.insert_at(host, tx, index, resource, amount)
+    }
+    /// Like [`Self::insert`], when the transfer comes from a hopper whose last ticked game time
+    /// was `source_ticked_game_time`, with the cooldown rule of [`Self::insert_at_from_hopper`].
+    ///
+    /// The default delegates to [`Self::insert`], so a handler places the resource its own way
+    /// and ignores the tick. A handler that wraps another one should forward this,
+    /// [`Self::insert_at_from_hopper`] and [`Self::insert_at_in_range_from_hopper`].
+    fn insert_from_hopper(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        resource: &R,
+        amount: u32,
+        _source_ticked_game_time: i64,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        self.insert(host, tx, resource, amount)
+    }
     /// Attempt the insertion at `indices.start` in a nonempty candidate range. Returns the
     /// amount inserted and the next index to consider, strictly past the attempted index and
     /// no later than `indices.end`. Advance farther only on a refusal known to apply to the
@@ -695,6 +717,23 @@ pub trait ResourceHandler<R> {
             self.insert_at(host, tx, indices.start, resource, amount)?,
             indices.start + 1,
         ))
+    }
+    /// Like [`Self::insert_at_in_range`], when the transfer comes from a hopper whose last ticked
+    /// game time was `source_ticked_game_time`, with the cooldown rule of
+    /// [`Self::insert_at_from_hopper`].
+    ///
+    /// The default delegates to [`Self::insert_at_in_range`], keeping its skip past refused
+    /// slots. A handler that uses the tick in [`Self::insert_at_from_hopper`] overrides this too.
+    fn insert_at_in_range_from_hopper(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        indices: Range<usize>,
+        resource: &R,
+        amount: u32,
+        _source_ticked_game_time: i64,
+    ) -> Result<(u32, usize), TransactionError<Overanswered>> {
+        self.insert_at_in_range(host, tx, indices, resource, amount)
     }
     /// Takes up to `amount` of `resource` out of index `index`: how much came out. None of
     /// another resource. A mismatched `tx` returns `Err(TransactionError::InvalidContext)` without
@@ -719,29 +758,7 @@ pub trait ResourceHandler<R> {
         resource: &R,
         amount: u32,
     ) -> Result<u32, TransactionError<Overanswered>> {
-        if !host.transaction_matches(Some(tx)) {
-            return Err(TransactionError::InvalidContext);
-        }
-        if amount == 0 {
-            return Ok(0);
-        }
-        let mut indices = 0..self.size(host);
-        host.transaction(|host, tx| {
-            let mut done = 0;
-            while done < amount {
-                let Some(index) = advance_transfer_index(self, host, &mut indices, Some(resource))
-                else {
-                    break;
-                };
-                let left = amount - done;
-                let (wrote, next) =
-                    insert_candidate(self, host, tx, index..indices.end, resource, left)?;
-                indices.start = next;
-                done += checked_transfer(wrote, left).map_err(TransactionError::Aborted)?;
-            }
-            Ok(done)
-        })
-        .map_err(TransactionError::flatten)
+        insert_in_order(self, host, tx, resource, amount, None)
     }
     /// Takes up to `amount` of `resource` out from wherever it is: by default index by index
     /// from 0, with empty gaps skipped by sparse handlers. Prefer this to `extract_at` unless
@@ -786,7 +803,44 @@ pub(crate) fn advance_transfer_index<R>(
     Some(index)
 }
 
+/// Insert in candidate index order, in a journal of its own: [`ResourceHandler::insert`]'s
+/// default. With `hopper_ticked`, each step is a source hopper's, last ticked at that game time.
+pub(crate) fn insert_in_order<R>(
+    handler: &(impl ResourceHandler<R> + ?Sized),
+    host: &mut dyn ServerHost,
+    tx: &TransactionContext,
+    resource: &R,
+    amount: u32,
+    hopper_ticked: Option<i64>,
+) -> Result<u32, TransactionError<Overanswered>> {
+    if !host.transaction_matches(Some(tx)) {
+        return Err(TransactionError::InvalidContext);
+    }
+    if amount == 0 {
+        return Ok(0);
+    }
+    let mut indices = 0..handler.size(host);
+    host.transaction(|host, tx| {
+        let mut done = 0;
+        while done < amount {
+            let Some(index) = advance_transfer_index(handler, host, &mut indices, Some(resource))
+            else {
+                break;
+            };
+            let left = amount - done;
+            let range = index..indices.end;
+            let (wrote, next) =
+                insert_candidate(handler, host, tx, range, resource, left, hopper_ticked)?;
+            indices.start = next;
+            done += checked_transfer(wrote, left).map_err(TransactionError::Aborted)?;
+        }
+        Ok(done)
+    })
+    .map_err(TransactionError::flatten)
+}
+
 /// Finish the current insertion step, skipping a refused suffix only within the walk's bounds.
+/// With `hopper_ticked`, the step is a source hopper's, last ticked at that game time.
 pub(crate) fn insert_candidate<R>(
     handler: &(impl ResourceHandler<R> + ?Sized),
     host: &mut dyn ServerHost,
@@ -794,8 +848,15 @@ pub(crate) fn insert_candidate<R>(
     indices: Range<usize>,
     resource: &R,
     amount: u32,
+    hopper_ticked: Option<i64>,
 ) -> Result<(u32, usize), TransactionError<Overanswered>> {
-    let (wrote, next) = handler.insert_at_in_range(host, tx, indices.clone(), resource, amount)?;
+    let range = indices.clone();
+    let (wrote, next) = match hopper_ticked {
+        Some(ticked) => {
+            handler.insert_at_in_range_from_hopper(host, tx, range, resource, amount, ticked)?
+        }
+        None => handler.insert_at_in_range(host, tx, range, resource, amount)?,
+    };
     if next > indices.start && next <= indices.end {
         Ok((wrote, next))
     } else {
@@ -886,11 +947,40 @@ pub struct Overanswered {
     pub owner: Option<String>,
 }
 
-/// The two ends of a move and where it is, for warnings.
-pub(crate) struct Ends<'a, A: ?Sized, B: ?Sized> {
-    pub from: &'a Capability<A>,
-    pub to: &'a Capability<B>,
+/// Move endpoints (optional provider names) and location for warnings and [`Overanswered`] attribution.
+pub(crate) struct Ends<'a> {
+    pub from: Option<&'static str>,
+    pub to: Option<&'static str>,
     pub at: &'a dyn fmt::Debug,
+}
+
+fn attribute_overanswer(
+    owner: Option<&'static str>,
+    mut error: TransactionError<Overanswered>,
+) -> TransactionError<Overanswered> {
+    if let TransactionError::Aborted(over) = &mut error
+        && over.owner.is_none()
+    {
+        over.owner = owner.map(str::to_owned);
+    }
+    error
+}
+
+fn check_move_answer<N: PartialOrd>(
+    owner: Option<&'static str>,
+    answer: N,
+    asked: N,
+    at: &dyn fmt::Debug,
+) -> Result<N, TransactionError<Overanswered>> {
+    if answer > asked {
+        if let Some(owner) = owner {
+            crate::block::item_place::warn_broken(Some(owner), at);
+        }
+        return Err(TransactionError::Aborted(Overanswered {
+            owner: owner.map(str::to_owned),
+        }));
+    }
+    Ok(answer)
 }
 
 /// One move of up to `want` by `extract` out of `ends.from` and `insert` into `ends.to`, all or
@@ -899,9 +989,9 @@ pub(crate) struct Ends<'a, A: ?Sized, B: ?Sized> {
 /// (NeoForge's `move` commits only what moved); a handler answering more than it was asked has
 /// its move undone and gives [`Overanswered`]. The fluid pickup, `move_energy` and the 64-bit
 /// `transfer` keep this order; the resource-handler kit has its own probe-before-insert contract.
-pub(crate) fn move_once<A: ?Sized, B: ?Sized, N: Copy + PartialOrd + Default>(
+pub(crate) fn move_once<N: Copy + PartialOrd + Default>(
     host: &mut dyn ServerHost,
-    ends: Ends<'_, A, B>,
+    ends: Ends<'_>,
     want: N,
     extract: impl Fn(
         &mut dyn ServerHost,
@@ -918,19 +1008,15 @@ pub(crate) fn move_once<A: ?Sized, B: ?Sized, N: Copy + PartialOrd + Default>(
     // `Err(Ok(took))`: `to` took only that much; `Err(Err(_))`: the transfer failed.
     let step = |host: &mut dyn ServerHost, want: N| {
         host.transaction(|host, tx| {
-            let extracted = extract(host, tx, want).map_err(Err)?;
-            let Some(out) = from.checked(extracted, want, at) else {
-                return Err(Err(TransactionError::Aborted(Overanswered {
-                    owner: Some(from.owner()),
-                })));
-            };
-            let took = insert(host, tx, out).map_err(Err)?;
-            match to.checked(took, out, at) {
-                None => Err(Err(TransactionError::Aborted(Overanswered {
-                    owner: Some(to.owner()),
-                }))),
-                Some(took) if took == out && took > N::default() => Ok(out),
-                Some(took) => Err(Ok(took)),
+            let extracted =
+                extract(host, tx, want).map_err(|error| Err(attribute_overanswer(from, error)))?;
+            let out = check_move_answer(from, extracted, want, at).map_err(Err)?;
+            let took =
+                insert(host, tx, out).map_err(|error| Err(attribute_overanswer(to, error)))?;
+            match check_move_answer(to, took, out, at) {
+                Err(error) => Err(Err(error)),
+                Ok(took) if took == out && took > N::default() => Ok(out),
+                Ok(took) => Err(Ok(took)),
             }
         })
     };

@@ -52,6 +52,9 @@ def corpus(types):
         kv.setdefault('seed', rng.randrange(-2**63, 2**63))
         kv.setdefault('rand', rng.randrange(-2**47, 2**47))
         cases.append(name + ''.join(f' {k}={v}' for k, v in kv.items()))
+    for source in ('arrow', 'fireball', 'attack', 'generic'):
+        for killer in ('none', 'minecraft:skeleton'):
+            add(f'holders-{source}-{killer}', type='minecraft:pig', source=source, killer=killer, holders=1)
     for t in types:
         n = t.split(':')[1]
         add(f'{n}-player', type=t, killer='player', weapon='minecraft:iron_sword', kills=4)
@@ -133,7 +136,9 @@ def main():
     oracle = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaEntityDeathLootOracle.java'
     sources = [oracle, Path(__file__), lab.ROOT / 'crates/sunrise-client/examples/probe/entity_death_loot_fixture.rs',
                lab.ROOT / 'crates/sunrise-sim/src/mobs/drops.rs', lab.ROOT / 'crates/sunrise-sim/src/mobs/enderman.rs',
-               lab.ROOT / 'crates/sunrise-world/src/loot.rs']
+               lab.ROOT / 'crates/sunrise-world/src/loot.rs',
+               lab.ROOT / 'crates/sunrise-sim/src/health/attack.rs',
+               lab.ROOT / 'crates/sunrise-sim/src/health/damage.rs']
     tested = base.source_hashes(sources)
     inputs = build / 'inputs.txt'
     cases = corpus(types)
