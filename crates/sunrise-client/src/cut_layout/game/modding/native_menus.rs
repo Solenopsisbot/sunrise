@@ -1449,6 +1449,7 @@ pub(crate) mod tests {
                 slots,
                 player_inventory: true,
                 player_equipment: true,
+                player_slots: Vec::new(),
                 data_slots: 0,
                 owned_slots: None,
                 results: Vec::new(),

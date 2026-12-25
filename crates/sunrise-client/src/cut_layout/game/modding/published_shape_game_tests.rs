@@ -639,7 +639,7 @@ fn outline_shape_part_targets_and_draws_for_held_configurator() {
         ) {
             CALLS.fetch_add(1, Ordering::SeqCst);
             FIRST_QUERY.lock().unwrap().get_or_insert((
-                event.query.entity(lp),
+                event.query.entity(),
                 event.query.is_holding_item(CONFIGURATOR),
             ));
             let (mod_api::LevelSide::Server(host) | mod_api::LevelSide::Client(host)) = level;

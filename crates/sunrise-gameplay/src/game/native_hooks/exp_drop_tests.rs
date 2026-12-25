@@ -110,7 +110,7 @@ fn a_part_samples_experience_from_the_levels_own_stream() {
                                 None,
                                 block_entity,
                                 Vec::new(),
-                                None,
+                                Default::default(),
                             )
                         })
                         .experience

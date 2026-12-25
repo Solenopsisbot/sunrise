@@ -13,12 +13,27 @@ impl ServerGame<'_> {
         lp: &ServerTurn,
         target: Target,
     ) -> bool {
-        let Target::Projectile(id) = target else {
+        let (Target::Projectile(id) | Target::Trident(id)) = target else {
             return false;
         };
         entity_key_of(&lp.common.lv.store, id)
-            .and_then(|key| lp.common.lv.bodies.projectiles.get(key))
-            .is_some_and(Self::pierces)
+            .is_some_and(|key| Self::resident_pierces(&lp.common.lv, key))
+    }
+
+    fn resident_pierces(
+        level: &sunrise_gameplay_common::game::CommonLevel,
+        key: sunrise_sim::store::key::EntityKey,
+    ) -> bool {
+        // Arrows keep their live pierce byte on the shot. Thrown tridents
+        // carry the inherited AbstractArrow data on their store body.
+        if let Some(shot) = level.bodies.projectiles.get(key) {
+            return Self::pierces(shot);
+        }
+        level
+            .store
+            .body(key)
+            .and_then(|body| body.trident_body())
+            .is_some_and(|t| t.pierce_level() > 0)
     }
 
     pub(in crate::game::server_side) fn pierces(p: &sunrise_sim::projectiles::Projectile) -> bool {
@@ -27,7 +42,7 @@ impl ServerGame<'_> {
 
     fn direct_entity_pierces(&self, lp: &ServerTurn, direct: EntityRef, victim: Target) -> bool {
         let dim = self.target_level(lp, victim);
-        let Ok((Target::Projectile(_), Some(resident))) =
+        let Ok((Target::Projectile(_) | Target::Trident(_), Some(resident))) =
             self.resolve_server_entity_in(lp, direct, dim.key())
         else {
             return false;
@@ -35,16 +50,15 @@ impl ServerGame<'_> {
         let Some(key) = resident.occupant.entity_key() else {
             return false;
         };
-        let body = if resident.level == lp.common.lv.store.instance() {
-            lp.common.lv.bodies.projectiles.get(key)
+        if resident.level == lp.common.lv.store.instance() {
+            Self::resident_pierces(&lp.common.lv, key)
         } else {
             self.server
                 .levels
                 .0
                 .parked_level_by_instance(resident.level)
-                .and_then(|(common, _)| common.bodies.projectiles.get(key))
-        };
-        body.is_some_and(Self::pierces)
+                .is_some_and(|(level, _)| Self::resident_pierces(level, key))
+        }
     }
 
     /// `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` without mutating state.

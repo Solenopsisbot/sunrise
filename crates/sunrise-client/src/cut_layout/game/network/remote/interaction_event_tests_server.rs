@@ -1608,13 +1608,14 @@ fn lan_guest_use_item_on_and_player_input_follow_packet_order() {
                     .guest(12)
                     .unwrap()
                     .player;
+                let motion = PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5));
                 game.server
                     .players
                     .get_mut(key)
                     .unwrap()
                     .common
                     .player
-                    .set_live(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 3.5)));
+                    .set_live(motion);
                 game.server
                     .lan
                     .as_mut()

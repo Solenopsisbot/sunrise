@@ -768,7 +768,8 @@ impl ServerGame<'_> {
         let at = usize::try_from(slot).ok()?;
         let guest = self.native_menu_guest(lp, menu)?;
         let open = guest.menu.as_ref()?;
-        let (size, player_slots, total) = (open.size, open.player_slots(), open.slot_count());
+        let (size, player_slots, total) =
+            (open.size, open.declared_player_slots(), open.slot_count());
         let has_equipment = open.equipment_slots() > 0;
         let pickup = mode == 0 && matches!(button, 0 | 1);
         if !(pickup || mode == 1) || (count..size).contains(&at) || at >= total {

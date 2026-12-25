@@ -218,7 +218,7 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             // Only an authoritative server asks block parts for is_valid_spawn.
             game.options.dedicated = Some(Vec::new());
             game.build_registries();
-            lp.common.lv.world.health_rules.difficulty = Difficulty::Normal;
+            game.level_data.health_rules.difficulty = Difficulty::Normal;
             lp.common.pl.player.set_live(sunrise_sim::motion::PlayerMotion::new(
                 game.motion,
                 Vec3::new(0.5, 64.0, 0.5),

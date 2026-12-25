@@ -4041,6 +4041,7 @@ server = [
     "LevelChunksBackendMut::chunk_resend",
     "LevelChunksBackendMut::level_drain_chunk_requests",
     "LevelChunksBackendMut::level_load_chunk",
+    "LevelChunksBackendMut::level_unload_unneeded_chunks",
     "LevelChunksBackendMut::level_request_chunk",
     "LevelCollisionBackend::level_is_unobstructed",
     "LevelCollisionBackend::level_line_of_sight",

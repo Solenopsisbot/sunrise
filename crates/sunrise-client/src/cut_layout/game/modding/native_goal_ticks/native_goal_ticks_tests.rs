@@ -1935,7 +1935,7 @@ fn a_goal_snaps_its_mob_and_stops_its_path() {
             );
             assert_eq!([base.yaw, base.pitch], [90.0, 15.0]);
             assert_eq!(
-                snapped.previous,
+                snapped.server_old().pos,
                 base.position(),
                 "snapTo moves the old position with it"
             );

@@ -782,11 +782,32 @@ mod tests {
             neg_pierce_arrow.arrow.as_mut().unwrap().pierce = (-1_i8) as u8;
             admit_shot(game, lp, 52, neg_pierce_arrow);
 
-            // Mob trident (`ProjectileKind::Trident`, an `AbstractArrow`) with pierce > 0 skips blocking.
-            let mut piercing_trident =
-                Projectile::new(ProjectileKind::Trident, Vec3::new(0.0, 0.0, 3.0), None);
-            piercing_trident.arrow.as_mut().unwrap().pierce = 1;
-            admit_shot(game, lp, 53, piercing_trident);
+            // A trident carries the signed AbstractArrow pierce level on its store body.
+            use sunrise_sim::store::entity_store::{FamilyBody, TridentBody};
+            let at = Vec3::new(0.0, 0.0, 3.0);
+            let trident = sunrise_sim::thrown_trident::ThrownTrident::remote(at, 0.0, 0.0);
+            let kind = mod_api::__private::resolved_entity_type_key("minecraft:trident").unwrap();
+            let base = EntityBase::new(
+                EntityId::new(53).unwrap(),
+                kind,
+                [0, 0, 0, 53],
+                at,
+                DEFAULT_MAX_AIR,
+            );
+            sunrise_gameplay::game::server_side::entity_io::admit_loaded_body(
+                game,
+                lp,
+                base,
+                ColdBase::new(),
+                trident.bounds_at(at),
+                FamilyBody::Trident(TridentBody::new().with_pierce_level(1)),
+                &[],
+                true,
+                move |bodies, key| {
+                    bodies.tridents.insert(key, trident);
+                },
+            )
+            .expect("the trident is admitted");
 
             let neg_arrow_ref = game.entity(lp, 52).unwrap();
             let trident_ref = game.entity(lp, 53).unwrap();

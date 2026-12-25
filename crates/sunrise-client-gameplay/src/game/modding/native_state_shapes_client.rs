@@ -43,7 +43,8 @@ impl ClientGame<'_> {
             true,
         );
         let (owned, cached, dynamic) = match outline {
-            Outline::Part(ref shape) | Outline::Published(shape) => (shape.edges(), &[][..], None),
+            Outline::Part(shape) => (shape.edges(), &[][..], None),
+            Outline::Published(shape) => (shape.edges(), &[][..], None),
             Outline::Declared(_, kind) => (
                 Vec::new(),
                 self.common
