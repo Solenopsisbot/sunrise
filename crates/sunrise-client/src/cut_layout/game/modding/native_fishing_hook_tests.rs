@@ -12,6 +12,7 @@ use std::sync::{
 use sunrise_command::args::GameMode;
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay::game::native_entity_refs::tests::{bind_local_player, with_game_at};
+use sunrise_gameplay_common::game::SideGame as _;
 use sunrise_gameplay_common::game::api_values::test_snapshot;
 use sunrise_gameplay_common::game::entity_sections::{
     EntitySections, Scope, SectionWriter, tell_live,
@@ -26,31 +27,34 @@ fn api_rod() -> mod_api::ItemStack {
     test_snapshot(&ItemStack::new("minecraft:fishing_rod", 1))
 }
 
-fn with_fishing_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
-    with_game_at(crate::prepared_test_root::prepared_root(&[]), test);
+use sunrise_gameplay::game::{ServerGame, server_side::ServerTurn};
+fn with_fishing_game(test: impl FnOnce(&mut ServerGame<'_>, &mut ServerTurn)) {
+    with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+        game.with_turn(test)
+    });
 }
-
-fn setup_caster(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> PlayerRef {
-    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
-    game.common.inventory[game.common.selected] = Some(ItemStack::new("minecraft:fishing_rod", 1));
-    game.common.offhand = None;
-    game.common.mode = GameMode::Survival;
-    bind_local_player(game, 12, 0x1234);
-    game.player(0x1234).expect("the acting player")
+fn setup_caster(game: &mut ServerGame<'_>, lp: &mut ServerTurn) -> PlayerRef {
+    game.hold_console_body(
+        lp,
+        Box::new(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5))),
+    );
+    lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:fishing_rod", 1));
+    lp.common.pl.selected = 0;
+    lp.common.pl.mode = GameMode::Survival;
+    bind_local_player(game, lp, 12, 0x1234);
+    game.player(lp, 0x1234).unwrap()
 }
-
-fn load_loot(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
+fn load_loot(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
     game.level.seed = 12345;
-    *game.world.random = sunrise_core::random::LegacyRandom::new(12345);
-    let loot = sunrise_world::loot::LootData::load(
-        &game.options.resources,
-        &Default::default(),
-        game.res.item_defaults(),
-    )
-    .unwrap();
-    game.server.server_loot.0.set(Some(Arc::new(loot)));
+    *lp.common.lv.world.random.get_mut() = sunrise_core::random::LevelRandom::for_level(
+        sunrise_core::random::LegacyRandom::new(12345),
+    );
+    game.load_server_loot();
 }
-
+fn hook_mut(lp: &mut ServerTurn) -> &mut sunrise_gameplay_common::game::fishing_common::Hook {
+    let key = lp.common.lv.bodies.hooks.iter().next().unwrap().0;
+    lp.common.lv.bodies.hooks.get_mut(key).unwrap()
+}
 #[test]
 fn section_listener_live_section_host_declines_spawn_fishing_hook() {
     use mod_api::prelude::ItemsHost as _;
@@ -86,9 +90,18 @@ fn section_listener_live_section_host_declines_spawn_fishing_hook() {
     fake.registries.resolve_items([rod_id.clone()]).unwrap();
     let rod = mod_api::ItemStack::new(fake.item_key(&rod_id).unwrap(), 1).unwrap();
     let epoch = WorldEpoch::new(1);
-    let entity = EntityRef::new(epoch, 12);
-    let player = mod_api::__private::game::player_ref(entity, 0x1234);
-    let hook = FishingHookRef::new(EntityRef::new(epoch, 99));
+    let entity = EntityRef::new(
+        epoch,
+        mod_api::EntityId::new(12).unwrap(),
+        mod_api::Incarnation::ENTITY,
+    );
+    let player =
+        mod_api::__private::game::player_ref(epoch, mod_api::PlayerRecord::new(1).unwrap(), 0x1234);
+    let hook = FishingHookRef::new(EntityRef::new(
+        epoch,
+        mod_api::EntityId::new(99).unwrap(),
+        mod_api::Incarnation::ENTITY,
+    ));
     let results = Results::default();
     let mods = vec![ModEntry::new(
         "section-fishing-refusal",
@@ -140,7 +153,7 @@ impl Hooks for Fishing {
             self.joins
                 .lock()
                 .unwrap()
-                .push((event.subject.id(), event.kind.to_owned()));
+                .push((event.subject.id().get(), event.kind.to_owned()));
             if self.cancel.load(Ordering::Relaxed) {
                 return Flow::Cancel;
             }
@@ -172,23 +185,26 @@ fn a_mod_casts_and_reels_in_a_players_fishing_hook() {
         }),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_fishing_game(|game| {
-            let player = setup_caster(game);
+        with_fishing_game(|game, lp| {
+            let player = setup_caster(game, lp);
             let rod = api_rod();
 
             // No hook is out to begin with.
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert!(player.fishing_hook(host).is_none());
 
             // A mod casts with explicit luck and lure; the join is told.
             let hook = host.spawn_fishing_hook(player, 3, 4).expect("cast");
             assert_eq!(
                 joins.lock().unwrap().as_slice(),
-                &[(hook.entity().id(), "minecraft:fishing_bobber".to_owned())]
+                &[(
+                    hook.entity().id().get(),
+                    "minecraft:fishing_bobber".to_owned()
+                )]
             );
             assert_eq!(
-                player.fishing_hook(host).map(|h| h.entity().id()),
-                Some(hook.entity().id())
+                player.fishing_hook(host).map(|h| h.entity().id().get()),
+                Some(hook.entity().id().get())
             );
             // A second cast while one is out is refused.
             assert!(host.spawn_fishing_hook(player, 0, 0).is_none());
@@ -196,36 +212,46 @@ fn a_mod_casts_and_reels_in_a_players_fishing_hook() {
             let stale_epoch = FishingHookRef::new(EntityRef::new(
                 WorldEpoch::new(hook.entity().epoch().get().wrapping_add(1)),
                 hook.entity().id(),
+                mod_api::Incarnation::ENTITY,
             ));
             assert_eq!(stale_epoch.retrieve(host, &rod), None);
-            let live = game.common.hook.as_ref().expect("hook out");
+            let live = hook_mut(lp);
             assert_eq!((live.luck, live.lure), (3, 4));
-            assert_eq!(live.id(), hook.entity().id());
+            assert!(
+                game.fishing_hook_by_id(lp, hook.entity().id().get())
+                    .is_some()
+            );
 
             // Reeling in returns the rod damage, takes the hook out, and emits entity_leave_level.
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert_eq!(hook.retrieve(host, &rod), Some(0));
             assert!(player.fishing_hook(host).is_none());
             assert_eq!(hook.retrieve(host, &rod), None);
             assert_eq!(
                 leaves.lock().unwrap().as_slice(),
-                &[(hook.entity().id(), "minecraft:fishing_bobber".to_owned())]
+                &[(
+                    hook.entity().id().get(),
+                    "minecraft:fishing_bobber".to_owned()
+                )]
             );
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
 
             // Reeling in a grounded hook returns 2 rod damage and emits entity_leave_level.
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             let grounded = host.spawn_fishing_hook(player, 0, 0).expect("second cast");
-            game.common.hook.as_mut().expect("hook").ground.on_ground = true;
-            let host: &mut dyn ServerHost = game;
+            hook_mut(lp).ground.on_ground = true;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert_eq!(grounded.retrieve(host, &rod), Some(2));
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
             assert_eq!(
                 leaves.lock().unwrap().as_slice(),
                 &[
-                    (hook.entity().id(), "minecraft:fishing_bobber".to_owned()),
                     (
-                        grounded.entity().id(),
+                        hook.entity().id().get(),
+                        "minecraft:fishing_bobber".to_owned()
+                    ),
+                    (
+                        grounded.entity().id().get(),
                         "minecraft:fishing_bobber".to_owned()
                     ),
                 ]
@@ -233,19 +259,19 @@ fn a_mod_casts_and_reels_in_a_players_fishing_hook() {
 
             // A canceled join casts nothing, leaves no hook, and emits no leave event.
             cancel.store(true, Ordering::Relaxed);
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert!(host.spawn_fishing_hook(player, 0, 0).is_none());
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
             assert_eq!(leaves.lock().unwrap().len(), 2);
 
             // Exhausted entity ids refuse to cast without incrementing next_entity.
             cancel.store(false, Ordering::Relaxed);
             let limit = u32::MAX - 1;
             game.server.next_entity = limit;
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert!(host.spawn_fishing_hook(player, 0, 0).is_none());
             assert_eq!(game.server.next_entity, limit);
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
         });
     });
 }
@@ -254,59 +280,61 @@ fn a_mod_casts_and_reels_in_a_players_fishing_hook() {
 #[ignore = "daily"]
 fn negative_luck_and_lure_are_clamped_to_zero() {
     mod_platform::testing::with_mods(Default::default(), || {
-        with_fishing_game(|game| {
-            let player = setup_caster(game);
+        with_fishing_game(|game, lp| {
+            let player = setup_caster(game, lp);
             let rod = api_rod();
 
             // Vanilla 26.3 FishingHook.<init> clamps luck and lureSpeed with Math.max(0, ...).
             let hook = {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.spawn_fishing_hook(player, -5, -7).expect("cast")
             };
-            let live = game.common.hook.as_ref().expect("hook out");
+            let live = hook_mut(lp);
             assert_eq!((live.luck, live.lure), (0, 0));
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert_eq!(hook.retrieve(host, &rod), Some(0));
 
             let extreme = {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.spawn_fishing_hook(player, i32::MIN, -1)
                     .expect("extreme negative cast")
             };
-            let live = game.common.hook.as_ref().expect("hook out");
+            let live = hook_mut(lp);
             assert_eq!((live.luck, live.lure), (0, 0));
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert_eq!(extreme.retrieve(host, &rod), Some(0));
 
             // Clamped negative luck yields the exact same catch roll as (0, 0) from identical RNG state.
-            load_loot(game);
+            load_loot(game, lp);
             let roll_catch =
-                |game: &mut sunrise_gameplay::game::ServerGame<'_>, luck: i32, lure: i32| {
+                |game: &mut ServerGame<'_>, lp: &mut ServerTurn, luck: i32, lure: i32| {
                     let hook = {
-                        let host: &mut dyn ServerHost = game;
+                        let host: &mut dyn ServerHost = &mut game.at(lp);
                         host.spawn_fishing_hook(player, luck, lure).expect("cast")
                     };
-                    let live = game.common.hook.as_mut().expect("hook out");
+                    let live = hook_mut(lp);
                     assert_eq!((live.luck, live.lure), (0, 0));
                     live.nibble = 1;
                     live.open_water = true;
-                    let before = game.entities.dropped.len();
-                    let host: &mut dyn ServerHost = game;
+                    let before = lp.common.lv.bodies.items.iter().len();
+                    let host: &mut dyn ServerHost = &mut game.at(lp);
                     assert_eq!(hook.retrieve(host, &rod), Some(1));
-                    game.entities
-                        .dropped
+                    lp.common
+                        .lv
+                        .bodies
+                        .items
                         .iter()
                         .skip(before)
-                        .map(|item| (item.stack.item.to_string(), item.stack.count))
+                        .map(|(_, item)| (item.stack.item.to_string(), item.stack.count))
                         .collect::<Vec<_>>()
                 };
-            let saved_random = game.common.world.random.clone();
+            let saved_random = lp.common.lv.world.random.get_mut().clone();
             let saved_sequences = game.server.rand_sequences.clone();
-            let zero_drops = roll_catch(game, 0, 0);
+            let zero_drops = roll_catch(game, lp, 0, 0);
             assert!(!zero_drops.is_empty());
-            game.common.world.random = saved_random;
+            *lp.common.lv.world.random.get_mut() = saved_random;
             game.server.rand_sequences = saved_sequences;
-            let neg_drops = roll_catch(game, -100, -50);
+            let neg_drops = roll_catch(game, lp, -100, -50);
             assert_eq!(neg_drops, zero_drops);
         });
     });
@@ -328,7 +356,7 @@ fn discarding_bobber_during_entity_join_level_returns_none_and_clears_slot() {
             event: &mut EntityJoinLevelEvent<'_>,
         ) -> Flow {
             if event.kind == "minecraft:fishing_bobber" {
-                self.joins.lock().unwrap().push(event.subject.id());
+                self.joins.lock().unwrap().push(event.subject.id().get());
                 if self.armed.load(Ordering::Relaxed) {
                     assert!(event.subject.discard(host));
                 }
@@ -354,30 +382,36 @@ fn discarding_bobber_during_entity_join_level_returns_none_and_clears_slot() {
         }),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_fishing_game(|game| {
-            let player = setup_caster(game);
+        with_fishing_game(|game, lp| {
+            let player = setup_caster(game, lp);
             let rod = api_rod();
 
             // Discarding the bobber inside entity_join_level without canceling refuses the handle and retires the slot.
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert!(host.spawn_fishing_hook(player, 0, 0).is_none());
             assert!(player.fishing_hook(host).is_none());
             assert_eq!(joins.lock().unwrap().len(), 1);
             assert!(leaves.lock().unwrap().is_empty());
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
 
             // Discarding a live admitted bobber makes PlayerRef::fishing_hook and retrieve return None before flush.
             armed.store(false, Ordering::Relaxed);
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             let live = host.spawn_fishing_hook(player, 0, 0).expect("live cast");
             assert_eq!(player.fishing_hook(host), Some(live));
             assert!(live.entity().discard(host));
             assert!(player.fishing_hook(host).is_none());
             assert_eq!(live.retrieve(host, &rod), None);
-            assert_eq!(leaves.lock().unwrap().as_slice(), &[live.entity().id()]);
-            game.native_leaves_flush();
-            assert!(game.common.hook.is_none());
-            assert_eq!(leaves.lock().unwrap().as_slice(), &[live.entity().id()]);
+            assert_eq!(
+                leaves.lock().unwrap().as_slice(),
+                &[live.entity().id().get()]
+            );
+            game.native_leaves_flush(lp);
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
+            assert_eq!(
+                leaves.lock().unwrap().as_slice(),
+                &[live.entity().id().get()]
+            );
         });
     });
 }
@@ -410,7 +444,7 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
                 let mut trace = self.0.lock().unwrap();
                 trace
                     .joins
-                    .push((event.subject.id(), event.kind.to_owned()));
+                    .push((event.subject.id().get(), event.kind.to_owned()));
                 trace.events.push(format!("enter:{}", event.kind));
                 if event.kind == "minecraft:fishing_bobber" && trace.spawn_on_bobber_join {
                     trace.spawn_on_bobber_join = false;
@@ -447,17 +481,19 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
         Box::new(TxObserver(trace.clone())),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_fishing_game(|game| {
-            game.world
+        with_fishing_game(|game, lp| {
+            lp.common
+                .lv
+                .world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.native_joins_skip();
-            let player = setup_caster(game);
+            game.native_joins_skip(lp);
+            let player = setup_caster(game, lp);
             let rod = api_rod();
 
             // Aborting a transaction rolls back the cast hook without firing join or leave.
             let aborted = {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.transaction(|host, _| -> Result<FishingHookRef, ()> {
                     let hook = host.spawn_fishing_hook(player, 1, 2).expect("tx cast");
                     assert_eq!(player.fishing_hook(host), Some(hook));
@@ -466,27 +502,27 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
                             .lock()
                             .unwrap()
                             .constructed
-                            .contains(&hook.entity().id())
+                            .contains(&hook.entity().id().get())
                     );
                     assert!(trace.lock().unwrap().joins.is_empty());
                     Err(())
                 })
             };
             assert!(aborted.is_err());
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert!(player.fishing_hook(host).is_none());
             }
-            game.native_joins_flush(false, 0);
-            game.native_leaves_flush();
+            game.native_joins_flush(lp, false, 0);
+            game.native_leaves_flush(lp);
             assert!(trace.lock().unwrap().joins.is_empty());
             assert!(trace.lock().unwrap().leaves.is_empty());
 
             // Committing announces the bobber at root commit, queues listener spawns non-recursively, and pairs with leave on retrieve.
             trace.lock().unwrap().spawn_on_bobber_join = true;
             let committed = {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.transaction(|host, _| {
                     let hook = host.spawn_fishing_hook(player, 1, 2).expect("tx cast");
                     assert!(trace.lock().unwrap().joins.is_empty());
@@ -500,7 +536,7 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
                 assert_eq!(
                     guard.joins[0],
                     (
-                        committed.entity().id(),
+                        committed.entity().id().get(),
                         "minecraft:fishing_bobber".to_owned()
                     )
                 );
@@ -515,27 +551,27 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
                     ]
                 );
             }
-            game.native_leaves_flush();
+            game.native_leaves_flush(lp);
             assert!(trace.lock().unwrap().leaves.is_empty());
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(committed.retrieve(host, &rod), Some(0));
             }
             assert_eq!(
                 trace.lock().unwrap().leaves,
                 vec![(
-                    committed.entity().id(),
+                    committed.entity().id().get(),
                     "minecraft:fishing_bobber".to_owned()
                 )]
             );
-            game.native_leaves_flush();
+            game.native_leaves_flush(lp);
             assert_eq!(trace.lock().unwrap().leaves.len(), 1);
 
             // Casting and discarding the same bobber inside one committed transaction emits neither join nor leave.
             trace.lock().unwrap().joins.clear();
             trace.lock().unwrap().leaves.clear();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.transaction(|host, _| {
                     let hook = host.spawn_fishing_hook(player, 0, 0).expect("tx cast");
                     assert!(hook.entity().discard(host));
@@ -544,10 +580,10 @@ fn fishing_hook_cast_follows_transaction_commit_abort_and_leave_contracts() {
                 })
                 .expect("commit");
             }
-            game.native_leaves_flush();
+            game.native_leaves_flush(lp);
             assert!(trace.lock().unwrap().joins.is_empty());
             assert!(trace.lock().unwrap().leaves.is_empty());
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
         });
     });
 }
@@ -572,7 +608,7 @@ fn reentrant_cast_during_tick_fishing_and_item_fished_is_refused() {
             event: &mut EntityJoinLevelEvent<'_>,
         ) -> Flow {
             if event.kind == "minecraft:fishing_bobber" {
-                self.joins.lock().unwrap().push(event.subject.id());
+                self.joins.lock().unwrap().push(event.subject.id().get());
             }
             Flow::Continue
         }
@@ -626,50 +662,57 @@ fn reentrant_cast_during_tick_fishing_and_item_fished_is_refused() {
         }),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_fishing_game(|game| {
-            game.world
+        with_fishing_game(|game, lp| {
+            lp.common
+                .lv
+                .world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let player = setup_caster(game);
+            let player = setup_caster(game, lp);
             *player_slot.lock().unwrap() = Some(player);
-            load_loot(game);
+            load_loot(game, lp);
             let rod = api_rod();
 
             // Re-entrant cast from tick_fishing (fishing_medium) is refused and preserves the original hook.
             let hook = {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 host.spawn_fishing_hook(player, 0, 0).expect("initial cast")
             };
-            let original_id = hook.entity().id();
+            let original_id = hook.entity().id().get();
             assert_eq!(joins.lock().unwrap().as_slice(), &[original_id]);
             arm_medium.store(true, Ordering::Relaxed);
-            game.tick_fishing();
+            let key = game.fishing_hook_by_id(lp, original_id).unwrap().0;
+            game.tick_hook_body(lp, key).unwrap();
             arm_medium.store(false, Ordering::Relaxed);
             assert_eq!(medium_calls.load(Ordering::Relaxed), 1);
             assert_eq!(reentrant_results.lock().unwrap().as_slice(), &[None]);
             assert_eq!(joins.lock().unwrap().as_slice(), &[original_id]);
-            assert_eq!(game.common.hook.as_ref().map(|h| h.id()), Some(original_id));
+            assert_eq!(
+                game.player_fishing_hook(lp, player)
+                    .map(|h| h.entity().id().get()),
+                Some(original_id)
+            );
 
             // Re-entrant cast from item_fished during retrieve is refused and leaves no dangling hook.
-            let live = game.common.hook.as_mut().expect("hook stays live");
+            let live = hook_mut(lp);
             live.nibble = 1;
             live.open_water = true;
             arm_fished.store(true, Ordering::Relaxed);
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             assert_eq!(hook.retrieve(host, &rod), Some(1));
             arm_fished.store(false, Ordering::Relaxed);
             assert_eq!(fished_calls.load(Ordering::Relaxed), 1);
             assert_eq!(reentrant_results.lock().unwrap().as_slice(), &[None, None]);
             assert_eq!(joins.lock().unwrap().as_slice(), &[original_id]);
             assert!(player.fishing_hook(host).is_none());
-            assert!(game.common.hook.is_none());
+            assert!(lp.common.lv.bodies.hooks.iter().next().is_none());
 
             // Once retrieval finishes, the owner's reservation is released and a fresh cast succeeds.
-            let host: &mut dyn ServerHost = game;
+            let host: &mut dyn ServerHost = &mut game.at(lp);
             let next = host
                 .spawn_fishing_hook(player, 0, 0)
                 .expect("post-retrieve cast");
-            assert_ne!(next.entity().id(), original_id);
+            assert_ne!(next.entity().id().get(), original_id);
         });
     });
 }
@@ -708,113 +751,114 @@ fn direct_retrieve_enforces_should_stop_fishing_eligibility_guards() {
         }),
     )];
     mod_platform::testing::with_mods(mods.into(), || {
-        with_fishing_game(|game| {
-            let player = setup_caster(game);
-            load_loot(game);
+        with_fishing_game(|game, lp| {
+            let player = setup_caster(game, lp);
+            load_loot(game, lp);
             let rod = api_rod();
-            let cast_biting = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
-                game.common.mode = GameMode::Survival;
-                game.common.inventory[game.common.selected] =
-                    Some(ItemStack::new("minecraft:fishing_rod", 1));
-                game.common.offhand = None;
-                let body = game.player.as_mut().expect("player");
+            let cast_biting = |game: &mut ServerGame<'_>, lp: &mut ServerTurn| {
+                lp.common.pl.mode = GameMode::Survival;
+                lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:fishing_rod", 1));
+                lp.common.pl.offhand = None;
+                let body = lp.common.pl.player.as_mut().expect("player");
                 body.position = Vec3::new(0.5, 64.0, 0.5);
                 body.health.dead = false;
                 let hook = {
-                    let host: &mut dyn ServerHost = game;
+                    let host: &mut dyn ServerHost = &mut game.at(lp);
                     host.spawn_fishing_hook(player, 0, 0).expect("cast")
                 };
-                let live = game.common.hook.as_mut().expect("hook");
+                let live = hook_mut(lp);
                 live.nibble = 1;
                 live.open_water = true;
                 hook
             };
 
             // Eligible retrieval awards catch drops, XP, and rod damage 1.
-            let valid = cast_biting(game);
-            let items_before = game.entities.dropped.len();
-            let orbs_before = game.entities.orbs.len();
+            let valid = cast_biting(game, lp);
+            let items_before = lp.common.lv.bodies.items.iter().len();
+            let orbs_before = lp.common.lv.bodies.orbs.iter().len();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(valid.retrieve(host, &rod), Some(1));
                 assert!(player.fishing_hook(host).is_none());
             }
-            assert!(game.entities.dropped.len() > items_before);
-            assert!(game.entities.orbs.len() > orbs_before);
+            assert!(lp.common.lv.bodies.items.iter().len() > items_before);
+            assert!(lp.common.lv.bodies.orbs.iter().len() > orbs_before);
             assert_eq!(fished.load(Ordering::Relaxed), 1);
-            assert_eq!(leaves.lock().unwrap().as_slice(), &[valid.entity().id()]);
+            assert_eq!(
+                leaves.lock().unwrap().as_slice(),
+                &[valid.entity().id().get()]
+            );
 
             // Hand swap away from a FISHING_ROD_CAST item discards with 0 damage and no rewards.
-            let hand_swapped = cast_biting(game);
-            game.common.inventory[game.common.selected] =
-                Some(ItemStack::new("minecraft:stick", 1));
-            let items_before = game.entities.dropped.len();
-            let orbs_before = game.entities.orbs.len();
+            let hand_swapped = cast_biting(game, lp);
+            lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:stick", 1));
+            let items_before = lp.common.lv.bodies.items.iter().len();
+            let orbs_before = lp.common.lv.bodies.orbs.iter().len();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(hand_swapped.retrieve(host, &rod), Some(0));
                 assert!(player.fishing_hook(host).is_none());
             }
-            assert_eq!(game.entities.dropped.len(), items_before);
-            assert_eq!(game.entities.orbs.len(), orbs_before);
+            assert_eq!(lp.common.lv.bodies.items.iter().len(), items_before);
+            assert_eq!(lp.common.lv.bodies.orbs.iter().len(), orbs_before);
             assert_eq!(fished.load(Ordering::Relaxed), 1);
             assert_eq!(
                 leaves.lock().unwrap().last().copied(),
-                Some(hand_swapped.entity().id())
+                Some(hand_swapped.entity().id().get())
             );
 
             // Switching to spectator discards with 0 damage and no rewards.
-            let spectator = cast_biting(game);
-            game.common.mode = GameMode::Spectator;
-            let items_before = game.entities.dropped.len();
-            let orbs_before = game.entities.orbs.len();
+            let spectator = cast_biting(game, lp);
+            lp.common.pl.mode = GameMode::Spectator;
+            let items_before = lp.common.lv.bodies.items.iter().len();
+            let orbs_before = lp.common.lv.bodies.orbs.iter().len();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(spectator.retrieve(host, &rod), Some(0));
                 assert!(player.fishing_hook(host).is_none());
             }
-            assert_eq!(game.entities.dropped.len(), items_before);
-            assert_eq!(game.entities.orbs.len(), orbs_before);
+            assert_eq!(lp.common.lv.bodies.items.iter().len(), items_before);
+            assert_eq!(lp.common.lv.bodies.orbs.iter().len(), orbs_before);
             assert_eq!(fished.load(Ordering::Relaxed), 1);
             assert_eq!(
                 leaves.lock().unwrap().last().copied(),
-                Some(spectator.entity().id())
+                Some(spectator.entity().id().get())
             );
 
             // Moving farther than 32 blocks (squared distance > 1024) discards with 0 damage and no rewards.
-            let too_far = cast_biting(game);
-            game.player.as_mut().expect("player").position = Vec3::new(33.5, 64.0, 0.5);
-            let items_before = game.entities.dropped.len();
-            let orbs_before = game.entities.orbs.len();
+            let too_far = cast_biting(game, lp);
+            lp.common.pl.player.as_mut().expect("player").position = Vec3::new(33.5, 64.0, 0.5);
+            let items_before = lp.common.lv.bodies.items.iter().len();
+            let orbs_before = lp.common.lv.bodies.orbs.iter().len();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(too_far.retrieve(host, &rod), Some(0));
                 assert!(player.fishing_hook(host).is_none());
             }
-            assert_eq!(game.entities.dropped.len(), items_before);
-            assert_eq!(game.entities.orbs.len(), orbs_before);
+            assert_eq!(lp.common.lv.bodies.items.iter().len(), items_before);
+            assert_eq!(lp.common.lv.bodies.orbs.iter().len(), orbs_before);
             assert_eq!(fished.load(Ordering::Relaxed), 1);
             assert_eq!(
                 leaves.lock().unwrap().last().copied(),
-                Some(too_far.entity().id())
+                Some(too_far.entity().id().get())
             );
 
             // A dead owner discards with 0 damage and no rewards.
-            let dead = cast_biting(game);
-            game.player.as_mut().expect("player").health.dead = true;
-            let items_before = game.entities.dropped.len();
-            let orbs_before = game.entities.orbs.len();
+            let dead = cast_biting(game, lp);
+            lp.common.pl.player.as_mut().expect("player").health.dead = true;
+            let items_before = lp.common.lv.bodies.items.iter().len();
+            let orbs_before = lp.common.lv.bodies.orbs.iter().len();
             {
-                let host: &mut dyn ServerHost = game;
+                let host: &mut dyn ServerHost = &mut game.at(lp);
                 assert_eq!(dead.retrieve(host, &rod), Some(0));
                 assert!(player.fishing_hook(host).is_none());
             }
-            assert_eq!(game.entities.dropped.len(), items_before);
-            assert_eq!(game.entities.orbs.len(), orbs_before);
+            assert_eq!(lp.common.lv.bodies.items.iter().len(), items_before);
+            assert_eq!(lp.common.lv.bodies.orbs.iter().len(), orbs_before);
             assert_eq!(fished.load(Ordering::Relaxed), 1);
             assert_eq!(
                 leaves.lock().unwrap().last().copied(),
-                Some(dead.entity().id())
+                Some(dead.entity().id().get())
             );
         });
     });

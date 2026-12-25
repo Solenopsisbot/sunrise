@@ -37,6 +37,10 @@ pub trait ClientRenderClientHost {
 
     fn refresh_render_visibility(&mut self);
     /// Side: client.
+    /// Re-evaluates client block-model properties (`sunrise:select`) and marks loaded sections holding changed blocks dirty.
+    #[decline_unavailable]
+    fn refresh_block_model_properties(&mut self);
+    /// Side: client.
     /// Marks the loaded chunk section `section` (section coordinates: block X, Y and Z shifted
     /// right by 4) for remeshing, as `LevelExtractor.setSectionDirty` does; with `with_neighbors`
     /// each loaded section of the 27 from one below to one above it on every axis, whether or
@@ -242,6 +246,11 @@ pub trait ClientRenderClientHost {
     /// `container/slot`), a mod's `mymod:panel`; a sprite a registered sprite source made in `gui.json` is found
     /// by the id it named; a client mod's dynamic texture is not a GUI sprite (draw it with `GuiCanvas::texture`).
     fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion>;
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// Still-fluid appearance (`sprite`, `tint`, `light`) matching [`BlockEntityDrawContext::fluid_box`](crate::BlockEntityDrawContext::fluid_box) (flowing IDs map to their source; components are ignored); `None` when empty, unresolved, before the blocks atlas loads, or on partial hosts without fluid-render state; cache until [`Self::block_sprites_version`] changes.
+    #[decline_unavailable]
+    fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
