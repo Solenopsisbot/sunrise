@@ -49,7 +49,7 @@ fn resident_visitors_refuse_without_calling_a_listener_when_the_backend_is_absen
         Err(LevelReadError::Unavailable)
     );
     let objective = crate::__private::game::objective_ref(epoch, 1);
-    let player = crate::__private::game::player_ref(EntityRef::new(epoch, 1), 1);
+    let player = crate::__private::game::player_ref(epoch, crate::PlayerRecord::new(1).unwrap(), 1);
     assert_eq!(
         level.visit_raids(&NoWorld, &mut |_| panic!("no raid map")),
         Err(LevelReadError::Unavailable)
@@ -65,6 +65,40 @@ fn resident_visitors_refuse_without_calling_a_listener_when_the_backend_is_absen
     assert_eq!(
         objective.visit_scores(&NoWorld, &mut |_| panic!("no scoreboard")),
         Err(ObjectiveReadError::Unavailable)
+    );
+}
+
+#[test]
+fn block_entity_set_ticking_is_a_server_handle_write() {
+    // Must type-check for every server host and refuse cleanly when no backend answers.
+    struct NoWorld;
+    impl Host for NoWorld {}
+    mod_api::impl_host_areas!(NoWorld);
+    impl ServerHost for NoWorld {}
+    mod_api::impl_server_host_areas!(NoWorld);
+
+    fn set_ticking(
+        host: &mut dyn ServerHost,
+        entity: BlockEntityRef,
+        ticking: bool,
+    ) -> Result<bool, BlockEntityError> {
+        entity.set_ticking(host, ticking)
+    }
+    let mut fake = FakeHost::new();
+    let level = fake.level.level();
+    fake.level.block_entity([0, 64, 0]);
+    let entity = crate::prelude::BlockEntitiesHost::block_entity(&fake, level, [0, 64, 0]).unwrap();
+    assert_eq!(
+        set_ticking(&mut NoWorld, entity, false),
+        Err(BlockEntityError::Stale)
+    );
+    assert_eq!(
+        set_ticking(&mut fake, entity, false),
+        Err(BlockEntityError::Stale)
+    );
+    assert_eq!(
+        set_ticking(&mut fake, entity, true),
+        Err(BlockEntityError::Stale)
     );
 }
 
@@ -1199,6 +1233,7 @@ fn level_queries_take_their_hosts(
         [0.5, 65.0, 0.5],
         Some(tool),
         Some(shooter),
+        0.0,
     );
     let _: bool = level.fluid_tick(server, [0, 64, 0]);
 }
@@ -1295,8 +1330,16 @@ fn player_language_borrows_from_player_session_backend_and_defaults_to_none() {
     impl Host for EmptyHost {}
     mod_api::impl_host_areas!(EmptyHost);
 
-    let known = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(1), 7), 42);
-    let stale = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(2), 7), 42);
+    let known = crate::__private::game::player_ref(
+        WorldEpoch::new(1),
+        crate::PlayerRecord::new(7).unwrap(),
+        42,
+    );
+    let stale = crate::__private::game::player_ref(
+        WorldEpoch::new(2),
+        crate::PlayerRecord::new(7).unwrap(),
+        42,
+    );
     let host = LanguageHost {
         player: known,
         language: "ja_jp".to_owned(),
@@ -1322,9 +1365,19 @@ fn level_world_controls_take_a_server_host(server: &mut dyn ServerHost, level: L
     let _ = level.set_world_border_size(server, 100.0, 20);
     let _ = level.set_world_border_damage(server, 0.2, 5.0);
     let _ = level.set_world_border_warning(server, 5, 300);
+    let _: Option<(f64, f64)> = level.world_border_damage(server);
+    let _: Option<(i32, i32)> = level.world_border_warning(server);
     let _ = level.set_weather(server, 0, 6000, true, false);
     let _ = level.set_weather_levels(server, 1.0, 0.0);
     let _ = server.set_tick_rate(40.0);
+}
+
+#[test]
+fn fake_host_declines_world_border_damage_and_warning() {
+    let host = FakeHost::default();
+    let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+    assert_eq!(level.world_border_damage(&host), None);
+    assert_eq!(level.world_border_warning(&host), None);
 }
 
 /// Compile-only: mob spawning and the spawn policy as a mod calls them, the reads on any host

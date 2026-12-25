@@ -116,7 +116,7 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &material,
         )
     }
-    /// `JukeboxSong.fromStack`: resolves `stack`'s effective `minecraft:jukebox_playable` component against the current side's `minecraft:jukebox_song` registry.
+    /// `JukeboxSong::fromStack`: resolves `stack`'s effective `minecraft:jukebox_playable` component against the current side's `minecraft:jukebox_song` registry.
     fn jukebox_song(&self, stack: &ItemStack) -> Option<mod_api::JukeboxSongInfo> {
         let remote = self.side_remote_registry_names().map(|names| names.dynamic);
         resolve_jukebox_song(stack, self.items(), remote)
@@ -127,14 +127,20 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     fn item_burn_time(&self, item: mod_api::ItemKey) -> Option<i32> {
         let item = mod_api::__private::item_key_id(item)?;
         let (time, _) = self.items().get(item)?.fuel.as_ref()?;
-        Some(self.active_providers().int_value(time))
+        Some(sunrise_world::loot::providers::eval_const_int(
+            self.items().loot_generation(),
+            time,
+        ))
     }
     /// Item `item`'s chance to raise a composter's level (its `compostable` component's layers provider
     /// resolved), None where it is not compostable. API @API:item_components@.
     fn item_compost_chance(&self, item: mod_api::ItemKey) -> Option<f32> {
         let item = mod_api::__private::item_key_id(item)?;
         let layers = self.items().get(item)?.compostable.as_ref()?;
-        Some(self.active_providers().layer_chance(layers))
+        Some(sunrise_world::loot::providers::eval_layer_chance(
+            self.items().loot_generation(),
+            layers,
+        ))
     }
     /// The slot `stack` is equipped to (`Equippable.slot`) after its component patch, behind
     /// `ItemResource::equippable_slot`, through the opaque backend. API @API:item_components@.
@@ -186,18 +192,26 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
     }
     /// `ItemStack.getUseDuration`, behind ItemResource's read; gameplay owns the Part call.
-    fn item_resource_use_duration(&self, stack: &ItemStack) -> Option<i32> {
+    fn item_resource_use_duration(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        stack: &ItemStack,
+    ) -> Option<i32> {
         self.items().get(&stack.item)?;
-        Some(self.use_duration(stack))
+        Some(self.use_duration(lp, stack))
     }
     /// `IItemExtension.getCreatorModId`, behind ItemResource's read: the item
     /// id's namespace, or what the item's `creator_mod_id` Part answers.
-    fn item_resource_creator_mod_id(&self, stack: &ItemStack) -> Option<String> {
+    fn item_resource_creator_mod_id(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        stack: &ItemStack,
+    ) -> Option<String> {
         self.items().get(&stack.item)?;
         let namespace = stack.item.split_once(':').map_or("minecraft", |(ns, _)| ns);
         let mut mod_id = Some(namespace.to_owned());
         if mod_api::__private::item_listens(mod_api::HookId::CreatorModId, &stack.item) {
-            self.native_creator_mod_id(stack, &mut mod_id);
+            self.native_creator_mod_id(lp, stack, &mut mod_id);
         }
         mod_id
     }
@@ -213,27 +227,29 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
     fn item_resource_attack_damage_bonus(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         stack: &ItemStack,
         attacker: mod_api::LivingRef,
         target: mod_api::EntityRef,
         base_damage: f32,
     ) -> Option<f32> {
-        let (_, _, fall, flying) = self.item_combat_actor(attacker)?;
-        if self.entity_level(attacker.entity())?.dimension() != self.dim.key()
-            || self.entity_level(target)?.dimension() != self.dim.key()
+        let (_, _, fall, flying) = self.item_combat_actor(lp, attacker)?;
+        if self.entity_level(lp, attacker.entity())?.dimension() != lp.common.lv.dim().key()
+            || self.entity_level(lp, target)?.dimension() != lp.common.lv.dim().key()
         {
             return None;
         }
-        self.native_entity_read_target(target)?;
+        self.native_entity_read_target(lp, target)?;
         let target = self
-            .entity_kind(target)?
-            .id(<Self::State as crate::game::Side>::as_host(self))?;
+            .entity_kind(lp, target)?
+            .id(crate::game::SideAtRef::as_host(&self.at_ref(lp)))?;
         let actor = self
-            .entity_kind(attacker.entity())?
-            .id(<Self::State as crate::game::Side>::as_host(self))?;
-        let source = self.item_resource_damage_source(stack, attacker)?;
+            .entity_kind(lp, attacker.entity())?
+            .id(crate::game::SideAtRef::as_host(&self.at_ref(lp)))?;
+        let source = self.item_resource_damage_source(lp, stack, attacker)?;
         let source = source.damage_type.to_string();
         let effective = self.item_combat_stack(stack);
+        let clocks = self.common().ui.clocks.loot_values();
         let ctx = sunrise_items::enchant::EffectContext {
             this: Some(target.as_str()),
             attacker: Some(actor.as_str()),
@@ -242,38 +258,48 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             damage_type: Some(&source),
             items: Some(self.items()),
             direct_motion: Some((fall, flying)),
+            clocks: Some(&clocks),
             ..Default::default()
         };
+        let live = lp.common.lv.world.random.get();
+        let snapshot =
+            sunrise_core::random::LegacyRandom::from((live.state(), live.cached_gaussian()));
         Some(stack_attack_bonus_preview(
             self.item_enchantments(),
             &effective,
             &ctx,
-            &self.world.random,
+            &snapshot,
             base_damage,
         ))
     }
     /// Actor state shared by detached stack queries, without swapping equipment or players.
-    fn item_combat_actor(&self, actor: mod_api::LivingRef) -> Option<(bool, bool, f64, bool)> {
-        self.side_item_combat_actor(actor)
+    fn item_combat_actor(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        actor: mod_api::LivingRef,
+    ) -> Option<(bool, bool, f64, bool)> {
+        self.side_item_combat_actor(lp, actor)
     }
     fn item_resource_entity_attack_range(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         stack: &ItemStack,
         attacker: mod_api::LivingRef,
     ) -> Option<mod_api::ItemAttackRange> {
         self.items().get(&stack.item)?;
-        let (player, creative, _, _) = self.item_combat_actor(attacker)?;
+        let (player, creative, _, _) = self.item_combat_actor(lp, attacker)?;
         let default =
-            self.living_attribute_value(attacker, "minecraft:entity_interaction_range")?;
+            self.living_attribute_value(lp, attacker, "minecraft:entity_interaction_range")?;
         Some(self.stack_attack_range(Some(stack), player, creative, default))
     }
     fn item_resource_damage_source(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         stack: &ItemStack,
         attacker: mod_api::LivingRef,
     ) -> Option<mod_api::ItemDamageSource> {
         self.items().get(&stack.item)?;
-        let (player, _, fall, flying) = self.item_combat_actor(attacker)?;
+        let (player, _, fall, flying) = self.item_combat_actor(lp, attacker)?;
         let name = self.stack_melee_damage_type(Some(stack), (fall, flying), player);
         self.health_resources.damage.id(&name)?;
         Some(mod_api::ItemDamageSource {

@@ -466,7 +466,7 @@ pub(crate) fn fix_1493(base: &Path) -> io::Result<()> {
         (&["EndCity"], "DIM1", "minecraft:the_end", "minecraft:noise"),
     ];
     for (ids, folder, dimension, generator) in dimensions {
-        let mut structures: BTreeMap<(i32, i32), LegacyData> = BTreeMap::new();
+        let mut structures: BTreeMap<(i32, i32), LegacyData> = BTreeMap::new(); // LOOKUP
         for id in ids {
             let path = base.join("data").join(format!("{id}.dat"));
             let Some(data) = read_saved_data(&path, Ty::SavedStructureFeatureIndices, 1493)? else {
