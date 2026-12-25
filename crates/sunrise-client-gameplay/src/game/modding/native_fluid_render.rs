@@ -93,7 +93,7 @@ impl crate::game::ClientGame<'_> {
     fn resolve_fluid_look_in(
         &self,
         key: mod_api::FluidKey,
-        layers: &std::collections::BTreeMap<String, u32>,
+        layers: &std::collections::BTreeMap<String, u32>, // LOOKUP
     ) -> Option<ResolvedFluidLook> {
         let id = mod_api::__private::fluid_id(key)?;
         let source_id = source_fluid_id_for(id, sunrise_world::fluid::FluidKind::from_name(id));
@@ -252,6 +252,7 @@ mod tests {
             world: None,
             bucket_item: None,
             measures: Default::default(),
+            camera: Default::default(),
         }
     }
 
@@ -645,37 +646,49 @@ mod tests {
                             components: None,
                         };
 
-                        let water_look = ClientRenderClientHost::fluid_look(game, &water)
-                            .expect("water look resolves");
-                        assert_eq!(
-                            water_look,
-                            FluidLook::new("block/water_still".into(), 0xFF3F_76E4, 0)
-                        );
-                        assert_eq!(
-                            ClientRenderClientHost::fluid_look(game, &flowing_water),
-                            Some(water_look.clone())
-                        );
-                        assert!(
-                            ClientRenderClientHost::texture_sprites(game, &[&water_look.sprite])[0]
+                        game.with_here(|game, lp| {
+                            let host = crate::game::client_side::ClientAt { g: game, lp };
+                            let water_look = ClientRenderClientHost::fluid_look(&host, &water)
+                                .expect("water look resolves");
+                            assert_eq!(
+                                water_look,
+                                FluidLook::new("block/water_still".into(), 0xFF3F_76E4, 0)
+                            );
+                            assert_eq!(
+                                ClientRenderClientHost::fluid_look(&host, &flowing_water),
+                                Some(water_look.clone())
+                            );
+                            assert!(
+                                ClientRenderClientHost::texture_sprites(
+                                    &host,
+                                    &[&water_look.sprite]
+                                )[0]
                                 .is_some(),
-                            "returned sprite must be present in the blocks atlas"
-                        );
+                                "returned sprite must be present in the blocks atlas"
+                            );
 
-                        let lava_look = ClientRenderClientHost::fluid_look(game, &lava)
-                            .expect("lava look resolves");
-                        assert_eq!(
-                            lava_look,
-                            FluidLook::new("block/lava_still".into(), 0xFFFF_FFFF, 15)
-                        );
-                        assert_eq!(
-                            ClientRenderClientHost::fluid_look(game, &flowing_lava),
-                            Some(lava_look.clone())
-                        );
-                        assert_eq!(ClientReloadHost::fluid_look(game, &lava), Some(lava_look));
+                            let lava_look = ClientRenderClientHost::fluid_look(&host, &lava)
+                                .expect("lava look resolves");
+                            assert_eq!(
+                                lava_look,
+                                FluidLook::new("block/lava_still".into(), 0xFFFF_FFFF, 15)
+                            );
+                            assert_eq!(
+                                ClientRenderClientHost::fluid_look(&host, &flowing_lava),
+                                Some(lava_look.clone())
+                            );
+                            assert_eq!(ClientReloadHost::fluid_look(&host, &lava), Some(lava_look));
 
-                        assert_eq!(ClientRenderClientHost::fluid_look(game, &zero_water), None);
-                        assert_eq!(ClientRenderClientHost::fluid_look(game, &empty), None);
-                        assert_eq!(ClientRenderClientHost::fluid_look(game, &unresolved), None);
+                            assert_eq!(
+                                ClientRenderClientHost::fluid_look(&host, &zero_water),
+                                None
+                            );
+                            assert_eq!(ClientRenderClientHost::fluid_look(&host, &empty), None);
+                            assert_eq!(
+                                ClientRenderClientHost::fluid_look(&host, &unresolved),
+                                None
+                            );
+                        });
                     },
                 );
             },

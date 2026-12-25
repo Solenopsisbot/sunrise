@@ -2,7 +2,7 @@
 use std::sync::{Arc, OnceLock};
 use {
     super::{Mirror, Rotation, StateTransforms},
-    sunrise_core::bounding_box::BoundingBox,
+    sunrise_core::{bounding_box::BoundingBox, geometry::Direction},
 };
 use {
     crate::{
@@ -35,11 +35,30 @@ pub struct JigsawInfo {
     pub target: String,
     pub placement_priority: i32,
     pub selection_priority: i32,
+    /// The state's `(front, top)` turned by each rotation, indexed like `Rotation::ALL`.
+    pub(super) orientations: [(Direction, Direction); 4],
 }
+/// What a jigsaw block state says about its connectors.
+#[derive(Clone, Copy, Debug)]
+pub struct JigsawState {
+    pub horizontal: bool,
+    pub orientations: [(Direction, Direction); 4],
+}
+/// A palette's jigsaw blocks in block order.
+#[derive(Debug)]
+pub struct JigsawSet {
+    pub(super) blocks: Vec<JigsawInfo>,
+    /// Whether every block has one `selection_priority`, so vanilla's stable sort by it changes nothing.
+    pub(super) uniform_selection_priority: bool,
+}
+static NO_JIGSAWS: JigsawSet = JigsawSet {
+    blocks: Vec::new(),
+    uniform_selection_priority: true,
+};
 #[derive(Debug)]
 pub struct Palette {
     blocks: Vec<BlockInfo>,
-    jigsaws: OnceLock<Vec<JigsawInfo>>,
+    jigsaws: OnceLock<JigsawSet>,
 }
 impl Palette {
     pub fn blocks(&self) -> &[BlockInfo] {
@@ -381,7 +400,7 @@ impl StructureTemplate {
         }
     }
 
-    /// `TemplateSource.readStructure`: upgrades a template compound (DataVersion 500 if missing) to current.
+    /// `TemplateSource::readStructure`: upgrades a template compound (DataVersion 500 if missing) to current.
     pub fn upgrade_nbt(tag: &mut Tag) -> Result<(), TemplateReadError> {
         let version = crate::datafix::dynamic::as_int(tag.get("DataVersion"), 500);
         crate::datafix::try_update(
@@ -393,7 +412,7 @@ impl StructureTemplate {
         .map_err(|_| TemplateReadError::LegacyTablesUnavailable)
     }
 
-    /// `TemplateSource.readStructure`: reads raw NBT bytes, running structure datafixers before palette build when older than current.
+    /// `TemplateSource::readStructure`: reads raw NBT bytes, running structure datafixers before palette build when older than current.
     pub fn from_bytes_upgraded(
         bytes: &[u8],
         limits: nbt::Limits,
@@ -588,41 +607,46 @@ impl StructureTemplate {
     pub fn jigsaws(
         &self,
         palette: usize,
-        jigsaw_states: &dyn Fn(BlockStateId) -> Option<bool>,
-    ) -> &[JigsawInfo] {
+        jigsaw_states: &dyn Fn(BlockStateId) -> Option<JigsawState>,
+    ) -> &JigsawSet {
         let Some(palette) = self.palettes.get(palette) else {
-            return &[];
+            return &NO_JIGSAWS;
         };
         palette.jigsaws.get_or_init(|| {
-            palette
+            let blocks: Vec<JigsawInfo> = palette
                 .blocks
                 .iter()
                 .filter_map(|info| {
-                    let horizontal = jigsaw_states(info.state)?;
+                    let state = jigsaw_states(info.state)?;
                     let nbt = info.nbt.clone().unwrap_or_default();
                     let joint = string(get(&nbt, "joint"));
                     let text = |key: &str, default: &str| {
                         string(get(&nbt, key)).unwrap_or_else(|| default.to_owned())
                     };
-                    let int = |key: &str| match get(&nbt, key) {
-                        Some(Tag::Int(v)) => *v,
-                        _ => 0,
-                    };
+                    let int = |key: &str| int_value(get(&nbt, key));
                     Some(JigsawInfo {
                         rollable: match joint.as_deref() {
                             Some("rollable") => true,
                             Some("aligned") => false,
-                            _ => !horizontal,
+                            _ => !state.horizontal,
                         },
                         name: text("name", "minecraft:empty"),
                         pool: text("pool", "minecraft:empty"),
                         target: text("target", "minecraft:empty"),
                         placement_priority: int("placement_priority"),
                         selection_priority: int("selection_priority"),
+                        orientations: state.orientations,
                         info: info.clone(),
                     })
                 })
-                .collect()
+                .collect();
+            let uniform_selection_priority = blocks
+                .windows(2)
+                .all(|pair| pair[0].selection_priority == pair[1].selection_priority);
+            JigsawSet {
+                blocks,
+                uniform_selection_priority,
+            }
         })
     }
 }
@@ -899,10 +923,16 @@ mod save_tests {
         let tree = StructureTemplate::from_nbt(tag, registry, &transforms);
         let streamed = StructureTemplate::from_bytes(&raw, limits, registry, &transforms).unwrap();
         assert_eq!(format!("{tree:?}"), format!("{streamed:?}"));
+        let state = |_: BlockStateId| {
+            Some(JigsawState {
+                horizontal: true,
+                orientations: [(Direction::North, Direction::Up); 4],
+            })
+        };
         for palette in 0..tree.palettes().len() {
             assert_eq!(
-                format!("{:?}", tree.jigsaws(palette, &|_| Some(true))),
-                format!("{:?}", streamed.jigsaws(palette, &|_| Some(true)))
+                format!("{:?}", tree.jigsaws(palette, &state)),
+                format!("{:?}", streamed.jigsaws(palette, &state))
             );
         }
         (tree, streamed)

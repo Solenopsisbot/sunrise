@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::{FakeHost, FakeJournal};
-use crate::{Capability, ItemResource, Tag};
+use crate::{Capability, Host, ItemResource, Tag};
 use std::{cell::RefCell, rc::Rc};
 
 /// A mod's own resource, which the game knows nothing of.
@@ -509,7 +509,7 @@ fn move_first_moves_one_resource_and_an_abort_puts_it_back() {
             host,
             &from,
             &to,
-            |_| true,
+            |_, _| true,
             64,
             Some(tx),
         ))
@@ -523,14 +523,14 @@ fn move_first_moves_one_resource_and_an_abort_puts_it_back() {
 
     // Committed, stacking: onto the 10 stone, not into the empty slot.
     let host: &mut dyn ServerHost = &mut fake;
-    let moved = move_first_stacking(host, &from, &to, |_| true, 64, None);
+    let moved = move_first_stacking(host, &from, &to, |_, _| true, 64, None);
     assert_eq!(moved, Ok(Some((stone.clone(), 12))));
     assert_eq!(counts(&fake, A), [0, 3, 0]);
     assert_eq!(counts(&fake, B), [0, 22]);
 
     // `move_first` moves the first resource that goes, the dirt, and only it.
     let host: &mut dyn ServerHost = &mut fake;
-    let moved = host.transaction(|host, tx| move_first(host, &from, &to, |_| true, 2, Some(tx)));
+    let moved = host.transaction(|host, tx| move_first(host, &from, &to, |_, _| true, 2, Some(tx)));
     assert_eq!(moved, Ok(Some((dirt.clone(), 2))));
     assert_eq!(counts(&fake, A), [0, 1, 0]);
     assert_eq!(counts(&fake, B), [2, 22]);
@@ -588,11 +588,41 @@ fn find_extractable_probes_the_whole_int_amount_and_rolls_back() {
     chest(&mut fake, A, &[Some((dirt, 3)), Some((stone, 5))]);
     let items = WholeSlot(items_at(&mut fake, A));
     let host: &mut dyn ServerHost = &mut fake;
-    let found = host
-        .transaction(|host, tx| find_extractable_resource(host, &items, |r| r == stone, Some(tx)));
+    let found = host.transaction(|host, tx| {
+        find_extractable_resource(host, &items, |_, r| r == stone, Some(tx))
+    });
     assert_eq!(found, Ok(Some(stone.clone())));
     assert_eq!(counts(&fake, A), [3, 5]);
     assert_eq!(fake.journal.closed(), [(2, false), (1, true)]);
+}
+
+/// The extractable-resource filter resolves keys through the probe's shared host without altering slots or rollback.
+#[test]
+fn the_extractable_filter_reads_the_host() {
+    let (mut fake, r) = items_host(&["minecraft:stone", "minecraft:dirt", "minecraft:gravel"]);
+    let (stone, dirt) = (&r[0], &r[1]);
+    chest(&mut fake, A, &[Some((stone, 5)), Some((dirt, 3))]);
+    let items = items_at(&mut fake, A);
+
+    let accepts = |name: &str| {
+        let wanted = crate::Identifier::parse(name).unwrap();
+        move |host: &dyn Host, resource: &ItemResource| {
+            host.item_key(&wanted) == Some(resource.item())
+        }
+    };
+    assert_eq!(
+        find_extractable_resource(&mut fake, &items, accepts("minecraft:dirt"), None),
+        Ok(Some(dirt.clone()))
+    );
+    assert_eq!(counts(&fake, A), [5, 3]);
+    assert_eq!(fake.journal.closed(), [(1, false)]);
+
+    assert_eq!(
+        find_extractable_resource(&mut fake, &items, accepts("minecraft:gravel"), None),
+        Ok(None)
+    );
+    assert_eq!(counts(&fake, A), [5, 3]);
+    assert_eq!(fake.journal.closed(), [(1, false), (1, false)]);
 }
 
 #[test]
@@ -603,7 +633,7 @@ fn stacking_moves_each_allowed_resource_into_an_existing_stack() {
     chest(&mut fake, B, &[None, Some((stone, 4)), Some((dirt, 6))]);
     let (from, to) = (items_at(&mut fake, A), items_at(&mut fake, B));
     assert_eq!(
-        move_resources_stacking(&mut fake, &from, &to, |_| true, 8, None),
+        move_resources_stacking(&mut fake, &from, &to, |_, _| true, 8, None),
         Ok(8)
     );
     assert_eq!(counts(&fake, A), [0, 0]);
@@ -666,7 +696,7 @@ fn extractability_scan_sees_a_zero_answer_write_then_rolls_back_both_slots() {
     chest(&mut fake, A, &[Some((&r[0], 3)), Some((&r[1], 5))]);
     let probe = Probe(items_at(&mut fake, A));
     assert_eq!(
-        find_extractable_resource(&mut fake, &probe, |_| true, None),
+        find_extractable_resource(&mut fake, &probe, |_, _| true, None),
         Ok(Some(r[1].clone()))
     );
     assert_eq!(counts(&fake, A), [3, 5]);
@@ -682,7 +712,7 @@ fn extract_first_only_takes_the_selected_resource_and_commits_its_root() {
         &[Some((dirt, 3)), Some((stone, 5)), Some((stone, 7))],
     );
     let items = items_at(&mut fake, A);
-    let taken = extract_first(&mut fake, &*items, |r| r == stone, 8, None);
+    let taken = extract_first(&mut fake, &*items, |_, r| r == stone, 8, None);
     assert_eq!(taken, Ok(Some((stone.clone(), 8))));
     assert_eq!(counts(&fake, A), [3, 0, 4]);
     assert_eq!(fake.journal.closed().last(), Some(&(1, true)));
@@ -703,22 +733,22 @@ fn optional_tokens_must_name_the_current_transaction() {
             extract_first(
                 host,
                 &items,
-                |_| panic!("invalid context reached the filter"),
+                |_, _| panic!("invalid context reached the filter"),
                 1,
                 token
             ),
             Err(TransactionError::InvalidContext)
         );
         assert_eq!(
-            find_extractable_resource(host, &items, |_| true, token),
+            find_extractable_resource(host, &items, |_, _| true, token),
             Err(TransactionError::InvalidContext)
         );
         assert_eq!(
-            move_resources(host, &items, &items, |_| true, 1, token),
+            move_resources(host, &items, &items, |_, _| true, 1, token),
             Err(TransactionError::InvalidContext)
         );
         assert_eq!(
-            move_first(host, &items, &items, |_| true, 0, token),
+            move_first(host, &items, &items, |_, _| true, 0, token),
             Err(TransactionError::InvalidContext)
         );
     };
@@ -755,9 +785,9 @@ fn an_overanswer_after_an_honest_part_undoes_the_whole_move() {
         let host: &mut dyn ServerHost = &mut fake;
         let moved = host.transaction(|host, tx| {
             if stacking {
-                move_resources_stacking(host, &from, &to, |_| true, 5, Some(tx))
+                move_resources_stacking(host, &from, &to, |_, _| true, 5, Some(tx))
             } else {
-                move_resources(host, &from, &to, |_| true, 5, Some(tx))
+                move_resources(host, &from, &to, |_, _| true, 5, Some(tx))
             }
         });
         assert_eq!(
@@ -773,7 +803,7 @@ fn an_overanswer_after_an_honest_part_undoes_the_whole_move() {
     }
     let host: &mut dyn ServerHost = &mut fake;
     assert_eq!(
-        move_resources_stacking(host, &from, &*to, |_| true, 5, None),
+        move_resources_stacking(host, &from, &*to, |_, _| true, 5, None),
         Err(TransactionError::Aborted(Overanswered { owner: None }))
     );
     assert_eq!(counts(&fake, A), [5]);
@@ -855,7 +885,7 @@ fn a_caught_bulk_error_does_not_commit_earlier_moves_and_the_sink_sees_the_sourc
         // Commit this unrelated edit even after catching the helper's failure.
         assert_eq!(other.insert_at(host, parent, 0, stone, 1), Ok(1));
         assert_eq!(
-            move_resources(host, &from, &to, |_| true, 8, Some(parent)),
+            move_resources(host, &from, &to, |_, _| true, 8, Some(parent)),
             Err(TransactionError::Aborted(Overanswered {
                 owner: Some("test:sink".into())
             }))
@@ -898,7 +928,7 @@ fn a_maximum_transfer_propagates_nested_overanswers_and_aborts_the_tank() {
     assert_eq!(fake.journal.closed().last(), Some(&(1, true)));
 
     let host: &mut dyn ServerHost = &mut fake;
-    let moved = move_resources(host, &from, &to, |_| true, u32::MAX, None);
+    let moved = move_resources(host, &from, &to, |_, _| true, u32::MAX, None);
     assert_eq!(
         moved,
         Err(TransactionError::Aborted(Overanswered {
@@ -964,19 +994,19 @@ fn maximum_batch_moves_without_splitting_a_quantized_handler() {
         "test:sink",
     );
     assert_eq!(
-        move_resources(host, &from, &to, |_| true, u32::MAX, None),
+        move_resources(host, &from, &to, |_, _| true, u32::MAX, None),
         Ok(u32::MAX)
     );
     assert_eq!(
-        move_resources_stacking(host, &from, &to, |_| true, u32::MAX, None),
+        move_resources_stacking(host, &from, &to, |_, _| true, u32::MAX, None),
         Ok(u32::MAX)
     );
     assert_eq!(
-        move_first(host, &from, &to, |_| true, u32::MAX, None),
+        move_first(host, &from, &to, |_, _| true, u32::MAX, None),
         Ok(Some((HYDROGEN, u32::MAX)))
     );
     assert_eq!(
-        move_first_stacking(host, &from, &to, |_| true, u32::MAX, None),
+        move_first_stacking(host, &from, &to, |_, _| true, u32::MAX, None),
         Ok(Some((HYDROGEN, u32::MAX)))
     );
 }
@@ -1025,12 +1055,12 @@ fn moves_probe_the_remaining_request_once_per_source_index() {
     let from: &dyn ResourceHandler<Chemical> = &source;
     let to: &dyn ResourceHandler<Chemical> = &VoidingResourceHandler;
     assert_eq!(
-        move_resources(&mut fake, from, to, |_| true, 5, None),
+        move_resources(&mut fake, from, to, |_, _| true, 5, None),
         Ok(2)
     );
     assert_eq!(source.0.take(), [(0, 5), (0, 1), (1, 4), (1, 1)]);
     assert_eq!(
-        move_first(&mut fake, from, to, |_| true, 5, None),
+        move_first(&mut fake, from, to, |_, _| true, 5, None),
         Ok(Some((HYDROGEN, 2)))
     );
     assert_eq!(source.0.take(), [(0, 5), (0, 1), (1, 4), (1, 1)]);
@@ -1051,7 +1081,7 @@ fn moves_accept_public_wrappers_without_registering_providers() {
         &dyn ResourceHandler<Chemical>,
     ) = (&source, &sink);
     assert_eq!(
-        move_resources(host, source, sink, |_| true, 17, None),
+        move_resources(host, source, sink, |_, _| true, 17, None),
         Ok(17)
     );
 }
@@ -1112,19 +1142,19 @@ fn transfers_and_probes_report_a_refused_scope_on_every_attempt() {
     let from_handler: &dyn ResourceHandler<Chemical> = &from;
     let to_handler: &dyn ResourceHandler<Chemical> = &to;
     assert_eq!(
-        move_resources(&mut host, from_handler, to_handler, |_| true, 0, None),
+        move_resources(&mut host, from_handler, to_handler, |_, _| true, 0, None),
         Ok(0)
     );
     assert_eq!(
-        move_resources_stacking(&mut host, from_handler, to_handler, |_| true, 0, None),
+        move_resources_stacking(&mut host, from_handler, to_handler, |_, _| true, 0, None),
         Ok(0)
     );
     assert_eq!(
-        move_first(&mut host, from_handler, to_handler, |_| true, 0, None),
+        move_first(&mut host, from_handler, to_handler, |_, _| true, 0, None),
         Ok(None)
     );
     assert_eq!(
-        move_first_stacking(&mut host, from_handler, to_handler, |_| true, 0, None),
+        move_first_stacking(&mut host, from_handler, to_handler, |_, _| true, 0, None),
         Ok(None)
     );
     assert_eq!(host.refusals, 0);
@@ -1138,7 +1168,7 @@ fn transfers_and_probes_report_a_refused_scope_on_every_attempt() {
         );
         for (handler, accepts) in [(from_handler, true)].into_iter().chain(no_match) {
             let filter_calls = std::cell::Cell::new(0);
-            let filter = |_: &Chemical| {
+            let filter = |_: &dyn Host, _: &Chemical| {
                 filter_calls.set(filter_calls.get() + 1);
                 accepts
             };
@@ -1153,17 +1183,17 @@ fn transfers_and_probes_report_a_refused_scope_on_every_attempt() {
             assert_eq!(filter_calls.get(), 0);
         }
         assert_eq!(
-            move_resources(&mut host, from_handler, to_handler, |_| true, 1, None),
+            move_resources(&mut host, from_handler, to_handler, |_, _| true, 1, None),
             Err(TransactionError::Unavailable)
         );
         assert_eq!(
-            move_first(&mut host, from_handler, to_handler, |_| true, 1, None),
+            move_first(&mut host, from_handler, to_handler, |_, _| true, 1, None),
             Err(TransactionError::Unavailable)
         );
     }
     host.allow_root = true;
     assert_eq!(
-        move_resources(&mut host, from_handler, to_handler, |_| true, 1, None),
+        move_resources(&mut host, from_handler, to_handler, |_, _| true, 1, None),
         Err(TransactionError::Unavailable)
     );
     assert_eq!(host.journal.closed(), [(1, false)]);
@@ -1178,11 +1208,11 @@ fn transfers_and_probes_report_a_refused_scope_on_every_attempt() {
     assert_eq!(host.refusals, 20);
     for (handler, accepts) in no_match {
         assert_eq!(
-            find_extractable_resource(&mut host, handler, |_| accepts, None),
+            find_extractable_resource(&mut host, handler, |_, _| accepts, None),
             Ok(None)
         );
         assert_eq!(
-            extract_first(&mut host, handler, |_| accepts, 1, None),
+            extract_first(&mut host, handler, |_, _| accepts, 1, None),
             Ok(None)
         );
     }
@@ -1264,4 +1294,180 @@ fn wide_resource_reads_preserve_64bit_totals_and_clamp_int_queries() {
     assert!(!is_full(host, &ranged));
     // Slot 0 is 0.5 full, slot 1 is 1.0 full, slot 2 is empty -> 1.5 / 3 = 0.5 -> floor(7.0) + 1 = 8.
     assert_eq!(comparator_signal(host, &ranged), 8);
+}
+
+/// Places what it is given its own way: only its slot-less insert may run.
+struct PlacesItsOwnWay(Rc<RefCell<Vec<u32>>>);
+
+impl ResourceHandler<Chemical> for PlacesItsOwnWay {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        2
+    }
+    fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
+        None
+    }
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
+        0
+    }
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
+        100
+    }
+    fn insert_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        _: usize,
+        _: &Chemical,
+        _: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        panic!("a hopper's insert walked the slots past the handler's own insert")
+    }
+    fn extract_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        _: usize,
+        _: &Chemical,
+        _: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        Ok(0)
+    }
+    fn insert(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        _: &Chemical,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        self.0.borrow_mut().push(amount);
+        Ok(amount.min(30))
+    }
+}
+
+#[test]
+fn a_hopper_insert_uses_the_handlers_own_insert() {
+    let mut fake = FakeHost::new();
+    let host: &mut dyn ServerHost = &mut fake;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let own = || Box::new(PlacesItsOwnWay(asked.clone())) as Box<dyn ResourceHandler<Chemical>>;
+
+    let plain = own();
+    let went = host.transaction(|host, tx| plain.insert_from_hopper(host, tx, &HYDROGEN, 50, 9));
+    assert_eq!(went, Ok(30));
+    assert_eq!(asked.take(), [50]);
+
+    let provided = Capability {
+        handler: own(),
+        owner: None,
+    };
+    let went = host.transaction(|host, tx| provided.insert_from_hopper(host, tx, &HYDROGEN, 50, 9));
+    assert_eq!(went, Ok(30));
+    assert_eq!(asked.take(), [50]);
+
+    let combined = CombinedResourceHandler::new(host, vec![own(), own()]);
+    let went = host.transaction(|host, tx| combined.insert_from_hopper(host, tx, &HYDROGEN, 50, 9));
+    assert_eq!(went, Ok(50));
+    assert_eq!(asked.take(), [50, 20]);
+}
+
+/// Three empty slots of 10 that note the slot and hopper tick of each insertion.
+struct NotesTicks(Rc<RefCell<Vec<(usize, Option<i64>)>>>);
+
+impl ResourceHandler<Chemical> for NotesTicks {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        3
+    }
+    fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
+        None
+    }
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
+        0
+    }
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
+        10
+    }
+    fn insert_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        index: usize,
+        _: &Chemical,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        self.0.borrow_mut().push((index, None));
+        Ok(amount.min(10))
+    }
+    fn insert_at_from_hopper(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        index: usize,
+        _: &Chemical,
+        amount: u32,
+        ticked: i64,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        self.0.borrow_mut().push((index, Some(ticked)));
+        Ok(amount.min(10))
+    }
+    fn insert_at_in_range_from_hopper(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        indices: Range<usize>,
+        resource: &Chemical,
+        amount: u32,
+        ticked: i64,
+    ) -> Result<(u32, usize), TransactionError<Overanswered>> {
+        let index = indices.start;
+        let wrote = self.insert_at_from_hopper(host, tx, index, resource, amount, ticked)?;
+        Ok((wrote, index + 1))
+    }
+    fn extract_at(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &TransactionContext,
+        _: usize,
+        _: &Chemical,
+        _: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        Ok(0)
+    }
+}
+
+#[test]
+fn wrappers_forward_the_hopper_tick_with_remapped_indices() {
+    let mut fake = FakeHost::new();
+    let host: &mut dyn ServerHost = &mut fake;
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let provided = Capability {
+        handler: Box::new(NotesTicks(notes.clone())) as Box<dyn ResourceHandler<Chemical>>,
+        owner: None,
+    };
+    let tanks = Tanks::new(vec![Some((HYDROGEN, 100))]);
+    let combined = CombinedResourceHandler::new(host, vec![Box::new(tanks), Box::new(provided)]);
+    // Slots 1 and 2 of the noted handler, behind a full tank in slot 0 of the combined one.
+    let ranged = RangedResourceHandler::of(host, Box::new(combined), 2..4).unwrap();
+
+    let went = host.transaction(|host, tx| ranged.insert_from_hopper(host, tx, &HYDROGEN, 15, 7));
+    assert_eq!(went, Ok(15));
+    assert_eq!(notes.take(), [(1, Some(7)), (2, Some(7))]);
+
+    let went =
+        host.transaction(|host, tx| ranged.insert_at_from_hopper(host, tx, 1, &HYDROGEN, 15, 7));
+    assert_eq!(went, Ok(10));
+    assert_eq!(notes.take(), [(2, Some(7))]);
+
+    let went = host.transaction(|host, tx| {
+        ranged.insert_at_in_range_from_hopper(host, tx, 0..2, &HYDROGEN, 15, 7)
+    });
+    assert_eq!(went, Ok((10, 1)));
+    assert_eq!(notes.take(), [(1, Some(7))]);
+
+    let went = host.transaction(|host, tx| {
+        ranged.insert_at_in_range_from_hopper(host, tx, 2..2, &HYDROGEN, 15, 7)
+    });
+    assert_eq!(went, Ok((0, 2)));
+    let went = host.transaction(|host, tx| ranged.insert(host, tx, &HYDROGEN, 15));
+    assert_eq!(went, Ok(15));
+    assert_eq!(notes.take(), [(1, None), (2, None)]);
 }

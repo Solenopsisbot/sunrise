@@ -174,7 +174,13 @@ impl UiResources {
             });
             let game = sunrise_assets::resource_source::ResourceSource::directory(vanilla.into());
             let atlas = startup::time("ui.atlas", || {
-                HudAtlas::build_over_and_limit(root, root, &game, max_atlas_size)
+                HudAtlas::build_over_and_limit(
+                    root,
+                    root,
+                    &game,
+                    max_atlas_size,
+                    &sunrise_client::fluid_models::camera_looks(),
+                )
             });
             let panorama = panorama
                 .join()
@@ -200,7 +206,10 @@ impl UiResources {
         }
         let game =
             sunrise_assets::resource_source::ResourceSource::directory(vanilla.to_path_buf());
-        let mut atlas = HudAtlas::build_over_and_limit(source, source, &game, limit)?;
+        // The camera looks of the load this atlas came from: a reload that has read others
+        // since, in flight or failed, has not replaced this one's source.
+        let looks = self.atlas.fluid_camera_looks.clone();
+        let mut atlas = HudAtlas::build_over_and_limit(source, source, &game, limit, &looks)?;
         atlas.font.uniform = self.atlas.font.uniform;
         atlas.font.japanese = self.atlas.font.japanese;
         self.atlas = atlas;
@@ -521,7 +530,7 @@ pub struct UiResources {
 #[rustfmt::skip]
 pub struct PlainTexts(
     pub(in crate::game)
-        std::cell::RefCell<std::collections::HashMap<Box<str>, sunrise_game_data::text::Text>>,
+        std::cell::RefCell<sunrise_client::fast_hash::FxHashMap<Box<str>, sunrise_game_data::text::Text>>, // LOOKUP
 );
 
 #[cfg(feature = "client")]

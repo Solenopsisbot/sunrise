@@ -52,10 +52,11 @@ impl ServerGame<'_> {
     /// (`DataMapsUpdatedEvent`), once the server's tables hold them.
     pub(in crate::game::server_side) fn announce_data_maps_updated(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         cause: mod_api::DataMapsUpdateCause,
     ) {
         for registry in self.server.data_map_registries.clone() {
-            self.native_data_maps_updated(&registry, cause);
+            self.native_data_maps_updated(lp, &registry, cause);
         }
     }
 }

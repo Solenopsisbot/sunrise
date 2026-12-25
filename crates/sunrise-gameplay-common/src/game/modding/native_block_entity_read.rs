@@ -10,11 +10,12 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// Read a configured mod holder's declared internal item slot, without automation policy.
     fn block_entity_item_slot(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         entity: BlockEntityRef,
         slot: u32,
     ) -> Result<Option<ItemStack>, BlockEntityItemError> {
         let (world, BlockEntity::Mod(block_entity)) = self
-            .native_block_entity_target(entity)
+            .native_block_entity_target(lp, entity)
             .ok_or(BlockEntityItemError::Stale)?
         else {
             return Err(BlockEntityItemError::Unavailable);
@@ -26,26 +27,37 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 
     fn native_block_entity_target<'a>(
         &'a self,
+        lp: &'a crate::game::Turn<Self::TurnSide>,
         entity: BlockEntityRef,
     ) -> Option<(&'a World, &'a BlockEntity)>
     where
         '__sg: 'a,
     {
-        let world = self.native_level_read_world(entity.fields().level)?;
+        let world = self.native_level_read_world(lp, entity.fields().level)?;
         Some((world, resident_block_entity(world, entity)?))
     }
 
     /// Find a block entity in a loaded chunk of an open level, or on a client in
     /// the level it shows.
-    fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
-        let world = self.native_level_read_world(level)?;
+    fn block_entity(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<BlockEntityRef> {
+        let world = self.native_level_read_world(lp, level)?;
         world_block_entity(world, level, pos)
     }
 
     /// `block_entity`, also for a block entity temporarily taken out by an engine operation:
     /// its generation stays in place while it is out.
-    fn block_entity_identity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
-        let world = self.native_level_read_world(level)?;
+    fn block_entity_identity(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<BlockEntityRef> {
+        let world = self.native_level_read_world(lp, level)?;
         if !world.loaded(pos[0], pos[2]) {
             return None;
         }
@@ -56,32 +68,48 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     /// The block entity's type (`BlockEntity.getType`).
-    fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
-        let (world, block_entity) = self.native_block_entity_target(entity)?;
+    fn block_entity_kind(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entity: BlockEntityRef,
+    ) -> Option<BlockEntityTypeKey> {
+        let (world, block_entity) = self.native_block_entity_target(lp, entity)?;
         let [x, y, z] = entity.fields().position;
         let block = &self.pack.assets.registry.state(world.block(x, y, z))?.name;
         mod_api::__private::block_entity_type_key(save::block_entity_id(block_entity, block))
     }
 
     /// The block entity's position.
-    fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
-        self.native_block_entity_target(entity)?;
+    fn block_entity_position(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entity: BlockEntityRef,
+    ) -> Option<[i32; 3]> {
+        self.native_block_entity_target(lp, entity)?;
         Some(entity.fields().position)
     }
 
     /// The data saved without identity or position metadata
     /// (`BlockEntity.saveWithoutMetadata`).
-    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
-        let world = self.native_level_read_world(entity.fields().level)?;
+    fn block_entity_data(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entity: BlockEntityRef,
+    ) -> Option<Compound> {
+        let world = self.native_level_read_world(lp, entity.fields().level)?;
         world_block_entity_data(world, self.pack.assets.registry, self.res.items(), entity)
     }
 
     /// The resident lock, independent of the block entity's synthesized save payload.
-    fn block_entity_lock<'a>(&'a self, entity: BlockEntityRef) -> Option<&'a Compound>
+    fn block_entity_lock<'a>(
+        &'a self,
+        lp: &'a crate::game::Turn<Self::TurnSide>,
+        entity: BlockEntityRef,
+    ) -> Option<&'a Compound>
     where
         '__sg: 'a,
     {
-        let (world, _) = self.native_block_entity_target(entity)?;
+        let (world, _) = self.native_block_entity_target(lp, entity)?;
         let [x, y, z] = entity.fields().position;
         match world.block_lock((x, y, z))? {
             Tag::Compound(lock) => Some(lock),
@@ -91,8 +119,13 @@ pub trait NativeBlockEntityReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 
     /// A snapshot of a mod block entity's menu data slots, on the server or in the
     /// client's copy. None for a stale/missing/vanilla entity. Item storage is separate.
-    fn block_entity_data_slots(&self, entity: BlockEntityRef) -> Option<Vec<i32>> {
-        let (_, BlockEntity::Mod(block_entity)) = self.native_block_entity_target(entity)? else {
+    fn block_entity_data_slots(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entity: BlockEntityRef,
+    ) -> Option<Vec<i32>> {
+        let (_, BlockEntity::Mod(block_entity)) = self.native_block_entity_target(lp, entity)?
+        else {
             return None;
         };
         Some(block_entity.data.clone())
@@ -387,13 +420,16 @@ mod part_holder_tests {
         assert!(!world.modified.contains(&(0, 0)));
 
         let mut transactions = crate::game::transactions::OpenTransactions::default();
-        let mut frame = Box::new(crate::game::transactions::Level::default());
-        frame.dimension = Some(crate::game::Dim::Overworld);
-        transactions.levels.push(frame);
-        let hoppers = std::collections::HashMap::new();
+        let token = transactions.next_frame();
+        transactions.open_frame(token, 0);
+        let key = crate::game::transactions::LevelKey {
+            dim: crate::game::Dim::Overworld,
+            instance: 1,
+        };
+        let hoppers = Default::default();
 
         transactions.journal_world_attachments(
-            crate::game::Dim::Overworld,
+            key,
             &world,
             &hoppers,
             Holder::BlockEntity([1, 64, 1]),
@@ -417,13 +453,14 @@ mod part_holder_tests {
         );
         assert!(world.modified.contains(&(0, 0)));
 
-        let frame = transactions.levels.pop().unwrap();
-        assert!(frame.save_gate.is_some());
-        let kept = frame.block_entities.get(&pos).unwrap();
+        let frame = transactions.frames.pop().unwrap();
+        let journal = frame.levels.get(key).unwrap();
+        assert!(journal.level_save_gate.is_some());
+        let kept = journal.block_entities.get(&pos).unwrap();
         world
             .block_entities
             .put_back_attachments(pos, kept.generation, kept.attachments.clone());
-        for (chunk, mark) in frame.chunk_marks {
+        for (&chunk, &mark) in &journal.chunk_marks {
             world.modified.restore(chunk, mark);
         }
 

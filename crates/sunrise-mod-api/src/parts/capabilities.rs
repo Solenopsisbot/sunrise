@@ -216,10 +216,10 @@ pub mod tests {
         }
         fn held(&self, host: &dyn Host) -> Option<(Chemical, u32)> {
             let data = self.entity(host)?.data(host)?;
-            let Some(Tag::String(chemical)) = data.get(&"chemical".into()) else {
+            let Some(Tag::String(chemical)) = data.get_str("chemical") else {
                 return None;
             };
-            let Some(&Tag::Int(amount)) = data.get(&"amount".into()) else {
+            let Some(&Tag::Int(amount)) = data.get_str("amount") else {
                 return None;
             };
             let amount = u32::try_from(amount).ok().filter(|&a| a > 0)?;
@@ -521,7 +521,11 @@ pub mod tests {
                 assert!(has_entity_providers(&UNSIDED));
                 assert!(!has_entity_providers(&SIDED));
                 let mut host = player_world(None);
-                let pig = EntityRef::new(WorldEpoch::new(1), 2);
+                let pig = EntityRef::new(
+                    WorldEpoch::new(1),
+                    EntityId::new(2).unwrap(),
+                    Incarnation::ENTITY,
+                );
                 let found = pig.capability(&mut host, &UNSIDED, ()).unwrap();
                 assert_eq!(found.owner(), "first");
                 assert_eq!(found.size(&mut host), 3);
@@ -566,12 +570,9 @@ pub mod tests {
                 install_registrar(registrar, &rule_schema()).unwrap();
                 // Completing the registry requires only the concrete pig key, not the family id.
                 mod_vocab::__private::resolve_entity_types(
-                    [
-                        "minecraft:cow",
-                        "minecraft:oak_boat",
-                        "minecraft:pig",
-                        "minecraft:player",
-                    ],
+                    mod_vocab::__private::entity_types::VANILLA_NAMES
+                        .iter()
+                        .copied(),
                     |id| Some(id != "minecraft:oak_boat"),
                 )
                 .unwrap();
@@ -584,10 +585,14 @@ pub mod tests {
                 ] {
                     host.level.entity(id, kind);
                 }
-                let size = |host: &mut dyn ServerHost, id| {
-                    EntityRef::new(WorldEpoch::new(1), id)
-                        .capability(host, &EXPOSURE, ())
-                        .map(|found| found.size(host))
+                let size = |host: &mut dyn ServerHost, id: u32| {
+                    EntityRef::new(
+                        WorldEpoch::new(1),
+                        EntityId::new(id).unwrap(),
+                        Incarnation::ENTITY,
+                    )
+                    .capability(host, &EXPOSURE, ())
+                    .map(|found| found.size(host))
                 };
                 // Exact beats the earlier living-family provider without calling it.
                 assert_eq!(size(&mut host, 2), Some(1));
@@ -692,7 +697,9 @@ pub mod tests {
             assert!(registrar.refused.is_empty(), "{:?}", registrar.refused);
             install_registrar(registrar, &rule_schema()).unwrap();
             mod_vocab::__private::resolve_entity_types(
-                ["minecraft:oak_boat", "minecraft:pig", "minecraft:player"],
+                mod_vocab::__private::entity_types::VANILLA_NAMES
+                    .iter()
+                    .copied(),
                 |id| Some(id != "minecraft:oak_boat"),
             )
             .unwrap();
@@ -701,10 +708,14 @@ pub mod tests {
             host.join(1, 1);
             host.level.entity(2, "minecraft:pig");
             host.level.entity(3, "minecraft:oak_boat");
-            let exposure = |host: &mut dyn ServerHost, id| {
-                EntityRef::new(WorldEpoch::new(1), id)
-                    .capability(host, &EXPOSURE, ())
-                    .map(|found| found.size(host))
+            let exposure = |host: &mut dyn ServerHost, id: u32| {
+                EntityRef::new(
+                    WorldEpoch::new(1),
+                    EntityId::new(id).unwrap(),
+                    Incarnation::ENTITY,
+                )
+                .capability(host, &EXPOSURE, ())
+                .map(|found| found.size(host))
             };
             // Exact declines -> living family answers; all-entity family is not called.
             assert_eq!(exposure(&mut host, 2), Some(2));
@@ -720,10 +731,14 @@ pub mod tests {
             assert_eq!(exposure(&mut host, 2), Some(1));
             assert_eq!(all_calls.load(Ordering::Relaxed), 1);
 
-            let items = |host: &mut dyn ServerHost, id| {
-                EntityRef::new(WorldEpoch::new(1), id)
-                    .capability(host, &ENTITY_ITEMS, ())
-                    .map(|found| (found.owner(), found.size(host)))
+            let items = |host: &mut dyn ServerHost, id: u32| {
+                EntityRef::new(
+                    WorldEpoch::new(1),
+                    EntityId::new(id).unwrap(),
+                    Incarnation::ENTITY,
+                )
+                .capability(host, &ENTITY_ITEMS, ())
+                .map(|found| (found.owner(), found.size(host)))
             };
             // before_game exact > before_game living > before_game all > game default.
             assert_eq!(items(&mut host, 1), Some(("tiers".into(), 11)));
@@ -756,6 +771,21 @@ pub mod tests {
                 let living_cb = Arc::clone(&living_calls);
                 let all_cb = Arc::clone(&all_calls);
 
+                // Before entity resolution, living-family coverage is false and does not collide.
+                {
+                    let mut probe = PartRegistrar::new("disjoint");
+                    let probe_reg = &mut probe as &mut dyn Registrar;
+                    probe_reg.entity_capability(
+                        &EXPOSURE,
+                        crate::LIVING_ENTITY_FAMILY,
+                        |_, _, ()| Some(Box::new(Marked(1))),
+                    );
+                    let literal_living = probe_reg.entity_type_key(crate::LIVING_ENTITY_FAMILY);
+                    let probe_pig = probe_reg.entity_type_key("minecraft:pig");
+                    assert!(!probe_reg.is_entity_capability_registered(&EXPOSURE, &literal_living));
+                    assert!(!probe_reg.is_entity_capability_registered(&EXPOSURE, &probe_pig));
+                }
+
                 let mut registrar = PartRegistrar::new("disjoint");
                 let registration = &mut registrar as &mut dyn Registrar;
                 registration.entity_capability(
@@ -766,10 +796,7 @@ pub mod tests {
                         Some(Box::new(Marked(1)))
                     },
                 );
-                // Before entity resolution, living-family coverage is false and does not collide.
-                let literal_living = registration.entity_type_key(crate::LIVING_ENTITY_FAMILY);
                 let pig = registration.entity_type_key("minecraft:pig");
-                assert!(!registration.is_entity_capability_registered(&EXPOSURE, &literal_living));
                 assert!(!registration.is_entity_capability_registered(&EXPOSURE, &pig));
                 // ALL_ENTITY_FAMILY reports coverage immediately during registration.
                 registration.entity_capability_all(&ALL_ONLY, |_, _, ()| None);
@@ -784,29 +811,32 @@ pub mod tests {
                 assert!(has_entity_providers(&EXPOSURE));
                 assert!(has_entity_providers(&ALL_ONLY));
                 mod_vocab::__private::resolve_entity_types(
-                    [
-                        crate::ALL_ENTITY_FAMILY,
-                        crate::LIVING_ENTITY_FAMILY,
-                        "minecraft:pig",
-                    ],
+                    mod_vocab::__private::entity_types::VANILLA_NAMES
+                        .iter()
+                        .copied()
+                        .chain(["test:living_entity", "test:entity"]),
                     |id| Some(id == "minecraft:pig"),
                 )
                 .unwrap();
 
                 let mut host = FakeHost::new();
-                host.level.entity(2, crate::LIVING_ENTITY_FAMILY);
-                host.level.entity(3, crate::ALL_ENTITY_FAMILY);
+                host.level.entity(2, "test:living_entity");
+                host.level.entity(3, "test:entity");
                 host.level.entity(4, "minecraft:pig");
-                let exposure = |host: &mut dyn ServerHost, id| {
-                    EntityRef::new(WorldEpoch::new(1), id)
-                        .capability(host, &EXPOSURE, ())
-                        .map(|found| found.size(host))
+                let exposure = |host: &mut dyn ServerHost, id: u32| {
+                    EntityRef::new(
+                        WorldEpoch::new(1),
+                        EntityId::new(id).unwrap(),
+                        Incarnation::ENTITY,
+                    )
+                    .capability(host, &EXPOSURE, ())
+                    .map(|found| found.size(host))
                 };
-                // Non-living entity named minecraft:living_entity skips the living-family provider.
+                // Non-living entity skips the living-family provider and falls through to all.
                 assert_eq!(exposure(&mut host, 2), None);
                 assert_eq!(living_calls.load(Ordering::Relaxed), 0);
                 assert_eq!(all_calls.load(Ordering::Relaxed), 1);
-                // Entity named minecraft:entity invokes a declining all-family provider once.
+                // Second non-living entity invokes the declining all-family provider once.
                 assert_eq!(exposure(&mut host, 3), None);
                 assert_eq!(living_calls.load(Ordering::Relaxed), 0);
                 assert_eq!(all_calls.load(Ordering::Relaxed), 2);
@@ -835,7 +865,9 @@ pub mod tests {
             install_registrar(registrar, &rule_schema()).unwrap();
             assert!(has_entity_providers(&EXPOSURE));
             mod_vocab::__private::resolve_entity_types(
-                ["minecraft:cow", "minecraft:oak_boat", "minecraft:player"],
+                mod_vocab::__private::entity_types::VANILLA_NAMES
+                    .iter()
+                    .copied(),
                 |id| Some(id != "minecraft:oak_boat"),
             )
             .unwrap();
@@ -843,10 +875,14 @@ pub mod tests {
             let mut host = FakeHost::new();
             host.level.entity(2, "minecraft:cow");
             host.level.entity(3, "minecraft:oak_boat");
-            let size = |host: &mut dyn ServerHost, id| {
-                EntityRef::new(WorldEpoch::new(1), id)
-                    .capability(host, &EXPOSURE, ())
-                    .map(|found| found.size(host))
+            let size = |host: &mut dyn ServerHost, id: u32| {
+                EntityRef::new(
+                    WorldEpoch::new(1),
+                    EntityId::new(id).unwrap(),
+                    Incarnation::ENTITY,
+                )
+                .capability(host, &EXPOSURE, ())
+                .map(|found| found.size(host))
             };
             assert_eq!(size(&mut host, 2), Some(2));
             assert_eq!(size(&mut host, 3), Some(2));
@@ -920,23 +956,31 @@ pub mod tests {
             "test:later_entity",
             |_, _, ()| None,
         );
-        registration.entity_capability(&ENTITY_ITEMS, "minecraft:pigg", |_, _, ()| None);
+        registration.entity_capability(&ENTITY_ITEMS, "test:pigg", |_, _, ()| None);
         install_registrar(registrar, &rule_schema()).unwrap();
 
         let errors = mod_vocab::__private::resolve_items(["test:later_item"]).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].mod_id, "provider");
         assert_eq!(errors[0].id, "test:typo_item");
-        let errors = mod_vocab::__private::resolve_entity_types(["test:later_entity"], |_| None)
-            .unwrap_err();
+        let vanilla = mod_vocab::__private::entity_types::VANILLA_NAMES;
+        let errors = mod_vocab::__private::resolve_entity_types(
+            vanilla.iter().copied().chain(["test:later_entity"]),
+            |_| None,
+        )
+        .unwrap_err();
         assert_eq!(
             errors,
-            ["mod provider requested unknown entity type minecraft:pigg"]
+            ["mod provider requested unknown entity type test:pigg"]
         );
         mod_vocab::__private::resolve_items(["test:later_item", "test:typo_item"]).unwrap();
-        mod_vocab::__private::resolve_entity_types(["test:later_entity", "minecraft:pigg"], |_| {
-            None
-        })
+        mod_vocab::__private::resolve_entity_types(
+            vanilla
+                .iter()
+                .copied()
+                .chain(["test:later_entity", "test:pigg"]),
+            |_| None,
+        )
         .unwrap();
     }
 
@@ -1382,7 +1426,11 @@ pub mod tests {
             side: None,
         };
         let direct_block = || block_providers(&ITEMS, &ordered_world(), at).unwrap();
-        let robot = EntityRef::new(WorldEpoch::new(1), 3);
+        let robot = EntityRef::new(
+            WorldEpoch::new(1),
+            EntityId::new(3).unwrap(),
+            Incarnation::ENTITY,
+        );
         let mut player = player_world(None);
         let direct_entity =
             || entity_providers(&ENTITY_ITEMS, &player_world(None), robot, ()).unwrap();

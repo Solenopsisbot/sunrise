@@ -75,7 +75,7 @@ impl VoxelShape {
         self.0.join(&other.0, op).map(Self).map_err(shape_error)
     }
 
-    /// `Shapes.joinUnoptimized`: combine with `other` via `op` on the merged grid without [`optimize`](Self::optimize)'s thin-box pruning and 1/8-cube quantization.
+    /// `Shapes::joinUnoptimized`: combine with `other` via `op` on the merged grid without [`optimize`](Self::optimize)'s thin-box pruning and 1/8-cube quantization.
     pub fn join_unoptimized(
         &self,
         other: &VoxelShape,
@@ -87,12 +87,12 @@ impl VoxelShape {
             .map_err(shape_error)
     }
 
-    /// `VoxelShape.optimize`: rebuild from greedy boxes via `Shapes.create`, dropping boxes thinner than `1e-7` and snapping near-1/8 unit-cube bounds.
+    /// `VoxelShape::optimize`: rebuild from greedy boxes via `Shapes.create`, dropping boxes thinner than `1e-7` and snapping near-1/8 unit-cube bounds.
     pub fn optimize(&self) -> Result<Self, VoxelShapeError> {
         self.0.optimized().map(Self).map_err(shape_error)
     }
 
-    /// `Shapes.rotate`: turn about the block centre `(0.5, 0.5, 0.5)` by a [`ShapeRotation`] (vanilla's `OctahedralGroup`).
+    /// `Shapes::rotate`: turn about the block centre `(0.5, 0.5, 0.5)` by a [`ShapeRotation`] (vanilla's `OctahedralGroup`).
     pub fn rotate(&self, rotation: ShapeRotation) -> Self {
         Self(self.0.rotated(rotation))
     }
