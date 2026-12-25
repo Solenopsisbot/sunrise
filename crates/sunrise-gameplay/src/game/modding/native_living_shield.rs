@@ -1,68 +1,70 @@
 //! Blocking-item preview (`BlocksAttacks.resolveBlockedDamage`) and wear (`hurtBlockingItem`) for `LivingRef`.
-use super::{Dim, commands::Target};
+use super::{
+    ServerTurn,
+    commands::{Target, entity_key_of},
+};
 use crate::game::ServerGame;
 use mod_api::{BlockedHit, EntityRef, LivingRef};
+use sunrise_gameplay_common::game::{irrevocable_gate::SharedResources, transactions::LevelKey};
 
 impl ServerGame<'_> {
-    /// Whether `target` in the current level is an `AbstractArrow` with signed pierce level > 0.
-    pub(in crate::game::server_side) fn direct_target_pierces(&self, target: Target) -> bool {
-        let Target::Projectile(id) = target else {
+    pub(in crate::game::server_side) fn direct_target_pierces(
+        &self,
+        lp: &ServerTurn,
+        target: Target,
+    ) -> bool {
+        let (Target::Projectile(id) | Target::Trident(id)) = target else {
             return false;
         };
-        Self::projectile_list_pierces(&self.common.entities.projectiles, id)
+        entity_key_of(&lp.common.lv.store, id)
+            .is_some_and(|key| Self::resident_pierces(&lp.common.lv, key))
     }
 
-    fn projectile_list_pierces(
-        projectiles: &[sunrise_sim::projectiles::Projectile],
-        id: u32,
+    fn resident_pierces(
+        level: &sunrise_gameplay_common::game::CommonLevel,
+        key: sunrise_sim::store::key::EntityKey,
     ) -> bool {
-        projectiles
-            .iter()
-            .find(|p| p.core.id == id)
-            .and_then(|p| p.arrow.as_ref())
-            .is_some_and(|a| (a.pierce as i8) > 0)
+        // Arrows keep their live pierce byte on the shot. Thrown tridents
+        // carry the inherited AbstractArrow data on their store body.
+        if let Some(shot) = level.bodies.projectiles.get(key) {
+            return Self::pierces(shot);
+        }
+        level
+            .store
+            .body(key)
+            .and_then(|body| body.trident_body())
+            .is_some_and(|t| t.pierce_level() > 0)
     }
 
-    fn direct_entity_pierces_in(&self, direct: EntityRef, victim_dim: Dim) -> bool {
-        let Ok((Target::Projectile(id), _)) =
-            self.resolve_server_entity_in(direct, victim_dim.key())
+    pub(in crate::game::server_side) fn pierces(p: &sunrise_sim::projectiles::Projectile) -> bool {
+        p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) > 0)
+    }
+
+    fn direct_entity_pierces(&self, lp: &ServerTurn, direct: EntityRef, victim: Target) -> bool {
+        let dim = self.target_level(lp, victim);
+        let Ok((Target::Projectile(_) | Target::Trident(_), Some(resident))) =
+            self.resolve_server_entity_in(lp, direct, dim.key())
         else {
             return false;
         };
-        if victim_dim == self.common.dim {
-            Self::projectile_list_pierces(&self.common.entities.projectiles, id)
+        let Some(key) = resident.occupant.entity_key() else {
+            return false;
+        };
+        if resident.level == lp.common.lv.store.instance() {
+            Self::resident_pierces(&lp.common.lv, key)
         } else {
             self.server
                 .levels
                 .0
-                .parked
-                .get(&victim_dim)
-                .is_some_and(|parked| {
-                    Self::projectile_list_pierces(&parked.entities.projectiles, id)
-                })
-        }
-    }
-
-    /// Authoritative yaw matching live blocking (`self.common.yaw` for players, `head_yaw` for mobs).
-    fn blocking_yaw(&self, target: Target) -> Option<f32> {
-        match target {
-            Target::Player => Some(self.common.yaw),
-            Target::Guest(conn) => Some(self.command_guest(conn)?.yaw),
-            Target::Mob(id) => Some(
-                self.common
-                    .entities
-                    .mobs
-                    .iter()
-                    .find(|m| m.core.id == id)?
-                    .head_yaw,
-            ),
-            _ => None,
+                .parked_level_by_instance(resident.level)
+                .is_some_and(|(level, _)| Self::resident_pierces(level, key))
         }
     }
 
     /// `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` without mutating state.
-    pub(in crate::game) fn living_resolve_blocked_damage(
+    pub fn living_resolve_blocked_damage(
         &self,
+        lp: &ServerTurn,
         living: LivingRef,
         damage_type: &str,
         damage: f32,
@@ -72,16 +74,27 @@ impl ServerGame<'_> {
         if !self.common.is_logical_server() || !damage.is_finite() || damage <= 0.0 {
             return None;
         }
-        let target = self.native_living_target(living)?;
-        let victim_dim = self.target_level(target);
+        let (target, resident) = self.native_entity_target_with_location(lp, living.entity())?;
         // `applyItemBlocking` skips wear when the direct entity is a piercing `AbstractArrow`.
-        if direct.is_some_and(|direct| self.direct_entity_pierces_in(direct, victim_dim)) {
+        if direct.is_some_and(|direct| self.direct_entity_pierces(lp, direct, target)) {
             return None;
         }
-        let yaw = self.blocking_yaw(target)?;
-        let [x, y, z] = self.entity_position(living.entity())?;
+        let yaw = match target {
+            Target::Player => lp.common.pl.yaw,
+            Target::Guest(conn) => self.command_guest_read(lp, conn)?.body.yaw,
+            Target::Mob(_) => {
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get(resident?.occupant.entity_key()?)?
+                    .head_yaw
+            }
+            _ => return None,
+        };
+        let [x, y, z] = self.entity_position(lp, living.entity())?;
         let is_player = matches!(target, Target::Player | Target::Guest(_));
-        self.with_blocking_item(living, |component, _| {
+        self.with_blocking_item(lp, living, |component, _| {
             let (blocked, item_damage) = self.resolve_blocking_component(
                 component,
                 damage_type,
@@ -101,30 +114,41 @@ impl ServerGame<'_> {
     }
 
     /// `BlocksAttacks.hurtBlockingItem`: player-only `ITEM_USED` stat and positive durability wear.
-    pub(in crate::game) fn living_hurt_blocking_item(
+    pub fn living_hurt_blocking_item(
         &mut self,
+        lp: &mut ServerTurn,
         living: LivingRef,
         blocked: f32,
         shield_damage: i32,
     ) -> bool {
-        if !self.common.is_logical_server() {
+        if !self.common.is_logical_server()
+            || self.common.transactions.has_open_frames()
+            || self
+                .admit_irrevocable_strict(
+                    lp,
+                    Some(LevelKey::of(&lp.common.lv)),
+                    SharedResources::NONE,
+                )
+                .is_err()
+        {
             return false;
         }
-        let Some(target) = self.native_living_target(living) else {
+        let Some(target) = self.native_living_target(lp, living) else {
             return false;
         };
         match target {
             // Resolve the raised stack inside `for_player` so a level-open hook cannot be bypassed.
             Target::Player | Target::Guest(_) => self
-                .for_player(target, |game| {
-                    let Some((slot, ticks)) = game.common.using else {
+                .for_player(lp, target, |game, lp| {
+                    let Some((slot, ticks)) = lp.common.pl.using else {
                         return false;
                     };
                     let item_damage = {
-                        let Some(stack) = game.common.stack_in(slot) else {
+                        let Some(stack) = game.common.stack_in(&lp.common, slot) else {
                             return false;
                         };
-                        let Some(component) = game.raised_blocking_component(stack, ticks) else {
+                        let Some(component) = game.raised_blocking_component(lp, stack, ticks)
+                        else {
                             return false;
                         };
                         if shield_damage < 0 {
@@ -133,10 +157,10 @@ impl ServerGame<'_> {
                             shield_damage
                         }
                     };
-                    let Some(stack) = game.common.stack_in(slot).cloned() else {
+                    let Some(stack) = game.common.stack_in(&lp.common, slot).cloned() else {
                         return false;
                     };
-                    game.hurt_blocking_item(slot, &stack, item_damage);
+                    game.hurt_blocking_item(lp, slot, &stack, item_damage);
                     true
                 })
                 .unwrap_or(false),

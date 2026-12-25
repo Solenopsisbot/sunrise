@@ -230,7 +230,11 @@ pub enum Recipe {
 impl Recipe {
     /// `Recipe.isSpecial`: special recipes (e.g. firework rocket, dye) are not in the recipe book.
     pub fn is_special(&self) -> bool {
-        matches!(self, Recipe::Special(_) | Recipe::Mod(_))
+        match self {
+            Recipe::Special(_) => true,
+            Recipe::Mod(recipe) => recipe.is_special(),
+            _ => false,
+        }
     }
 }
 /// The custom and transmuting crafting recipes.
@@ -510,7 +514,7 @@ impl Special {
                         .map(|item| ItemStack::new(item, 1))
                         .collect(),
                 };
-                let dyes: Vec<(ItemStack, u32)> = dye_stacks
+                let dye_entries: Vec<(ItemStack, u32)> = dye_stacks
                     .into_iter()
                     .filter_map(|stack| {
                         // The displayed stack's effective component decides both
@@ -522,17 +526,17 @@ impl Special {
                     })
                     .collect();
                 let targets = &target.order;
-                let all: Vec<ItemStack> = (0..targets.len() * dyes.len())
+                let all: Vec<ItemStack> = (0..targets.len() * dye_entries.len())
                     .map(|i| {
                         let mut made = result.create();
                         made.item = Arc::from(targets[i % targets.len()].as_str());
-                        made.data_mut().dyed_color = Some(dyes[i / targets.len()].1 as i32);
+                        made.data_mut().dyed_color = Some(dye_entries[i / targets.len()].1 as i32);
                         made
                     })
                     .take(16)
                     .collect();
                 let mut shown_dye = dye.clone();
-                shown_dye.shown = Some(dyes.into_iter().map(|(stack, _)| stack).collect());
+                shown_dye.shown = Some(dye_entries.into_iter().map(|(stack, _)| stack).collect());
                 // With every dye entry filtered out vanilla resolves no result:
                 // an empty stack, not the recipe's template.
                 let first = if all.is_empty() {
@@ -1215,7 +1219,7 @@ impl Special {
     }
 }
 /// `DyedItemColor.applyDyes` over dye indexes.
-pub fn apply_dyes(current: Option<i32>, dyes: &[usize]) -> i32 {
+pub fn apply_dyes(current: Option<i32>, dye_indexes: &[usize]) -> i32 {
     let (mut r, mut g, mut b, mut intensity, mut n) = (0i32, 0i32, 0i32, 0i32, 0i32);
     let mut add = |rgb: u32| {
         let (red, green, blue) = (
@@ -1232,7 +1236,7 @@ pub fn apply_dyes(current: Option<i32>, dyes: &[usize]) -> i32 {
     if let Some(c) = current {
         add(c as u32);
     }
-    for d in dyes {
+    for d in dye_indexes {
         add(sunrise_level::dyes::DYES[*d].1);
     }
     let (red, green, blue) = (r / n, g / n, b / n);
@@ -1308,13 +1312,13 @@ pub struct Recipes {
     /// `mymod:crusher`), in priority order: data packs merged, load conditions held.
     pub by_type: HashMap<String, std::sync::Arc<[crate::crafting::RecipeSnapshot]>>,
     // The unique IDs of this publication, even if an ID occurs in several types.
-    registry_ids: BTreeSet<String>,
+    registry_ids: BTreeSet<String>, // LOOKUP
     /// `category` and `group` of each crafting recipe, by file name.
     pub meta: HashMap<String, (String, String)>,
     /// Shared immutable item definitions from the loaded [`crate::items::Items`] snapshot.
     items: Arc<HashMap<Arc<str>, crate::items::ItemInfo>>,
     /// Index into `sunrise_level::dyes::DYES` for items carrying a default `dye` component.
-    dyes: HashMap<Arc<str>, usize>,
+    dyes: crate::fast_hash::FxHashMap<Arc<str>, usize>, // LOOKUP
     /// The same items by colour, in item registry order (`DataComponentLookup.findAll(DYE, ...)`).
     dye_items: [Vec<Arc<str>>; 16],
     /// The `#minecraft:curse` enchantments.
@@ -1325,7 +1329,8 @@ pub struct Recipes {
     /// What mods added to the recipe property sets this load (`property_set`).
     pub(crate) property_additions: PropertyAdditions,
 }
-type CookIndex = HashMap<String, crate::fast_hash::FxHashMap<String, Vec<usize>>>;
+type CookIndex =
+    crate::fast_hash::FxHashMap<String, crate::fast_hash::FxHashMap<String, Vec<usize>>>; // LOOKUP
 /// `MinMaxBounds.Ints` as (min, max) with the given defaults.
 /// `TransmuteRecipe`'s `material_count` as the recipe parser reads it: a
 /// number is exact, an object's missing ends are 1 and 8, both kept in 1..8.
@@ -1477,7 +1482,7 @@ pub(crate) enum DecodedRecipe {
 
 pub(crate) struct ShapedPattern {
     rows: Vec<String>,
-    keys: std::collections::BTreeMap<char, Ingredient>,
+    keys: std::collections::BTreeMap<char, Ingredient>, // LOOKUP
 }
 
 /// One recipe file after its load's single decode pass.
@@ -1615,12 +1620,16 @@ impl ResolvedRecipe {
                 notify: self.file["show_notification"].as_bool().unwrap_or(true),
                 result: None,
             }),
-            DecodedRecipe::Mod(_) => {
+            DecodedRecipe::Mod(slot) => {
                 let kind = self.file["type"].as_str().unwrap_or_default();
-                let special = self.recipe_type.as_deref() == Some("minecraft:crafting");
+                let crafting = self.recipe_type.as_deref() == Some("minecraft:crafting");
+                let special = slot
+                    .get()
+                    .and_then(Option::as_ref)
+                    .is_some_and(mod_kinds::ModRecipe::is_special);
                 Some(KnownEntry {
                     special,
-                    displays: usize::from(!special),
+                    displays: usize::from(!crafting),
                     station: crafting_station(kind),
                     notify: self.file["show_notification"].as_bool().unwrap_or(true),
                     result: sunrise_world::loot::recipe_result_id(&self.file["result"])
@@ -2186,11 +2195,11 @@ fn decode_vanilla_recipe(
             let recipe = crate::brewing::BrewingRecipe {
                 id: qualified(name),
                 input: crate::brewing::PotionIngredient {
-                    items: input.items.clone(),
+                    items: input.items.iter().cloned().collect(),
                     potions: crate::brewing::PotionIngredient::parse_potions(&v["input"]),
                 },
                 reagent: crate::brewing::PotionIngredient {
-                    items: reagent.items.clone(),
+                    items: reagent.items.iter().cloned().collect(),
                     potions: crate::brewing::PotionIngredient::parse_potions(&v["reagent"]),
                 },
                 output: output.create(),
@@ -2237,7 +2246,7 @@ fn decode_vanilla_recipe(
                     // Decode each key symbol once (`ShapedRecipePattern.Data`),
                     // so repeated pattern symbols share one ingredient parse.
                     let key_map = v["key"].as_object()?;
-                    let mut keys = std::collections::BTreeMap::new();
+                    let mut keys = std::collections::BTreeMap::new(); // LOOKUP
                     for (symbol, value) in key_map {
                         let mut chars = symbol.chars();
                         let (Some(ch), None) = (chars.next(), chars.next()) else {
@@ -2433,7 +2442,7 @@ impl Recipes {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
             dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: std::sync::OnceLock::new(),
@@ -2646,7 +2655,7 @@ impl Recipes {
                 DecodedRecipe::Ignored => {}
             }
         }
-        let dyes: HashMap<Arc<str>, usize> = items
+        let dyes: crate::fast_hash::FxHashMap<Arc<str>, usize> = items // LOOKUP
             .items
             .iter()
             .filter_map(|(id, info)| {
@@ -2690,7 +2699,7 @@ impl Recipes {
     }
     /// The published recipe IDs across all types, once each, in lexical order.
     pub fn registry_ids(&self) -> impl Iterator<Item = &str> {
-        self.registry_ids.iter().map(String::as_str)
+        self.registry_ids.iter().map(String::as_str) // ORDER-FREE: sorted keys
     }
     pub fn registry_contains(&self, id: &str) -> bool {
         self.registry_ids.contains(id)
@@ -3469,7 +3478,7 @@ mod tests {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
             dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: Default::default(),
@@ -3916,7 +3925,7 @@ mod tests {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
             dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: Default::default(),
@@ -4226,6 +4235,148 @@ mod tests {
                 "the client keeps the server's answer for {json}"
             );
         }
+    }
+
+    /// `CraftingRecipe.CraftingBookInfo` and `AbstractCookingRecipe.CookingBookInfo`
+    /// both default a missing `category` to `"misc"`. The `sunrise:recipe_content` sync
+    /// sends `"misc"` when omitted, preserves an explicit category, and leaves the
+    /// recipe book's categories untouched.
+    #[test]
+    fn recipe_content_defaults_missing_crafting_and_cooking_category_to_misc() {
+        let items = Items::for_tests(HashMap::new());
+        let raw = vec![
+            (
+                "mymod:craft_default".to_owned(),
+                serde_json::from_str(
+                    r#"{
+                        "type": "minecraft:crafting_shaped",
+                        "pattern": ["A"],
+                        "key": { "A": "minecraft:stick" },
+                        "result": { "id": "minecraft:torch", "count": 1 }
+                    }"#,
+                )
+                .unwrap(),
+            ),
+            (
+                "mymod:craft_building".to_owned(),
+                serde_json::from_str(
+                    r#"{
+                        "type": "minecraft:crafting_shapeless",
+                        "category": "building",
+                        "ingredients": ["minecraft:stick"],
+                        "result": { "id": "minecraft:oak_planks", "count": 1 }
+                    }"#,
+                )
+                .unwrap(),
+            ),
+            (
+                "mymod:campfire_default".to_owned(),
+                serde_json::from_str(
+                    r#"{
+                        "type": "minecraft:campfire_cooking",
+                        "ingredient": "minecraft:beef",
+                        "result": { "id": "minecraft:cooked_beef" },
+                        "experience": 0.35,
+                        "cookingtime": 600
+                    }"#,
+                )
+                .unwrap(),
+            ),
+            (
+                "mymod:smelt_food".to_owned(),
+                serde_json::from_str(
+                    r#"{
+                        "type": "minecraft:smelting",
+                        "category": "food",
+                        "ingredient": "minecraft:beef",
+                        "result": { "id": "minecraft:cooked_beef" },
+                        "experience": 0.35,
+                        "cookingtime": 200
+                    }"#,
+                )
+                .unwrap(),
+            ),
+        ];
+        let sources =
+            ResolvedSources::resolve(raw, &items, &crate::test_resources::server_load()).unwrap();
+        let server =
+            Recipes::from_resolved(&std::env::temp_dir(), &items, &PackOverlay::NONE, &sources)
+                .unwrap();
+
+        let types = [
+            "minecraft:crafting".to_owned(),
+            "minecraft:campfire_cooking".to_owned(),
+            "minecraft:smelting".to_owned(),
+        ];
+        let content = server.recipe_content(&types);
+        assert_eq!(content.len(), 4);
+
+        let sent_category = |id: &str| {
+            content
+                .iter()
+                .find(|(name, _)| name == id)
+                .and_then(|(_, v)| v.get("category"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            sent_category("mymod:craft_default").as_deref(),
+            Some("misc")
+        );
+        assert_eq!(
+            sent_category("mymod:craft_building").as_deref(),
+            Some("building")
+        );
+        assert_eq!(
+            sent_category("mymod:campfire_default").as_deref(),
+            Some("misc")
+        );
+        assert_eq!(sent_category("mymod:smelt_food").as_deref(), Some("food"));
+
+        // Round-trip onto a client via `with_recipe_content` and read back each recipe's JSON.
+        let (client, _) = Recipes::empty()
+            .with_recipe_content(&items, content, &types)
+            .unwrap();
+        let client_json_category = |kind: &str, id: &str| {
+            client
+                .by_type
+                .get(kind)
+                .and_then(|list| list.iter().find(|entry| entry.id == id))
+                .and_then(|entry| entry.json.get("category").and_then(Value::as_str))
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            client_json_category("minecraft:crafting", "mymod:craft_default").as_deref(),
+            Some("misc")
+        );
+        assert_eq!(
+            client_json_category("minecraft:crafting", "mymod:craft_building").as_deref(),
+            Some("building")
+        );
+        assert_eq!(
+            client_json_category("minecraft:campfire_cooking", "mymod:campfire_default").as_deref(),
+            Some("misc")
+        );
+        assert_eq!(
+            client_json_category("minecraft:smelting", "mymod:smelt_food").as_deref(),
+            Some("food")
+        );
+
+        // The game's own recipe book keeps its existing category assignments.
+        let book = crate::recipe_book::Book::build(&server, &items);
+        let book_cat = |id: &str| book.entries.iter().find(|e| e.id == id).map(|e| e.category);
+        assert_eq!(
+            book_cat("mymod:craft_default"),
+            Some(crate::recipe_book::Category::CraftingMisc)
+        );
+        assert_eq!(
+            book_cat("mymod:craft_building"),
+            Some(crate::recipe_book::Category::CraftingBuilding)
+        );
+        assert_eq!(
+            book_cat("mymod:smelt_food"),
+            Some(crate::recipe_book::Category::FurnaceFood)
+        );
     }
 }
 

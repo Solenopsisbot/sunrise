@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod tests {
-    use mod_api::Hand;
+    use mod_api::{EntityId, Hand};
     use sunrise_core::geometry::Vec3;
     use sunrise_gameplay::game::native_entity_refs::tests::with_resident_game;
     use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1;
@@ -10,6 +10,23 @@ mod tests {
     use sunrise_gameplay_common::game::native_living_blocking::NativeLivingBlockingGameExt1;
     use sunrise_items::items::ItemStack;
     use sunrise_sim::mobs::Mob;
+    use sunrise_sim::store::{
+        base::{DEFAULT_MAX_AIR, EntityBase},
+        cold::ColdBase,
+        key::EntityKey,
+    };
+
+    /// The live entity `id` names in this level.
+    fn entity_key(
+        lp: &sunrise_gameplay::game::server_side::ServerTurn,
+        id: u32,
+    ) -> Option<EntityKey> {
+        lp.common
+            .lv
+            .store
+            .by_id(EntityId::new(id)?)
+            .and_then(|occupant| occupant.entity_key())
+    }
 
     /// A raised shield blocks after vanilla's 5-tick delay (`block_delay_seconds` 0.25), in
     /// either hand, for the player as the damage path sees it and for a mob; a bow in use, an
@@ -19,114 +36,206 @@ mod tests {
     fn a_raised_shield_blocks_after_its_delay_for_a_player_and_a_mob() {
         use sunrise_items::equipment::OFFHAND;
         with_resident_game(|game| {
-            sunrise_gameplay::game::native_entity_refs::tests::resolve_parts(game).unwrap();
-            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
-                game.motion,
-                Vec3::ZERO,
-            ));
-            sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 20, 123);
-            game.server_set_acting_use(true);
-            let player = game.living(game.entity(20).unwrap()).unwrap();
-            let shield = ItemStack::new("minecraft:shield", 1);
-            let delay = game.blocks_attacks(&shield).unwrap().delay_seconds;
-            assert_eq!(delay, 0.25, "vanilla's shield");
+            game.with_turn(|game, lp| {
+                sunrise_gameplay::game::native_entity_refs::tests::resolve_parts(game, lp).unwrap();
+                lp.common
+                    .pl
+                    .player
+                    .set_live(sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::ZERO,
+                    ));
+                sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(
+                    game, lp, 20, 123,
+                );
+                game.server_set_acting_use(lp, true);
+                let player = game.living(lp, game.entity(lp, 20).unwrap()).unwrap();
+                let shield = ItemStack::new("minecraft:shield", 1);
+                let delay = game.blocks_attacks(lp, &shield).unwrap().delay_seconds;
+                assert_eq!(delay, 0.25, "vanilla's shield");
 
-            for hand in [Hand::Main, Hand::Off] {
-                game.selected = 0;
-                (game.inventory[0], game.offhand) = match hand {
-                    Hand::Main => (Some(shield.clone()), None),
-                    Hand::Off => (None, Some(shield.clone())),
-                };
-                assert_eq!(game.living_is_blocking(player), Some(false), "not raised");
-                assert!(game.living_start_using_item(player, hand));
-                for tick in 0..5 {
+                for hand in [Hand::Main, Hand::Off] {
+                    lp.common.pl.selected = 0;
+                    (lp.common.pl.inventory[0], lp.common.pl.offhand) = match hand {
+                        Hand::Main => (Some(shield.clone()), None),
+                        Hand::Off => (None, Some(shield.clone())),
+                    };
                     assert_eq!(
-                        game.living_is_blocking(player),
+                        game.living_is_blocking(lp, player),
                         Some(false),
-                        "{hand:?} {tick}"
+                        "not raised"
                     );
-                    game.tick_using_server();
+                    assert!(game.living_start_using_item(lp, player, hand));
+                    for tick in 0..5 {
+                        assert_eq!(
+                            game.living_is_blocking(lp, player),
+                            Some(false),
+                            "{hand:?} {tick}"
+                        );
+                        game.tick_using_server(lp);
+                    }
+                    assert_eq!(game.living_is_blocking(lp, player), Some(true), "{hand:?}");
+                    let hit = game.player_blocking(lp, None, "minecraft:mob_attack", false);
+                    assert!(hit.is_some(), "the damage path blocks too");
+                    assert!(game.living_release_using_item(lp, player));
+                    assert_eq!(game.living_is_blocking(lp, player), Some(false), "lowered");
                 }
-                assert_eq!(game.living_is_blocking(player), Some(true), "{hand:?}");
-                let hit = game.player_blocking(None, "minecraft:mob_attack", false);
-                assert!(hit.is_some(), "the damage path blocks too");
-                assert!(game.living_release_using_item(player));
-                assert_eq!(game.living_is_blocking(player), Some(false), "lowered");
-            }
-            game.offhand = Some(ItemStack::new("minecraft:bow", 1));
-            assert!(game.living_start_using_item(player, Hand::Off));
-            for _ in 0..10 {
-                game.tick_using_server();
-            }
-            assert_eq!(
-                game.living_is_blocking(player),
-                Some(false),
-                "a bow blocks nothing"
-            );
+                lp.common.pl.offhand = Some(ItemStack::new("minecraft:bow", 1));
+                assert!(game.living_start_using_item(lp, player, Hand::Off));
+                for _ in 0..10 {
+                    game.tick_using_server(lp);
+                }
+                assert_eq!(
+                    game.living_is_blocking(lp, player),
+                    Some(false),
+                    "a bow blocks nothing"
+                );
 
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:zombie")
-                .unwrap()
-                .clone();
-            game.entities.mobs.push(Mob::new(12, kind, Vec3::ZERO, 0.0));
-            let zombie = game.living(game.entity(12).unwrap()).unwrap();
-            let mob = game.entities.mobs.len() - 1;
-            game.entities.mobs[mob]
-                .extra
-                .set_slot_stack(OFFHAND, Some(shield));
-            assert_eq!(game.living_is_blocking(zombie), Some(false));
-            assert!(game.living_start_using_item(zombie, Hand::Off));
-            game.entities.mobs[mob].extra.using_item = 5;
-            assert_eq!(
-                game.living_is_blocking(zombie),
-                Some(false),
-                "4 ticks of use"
-            );
-            game.entities.mobs[mob].extra.using_item = 6;
-            assert_eq!(
-                game.living_is_blocking(zombie),
-                Some(true),
-                "5 ticks of use"
-            );
-            assert!(game.living_release_using_item(zombie));
-            assert_eq!(game.living_is_blocking(zombie), Some(false));
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:zombie")
+                    .unwrap()
+                    .clone();
+                let mob = Mob::new(kind, 0.0);
+                let base = EntityBase::new(
+                    EntityId::new(12).unwrap(),
+                    mob.kind.type_key,
+                    [0, 0, 0, 12],
+                    Vec3::ZERO,
+                    DEFAULT_MAX_AIR,
+                );
+                game.admit_new_mob(lp, base, ColdBase::new(), mob);
+                let zombie = game.living(lp, game.entity(lp, 12).unwrap()).unwrap();
+                let mob = entity_key(lp, 12).unwrap();
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get_mut(mob)
+                    .unwrap()
+                    .extra
+                    .set_slot_stack(OFFHAND, Some(shield));
+                assert_eq!(game.living_is_blocking(lp, zombie), Some(false));
+                assert!(game.living_start_using_item(lp, zombie, Hand::Off));
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get_mut(mob)
+                    .unwrap()
+                    .extra
+                    .using_item = 5;
+                assert_eq!(
+                    game.living_is_blocking(lp, zombie),
+                    Some(false),
+                    "4 ticks of use"
+                );
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get_mut(mob)
+                    .unwrap()
+                    .extra
+                    .using_item = 6;
+                assert_eq!(
+                    game.living_is_blocking(lp, zombie),
+                    Some(true),
+                    "5 ticks of use"
+                );
+                assert!(game.living_release_using_item(lp, zombie));
+                assert_eq!(game.living_is_blocking(lp, zombie), Some(false));
+            });
         });
     }
 
+    use sunrise_gameplay::game::{
+        ServerGame,
+        server_side::{ServerAt, ServerAtRef, ServerTurn},
+    };
+    use sunrise_gameplay_common::game::commands_common::Target;
+    fn admit_mob(game: &mut ServerGame<'_>, lp: &mut ServerTurn, id: u32, mob: Mob, pos: Vec3) {
+        let base = EntityBase::new(
+            EntityId::new(id).unwrap(),
+            mob.kind.type_key,
+            [0, 0, 0, id as i32],
+            pos,
+            DEFAULT_MAX_AIR,
+        );
+        game.admit_new_mob(lp, base, ColdBase::new(), mob);
+    }
+    fn admit_shot(
+        game: &mut ServerGame<'_>,
+        lp: &mut ServerTurn,
+        id: u32,
+        shot: sunrise_sim::projectiles::Projectile,
+    ) {
+        let kind = mod_api::__private::resolved_entity_type_key(shot.entity_type()).unwrap();
+        let base = EntityBase::new(
+            EntityId::new(id).unwrap(),
+            kind,
+            [0, 0, 0, id as i32],
+            shot.previous,
+            DEFAULT_MAX_AIR,
+        );
+        sunrise_gameplay::game::server_side::entity_io::admit_loaded_body(
+            game,
+            lp,
+            base,
+            ColdBase::new(),
+            shot.bounds_at(shot.previous),
+            sunrise_sim::store::entity_store::FamilyBody::for_kind(kind),
+            &[],
+            true,
+            move |bodies, key| {
+                bodies.projectiles.insert(key, shot);
+            },
+        )
+        .unwrap();
+    }
     /// Boot a server game from `prepared_test_root` with ticking origin columns.
-    fn with_prepared_resident_game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
+    fn with_prepared_resident_game(
+        test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>, &mut ServerTurn),
+    ) {
         let root = crate::prepared_test_root::prepared_root(&[]);
         sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
+            game.with_turn(|game,lp| {
             sunrise_gameplay::game::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
-                game,
+                game,lp,
                 sunrise_core::position::ChunkPos::new(0, 0),
             );
-            test(game);
+            test(game,lp);
+        })
         });
     }
 
     /// A raised shield, raised once for a player at the origin facing +z.
-    fn raised_shield(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> mod_api::LivingRef {
+    fn raised_shield(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        lp: &mut ServerTurn,
+    ) -> mod_api::LivingRef {
         use sunrise_core::geometry::Vec3;
         use sunrise_gameplay::game::native_entity_refs::tests::{bind_local_player, resolve_parts};
         use sunrise_items::items::ItemStack;
         use sunrise_sim::motion::PlayerMotion;
 
-        resolve_parts(game).unwrap();
-        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO));
-        bind_local_player(game, 20, 123);
-        game.server_set_acting_use(true);
-        let player = game.living(game.entity(20).unwrap()).unwrap();
-        game.selected = 0;
-        game.inventory[0] = None;
-        game.offhand = Some(ItemStack::new("minecraft:shield", 1));
-        assert!(game.living_start_using_item(player, Hand::Off));
+        resolve_parts(game, lp).unwrap();
+        lp.common
+            .pl
+            .player
+            .set_live(PlayerMotion::new(game.motion, Vec3::ZERO));
+        bind_local_player(game, lp, 20, 123);
+        game.server_set_acting_use(lp, true);
+        let player = game.living(lp, game.entity(lp, 20).unwrap()).unwrap();
+        lp.common.pl.selected = 0;
+        lp.common.pl.inventory[0] = None;
+        lp.common.pl.offhand = Some(ItemStack::new("minecraft:shield", 1));
+        assert!(game.living_start_using_item(lp, player, Hand::Off));
         for _ in 0..5 {
-            game.tick_using_server();
+            game.tick_using_server(lp);
         }
-        assert_eq!(game.living_is_blocking(player), Some(true));
+        assert_eq!(game.living_is_blocking(lp, player), Some(true));
         player
     }
 
@@ -135,11 +244,17 @@ mod tests {
     #[ignore = "daily"]
     fn resolve_blocked_damage_is_the_hit_s_own_resolution() {
         use mod_api::BlockedHit;
-        with_prepared_resident_game(|game| {
-            let player = raised_shield(game);
+        with_prepared_resident_game(|game, lp| {
+            let player = raised_shield(game, lp);
             let front = Some([0.0, 0.0, 3.0]);
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    front
+                ),
                 Some(BlockedHit {
                     blocked: 10.0,
                     damage: 0.0,
@@ -147,7 +262,13 @@ mod tests {
                 })
             );
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 2.0, None, front),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    2.0,
+                    None,
+                    front
+                ),
                 Some(BlockedHit {
                     blocked: 2.0,
                     damage: 0.0,
@@ -161,12 +282,24 @@ mod tests {
                 shield_damage: 0,
             });
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, behind),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    behind
+                ),
                 nothing,
                 "a hit from behind reaches hurtBlockingItem with zero reduction"
             );
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, None),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    None
+                ),
                 nothing,
                 "a source with no position reaches hurtBlockingItem with zero reduction"
             );
@@ -174,7 +307,7 @@ mod tests {
             for damage in [0.0, -4.0, f32::NAN, f32::INFINITY] {
                 assert_eq!(
                     player.resolve_blocked_damage(
-                        game,
+                        &ServerAtRef { g: game, lp },
                         "minecraft:mob_attack",
                         damage,
                         None,
@@ -185,7 +318,13 @@ mod tests {
                 );
             }
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:out_of_world", 10.0, None, front),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:out_of_world",
+                    10.0,
+                    None,
+                    front
+                ),
                 None,
                 "a bypassed damage type skips the item"
             );
@@ -201,9 +340,15 @@ mod tests {
                 "minecraft:blocks_attacks",
                 Some(sunrise_game_data::scoreboard::json_to_tag(&component)),
             );
-            game.offhand = Some(custom);
+            lp.common.pl.offhand = Some(custom);
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, behind),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    behind
+                ),
                 Some(BlockedHit {
                     blocked: 0.0,
                     damage: 10.0,
@@ -212,14 +357,30 @@ mod tests {
                 "reached hit from behind still predicts component wear"
             );
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:out_of_world", 10.0, None, front),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:out_of_world",
+                    10.0,
+                    None,
+                    front
+                ),
                 None,
                 "bypassed hit never predicts wear"
             );
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 0, "a read only");
-            assert!(game.living_release_using_item(player));
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front),
+                lp.common.pl.offhand.as_ref().unwrap().damage,
+                0,
+                "a read only"
+            );
+            assert!(game.living_release_using_item(lp, player));
+            assert_eq!(
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    front
+                ),
                 None,
                 "a lowered shield"
             );
@@ -232,28 +393,42 @@ mod tests {
     fn hurt_blocking_item_charges_the_predicted_wear_once() {
         use sunrise_core::geometry::Vec3;
         use sunrise_sim::mobs::Mob;
-        with_prepared_resident_game(|game| {
-            let player = raised_shield(game);
+        with_prepared_resident_game(|game, lp| {
+            let player = raised_shield(game, lp);
             let front = Some([0.0, 0.0, 3.0]);
             let predicted = player
-                .resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, front)
+                .resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    front,
+                )
                 .unwrap();
             assert_eq!(predicted.shield_damage, 11);
-            let health = player.health(game).unwrap();
-            assert!(player.hurt_blocking_item(game, predicted.blocked, predicted.shield_damage));
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 11);
-            assert_eq!(game.stats.get("used", "minecraft:shield"), 1);
-            assert_eq!(player.health(game), Some(health), "a wear deals no damage");
+            let health = player.health(&ServerAtRef { g: game, lp }).unwrap();
+            assert!(player.hurt_blocking_item(
+                &mut ServerAt { g: game, lp },
+                predicted.blocked,
+                predicted.shield_damage
+            ));
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 11);
+            assert_eq!(lp.common.pl.stats.get("used", "minecraft:shield"), 1);
+            assert_eq!(
+                player.health(&ServerAtRef { g: game, lp }),
+                Some(health),
+                "a wear deals no damage"
+            );
 
             // Zero `shield_damage` counts `ITEM_USED` without recomputing `ItemDamageFunction`.
-            assert!(player.hurt_blocking_item(game, 10.0, 0));
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 11);
-            assert_eq!(game.stats.get("used", "minecraft:shield"), 2);
+            assert!(player.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, 0));
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 11);
+            assert_eq!(lp.common.pl.stats.get("used", "minecraft:shield"), 2);
 
             // Negative `shield_damage` recomputes `ItemDamageFunction` from `blocked`.
-            assert!(player.hurt_blocking_item(game, 10.0, -1));
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 22);
-            assert_eq!(game.stats.get("used", "minecraft:shield"), 3);
+            assert!(player.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, -1));
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 22);
+            assert_eq!(lp.common.pl.stats.get("used", "minecraft:shield"), 3);
 
             // The hit's own `applyItemBlocking` wears the same amount and returns `false` on a full block.
             let kind = game
@@ -262,25 +437,31 @@ mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            game.entities
-                .mobs
-                .push(Mob::new(12, kind, Vec3::new(0.0, 0.0, 3.0), 0.0));
-            let zombie = game.entity(12).unwrap();
+            admit_mob(game, lp, 12, Mob::new(kind, 0.0), Vec3::new(0.0, 0.0, 3.0));
+            let zombie = game.entity(lp, 12).unwrap();
             assert_eq!(
-                player
-                    .entity()
-                    .hurt(game, "minecraft:mob_attack", 10.0, Some(zombie), None),
+                player.entity().hurt(
+                    &mut ServerAt { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    Some(zombie),
+                    None
+                ),
                 Some(false)
             );
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 33);
-            assert_eq!(player.health(game), Some(health), "the shield took it all");
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 33);
+            assert_eq!(
+                player.health(&ServerAtRef { g: game, lp }),
+                Some(health),
+                "the shield took it all"
+            );
 
             // Breaking the raised shield clears active use and empties the hand.
             let max_damage = game.res.items().get("minecraft:shield").unwrap().max_damage;
-            game.offhand.as_mut().unwrap().damage = max_damage - 1;
-            assert!(player.hurt_blocking_item(game, 1.0, 1));
-            assert!(game.offhand.is_none());
-            assert_eq!(game.living_is_blocking(player), Some(false));
+            lp.common.pl.offhand.as_mut().unwrap().damage = max_damage - 1;
+            assert!(player.hurt_blocking_item(&mut ServerAt { g: game, lp }, 1.0, 1));
+            assert!(lp.common.pl.offhand.is_none());
+            assert_eq!(game.living_is_blocking(lp, player), Some(false));
         });
     }
 
@@ -295,14 +476,20 @@ mod tests {
         };
         use sunrise_protocol::packets::configuration::ClientInformation;
         use sunrise_sim::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
-        with_prepared_resident_game(|game| {
-            let player = raised_shield(game);
+        with_prepared_resident_game(|game, lp| {
+            let player = raised_shield(game, lp);
             // Turn the local player to face -z (yaw 180) with no backing guest record.
-            game.yaw = 180.0;
+            lp.common.pl.yaw = 180.0;
             let pos_z = Some([0.0, 0.0, 3.0]);
             let neg_z = Some([0.0, 0.0, -3.0]);
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, pos_z),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    pos_z
+                ),
                 Some(BlockedHit {
                     blocked: 0.0,
                     damage: 10.0,
@@ -311,7 +498,13 @@ mod tests {
                 "+z is behind a local player facing yaw 180"
             );
             assert_eq!(
-                player.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, neg_z),
+                player.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    neg_z
+                ),
                 Some(BlockedHit {
                     blocked: 10.0,
                     damage: 0.0,
@@ -327,22 +520,25 @@ mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            game.entities
-                .mobs
-                .push(Mob::new(30, kind, Vec3::new(0.0, 0.0, -3.0), 0.0));
-            let front_zombie = game.entity(30).unwrap();
-            let health = player.health(game).unwrap();
+            admit_mob(game, lp, 30, Mob::new(kind, 0.0), Vec3::new(0.0, 0.0, -3.0));
+            let front_zombie = game.entity(lp, 30).unwrap();
+            let health = player.health(&ServerAtRef { g: game, lp }).unwrap();
             assert_eq!(
-                player
-                    .entity()
-                    .hurt(game, "minecraft:mob_attack", 10.0, Some(front_zombie), None),
+                player.entity().hurt(
+                    &mut ServerAt { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    Some(front_zombie),
+                    None
+                ),
                 Some(false)
             );
-            assert_eq!(player.health(game), Some(health));
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 11);
+            assert_eq!(player.health(&ServerAtRef { g: game, lp }), Some(health));
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 11);
 
             // Add an inactive LAN guest facing -x (`yaw = 90.0`) with divergent `head_yaw = 0.0`.
             game.lan_host(
+                lp,
                 sunrise_gameplay::game::server_side::lan::LanSettings {
                     port: 0,
                     guest_commands: false,
@@ -360,7 +556,6 @@ mod tests {
                     hardcore: false,
                     view_distance: 2,
                     simulation_distance: 2,
-                    dimension: game.dim.id().to_owned(),
                     allow_flight: true,
                     seed: 0,
                     max_players: 2,
@@ -371,7 +566,25 @@ mod tests {
             )
             .unwrap();
             let (tx, _rx) = std::sync::mpsc::channel();
+            let key = sunrise_sim::lan::PlayerSlab::allocate(
+                &mut game.server.players,
+                sunrise_sim::lan::ActorIdentity {
+                    conn: 42,
+                    uuid: 4242,
+                    entity_id: 42,
+                    fake: false,
+                    name: "shield_guest".into(),
+                },
+            )
+            .unwrap();
+            game.server
+                .players
+                .get_mut(key)
+                .unwrap()
+                .body_parts()
+                .seed([0.0; 3]);
             let mut guest_record = Guest::new(
+                key,
                 Joined {
                     conn: 42,
                     uuid: 4242,
@@ -389,40 +602,43 @@ mod tests {
                 10,
             );
             guest_record.placed = true;
-            guest_record.yaw = 90.0;
-            guest_record.head_yaw = 0.0;
+            guest_record.dimension = lp.common.lv.dim().id().to_owned();
             game.server
                 .lan
                 .as_mut()
                 .unwrap()
                 .hub
                 .guests
-                .push(guest_record);
-            game.reset_entity_residency();
-            game.as_guest(42, |game| {
-                game.selected = 0;
-                game.inventory[0] = None;
-                game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+                .push(guest_record, &mut game.server.players);
+            game.for_player(lp, Target::Guest(42), |_, lp| {
+                lp.common.pl.selected = 0;
+                lp.common.pl.inventory[0] = None;
+                lp.common.pl.offhand = Some(ItemStack::new("minecraft:shield", 1));
             })
             .unwrap();
-            let guest = game.living(game.entity(42).unwrap()).unwrap();
-            assert!(game.living_start_using_item(guest, Hand::Off));
-            game.as_guest(42, |game| {
+            let guest = game.living(lp, game.entity(lp, 42).unwrap()).unwrap();
+            assert!(game.living_start_using_item(lp, guest, Hand::Off));
+            game.for_player(lp, Target::Guest(42), |game, lp| {
                 for _ in 0..5 {
-                    game.tick_using_server();
+                    game.tick_using_server(lp);
                 }
             })
             .unwrap();
-            assert_eq!(game.living_is_blocking(guest), Some(true));
+            assert_eq!(game.living_is_blocking(lp, guest), Some(true));
 
             // Keep `head_yaw` divergent from `yaw` to prove preview uses `Guest.yaw` like `turns_server`.
-            game.server.lan.as_mut().unwrap().hub.update_guest(42, |g| {
-                g.yaw = 90.0;
-                g.head_yaw = 0.0;
-            });
+            let body = game.server.players.get_mut(key).unwrap().body_parts();
+            *body.yaw = 90.0;
+            body.presence.head_yaw = 0.0;
             let neg_x = Some([-3.0, 0.0, 0.0]);
             assert_eq!(
-                guest.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, neg_x),
+                guest.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    neg_x
+                ),
                 Some(BlockedHit {
                     blocked: 10.0,
                     damage: 0.0,
@@ -431,7 +647,13 @@ mod tests {
                 "-x is in front of a guest facing yaw 90"
             );
             assert_eq!(
-                guest.resolve_blocked_damage(game, "minecraft:mob_attack", 10.0, None, pos_z),
+                guest.resolve_blocked_damage(
+                    &ServerAtRef { g: game, lp },
+                    "minecraft:mob_attack",
+                    10.0,
+                    None,
+                    pos_z
+                ),
                 Some(BlockedHit {
                     blocked: 10.0,
                     damage: 0.0,
@@ -442,7 +664,7 @@ mod tests {
             let behind_guest = Some([3.0, 0.0, 3.0]);
             assert_eq!(
                 guest.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:mob_attack",
                     10.0,
                     None,
@@ -457,18 +679,20 @@ mod tests {
             );
 
             // Guest wear resolves the raised item inside `for_player` and charges the guest's shield.
-            assert!(guest.hurt_blocking_item(game, 10.0, 11));
+            assert!(guest.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, 11));
             let guest_damage = game
-                .as_guest(42, |game| game.offhand.as_ref().unwrap().damage)
+                .for_player(lp, Target::Guest(42), |_, lp| {
+                    lp.common.pl.offhand.as_ref().unwrap().damage
+                })
                 .unwrap();
             assert_eq!(guest_damage, 11);
 
             // Replacing the guest's offhand with a non-blocking stack stops wear inside `for_player`.
-            game.as_guest(42, |game| {
-                game.offhand = Some(ItemStack::new("minecraft:stone", 1));
+            game.for_player(lp, Target::Guest(42), |_, lp| {
+                lp.common.pl.offhand = Some(ItemStack::new("minecraft:stone", 1));
             })
             .unwrap();
-            assert!(!guest.hurt_blocking_item(game, 10.0, 11));
+            assert!(!guest.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, 11));
         });
     }
 
@@ -479,8 +703,8 @@ mod tests {
         use mod_api::{BlockedHit, EntityRef, WorldEpoch};
         use sunrise_items::equipment::OFFHAND;
         use sunrise_sim::projectiles::{Projectile, ProjectileKind};
-        with_prepared_resident_game(|game| {
-            let player = raised_shield(game);
+        with_prepared_resident_game(|game, lp| {
+            let player = raised_shield(game, lp);
             let front = Some([0.0, 0.0, 3.0]);
 
             // Live piercing arrow (pierce = 1) skips blocking in both preview and `EntityRef::hurt`.
@@ -493,14 +717,12 @@ mod tests {
                 Vec3::new(0.0, 0.0, 3.0),
                 None,
             );
-            piercing_arrow.core.id = 51;
             piercing_arrow.arrow.as_mut().unwrap().pierce = 1;
-            game.entities.projectiles.push(piercing_arrow);
-            game.reset_entity_residency();
-            let piercing_arrow_ref = game.entity(51).unwrap();
+            admit_shot(game, lp, 51, piercing_arrow);
+            let piercing_arrow_ref = game.entity(lp, 51).unwrap();
             assert_eq!(
                 player.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:arrow",
                     10.0,
                     Some(piercing_arrow_ref),
@@ -514,10 +736,11 @@ mod tests {
             let stale_reused = EntityRef::new(
                 WorldEpoch::new(piercing_arrow_ref.epoch().get().wrapping_add(1)),
                 piercing_arrow_ref.id(),
+                piercing_arrow_ref.incarnation(),
             );
             assert_eq!(
                 player.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:arrow",
                     10.0,
                     Some(stale_reused),
@@ -532,15 +755,19 @@ mod tests {
             );
 
             // `EntityRef::hurt` forwards piercing arrows just as preview predicts.
-            let health_before = player.health(game).unwrap();
+            let health_before = player.health(&ServerAtRef { g: game, lp }).unwrap();
             assert_eq!(
-                player
-                    .entity()
-                    .hurt(game, "minecraft:arrow", 4.0, Some(piercing_arrow_ref), None,),
+                player.entity().hurt(
+                    &mut ServerAt { g: game, lp },
+                    "minecraft:arrow",
+                    4.0,
+                    Some(piercing_arrow_ref),
+                    None,
+                ),
                 Some(true)
             );
-            assert!(player.health(game).unwrap() < health_before);
-            assert_eq!(game.offhand.as_ref().unwrap().damage, 0);
+            assert!(player.health(&ServerAtRef { g: game, lp }).unwrap() < health_before);
+            assert_eq!(lp.common.pl.offhand.as_ref().unwrap().damage, 0);
 
             // Negative signed pierce byte (`-1i8 as u8 == 255`) does not pierce.
             let mut neg_pierce_arrow = Projectile::new(
@@ -552,23 +779,41 @@ mod tests {
                 Vec3::new(0.0, 0.0, 3.0),
                 None,
             );
-            neg_pierce_arrow.core.id = 52;
             neg_pierce_arrow.arrow.as_mut().unwrap().pierce = (-1_i8) as u8;
-            game.entities.projectiles.push(neg_pierce_arrow);
+            admit_shot(game, lp, 52, neg_pierce_arrow);
 
-            // Mob trident (`ProjectileKind::Trident`, an `AbstractArrow`) with pierce > 0 skips blocking.
-            let mut piercing_trident =
-                Projectile::new(ProjectileKind::Trident, Vec3::new(0.0, 0.0, 3.0), None);
-            piercing_trident.core.id = 53;
-            piercing_trident.arrow.as_mut().unwrap().pierce = 1;
-            game.entities.projectiles.push(piercing_trident);
-            game.reset_entity_residency();
+            // A trident carries the signed AbstractArrow pierce level on its store body.
+            use sunrise_sim::store::entity_store::{FamilyBody, TridentBody};
+            let at = Vec3::new(0.0, 0.0, 3.0);
+            let trident = sunrise_sim::thrown_trident::ThrownTrident::remote(at, 0.0, 0.0);
+            let kind = mod_api::__private::resolved_entity_type_key("minecraft:trident").unwrap();
+            let base = EntityBase::new(
+                EntityId::new(53).unwrap(),
+                kind,
+                [0, 0, 0, 53],
+                at,
+                DEFAULT_MAX_AIR,
+            );
+            sunrise_gameplay::game::server_side::entity_io::admit_loaded_body(
+                game,
+                lp,
+                base,
+                ColdBase::new(),
+                trident.bounds_at(at),
+                FamilyBody::Trident(TridentBody::new().with_pierce_level(1)),
+                &[],
+                true,
+                move |bodies, key| {
+                    bodies.tridents.insert(key, trident);
+                },
+            )
+            .expect("the trident is admitted");
 
-            let neg_arrow_ref = game.entity(52).unwrap();
-            let trident_ref = game.entity(53).unwrap();
+            let neg_arrow_ref = game.entity(lp, 52).unwrap();
+            let trident_ref = game.entity(lp, 53).unwrap();
             assert_eq!(
                 player.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:arrow",
                     10.0,
                     Some(neg_arrow_ref),
@@ -583,7 +828,7 @@ mod tests {
             );
             assert_eq!(
                 player.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:trident",
                     10.0,
                     Some(trident_ref),
@@ -600,26 +845,27 @@ mod tests {
                 .get("minecraft:zombie")
                 .unwrap()
                 .clone();
-            let mut mob = Mob::new(60, kind, Vec3::ZERO, 0.0);
+            let mut mob = Mob::new(kind, 0.0);
             mob.head_yaw = 180.0;
             let mut mob_shield = ItemStack::new("minecraft:shield", 1);
             mob_shield.damage = 10;
             mob.extra.set_slot_stack(OFFHAND, Some(mob_shield));
-            game.entities.mobs.push(mob);
-            game.reset_entity_residency();
-            let zombie = game.living(game.entity(60).unwrap()).unwrap();
-            assert!(game.living_start_using_item(zombie, Hand::Off));
-            let mob_index = game
-                .entities
+            admit_mob(game, lp, 60, mob, Vec3::ZERO);
+            let zombie = game.living(lp, game.entity(lp, 60).unwrap()).unwrap();
+            assert!(game.living_start_using_item(lp, zombie, Hand::Off));
+            let mob_index = entity_key(lp, 60).unwrap();
+            lp.common
+                .lv
+                .bodies
                 .mobs
-                .iter()
-                .position(|m| m.core.id == 60)
-                .unwrap();
-            game.entities.mobs[mob_index].extra.using_item = 6;
-            assert_eq!(game.living_is_blocking(zombie), Some(true));
+                .get_mut(mob_index)
+                .unwrap()
+                .extra
+                .using_item = 6;
+            assert_eq!(game.living_is_blocking(lp, zombie), Some(true));
             assert_eq!(
                 zombie.resolve_blocked_damage(
-                    game,
+                    &ServerAtRef { g: game, lp },
                     "minecraft:mob_attack",
                     10.0,
                     None,
@@ -632,10 +878,15 @@ mod tests {
                 }),
                 "mob preview uses head_yaw and reports 0 player-only wear"
             );
-            assert!(!zombie.hurt_blocking_item(game, 10.0, 11));
-            assert!(!zombie.hurt_blocking_item(game, 10.0, -5));
+            assert!(!zombie.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, 11));
+            assert!(!zombie.hurt_blocking_item(&mut ServerAt { g: game, lp }, 10.0, -5));
             assert_eq!(
-                game.entities.mobs[mob_index]
+                lp.common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get(mob_index)
+                    .unwrap()
                     .extra
                     .slot_stack(OFFHAND)
                     .unwrap()

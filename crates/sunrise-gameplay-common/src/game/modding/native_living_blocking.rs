@@ -6,17 +6,18 @@ pub trait NativeLivingBlockingGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// Calls `read` with the raised item's `blocks_attacks` component and hand once its block delay has passed.
     fn with_blocking_item<R>(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         living: LivingRef,
         read: impl FnOnce(&sunrise_items::items::BlocksAttacks, Hand) -> R,
     ) -> Option<R> {
-        let ticks = self.side_living_use_ticks(living)??;
-        let hand = self.side_living_used_item_hand(living)?;
+        let ticks = self.side_living_use_ticks(lp, living)??;
+        let hand = self.side_living_used_item_hand(lp, living)?;
         let slot = match hand {
             Hand::Main => EquipmentSlot::MainHand,
             Hand::Off => EquipmentSlot::OffHand,
         };
-        let stack = self.living_equipment_stack(living, slot)?;
-        let component = self.raised_blocking_component(&stack.project(), ticks)?;
+        let stack = self.living_equipment_stack(lp, living, slot)?;
+        let component = self.raised_blocking_component(lp, &stack.project(), ticks)?;
         Some(read(&component, hand))
     }
 
@@ -24,9 +25,13 @@ pub trait NativeLivingBlockingGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// that blocks attacks, from either hand, and has used it for the component's block delay.
     /// False while it uses nothing or another item. None for armor stands, the dragon and a
     /// stale handle.
-    fn living_is_blocking(&self, living: LivingRef) -> Option<bool> {
-        self.side_living_use_ticks(living)?;
-        Some(self.with_blocking_item(living, |_, _| ()).is_some())
+    fn living_is_blocking(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        living: LivingRef,
+    ) -> Option<bool> {
+        self.side_living_use_ticks(lp, living)?;
+        Some(self.with_blocking_item(lp, living, |_, _| ()).is_some())
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> NativeLivingBlockingGameExt1<'__sg> for G {}
