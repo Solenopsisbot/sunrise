@@ -508,13 +508,14 @@ class BuiltinLibraryStagingTests(unittest.TestCase):
         staged, builtin_dirs = api_source.stage_builtin_libraries(
             metadata, workspace, by_name, game, workspace_root, commit
         )
-        self.assertIn("builtin/geckolib", builtin_dirs)
-        self.assertEqual(builtin_dirs["builtin/geckolib"], "extras/libraries/geckolib")
-        self.assertIn("builtin/geckolib/Cargo.toml", staged)
-        self.assertIn("builtin/geckolib/sunrise-mod.toml", staged)
-        self.assertIn("builtin/geckolib/src/lib.rs", staged)
-        cargo_text = staged["builtin/geckolib/Cargo.toml"].decode()
-        self.assertIn("../../crates/sunrise-mod-api", cargo_text)
+        # Whichever built-in libraries exist (none once the registry carries them all) are staged whole.
+        self.assertNotIn("builtin/geckolib", builtin_dirs)
+        for dst_dir, src_dir in builtin_dirs.items():
+            self.assertTrue(src_dir.startswith("extras/"))
+            self.assertIn(f"{dst_dir}/Cargo.toml", staged)
+            self.assertIn(f"{dst_dir}/sunrise-mod.toml", staged)
+            self.assertIn(f"{dst_dir}/src/lib.rs", staged)
+            self.assertIn("../../crates/sunrise-mod-api", staged[f"{dst_dir}/Cargo.toml"].decode())
         tracked = set(
             filter(
                 None,

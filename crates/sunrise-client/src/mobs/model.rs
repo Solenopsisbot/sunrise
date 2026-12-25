@@ -49,7 +49,7 @@ impl ModelNormals {
             trusted: uniform,
         }
     }
-    /// `PoseStack.Pose.transformNormal`: trusted poses keep length, untrusted ones normalize.
+    /// `PoseStack.Pose::transformNormal`: trusted poses keep length, untrusted ones normalize.
     pub fn turn(&self, normal: [f32; 3]) -> glam::Vec3 {
         // JOML's `Matrix3f.transform` order: `m00 * x + (m10 * y + m20 * z)`, a row at a time.
         let [x, y, z] = normal;
@@ -139,7 +139,7 @@ impl ModelNormals {
             zz - yy - xx + ww,
         ])
     }
-    /// `ModelPart.translateAndRotate` on the normal pose (`rotationZYX` then scale).
+    /// `ModelPart::translateAndRotate` on the normal pose (`rotationZYX` then scale).
     pub fn part(self, pose: [f32; 9]) -> Self {
         if pose[3] == 0.0 && pose[4] == 0.0 && pose[5] == 0.0 {
             let mut out = self;
