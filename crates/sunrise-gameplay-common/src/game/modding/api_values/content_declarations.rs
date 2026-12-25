@@ -102,9 +102,29 @@ impl TryIntoEngine<()> for mod_api::BlockProperties {
                 mod_api::SpawnRule::Never => engine::SpawnRule::Never,
                 mod_api::SpawnRule::OcelotOrParrot => engine::SpawnRule::OcelotOrParrot,
             }),
+            redstone_conductor: self.redstone_conductor,
+            force_solid: self.force_solid.map(|force| match force {
+                mod_api::ForceSolid::On => engine::ForceSolid::On,
+                mod_api::ForceSolid::Off => engine::ForceSolid::Off,
+            }),
+            outline_offset: self.outline_offset,
+            shape_for_light: self.shape_for_light,
             vegetation: self.vegetation,
+            weathering_stage: self.weathering_stage.map(weathering_age).transpose()?,
         })
     }
+}
+
+/// The content loader's weathering stage for a code declaration's.
+fn weathering_age(age: mod_api::WeatheringAge) -> Result<engine::WeatheringAge, String> {
+    use mod_api::WeatheringAge as Api;
+    Ok(match age {
+        Api::Unaffected => engine::WeatheringAge::Unaffected,
+        Api::Exposed => engine::WeatheringAge::Exposed,
+        Api::Weathered => engine::WeatheringAge::Weathered,
+        Api::Oxidized => engine::WeatheringAge::Oxidized,
+        _ => return Err(format!("unsupported weathering stage {age:?}")),
+    })
 }
 impl TryIntoEngine<()> for mod_api::BlockShapes {
     type Engine = engine::BlockShapes;
@@ -255,8 +275,8 @@ fn component_patch(
     owner: &str,
     patch: &[(String, Option<mod_api::Tag>)],
 ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new(); // LOOKUP
+    let mut result = std::collections::BTreeMap::new(); // LOOKUP
     for (id, value) in patch {
         if id.starts_with('!') {
             return Err(format!(
@@ -537,6 +557,26 @@ mod tests {
     }
 
     #[test]
+    fn block_property_flags_share_json_values() {
+        for (force, json) in [
+            (mod_api::ForceSolid::On, "on"),
+            (mod_api::ForceSolid::Off, "off"),
+        ] {
+            let draft = BlockProperties {
+                force_solid: Some(force),
+                outline_offset: Some(false),
+                shape_for_light: Some(true),
+                ..Default::default()
+            };
+            let expected: engine::BlockProperties = serde_json::from_str(&format!(
+                r#"{{"force_solid":"{json}","outline_offset":false,"shape_for_light":true}}"#
+            ))
+            .unwrap();
+            assert_eq!(draft.try_into_engine(&()).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn declaration_conversion_preserves_admission_outcomes() {
         // Independent engine records: errors must match by kind, id and reason, not just reject.
         for (id, template, light, hardness, item) in [
@@ -689,6 +729,7 @@ mod tests {
                 occludes: Some(false),
                 destroy_overlay: Some(false),
                 dynamic_light: Some(true),
+                redstone_conductor: Some(false),
                 ..Default::default()
             };
             draft.state_properties =
@@ -719,6 +760,7 @@ mod tests {
                 occludes: Some(false),
                 destroy_overlay: Some(false),
                 dynamic_light: Some(true),
+                redstone_conductor: Some(false),
                 ..Default::default()
             }
         );
@@ -846,6 +888,7 @@ impl TryIntoEngine<()> for (String, mod_api::WorldFluid) {
                 .clone()
                 .or_else(|| fluid.bucket.then(|| format!("{id}_bucket"))),
             measures: Default::default(),
+            camera: Default::default(),
         })
     }
 }

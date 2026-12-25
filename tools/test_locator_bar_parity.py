@@ -17,6 +17,8 @@ records every ClientboundTrackedWaypointPacket each of them receives. Bob then:
 the console turns the `locator_bar` game rule off and on, and Bob leaves. The waypoint packets each player
 received in each step are compared exactly: operation, player, style, colour and the block, chunk or angle.
 """
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -26,10 +28,16 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import datafix_seeds, file_lock, lab, parity_shim, test_rust_parity as base
 from tools.test_dedicated_server_parity import Server, free_port, wait_ticks
 
 NAME = 'locator-bar-parity'
+WORLD_CACHE_FORMAT = 1
+GENERATE_COMMANDS = [('gamerule respawn_radius 0', 'respawn_radius'),
+                     ('setworldspawn 0 -60 0', 'Set the world spawn'),
+                     ('forceload add -96 -96 96 96', 'force loaded'),
+                     ('save-all flush', 'Saved the game')]
+GENERATE_FINAL = 'forceload remove all'
 PROPERTIES = {
     'online-mode': 'false',
     'white-list': 'false',
@@ -184,24 +192,92 @@ class Client:
             self.process.kill()
 
 
-def generate_world(server_command, build, *, properties=None):
-    """The flat world both servers load, made once by vanilla: players appear at its spawn itself
-    (respawn_radius 0), on the ground at 0 -60 0, and the chunks around it are saved."""
-    directory = build / 'generate'
+def _world_cache_dir():
+    """The folder keeping generated worlds, or None when every world is generated (PARITY_FRESH, PARITY_JAVA_CACHE=0,
+    or no cache folder named by PARITY_WORLD_CACHE or tools/parity.py's PARITY_SHIM_CACHE)."""
+    if os.environ.get('PARITY_FRESH') == '1' or os.environ.get('PARITY_JAVA_CACHE') == '0':
+        return None
+    if os.environ.get('PARITY_WORLD_CACHE'):
+        return Path(os.environ['PARITY_WORLD_CACHE'])
+    if os.environ.get('PARITY_SHIM_CACHE'):
+        return Path(os.environ['PARITY_SHIM_CACHE']) / 'worlds'
+    return None
+
+
+def _classpath_entries(server_command):
+    """(the classpath values of the command, the entries they name)."""
+    tokens = [str(part) for part in server_command]
+    values = [tokens[i + 1] for i, token in enumerate(tokens[:-1]) if token in ('-cp', '-classpath', '--class-path', '-jar')]
+    return values, [entry for value in values for entry in value.split(os.pathsep) if entry]
+
+
+def _world_cache_key(server_command, properties):
+    """What the generated world depends on: the server's jars, its command line, the properties (PROPERTIES and the
+    caller's) and console commands that generate_world uses, and the JDK. None when the JDK has no identity."""
+    try:
+        jdk = datafix_seeds.default_java_identity()
+    except RuntimeError as error:
+        print(f'world cache: not used, the JDK has no content identity ({error})', file=sys.stderr, flush=True)
+        return None
+    values, entries = _classpath_entries(server_command)
+    classpath = [[Path(entry).name, lab.digest(Path(entry), 'sha256')] if entry.endswith('.jar') and Path(entry).is_file()
+                 else [Path(entry).name] for entry in entries]
+    command = [str(part) for part in server_command[1:] if str(part) not in values]
+    identity = {'format': WORLD_CACHE_FORMAT, 'classpath': classpath, 'command': command,
+                'properties': {k: v for k, v in sorted({**PROPERTIES, **(properties or {})}.items()) if k != 'server-port'},
+                'commands': [list(pair) for pair in GENERATE_COMMANDS] + [GENERATE_FINAL],
+                'jdk': json.dumps(jdk, sort_keys=True, default=str)}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _copy_world(source, destination):
+    shutil.copytree(source, destination, copy_function=datafix_seeds.copy_or_reflink,
+                    ignore=shutil.ignore_patterns('session.lock'))
+
+
+def _generate_world(server_command, directory, properties):
     server_dir(directory, properties=properties)
     server = Server(server_command, directory, 'generate')
     try:
         server.wait_for(r'Done \(')
-        for command, reply in [('gamerule respawn_radius 0', 'respawn_radius'),
-                               ('setworldspawn 0 -60 0', 'Set the world spawn'),
-                               ('forceload add -96 -96 96 96', 'force loaded'),
-                               ('save-all flush', 'Saved the game')]:
+        for command, reply in GENERATE_COMMANDS:
             server.console(command)
             server.wait_for(reply, timeout=120)
-        server.console('forceload remove all')
+        server.console(GENERATE_FINAL)
     finally:
         server.stop()
     return directory / 'world'
+
+
+def generate_world(server_command, build, *, properties=None):
+    """The flat world both servers load, made once by vanilla: players appear at its spawn itself
+    (respawn_radius 0), on the ground at 0 -60 0, and the chunks around it are saved. With a world cache
+    (_world_cache_dir) each caller gets a private copy of the world kept for the same inputs."""
+    directory = build / 'generate'
+    root = _world_cache_dir()
+    key = root and _world_cache_key(server_command, properties)
+    if not key:
+        return _generate_world(server_command, directory, properties)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / f'{key}.lock').open('a+') as handle:
+        file_lock.lock(handle)
+        cached = root / key
+        if (cached / 'level.dat').is_file():
+            if directory.exists():
+                shutil.rmtree(directory)
+            directory.mkdir(parents=True)
+            _copy_world(cached, directory / 'world')
+            parity_shim.note_replay('world-cache')
+            return directory / 'world'
+        world = _generate_world(server_command, directory, properties)
+        staging = root / f'.{key}.{os.getpid()}.tmp'
+        try:
+            _copy_world(world, staging)
+            os.rename(staging, cached)
+        except OSError as error:
+            shutil.rmtree(staging, ignore_errors=True)
+            print(f'world cache: not kept ({error})', file=sys.stderr, flush=True)
+        return world
 
 
 def run_side(label, server_command, client_command, build, world, *, script=SCRIPT, step_ticks=None):

@@ -241,7 +241,7 @@ fn saved_slots_use_the_nbt_int_range_without_expanding_gaps() {
     let encode_entry = |_: &(), _: u32| Some(Compound::new());
     let mut saved = encode_stacks(&list, encode_entry).unwrap();
     assert_eq!(
-        saved.get(&"stacks".into()),
+        saved.get_str("stacks"),
         Some(&Tag::List(vec![Tag::compound([(
             "Slot",
             Tag::Int(i32::MAX),
@@ -291,7 +291,7 @@ fn a_large_item_handler_keeps_the_saved_slot_format() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            saved.get(&"stacks".into()),
+            saved.get_str("stacks"),
             Some(&Tag::List(vec![Tag::compound([
                 ("Slot", Tag::Int(5000)),
                 ("id", Tag::String("minecraft:dirt".into())),
@@ -492,6 +492,10 @@ fn bulk_insert_skips_a_refused_attachment_and_still_visits_the_next_handler() {
         .unwrap();
     let memory = install_memory();
     let bad = AttachedStacks::new(&memory, CHUNK, usize::MAX - 1, 4, |_| true);
+    assert_eq!(
+        host.transaction(|host, tx| bad.insert_from_hopper(host, tx, &Pebble::Slate, 1, 9)),
+        Ok(0)
+    );
     let combined = resource_util::CombinedResourceHandler::new(
         &mut host,
         vec![
@@ -504,6 +508,10 @@ fn bulk_insert_skips_a_refused_attachment_and_still_visits_the_next_handler() {
             .unwrap();
     assert_eq!(
         host.transaction(|host, tx| view.insert(host, tx, &Pebble::Slate, 1)),
+        Ok(1)
+    );
+    assert_eq!(
+        host.transaction(|host, tx| view.insert_from_hopper(host, tx, &Pebble::Slate, 1, 9)),
         Ok(1)
     );
     let wrong_type = crate::parts::install_attachment_fixture(
@@ -601,19 +609,19 @@ fn bulk_moves_follow_sparse_source_order_through_wrappers() {
         };
         let to = &destination as &dyn ResourceHandler<Pebble>;
         assert_eq!(
-            move_first(&mut host, &from, to, |_| true, 4, None),
+            move_first(&mut host, &from, to, |_, _| true, 4, None),
             Ok(Some((Pebble::Quartz, 1)))
         );
         assert_eq!(
-            move_resources(&mut host, &from, to, |_| true, 4, None),
+            move_resources(&mut host, &from, to, |_, _| true, 4, None),
             Ok(3)
         );
         assert_eq!(
-            move_first(&mut host, &from, to, |_| true, 1, None),
+            move_first(&mut host, &from, to, |_, _| true, 1, None),
             Ok(None)
         );
         assert_eq!(
-            move_resources(&mut host, &from, to, |_| true, 1, None),
+            move_resources(&mut host, &from, to, |_, _| true, 1, None),
             Ok(0)
         );
         assert_eq!(destination.resource(&mut host, 0), Some(Pebble::Quartz));
