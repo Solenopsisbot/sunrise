@@ -7,6 +7,7 @@ use sunrise_world::registry::BlockStateId;
 impl crate::game::ClientGame<'_> {
     pub(in crate::game) fn mod_add_hit_effects(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         state: BlockStateId,
         pos: [i32; 3],
         face: Direction,
@@ -17,20 +18,24 @@ impl crate::game::ClientGame<'_> {
         let level = self.native_client_level()?;
         let mut cancel = false;
         self.lend_client_level_random(|game, random| {
-            game.native_add_hit_effects(super::fire::AddHitEffectsCall {
-                level,
-                state,
-                pos: BlockPos::new(pos[0], pos[1], pos[2]),
-                face,
-                random,
-                cancel: &mut cancel,
-            });
+            game.native_add_hit_effects(
+                lp,
+                super::fire::AddHitEffectsCall {
+                    level,
+                    state,
+                    pos: BlockPos::new(pos[0], pos[1], pos[2]),
+                    face,
+                    random,
+                    cancel: &mut cancel,
+                },
+            );
         });
         Some(cancel)
     }
 
     pub(in crate::game) fn mod_add_destroy_effects(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         state: BlockStateId,
         pos: [i32; 3],
     ) -> Option<bool> {
@@ -40,13 +45,16 @@ impl crate::game::ClientGame<'_> {
         let level = self.native_client_level()?;
         let mut cancel = false;
         self.lend_client_level_random(|game, random| {
-            game.native_add_destroy_effects(super::fire::AddDestroyEffectsCall {
-                level,
-                state,
-                pos: BlockPos::new(pos[0], pos[1], pos[2]),
-                random,
-                cancel: &mut cancel,
-            });
+            game.native_add_destroy_effects(
+                lp,
+                super::fire::AddDestroyEffectsCall {
+                    level,
+                    state,
+                    pos: BlockPos::new(pos[0], pos[1], pos[2]),
+                    random,
+                    cancel: &mut cancel,
+                },
+            );
         });
         Some(cancel)
     }
@@ -54,6 +62,7 @@ impl crate::game::ClientGame<'_> {
     /// Ask `add_running_effects` before the invisible check; `Some(true)` suppresses vanilla's crumb.
     pub(in crate::game) fn mod_add_running_effects(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         state: BlockStateId,
         pos: [i32; 3],
         entity: Option<mod_api::EntityRef>,
@@ -81,6 +90,7 @@ impl crate::game::ClientGame<'_> {
         let in_hook = InHook(self);
         in_hook.0.client.sprint_hook_active = true;
         in_hook.0.native_add_running_effects(
+            lp,
             level,
             state,
             BlockPos::new(pos[0], pos[1], pos[2]),
@@ -92,16 +102,18 @@ impl crate::game::ClientGame<'_> {
 
     pub(in crate::game) fn native_add_hit_effects(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         call: super::fire::AddHitEffectsCall<'_>,
     ) {
-        self.fire_add_hit_effects(call);
+        self.fire_add_hit_effects(lp, call);
     }
 
     pub(in crate::game) fn native_add_destroy_effects(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         call: super::fire::AddDestroyEffectsCall<'_>,
     ) {
-        self.fire_add_destroy_effects(call);
+        self.fire_add_destroy_effects(lp, call);
     }
 }
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

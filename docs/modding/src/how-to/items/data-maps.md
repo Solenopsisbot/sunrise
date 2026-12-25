@@ -60,6 +60,15 @@ An id the registry doesn't hold is skipped, with one warning per file. A layer m
 an array of `{"key": ..., "remover": ...}` objects, or an object mapping keys to remover payloads.
 When a later layer writes an entry already present without `"replace": true`, the map's `merge`
 callback combines the layers (default last-wins); partial removers invoke `remove_partial`.
+Both callbacks are lent a `DataMapContext` (`&dyn DataMapContext`) over the same candidate
+snapshot: `registry()` returns the map's own entry registry, `contains_entry(registry, entry)`
+checks whether an entry is admitted in `registry`, `tag_members(registry, tag)` reads one tag's
+members in tag order (`Some(vec![])` for a bound empty tag, `None` when unbound), and
+`holder_set(registry, value)` expands a `#tag`, admitted direct entry id, or list in `registry`.
+A value holding a `#tag` in either the map's registry or another value registry therefore merges
+and removes the way NeoForge's `DataMapValueMerger` and `DataMapValueRemover` handle `HolderSet`s;
+an unbound tag or unknown direct id returns `None`, which a merger keeps as it is. The context
+reads only and cannot write or load chunks.
 A malformed layer is logged and skipped without changing earlier layers. A value may carry
 its own load conditions (`WithConditions`), including on an unwrapped object: it counts only
 when they hold, and the condition metadata isn't part of the value. A top-level
@@ -184,7 +193,9 @@ files on every server data load, merged as your own maps are, and each load repl
   map, then vanilla's table. Burn odds are clamped to 300, as a hook's answer is.
 - `neoforge:oxidizables` (`next_oxidation_stage`): the stage a random tick weathers a block to, its
   properties kept. A mapped block weathers only where the game's weathering already ticks it
-  (vanilla's copper blocks), so naming another block does not make it age by itself.
+  (vanilla's copper blocks, and content blocks that declare
+  [`weathering_stage`](../content-mods.md#blocks)), so naming another block does not make it age by
+  itself.
 - `neoforge:waxables` (`waxed`): the twin honeycomb waxes a block to, for the player's honeycomb
   and the dispenser's, its properties kept.
 

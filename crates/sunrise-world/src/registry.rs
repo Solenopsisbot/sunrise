@@ -8,7 +8,7 @@ pub(crate) mod snapshot;
 pub use json::BlockStateJsonCodec;
 pub(crate) use json::java_integer;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     sync::{
@@ -43,9 +43,9 @@ pub struct BlockRegistry {
     /// Saved palette entries by the NBT they came from ([`Self::saved_state_id`]).
     /// A saved area repeats the same dozen states in every section of every
     /// column; this outlives one column, unlike the cache it replaces.
-    saved_states: RwLock<FxHashMap<Tag, Option<BlockStateId>>>,
+    saved_states: RwLock<FxHashMap<Tag, Option<BlockStateId>>>, // LOOKUP
     /// Integer-valued block properties by block id, computed lazily on non-canonical fallback.
-    integer_properties: std::sync::OnceLock<BTreeMap<String, BTreeSet<String>>>,
+    integer_properties: std::sync::OnceLock<BTreeMap<String, BTreeSet<String>>>, // LOOKUP
 }
 // Bound retained cache entries across all registries, even registries leaked by
 // asset loading. Slots are not reclaimed when a registry is dropped.
@@ -75,6 +75,7 @@ fn cacheable_saved_state(tag: &Tag) -> bool {
     }
     match tag {
         Tag::String(_) => short_string(tag),
+        // ORDER-FREE: all() over pure predicates is order-free
         Tag::Compound(map) if map.len() <= 2 => map.iter().all(|(key, value)| {
             if key.0.iter().copied().eq("id".encode_utf16()) {
                 short_string(value)
@@ -169,7 +170,7 @@ impl BlockRegistry {
         }
         let mut result = data::Data {
             states: Vec::with_capacity(states.len()),
-            ids: HashMap::with_capacity(states.len()),
+            ids: FxHashMap::with_capacity_and_hasher(states.len(), Default::default()),
             collided: BTreeMap::new(),
             defaults: BTreeMap::new(),
         };
@@ -204,10 +205,10 @@ impl BlockRegistry {
             }
             result.defaults.insert(name, BlockStateId(id as u32));
         }
-        let names: BTreeSet<_> = result.states.iter().map(|s| &s.name).collect();
+        let names: BTreeSet<_> = result.states.iter().map(|s| &s.name).collect(); // LOOKUP
         if names.len() != result.defaults.len()
             || names
-                .iter()
+                .iter() // ORDER-FREE: any() is order-free
                 .any(|name| !result.defaults.contains_key(*name))
         {
             return Err(invalid("registry is missing block defaults"));
@@ -367,7 +368,8 @@ impl BlockRegistry {
     fn is_integer_property(&self, block: &str, property: &str) -> bool {
         self.integer_properties
             .get_or_init(|| {
-                let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new(); // LOOKUP
+                // ORDER-FREE: fills sorted sets, so insertion order is lost
                 for (name, key) in crate::worldgen::block_feature::integer_properties(self) {
                     map.entry(name).or_default().insert(key);
                 }
@@ -498,6 +500,7 @@ impl<'r> BlockTableFile<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use sunrise_core::nbt::{Compound, JavaString};
 
     fn state(name: &str, properties: &[(&str, &str)]) -> Tag {

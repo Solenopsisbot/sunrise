@@ -10,3 +10,7 @@ sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_t
 sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::continuing_part_uses_post_callback_velocity_and_position lib daily resources
 sunrise-client-gameplay game::client_side::client_ambient::add_running_effects_tests::no_part_draws_todays_crumb lib daily resources
 sunrise-client-gameplay game::client_side::fov::camera_tests::spyglass_mouse_sensitivity_only_applies_in_first_person lib daily child-process
+sunrise-client-gameplay game::client_side::remote_client::tick::previous_tests::a_mounted_mob_advances_its_previous_position_every_tick lib daily resources
+sunrise-client-gameplay game::client_side::remote_client::tick::previous_tests::a_remote_mob_and_player_advance_their_previous_position_every_tick lib daily resources
+sunrise-client-gameplay game::server_side::trident::tests::remote_critical_trident_emits_crit_trail_while_flying_and_on_impact_tick lib daily resources
+sunrise-client-gameplay game::server_side::trident::tests::remote_trident_waits_for_a_non_self_move_to_leave_its_block lib daily resources
