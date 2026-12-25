@@ -52,6 +52,10 @@ pub trait ItemsHost {
     /// this side's language. An invalid stack is a [`TextFormError`].
     fn hover_name(&self, stack: &ItemStack) -> Result<Text, TextFormError>;
     /// Side: both.
+    /// `JukeboxSong::fromStack` for registered `minecraft:jukebox_song` entries on the current side (data packs included), returning `None` when absent, unknown, or unavailable.
+    #[decline_unavailable]
+    fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
+    /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. Every
     /// condition in the provider reads false here, while the furnace evaluates `block/fast_cooking`
@@ -230,9 +234,7 @@ pub trait ItemsBackend {
         target: EntityRef,
         base_damage: f32,
     ) -> Option<f32>;
-    /// Side: server. `EnchantmentHelper.modifyKnockback` of the stack against `victim`, on copies
-    /// of the level's random and of the victim's own, without equipping the stack. None on a
-    /// client, which keeps no victim random.
+    /// Side: server. `EnchantmentHelper.modifyKnockback` on copies of level and victim RNGs without equipping the stack; `None` on clients or victims without a stored `Entity.random`.
     fn item_resource_modify_knockback(
         &self,
         stack: &ItemStack,
@@ -486,13 +488,15 @@ pub trait ItemsBackendMut {
     /// Side: server.
     /// Puts up to `amount` of `resource` into slot `slot` of those `at`'s side reaches, as a hopper
     /// would (`canPlaceItem`, the slot's limit, the same item and components), in transaction
-    /// `tx`; what didn't fit.
+    /// `tx`; what didn't fit. When `hopper_ticked` is `Some(tick)`, applies vanilla's 7-or-8-tick
+    /// cooldown rule for a source hopper whose last `tickedGameTime` was `tick`.
     fn container_insert(
         &mut self,
         at: BlockSide,
         slot: usize,
         resource: &ItemResource,
         amount: u32,
+        hopper_ticked: Option<i64>,
         tx: &TransactionContext,
     ) -> Result<Option<ItemStack>, StackWriteError>;
     /// Side: server.
@@ -508,12 +512,14 @@ pub trait ItemsBackendMut {
     /// Side: server.
     /// Puts up to `amount` of `resource` into the slots `at`'s side reaches, as hoppers fill
     /// them, the slots holding it first and then the empty ones, in transaction `tx`, in one
-    /// pass: how much went in.
+    /// pass: how much went in. When `hopper_ticked` is `Some(tick)`, applies vanilla's 7-or-8-tick
+    /// cooldown rule for a source hopper whose last `tickedGameTime` was `tick`.
     fn container_insert_kind(
         &mut self,
         at: BlockSide,
         resource: &ItemResource,
         amount: u64,
+        hopper_ticked: Option<i64>,
         tx: &TransactionContext,
     ) -> u64;
     /// Side: server.

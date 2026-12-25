@@ -38,7 +38,7 @@ SURFACE_DEPENDENCIES = {
 }
 MODS = ""
 CLIPPY = (f'status=0\n{pr_ready.CI_CLIPPY} || status=$?\n{pr_ready.CI_CLIPPY_SERVER} || status=$?\n'
-          f'{pr_ready.CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
+          f'{pr_ready.CI_CLIPPY_SERVER_EXTRAS} || status=$?\n{pr_ready.CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
 
 
 def args(host="local", quick=False, harnesses=False, full=False):
@@ -892,9 +892,12 @@ class PrReadyTests(unittest.TestCase):
             found = {name: str(root / script) for name, script in found.items()}
             with mock.patch.object(pr_ready.parity, "harnesses", return_value=found), \
                     mock.patch.object(pr_ready.parity, "load_state", return_value={"harnesses": {
-                        "food": {"dependencies": ["crates/sunrise-world/src/food.rs"]},
-                        "datafix#1": {"dependencies": ["crates/sunrise-world/src/datafix.rs"]},
-                        "datafix#2": {"dependencies": ["crates/sunrise-world/src/datafix.rs"]}}}), \
+                        "food": {"record_version": pr_ready.parity.RECORD_VERSION,
+                                 "dependencies": ["crates/sunrise-world/src/food.rs"]},
+                        "datafix#1": {"record_version": pr_ready.parity.RECORD_VERSION,
+                                      "dependencies": ["crates/sunrise-world/src/datafix.rs"]},
+                        "datafix#2": {"record_version": pr_ready.parity.RECORD_VERSION,
+                                      "dependencies": ["crates/sunrise-world/src/datafix.rs"]}}}), \
                     mock.patch.object(pr_ready.parity, "ROOT", root), \
                     mock.patch.object(pr_ready.parity, "SHARED", root / "cache"), \
                     mock.patch.object(pr_ready.parity, "STATE_DIR", root / "cache"):
