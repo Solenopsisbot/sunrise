@@ -1,8 +1,9 @@
 //! `StackedContents` and `StackedItemContents`: the item counts a recipe book asks
 //! (`canCraft`, `getBiggestCraftableStack`) and a server's placement fills.
 use crate::crafting::Ingredient;
+use crate::fast_hash::FxHashMap;
 use crate::items::ItemStack;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use super::picker::{Picker, PickerScratch};
 use std::cell::RefCell;
@@ -35,7 +36,7 @@ fn with_picker_scratch<R>(f: impl FnOnce(PickerScratch) -> (R, PickerScratch)) -
 pub struct Stacked {
     keys: Vec<Arc<str>>,
     amounts: Vec<i32>,
-    index: HashMap<Arc<str>, usize>,
+    index: FxHashMap<Arc<str>, usize>, // LOOKUP
 }
 
 /// `Inventory.isUsableForCrafting`: not damaged, enchanted or renamed.

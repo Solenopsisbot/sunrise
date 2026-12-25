@@ -67,8 +67,8 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
   (a chest, furnace, crafting table, villager, anvil, lectern, a horse's inventory...). `kind` is the menu type
   (`minecraft:generic_9x3`, `minecraft:merchant`...), `pos` the block it belongs to, none for a villager, a mount or a
   vehicle's chest. Heard after the checks that refuse the menu (a locked chest), before the open menu closes. Set
-  `cancel` and nothing opens. The player's state is swapped in, so `host.players().acting_player`, `PlayerRef::tell` and the item
-  helpers reach them. Menus a mod opens (`PlayerRef::open_chest_menu`, `PlayerRef::open_mod_menu`) are not heard.
+  `cancel` and nothing opens (a block container's use asks before its loot, statistic and piglin anger). The player's state is swapped in, so `host.players().acting_player`, `PlayerRef::tell` and the item
+  helpers reach them. `PlayerRef::open_mod_menu` is heard; a chest menu a mod opens itself (`PlayerRef::open_chest_menu`) is not.
 - **`creative_slot(player, name, slot, item, count, cancel)`**: a creative-mode player sets a slot from the creative
   screen (`slot` is the inventory menu's slot; below 0 is a stack thrown out of the screen), with the `item` (`minecraft:air`
   for an emptied slot) and `count`. Heard after vanilla's checks, before the slot changes. Set `cancel` and the packet is
@@ -462,7 +462,7 @@ For mods that run where the world is simulated: a dedicated server, a LAN host, 
 - **`block_break_progress_update(player, name, pos, progress)`**: a guest's crack animation at `pos` reached
   progress stage 0 through 9.
 - **`block_lock_check(player, name, pos, locked)`**: a guest checks the lock on the container at `pos`;
-  `locked` starts with vanilla's result and may be changed. The guest's state is not swapped in.
+  `locked` starts with vanilla's result and may be changed. The guest's state is swapped in.
 - **`block_fade(dimension, pos, from, to, cancel)`** (on `GameLevel`): ice or snow melts, or coral dies. `from`
   and `to` are block state IDs. Set `cancel` to keep the old block.
 - **`block_form(dimension, pos, from, to, cancel)`** (on `GameLevel`): precipitation is about to place ice or
@@ -592,7 +592,7 @@ what the server sent it (vanilla's `LocalPlayer`, `ClientLevel` and `Entity` fie
 handle, an entity the client doesn't track and a level it doesn't show:
 
 - `host.entity(id)` and `host.level(dimension)`: the local player or an entity the server told the client of, and the
-  one level the client shows. `host.living(entity)` is the local player only.
+  one level the client shows. `host.living(entity)` also resolves tracked living entities.
 - `entity.position(host)`, `rotation(host)` and `delta_movement(host)`: the client's copy, interpolated as it draws it.
 - `entity.name(host)`: the synced custom name or type name, and a player's profile name, from either side's host.
 - `level.block_state(host, pos)`, `block`, `block_property` and `is_loaded`: blocks of the chunks the client holds.
@@ -601,8 +601,8 @@ handle, an entity the client doesn't track and a level it doesn't show:
 - `level.day_time(host)`: the synchronized Overworld clock in ticks (counting past 24000), advanced at the
   server-supplied rate while the client level runs. This remains the Overworld clock in the End, even though
   the sky uses the End's own default clock. Only a handle for the level the client shows can read it.
-- `living.with_equipment(host, slot, read)`, `with_hand_item`, `effect`, `effects`, `potion_affected` (`hasEffect`), `health` and `max_health`, for the local player.
-  Another entity's equipment, effects and health stay server reads, and so does every write.
+- `living.with_equipment(host, slot, read)`, `with_hand_item`, `effect`, `effects`, `potion_affected` (`hasEffect`), `health`, `max_health`, `alive` and `is_tamed`, from the client's copy of tracked living entities.
+  Base attributes, attribute modifiers and every write stay server-only.
 - `player.last_death_location(host)`, for the local player: the position the login and respawn packets carried.
 - `player.with_inventory(host, read)` lends a read-only inventory view in vanilla slot order (0 to 35 main, 36 to 42 equipment).
   Use `view.get(n)` to read slot `n`, or `view.iter().take_while(|(slot, _)| *slot < 36)` for just the main inventory.
@@ -1612,7 +1612,7 @@ one, where vanilla gives the `by` one.
   name, as vanilla sends a sound that isn't in its registry, and they hear it when their resources define it (a content mod's `assets/mymod/sounds.json`
   and its `.ogg` files). `minecraft:` events must still be registered.
 
-- Nicknames for server mods: `player.set_nickname(host, Option<&str>)` shows a name in place of a player's in chat (their messages, `/me`, `/msg`) and the Tab list, the real name on hover and everywhere else. Obtain a `PlayerRef` from `host.players().server_players()` or `.acting_player()` and retain that value, not the borrowed service. The handle is tied to its world epoch and entity identity: nickname writes refuse stale or offline players, but can reach a connected player displaced by another player's turn. A nickname already set persists across reconnects until changed or the server stops.
+- Nicknames for server mods: `player.set_nickname(host, Option<&str>)` shows a name in place of a player's in chat (their messages, `/me`, `/msg`) and the Tab list, the real name on hover and everywhere else. Obtain a `PlayerRef` from `host.players().server_players()` or `.acting_player()` and retain that value, not the borrowed service. The handle is tied to its world epoch and player record: nickname writes refuse stale or offline players, but can reach a connected player displaced by another player's turn. A nickname already set persists across reconnects until changed or the server stops.
 
 - Tag membership uses `host.tags()` or `level.tags()` in a restricted callback. Resolve a `TagKey` once through `Registrar::tag_key` (or `tags.key(&id)`), then use `oak_log.is_in_tag(tags, logs)` (`BlockState.is(TagKey)`), `fluid.is_in_tag(tags, water)` (`FluidState.is(TagKey)`), `item.is_in_tag(tags, tag)` or `host.item_stack_in_tag(&stack, tag)` (`ItemStack.is(TagKey)`). The world's merged tags include data packs and content mods; an unknown tag is `Some(false)` and an empty stack tests `minecraft:air`. Clients read the tags their server sent. Until the authoritative tags are loaded, membership reads return `None`. `Tags::items`, `blocks` and `fluids` list members in vanilla's order; see the [registry-key contract](../concepts/registry-keys.md#item-values-and-tag-names) for missing, empty and unavailable tags.
 - State and fluid facts use `let states = host.block_states();` (with `HostBlockStates` in scope) or `level.block_states()` in a restricted callback. `state.outline(&states)` borrows the local outline boxes (`BlockState.getShape` with an empty getter at the origin), empty for air. `state.fluid_state(&states)` reads the state's fluid (`BlockState.getFluidState`), including water for a waterlogged state. Both return `None` for an unknown state or unavailable tables. `level.fluid_state(host, pos)` on `LevelRef`, or `level.fluid_state(pos)` on `LevelHost`, keeps the position read (`BlockGetter.getFluidState`): `None` in an unloaded chunk or outside the build height.
@@ -1882,7 +1882,7 @@ A sprite reload resolves particle types against those groups without running fac
 
 - the open screen hears of a key press (`screen_key_pressed_pre`) and of each character it types (`screen_char_typed_pre`), as vanilla's `ScreenEvent.KeyPressed.Pre` and `.CharacterTyped.Pre`: the screen, vanilla's key name (`key.keyboard.e`; a key with no name fires nothing), whether the press is an auto-repeat, the character, GLFW's modifier bits (shift 1, control 2, alt 4, super 8), and `screen.mouse` for the pointer. A cancelled press goes no further — no focus move, no Escape-close, no inventory or hotbar key, no typing by the key itself — while its release still arrives and the characters no mod cancelled still reach the text box, as vanilla's separate `charTyped` comes for a cancelled `keyPressed` too. A cancelled character drops only that character and never reaches a text box, and the character hook's `field` is a copy of the focused box whose edits the box takes through its own filter, length limit and responders; control characters (Enter, Backspace, Tab, Delete, Escape, a Control letter) are keys and fire nothing. A key's characters fire after the key has acted, as GLFW's char callback comes after its key callback, so a key that closes the screen (the inventory key) reports no character (the closed screen hears none) and one that moves the focus types into the box it moved to. The input method's committed text fires the character hook too. They fire for the window and the control socket's `key` and `type` (not its `\b` backspace), after the fullscreen, screenshot, debug and narrator keys, on the receiving screen, including prompts, books and sign editors, not on the loading overlay or while a world saves.
 
-- `data_pack_files(files)`, a native mod's own pack files in the data the server loads: while the tables are assembled (a world's first open, and again on every `/reload`), push `(path, bytes)` and they join that load. `path` is the overlay's key, `<kind>/<namespace>:<path>` without `.json`, over the kinds the tables read: `recipe/mymod:thing`, `tags/mymod:block/thing`, `loot_table/…`, `advancement/…`, `trade_set/…`, `villager_trade/…`, `dialog/…`; a file that isn't JSON is skipped with a warning. Asked once per load on both paths, so it is where a mod recomputes them from its config or the world. Contributed files sit below the world's own data packs: a pack's file for the same path still overrides a mod's, and a later contribution overrides an earlier one.
+- `data_pack_files(files)`, a native mod's own pack files in the data the server loads: while the tables are assembled (a world's first open, and again on every `/reload`), push `(path, bytes)` and they join that load. `path` is the overlay's key, `<kind>/<namespace>:<path>` without `.json`, over the kinds the tables read: `recipe/mymod:thing`, `tags/mymod:block/thing`, `loot_table/…`, `advancement/…`, `trade_set/…`, `villager_trade/…`, `dialog/…`, and the worldgen registries `worldgen/template_pool/…` and `worldgen/processor_list/…`, which like vanilla's are read on a world's first open only. A pool or list file holding `sunrise:add_to` appends its entries to the pools or lists it names (vanilla's included), after every mod's own additions and by `sunrise:priority` among the contributions, instead of replacing them; a malformed one is skipped with a warning, as is a file that isn't JSON. Asked once per load on both paths, so it is where a mod recomputes them from its config or the world. Contributed files sit below the world's own data packs: a pack's file for the same path still overrides a mod's, and a later contribution overrides an earlier one.
 
 - Biome colours for client mods, for seasons: `biome_colors(biome, colors)` changes a biome's grass, foliage, dry
   foliage and water tints, asked for every biome when a mod calls `native_refresh_biome_colors()`, which rebuilds the
@@ -2355,7 +2355,7 @@ registration path.
 
 - A player taking an item from or putting one on an armor stand: `armor_stand_manipulate(player, name, stand_id, slot, cancel)` is heard after the stand's disabled-slot checks and before anything moves, with the stand's entity id and the slot the click reached (`mainhand`, `offhand`, `feet`, `legs`, `chest`, `head`), on a server, with the player's state swapped in. A mod sets `cancel` and neither the stand nor the player's hand changes.
 
-- A player opening one of the game's own menus: `container_opened(player, name, kind, pos, cancel)` is heard when a chest, furnace, crafting table, villager, anvil, lectern, horse inventory... is about to open (the job of NeoForge's `PlayerContainerEvent.Open`, but before the menu opens), after the checks that refuse it, with the menu type and the block's position, on a server, with the player's state swapped in. A mod sets `cancel` and nothing opens. Menus a mod opens (`PlayerRef::open_chest_menu`, `PlayerRef::open_mod_menu`) are not heard.
+- A player opening one of the game's own menus: `container_opened(player, name, kind, pos, cancel)` is heard when a chest, furnace, crafting table, villager, anvil, lectern, horse inventory... is about to open (the job of NeoForge's `PlayerContainerEvent.Open`, but before the menu opens), after the checks that refuse it, with the menu type and the block's position, on a server, with the player's state swapped in. A mod sets `cancel` and nothing opens; a block container's open is asked in the block's use, so a cancel leaves no rolled loot, statistic or piglin anger. `PlayerRef::open_mod_menu` is heard; a chest menu a mod opens itself (`PlayerRef::open_chest_menu`) is not.
 
 - A creative player setting a slot: `creative_slot(player, name, slot, item, count, cancel)` is heard when the creative screen sets an inventory slot, or throws a stack out (a slot below 0), after the packet passed vanilla's checks and before the slot changes, on a server, with the player's state swapped in. A mod sets `cancel` and the packet is ignored.
 
@@ -2391,7 +2391,7 @@ registration path.
 
 - Fire about to be placed: `block_ignite(dimension, player, pos, cause, cancel)` is heard for fire spread, lava, lightning and dispenser flint-and-steel. Set `cancel` to leave the position unchanged. Direct player flint-and-steel/fire-charge placement is not covered.
 
-- `block_lock_check(player, name, pos, locked)` runs when a guest checks the container at `pos`; `locked` starts with vanilla's result and may be changed. The guest's state is not swapped in.
+- `block_lock_check(player, name, pos, locked)` runs when a guest checks the container at `pos`; `locked` starts with vanilla's result and may be changed. The guest's state is swapped in.
 
 - A sculk sensor, calibrated sensor or shrieker received vibration event `event` at `pos`; `block` is its identifier. Set `cancel` to suppress the block's response.
 

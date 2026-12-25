@@ -193,7 +193,7 @@ impl PathNode {
     }
 }
 
-/// `Pose`: the stance a living entity's box follows (`Entity.setPose`),
+/// `Pose`: the stance a living entity's box follows (`Entity::setPose`),
 /// vanilla 26.3's set. A species' own box reads its state where its
 /// `getDefaultDimensions` does; a stance a species never takes answers its
 /// standing box.

@@ -12,6 +12,7 @@ use sunrise_core::identifier::Identifier;
 use sunrise_mod_runtime::attachments::SharedCodecContext;
 use sunrise_protocol::registry::{Builtin, Dynamic};
 use sunrise_sim::lan::data::SyncData;
+use sunrise_world::loot::bind::{GenerationSources, LootGeneration};
 
 pub enum LocalRegistry<'a> {
     Enchantments(&'a sunrise_items::enchant::Enchantments),
@@ -50,8 +51,10 @@ impl LocalRegistry<'_> {
 impl crate::game::CommonGame<'_> {
     pub(super) fn registry_generator_data(
         &self,
+        lp: &crate::game::CommonTurn,
     ) -> Option<Arc<sunrise_world::worldgen::generator::GeneratorData>> {
-        self.end
+        lp.lv
+            .end
             .locator()
             .map(|terrain| Arc::clone(terrain.generator_data()))
             .or_else(|| {
@@ -135,7 +138,12 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             .cloned()
     }
 
-    fn registry_has_entry(&self, registry: &str, id: &str) -> bool {
+    fn registry_has_entry(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        registry: &str,
+        id: &str,
+    ) -> bool {
         if let Some(dir) = Self::custom_registry(registry) {
             return dir.contains_id(id);
         }
@@ -177,7 +185,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             return table.contains(id);
         }
         if registry == "minecraft:dimension" {
-            return self.level(id).is_some();
+            return self.level(lp, id).is_some();
         }
         if registry == "minecraft:trial_spawner" {
             return sunrise_sim::mobs::trial_spawner::registry_contains(id).unwrap_or(false);
@@ -191,7 +199,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             return found;
         }
         if let Some(found) = self
-            .registry_generator_data()
+            .registry_generator_data(&lp.common)
             .and_then(|data| data.registry_contains(registry, id))
         {
             return found;
@@ -201,10 +209,15 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
     }
 
     /// `RegistryAccess.lookup` followed by `HolderGetter.get`: unknown registry/entry is absent.
-    fn registry_entry(&self, registry: &str, id: &str) -> Option<RegistryEntry> {
+    fn registry_entry(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        registry: &str,
+        id: &str,
+    ) -> Option<RegistryEntry> {
         let registry = normalized(registry);
         let id = normalized(id);
-        self.registry_has_entry(&registry, &id).then_some(())?;
+        self.registry_has_entry(lp, &registry, &id).then_some(())?;
         Some(RegistryEntry::new(
             Identifier::parse(&registry).ok()?,
             Identifier::parse(&id).ok()?,
@@ -214,6 +227,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
     /// `HolderLookup.listElements`, from the same owners used by `registry_entry`.
     fn visit_registry_entries(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         registry: &str,
         visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, RegistryReadError> {
@@ -263,7 +277,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             return Ok(table.visit_ids(visit));
         }
         if registry == "minecraft:dimension" {
-            let mut flow = visit(self.dim.id());
+            let mut flow = visit(lp.common.lv.dim().id());
             if flow.is_continue() {
                 ModdingSideOps::side_visit_parked_dimensions(self.side_state(), |dim| {
                     if flow.is_continue() {
@@ -285,7 +299,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
         {
             return Ok(entries.iter().map(String::as_str).try_for_each(visit));
         }
-        if let Some(data) = self.registry_generator_data()
+        if let Some(data) = self.registry_generator_data(&lp.common)
             && let Some(outcome) = data.visit_registry_ids(&registry, visit)
         {
             return Ok(outcome);
@@ -296,7 +310,12 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
 
     /// `Holder.is(TagKey)`: plain values are resolved again against the current table.
     /// An absent tag is false; an absent registry or entry is None.
-    fn registry_entry_in_tag(&self, entry: &RegistryEntry, tag: &str) -> Option<bool> {
+    fn registry_entry_in_tag(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entry: &RegistryEntry,
+        tag: &str,
+    ) -> Option<bool> {
         let registry = entry.registry.to_string();
         let id = entry.id.to_string();
         if registry == "minecraft:damage_type" && self.is_logical_server() {
@@ -304,7 +323,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             let damage = &self.health_resources.damage;
             return damage.id(&id).map(|id| damage.in_tag(id, &normalized(tag)));
         }
-        if !self.registry_has_entry(&registry, &id) {
+        if !self.registry_has_entry(lp, &registry, &id) {
             return None;
         }
         let tag = normalized(tag);
@@ -376,7 +395,7 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             return Some(found);
         }
         if let Some(found) = self
-            .registry_generator_data()
+            .registry_generator_data(&lp.common)
             .and_then(|data| data.registry_tag_contains(&registry, &id, &tag))
         {
             return Some(found);
@@ -408,8 +427,12 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
             .is_some_and(|tag| tag.ids.contains(&index))
     }
 
-    fn registry_entry_key_slot(&self, entry: &RegistryEntry) -> Option<u32> {
-        if !self.registry_has_entry(&entry.registry.to_string(), &entry.id.to_string()) {
+    fn registry_entry_key_slot(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entry: &RegistryEntry,
+    ) -> Option<u32> {
+        if !self.registry_has_entry(lp, &entry.registry.to_string(), &entry.id.to_string()) {
             return None;
         }
         mod_api::__private::registry_entry_key_slot(entry)
@@ -533,7 +556,7 @@ pub fn load_registry_tags(
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     use sunrise_world::{damage_source::resource_files, worldgen::tags::TagDefinitions};
     let tag_folder = format!("tags/{folder}");
-    let mut files: BTreeMap<String, Vec<Vec<u8>>> = resource_files(root, &tag_folder)
+    let mut files: BTreeMap<String, Vec<Vec<u8>>> = resource_files(root, &tag_folder) // LOOKUP
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(|(id, bytes)| (id, vec![bytes]))
@@ -544,13 +567,14 @@ pub fn load_registry_tags(
             .or_default()
             .extend(versions.iter().cloned());
     }
-    let mut files: Vec<_> = files.into_iter().collect();
+    let mut files: Vec<_> = files.into_iter().collect(); // ORDER-FREE: sorted keys, re-sorted below
     files.sort_by_cached_key(|(id, _)| {
         let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
         (format!("{path}.json"), namespace.to_owned())
     });
     let mut definitions = TagDefinitions::default();
     for (id, versions) in files {
+        // ORDER-FREE: sorted by path, namespace above
         for bytes in versions {
             if let Ok(json) = std::str::from_utf8(&bytes) {
                 // TagLoader retains lower-priority members when a tag codec fails.
@@ -568,6 +592,8 @@ pub struct LazyServerSync {
     resources: PathBuf,
     item_data: Arc<sunrise_world::item_defaults::ItemData>,
     items: Arc<sunrise_items::items::Items>,
+    loot_generation: Arc<LootGeneration>,
+    generation_sources: Arc<dyn GenerationSources + Send + Sync>,
     loaded: OnceLock<Option<Arc<SyncData>>>,
 }
 
@@ -576,11 +602,15 @@ impl LazyServerSync {
         resources: PathBuf,
         item_data: Arc<sunrise_world::item_defaults::ItemData>,
         items: Arc<sunrise_items::items::Items>,
+        loot_generation: Arc<LootGeneration>,
+        generation_sources: Arc<dyn GenerationSources + Send + Sync>,
     ) -> Self {
         Self {
             resources,
             item_data,
             items,
+            loot_generation,
+            generation_sources,
             loaded: OnceLock::new(),
         }
     }
@@ -593,6 +623,8 @@ impl LazyServerSync {
                     &self.item_data,
                     &self.items,
                     &sunrise_world::loot::PackOverlay::NONE,
+                    &self.loot_generation,
+                    &*self.generation_sources,
                 )
                 .ok()
             })
