@@ -608,6 +608,15 @@ def refuse_stale_prepared(args, steps):
 # holder::tests spawns target/<profile>/examples/holder_actor beside its test binary.
 # --tests does not build that executable; use the same explicit prerequisite as CI.
 HOLDER_ACTOR = "cargo build --locked -p sunrise-mod-package --features runtime-process --example holder_actor"
+PRACTICES_RATCHETS = (
+    ("Java math", "check_java_math"),
+    ("Random sources", "check_random_sources"),
+    ("Hardcoded data", "check_hardcoded_data"),
+    ("Iteration order", "check_iteration_order"),
+    ("Java strings", "check_java_strings"),
+    ("Silent fallbacks", "no_silent_fallback"),
+    ("Vanilla rule owners", "vanilla_rule_owners"),
+)
 
 
 def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=None):
@@ -661,6 +670,8 @@ def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=Non
         Step("Test stand-ins", "python3 tools/hotspots/check_stand_ins.py", where="here"),
         # tools/ci/check_gameplay_layers.py: manifest dependency boundary across the three gameplay crates.
         Step("Gameplay layers", "python3 tools/ci/check_gameplay_layers.py", where="here"),
+        # tools/ci/practices_manifest.toml: the practices ratchets only shrink; the same scripts run at W5 acceptance.
+        *[Step(name, f"python3 tools/ci/{script}.py", where="here") for name, script in PRACTICES_RATCHETS],
         # Always, as in CI: some read the crates, the roadmap or the workflows. One file per worker here, with
         # unittest's own summary (#5043); CI and --serial-python run them in one process.
         Step("Python tests", "python3 -m unittest discover -s tests" if getattr(args, "serial_python", False)

@@ -10,10 +10,10 @@ run-name: "${{ inputs.pr && format('PR #{0} gate', inputs.pr) || inputs.prepare-
 # Scheduled events run only the hosted dispatcher and the churn report; the dispatched run uses Dyna.
 on:
   push:
-    # release/26.3 too: a break-glass patch release needs the gate passed on a push of its exact commit
-    # (release_train.break_glass_problems).
-    branches: [main, release/26.3]
+    # dev/<mc>, nightly/<mc>, and release/<mc> run push gates for same-ref release evidence.
+    branches: [main, 'dev/*', 'nightly/*', 'release/*']
   pull_request:
+    # Omit `branches:` intentionally so PRs targeting main, dev/*, nightly/*, release/*, and stacked PRs all trigger.
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '17 3 * * *'
@@ -95,8 +95,9 @@ jobs:
       heavy: ${{ steps.gate.outputs.heavy == 'false' && 'false' || 'true' }}
       pr_sha: ${{ steps.gate.outputs.pr_sha }}
       pr_merge: ${{ steps.gate.outputs.pr_merge }}
+      pr_base_ref: ${{ steps.gate.outputs.pr_base_ref }}
       # Whether this run's code may use our own runners: never a fork's pull request, dispatched or not.
-      trusted: ${{ steps.gate.outputs.trusted || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false') }}
+      trusted: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && 'true' || 'false')) || steps.gate.outputs.trusted || 'true' }}
       # Off where selection needs none, and on a main push whose tree its merged head's pull_request run already
       # passed (tools/ci/gate_reuse.py): the jobs then run only what doesn't depend on them, on the small runner.
       rust_required: ${{ steps.reuse.outputs.reused == 'true' && 'false' || steps.selection.outputs.rust_required || 'true' }}
@@ -123,6 +124,7 @@ jobs:
           PR: ${{ inputs.pr }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.base_ref }}
         run: python3 tools/ci/pr_gate.py >> "$GITHUB_OUTPUT"
       # Only an ordinary pull request narrows its checks: a rollup or sync (heavy, tools/ci/pr_gate.py) skips the
       # three selection steps, so its outputs stay 'true' and it takes the full gate, as main's pushes do.
@@ -162,7 +164,7 @@ jobs:
         run: python3 tools/ci/rust_changes.py --all ${FILES:+--files "$FILES" --entries "$ENTRIES"} "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       # Best-effort: any failure leaves `reused` unset, and the push runs the whole gate.
       - name: Reuse the merged head's passed gate
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         id: reuse
         continue-on-error: true
         timeout-minutes: 3
@@ -291,13 +293,13 @@ jobs:
     # pool is down, stays on GitHub's runners with the snapshot cache below.
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.heavy == 'true') }}
-    runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-large' || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
+    runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-large' || (needs.changes.outputs.hosted_label == 'boat-large' && 'boat-large' || 'ubuntu-latest') }}
     # Recent green lint peaked at 53.5 minutes on a cold runner.
     # Cold GitHub/boat lint was not represented in that sample; retain its previous allowance.
     timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 60 || github.event_name == 'pull_request' && 75 || 100 }}
     env:
       # dyna (Dyna's pool: persistent build folder, no sudo), boat (a fresh VM like GitHub's, 16 GiB) or github.
-      RUNNER_KIND: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna' || startsWith(needs.changes.outputs.hosted_label, 'boat') && 'boat' || 'github' }}
+      RUNNER_KIND: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna' || needs.changes.outputs.hosted_label == 'boat-large' && 'boat' || 'github' }}
     steps:
       - name: Require successful check selection
         if: needs.changes.result != 'success' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && needs.changes.outputs.pr_merge == '')
@@ -544,8 +546,8 @@ jobs:
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.heavy == 'true') }}
     # Stopgap for sunrise#5839 on the next line: verify alone on dyna-xlarge, back to dyna-large once the gate's peak line shows the sunrise-client lib-test compile at or under 12 GiB.
-    runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && 'dyna-xlarge' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
-    timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && 60 || 75 }}
+    runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-xlarge' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || (needs.changes.outputs.hosted_label == 'boat-large' && 'boat-large' || 'ubuntu-latest') }}
+    timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 60 || 75 }}
     # GPU device tests belong in the daily on lavapipe, not in verify. Hide Vulkan and disallow GL so that
     # a stray plain GPU test fails on every runner rather than running or silently skipping.
     env:
@@ -553,7 +555,7 @@ jobs:
       VK_DRIVER_FILES: /nonexistent/no-vulkan-in-verify.json
       WGPU_BACKEND: vulkan
       SUNRISE_GPU_TESTS_REQUIRE_ADAPTER: '1'
-      RUNNER_KIND: ${{ needs.changes.outputs.self_hosted == 'true' && 'dyna' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && 'other' || startsWith(needs.changes.outputs.hosted_label, 'boat') && 'boat' || 'github' }}
+      RUNNER_KIND: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && 'other' || needs.changes.outputs.hosted_label == 'boat-large' && 'boat' || 'github' }}
     steps:
       - name: Require successful check selection
         if: needs.changes.result != 'success' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && needs.changes.outputs.pr_merge == '')
@@ -563,6 +565,7 @@ jobs:
           # A dispatch with `pr`: that pull request's test merge with its base, as a pull_request run checks out;
           # otherwise this event's commit.
           ref: ${{ needs.changes.outputs.pr_merge }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         if: needs.changes.outputs.tooling_required != 'false' && (env.RUNNER_KIND == 'github' || env.RUNNER_KIND == 'boat')
         with:
@@ -620,7 +623,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: needs.changes.outputs.rust_required != 'false' && (env.RUNNER_KIND == 'github' || env.RUNNER_KIND == 'boat')
         with:
-          shared-key: verify-deps
+          shared-key: ${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'verify-deps' || format('verify-deps-{0}', github.base_ref || github.ref_name) }}
           save-if: ${{ github.ref == 'refs/heads/main' && inputs.pr == '' }}
       - name: Use persistent verify build artifacts
         if: needs.changes.outputs.rust_required != 'false' && needs.changes.outputs.self_hosted == 'true'
@@ -668,9 +671,12 @@ jobs:
         # Build the exact test graph on green. A workspace proc-macro can have different build/test
         # dependency profiles; cargo build first would make cargo test compile its consumers again.
         run: |
-          # Keep other compiles parallel, but prevent the two large lib tests from exhausting memory together.
+          # Keep other compiles parallel, but prevent the large test and game builds from exhausting memory together.
           export SUNRISE_TEST_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
           export RUSTC_WRAPPER="$GITHUB_WORKSPACE/tools/ci/test-compile-lock.sh"
+          if [ "${RUNNER_KIND:-}" = github ] || [ "${RUNNER_KIND:-}" = boat ]; then
+            export SUNRISE_TEST_LOCK_SHARED_OTHERS=1
+          fi
           build_log=$(mktemp)
           trap 'rm -f "$build_log"' EXIT
           if cargo test $JOBS --profile test --workspace --lib --bins --tests --no-run --timings 2>&1 | tee "$build_log"; then
@@ -678,7 +684,7 @@ jobs:
           fi
           # Keep the fast parallel build on green. A killed compile gets one retry of the
           # same test graph, with finished units cached and no overlapping rustc processes.
-          if grep -Eq 'Compile terminated by signal [0-9]+|signal: [0-9]+, SIG[A-Z]+|terminated with signal [0-9]+' "$build_log"; then
+          if grep -Eq 'Compile terminated by signal [0-9]+|signal: [0-9]+, SIG[A-Z]+|terminated with signal [0-9]+|exit status: 137' "$build_log"; then
             failed_units=$(grep 'error: could not compile' "$build_log" | tr '\n' ';' || true)
             echo "::warning::A compile was killed by a signal; retrying the test build with -j1. Failed units: $failed_units"
             if cargo test -j1 --profile test --workspace --lib --bins --tests --no-run --timings; then
@@ -815,7 +821,7 @@ jobs:
     # A pull request outside the gate: GitHub's runner, never a paid pool or our own (it gates nothing).
     # On our pool, dyna-medium: the work is serial Python, git and small fixture compiles, which GitHub's 4-CPU runner
     # finishes in 8 to 11 minutes, so eight CPUs only took a large slot from the gate's compiling jobs.
-    runs-on: ${{ needs.changes.outputs.heavy == 'false' && 'ubuntu-latest' || needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.trusted != 'true' && 'ubuntu-latest' || needs.changes.outputs.self_hosted == 'true' && 'dyna-medium' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
+    runs-on: ${{ needs.changes.outputs.heavy == 'false' && 'ubuntu-latest' || needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.trusted != 'true' && 'ubuntu-latest' || needs.changes.outputs.self_hosted == 'true' && 'dyna-medium' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || (needs.changes.outputs.hosted_label == 'boat-large' && 'boat-large' || 'ubuntu-latest') }}
     timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 20 || 45 }}
     # pull-requests: read is for reading the live pull request body in `Launcher mirrors`; no write scope.
     permissions:
@@ -827,7 +833,7 @@ jobs:
       VK_DRIVER_FILES: /nonexistent/no-vulkan-in-verify.json
       WGPU_BACKEND: vulkan
       SUNRISE_GPU_TESTS_REQUIRE_ADAPTER: '1'
-      RUNNER_KIND: ${{ needs.changes.outputs.heavy == 'false' && 'github' || needs.changes.outputs.trusted != 'true' && 'github' || needs.changes.outputs.self_hosted == 'true' && 'dyna' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && 'other' || startsWith(needs.changes.outputs.hosted_label, 'boat') && 'boat' || 'github' }}
+      RUNNER_KIND: ${{ needs.changes.outputs.heavy == 'false' && 'github' || needs.changes.outputs.trusted != 'true' && 'github' || needs.changes.outputs.self_hosted == 'true' && 'dyna' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && 'other' || needs.changes.outputs.hosted_label == 'boat-large' && 'boat' || 'github' }}
     steps:
       - name: Require successful check selection
         if: needs.changes.result != 'success' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && needs.changes.outputs.pr_merge == '')

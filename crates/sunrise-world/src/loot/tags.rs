@@ -1,7 +1,8 @@
 //! Engine-owned tag reads passed only while evaluating custom loot kinds.
 use crate::tag_layers::TagLayers;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::{io, sync::Arc};
+use sunrise_core::fast_hash::FxHashSet;
 use sunrise_core::identifier::{Identifier, IdentifierError};
 
 pub(super) type BoundTags = HashMap<String, HashMap<String, Vec<String>>>;
@@ -93,19 +94,12 @@ impl LootTags for super::LootData {
             .and_then(|tags| tags.get(tag))
             .is_some_and(|members| members.iter().any(|member| member == id))
     }
-
-    fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool> {
-        self.damage_types
-            .binary_search_by(|id| id.as_str().cmp(damage_type))
-            .ok()?;
-        Some(self.contains("damage_type", tag, damage_type))
-    }
 }
 
 /// Unlike registry tags, cycles in a loot predicate or modifier tag are invalid.
 pub(super) fn check_cycles(registry: &str, tags: &HashMap<String, TagLayers>) -> io::Result<()> {
-    let mut active = HashSet::new();
-    let mut done = HashSet::new();
+    let mut active = FxHashSet::default(); // LOOKUP
+    let mut done = FxHashSet::default(); // LOOKUP
     let mut pending = Vec::new();
     for name in tags.keys().map(String::as_str) {
         pending.push((name, false));

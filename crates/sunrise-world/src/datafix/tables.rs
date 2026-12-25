@@ -45,7 +45,7 @@ impl<'de> serde::Deserialize<'de> for RawTables {
                 mut map: A,
             ) -> std::result::Result<RawTables, A::Error> {
                 use serde::de::Error;
-                let mut tables = BTreeMap::new();
+                let mut tables = BTreeMap::new(); // LOOKUP
                 while let Some(name) = map.next_key::<String>()? {
                     if !NAMES.iter().any(|known| known.to_ascii_uppercase() == name) {
                         return Err(A::Error::custom(format!("unknown table {name}")));

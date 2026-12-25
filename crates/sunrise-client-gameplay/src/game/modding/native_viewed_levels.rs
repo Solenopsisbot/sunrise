@@ -39,14 +39,19 @@ impl ClientGame<'_> {
     }
     /// On a client, the world a handle names now: the player's own, or a viewed level's while
     /// the server keeps it open. None before login, for a stale handle and for any other level.
-    pub(in crate::game) fn client_view_world(&self, level: LevelRef) -> Option<&World> {
-        self.client_view_world_result(level).ok()
+    pub(in crate::game) fn client_view_world<'a>(
+        &'a self,
+        lp: &'a crate::game::ClientTurn,
+        level: LevelRef,
+    ) -> Option<&'a World> {
+        self.client_view_world_result(lp, level).ok()
     }
 
-    pub(in crate::game) fn client_view_world_result(
-        &self,
+    pub(in crate::game) fn client_view_world_result<'a>(
+        &'a self,
+        lp: &'a crate::game::ClientTurn,
         level: LevelRef,
-    ) -> Result<&World, LevelReadError> {
+    ) -> Result<&'a World, LevelReadError> {
         let remote = self
             .client
             .remote
@@ -60,7 +65,7 @@ impl ClientGame<'_> {
             return Err(LevelReadError::Stale);
         }
         if level.dimension() == remote.level_key {
-            return Ok(&self.common.world);
+            return Ok(&lp.common.lv.world);
         }
         remote
             .viewed
@@ -72,6 +77,7 @@ impl ClientGame<'_> {
     /// login refuse with `MissingHolder`.
     pub fn level_attachments(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         level: LevelRef,
         visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
     ) -> Result<(), mod_api::AttachmentError> {
@@ -79,7 +85,7 @@ impl ClientGame<'_> {
         if self.client_level_handle() != Some(level) {
             return Err(AttachmentError::MissingHolder);
         }
-        let mut target = ClientLevelAttachmentTarget { game: self };
+        let mut target = ClientLevelAttachmentTarget { game: self, lp };
         let mut store =
             sunrise_gameplay_common::game::level_attachments::LevelAttachments::new(&mut target);
         visit(&mut store);
@@ -117,15 +123,20 @@ impl ClientGame<'_> {
             depth_far,
         ))
     }
-    pub(in crate::game) fn client_level_view_world(&self, level: LevelRef) -> Option<&World> {
-        self.client_view_world(level)
+    pub(in crate::game) fn client_level_view_world<'a>(
+        &'a self,
+        lp: &'a crate::game::ClientTurn,
+        level: LevelRef,
+    ) -> Option<&'a World> {
+        self.client_view_world(lp, level)
     }
 
-    pub(in crate::game) fn client_collision_scan_world(
-        &self,
+    pub(in crate::game) fn client_collision_scan_world<'a>(
+        &'a self,
+        lp: &'a crate::game::ClientTurn,
         level: LevelRef,
-    ) -> Option<(&World, bool)> {
-        self.client_view_world(level).map(|w| (w, true))
+    ) -> Option<(&'a World, bool)> {
+        self.client_view_world(lp, level).map(|w| (w, true))
     }
 
     pub(in crate::game) fn client_level_handle_current(&self, level: LevelRef) -> bool {
@@ -146,6 +157,7 @@ impl ClientGame<'_> {
 
 struct ClientLevelAttachmentTarget<'a, 'g> {
     game: &'a mut ClientGame<'g>,
+    lp: &'a mut crate::game::ClientTurn,
 }
 
 impl sunrise_gameplay_common::game::level_attachments::LevelAttachmentTarget
@@ -171,7 +183,7 @@ impl sunrise_gameplay_common::game::level_attachments::LevelAttachmentTarget
         access: mod_api::AttachmentAccess,
     ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         self.game
-            .client_attachment_map(mod_api::Holder::Level, access)
+            .client_attachment_map(self.lp, mod_api::Holder::Level, access)
     }
 
     fn level_attachment_changed(&mut self, _persist: bool, _sync: bool) {}
@@ -179,7 +191,7 @@ impl sunrise_gameplay_common::game::level_attachments::LevelAttachmentTarget
     fn level_attachment_decode_context(
         &self,
     ) -> sunrise_mod_runtime::attachments::SharedCodecContext {
-        self.game.side_attachment_codec_context()
+        self.game.side_attachment_codec_context(self.lp)
     }
 }
 
@@ -237,88 +249,101 @@ mod tests {
         .into();
         mod_platform::testing::with_mods(mods, || {
             with_client_game(|game| {
-                let key = key_slot
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .expect("MirrorMod registered");
-                let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
-                game.connect_local(pipe, "ReplicaReader").unwrap();
+                game.with_here(|game, lp| {
+                    let key = key_slot
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .expect("MirrorMod registered");
+                    let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+                    game.connect_local(lp, pipe, "ReplicaReader").unwrap();
 
-                // Before entering a level, any handle refuses with MissingHolder.
-                let pre_login = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
-                let client_host: &mut dyn ClientHost = game;
-                assert_eq!(
-                    pre_login.has_attachment(client_host, &key),
-                    Err(AttachmentError::MissingHolder)
-                );
+                    // Before entering a level, any handle refuses with MissingHolder.
+                    let pre_login = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+                    let client_host: &mut dyn ClientHost =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    assert_eq!(
+                        pre_login.has_attachment(client_host, &key),
+                        Err(AttachmentError::MissingHolder)
+                    );
 
-                let spawn = sunrise_protocol::packets::play::SpawnInfo {
-                    dimension_type: 0,
-                    dimension: "minecraft:overworld".into(),
-                    seed: 0,
-                    game_type: 1,
-                    previous_game_type: None,
-                    debug: false,
-                    flat: true,
-                    last_death: None,
-                    portal_cooldown: 0,
-                    sea_level: 63,
-                };
-                game.enter_remote_dimension(
-                    &spawn,
-                    RemoteDimensionEntry::Login,
-                    sunrise_client_render::level_loading::Reason::Other,
-                );
-                game.client.remote.as_mut().unwrap().logged_in = true;
-                let shown = game.client_level_handle().unwrap();
+                    let spawn = sunrise_protocol::packets::play::SpawnInfo {
+                        dimension_type: 0,
+                        dimension: "minecraft:overworld".into(),
+                        seed: 0,
+                        game_type: 1,
+                        previous_game_type: None,
+                        debug: false,
+                        flat: true,
+                        last_death: None,
+                        portal_cooldown: 0,
+                        sea_level: 63,
+                    };
+                    game.enter_remote_dimension(
+                        lp,
+                        &spawn,
+                        RemoteDimensionEntry::Login,
+                        sunrise_client_render::level_loading::Reason::Other,
+                    );
+                    game.client.remote.as_mut().unwrap().logged_in = true;
+                    let shown = game.client_level_handle().unwrap();
 
-                // Packet receipt populates `remote.attachments`, which `LevelRef` must read.
-                game.remote_attachment_sync(Message {
-                    holder: Holder::Level,
-                    replace: true,
-                    changes: vec![AttachmentSync {
-                        namespace: "mirror".into(),
-                        name: "value".into(),
-                        value: Some([("n".into(), Tag::Int(41))].into()),
-                    }],
-                });
-                let client_host: &mut dyn ClientHost = game;
-                assert_eq!(shown.has_attachment(client_host, &key), Ok(true));
-                assert_eq!(
-                    shown.get_existing_attachment(client_host, &key, |v| v.copied()),
-                    Ok(Some(41))
-                );
-                assert_eq!(
-                    shown.get_attachment(client_host, &key, Clone::clone),
-                    Ok(41)
-                );
-                assert!(game.common.world.attachments.is_empty());
+                    // Packet receipt populates `remote.attachments`, which `LevelRef` must read.
+                    game.remote_attachment_sync(
+                        lp,
+                        Message {
+                            holder: Holder::Level,
+                            replace: true,
+                            changes: vec![AttachmentSync {
+                                namespace: "mirror".into(),
+                                name: "value".into(),
+                                value: Some([("n".into(), Tag::Int(41))].into()),
+                            }],
+                        },
+                    );
+                    let client_host: &mut dyn ClientHost =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    assert_eq!(shown.has_attachment(client_host, &key), Ok(true));
+                    assert_eq!(
+                        shown.get_existing_attachment(client_host, &key, |v| v.copied()),
+                        Ok(Some(41))
+                    );
+                    assert_eq!(
+                        shown.get_attachment(client_host, &key, Clone::clone),
+                        Ok(41)
+                    );
+                    assert!(lp.common.lv.world.attachments.is_empty());
 
-                // Writes through `LevelRef` update the same `remote.attachments` replica `Holder::Level` reads.
-                let client_host: &mut dyn ClientHost = game;
-                shown.set_attachment(client_host, &key, 88).unwrap();
-                let host: &mut dyn Host = game;
-                assert_eq!(key.get(host, Holder::Level, Clone::clone), Ok(88));
-                assert!(game.common.world.attachments.is_empty());
-                let client_host: &mut dyn ClientHost = game;
-                assert_eq!(shown.remove_attachment(client_host, &key), Ok(Some(88)));
-                let host: &mut dyn Host = game;
-                assert_eq!(key.has(host, Holder::Level), Ok(false));
+                    // Writes through `LevelRef` update the same `remote.attachments` replica `Holder::Level` reads.
+                    let client_host: &mut dyn ClientHost =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    shown.set_attachment(client_host, &key, 88).unwrap();
+                    let host: &mut dyn Host =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    assert_eq!(key.get(host, Holder::Level, Clone::clone), Ok(88));
+                    assert!(lp.common.lv.world.attachments.is_empty());
+                    let client_host: &mut dyn ClientHost =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    assert_eq!(shown.remove_attachment(client_host, &key), Ok(Some(88)));
+                    let host: &mut dyn Host =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    assert_eq!(key.has(host, Holder::Level), Ok(false));
 
-                // Unshown dimensions and stale epochs refuse with MissingHolder.
-                let client_host: &mut dyn ClientHost = game;
-                let other_dim = LevelRef::new(shown.epoch(), DimensionKey::NETHER);
-                assert_eq!(
-                    other_dim.get_attachment(client_host, &key, Clone::clone),
-                    Err(AttachmentError::MissingHolder)
-                );
-                let stale =
-                    LevelRef::new(WorldEpoch::new(shown.epoch().get() + 1), shown.dimension());
-                assert_eq!(
-                    stale.get_attachment(client_host, &key, Clone::clone),
-                    Err(AttachmentError::MissingHolder)
-                );
+                    // Unshown dimensions and stale epochs refuse with MissingHolder.
+                    let client_host: &mut dyn ClientHost =
+                        &mut crate::game::client_side::ClientAt { g: game, lp };
+                    let other_dim = LevelRef::new(shown.epoch(), DimensionKey::NETHER);
+                    assert_eq!(
+                        other_dim.get_attachment(client_host, &key, Clone::clone),
+                        Err(AttachmentError::MissingHolder)
+                    );
+                    let stale =
+                        LevelRef::new(WorldEpoch::new(shown.epoch().get() + 1), shown.dimension());
+                    assert_eq!(
+                        stale.get_attachment(client_host, &key, Clone::clone),
+                        Err(AttachmentError::MissingHolder)
+                    );
+                })
             });
         });
     }

@@ -80,13 +80,14 @@ Set `properties.vegetation` to `true` in block JSON or in a code declaration's
 stairs template. Placement refuses unsupported ground and a neighbour update
 removes an unsupported plant. The default support is `minecraft:supports_vegetation`
 on both sides. Templates that already inherit `VegetationBlock` keep their own
-checks, such as crop light requirements.
+checks, such as crop light requirements, unless the soil answers.
 
-On the server, the soil's `can_sustain_plant` answer decides first. If it returns
-`None`, the plant's `may_place_on` Part can override the ground rule. Neither
-registering a Part for a block nor registering one on a tag changes what kind
-of block it is. The client predicts using the default rule without running these
-server Parts.
+The soil's `can_sustain_plant` answer decides first, in every plant rule NeoForge
+asks it from, crop light checks included. If it returns `None`, the plant's
+`may_place_on` Part can override the ground rule. Neither registering a Part for a
+block nor registering one on a tag changes what kind of block it is. Both hooks run
+on both sides: a client asks them from its placement prediction and its own shape
+updates over its loaded copy of the level, and the server still decides.
 
 ## Declare content in code
 
@@ -226,7 +227,15 @@ the tag then loads, but a mod fluid has no bit in vanilla's fluid masks, so even
 world generation predicate and changes no entity movement. A fluid file may also state NeoForge's
 `FluidType` numbers, which other mods read through `FluidTypeProperties`: `temperature` and `density` (any signed
 32-bit integer, defaults 300 and 1000), `viscosity` (0 or more, default 1000) and `light_level` (0 to 15, default 0,
-whether or not the fluid has a block). A file without `world` declares no
+whether or not the fluid has a block). Its `camera` object says what a camera inside a world fluid sees, as
+NeoForge's `IClientFluidTypeExtensions` answers it: `overlay`, a texture id `namespace:path` for
+`assets/<namespace>/textures/<path>.png` (`getRenderOverlayTexture`), drawn over the first-person view while the eye is
+in the fluid as water's `textures/misc/underwater.png` is; `fog_color`, `0xRRGGBB` (`modifyFogColor`), and `fog_start`
+and `fog_end`, the fog's environmental distances in blocks (`modifyFogRender`), both while the camera is below the
+fluid's surface. NeoForge takes any distances; Sunrise refuses them set alone, not finite, or ending at or before they
+start, the fog its `render_fog` refuses from a listener too. Each is optional: unset, the fluid keeps
+vanilla's look for a fluid that is neither water nor lava, no overlay and the open air's fog, and a fluid that sets none
+costs a frame nothing. The global `compute_fog_color` and `render_fog` hooks still see the result. A file without `world` declares no
 fluid by itself; its numbers describe the tank-only fluid a native mod declares in code with `declare_fluid`. The fluid is in no vanilla fluid tag, so entities don't
 swim in it or get pushed by it. In the world it draws its `sprite`, a block atlas texture such as `mymod:block/oil`, times
 its `tint`; with neither it looks like water, and a `tint` alone colours water's textures. A client mod's
@@ -315,6 +324,11 @@ lets you milk it into that stew. The item must place the block: neither `block_i
 place it. This does not add a crafting recipe. To craft the stew, supply a `minecraft:crafting_shapeless` recipe with
 the block's item, a bowl and two `#minecraft:mushrooms`, and set `minecraft:suspicious_stew_effects` on the result.
 
+In the stew list, mods' stews follow vanilla's, one mod after another in load order. Within a mod they follow the items
+that place these blocks: first the items generated for blocks, then the items declared separately, so an order that
+interleaves the two is not kept. In each of those two groups, declaration files come first, in sorted path order, then
+native declarations in the order the mod submits them.
+
 `push_reaction` sets vanilla's `BlockBehaviour.Properties.pushReaction` to `"PUSH_PULL"`, `"PUSH"`, `"POPPED"`, `"IMMOVEABLE"`, or `"IGNORE_ENTITY"`.
 
 `random_ticks` makes a block tick randomly whatever its template does, as vanilla's
@@ -323,6 +337,16 @@ ticks grows: `"random_ticks": true` for every state (or `false`, to stop a templ
 `{ "property": "grown", "values": ["false"] }` for the states whose own state property (declared in
 `state_properties`) is one of the values. The block's native `random_tick` hook then fires as it does
 for a vanilla block that ticks, and its sections count it.
+
+`weathering_stage` takes `"unaffected"`, `"exposed"`, `"weathered"` or `"oxidized"` (`WeatheringAge` in code drafts,
+`BlockProperties::weathering_stage`) and makes the block a `WeatheringCopper` at that stage: nearby weathering copper,
+vanilla's or a mod's, counts it when it ages, lightning's cleaning walks land on it, and a lightning strike on it starts
+those walks. Stages before `"oxidized"` tick randomly unless `random_ticks` says otherwise. The stage names no other
+block: list the block in [`neoforge:oxidizables`](items/data-maps.md#neoforges-built-in-block-maps) to give it the next
+stage it ages into, which is also what scraping and lightning step it back from. For a waxed block that still counts as
+weathering copper, give it the stage and `"random_ticks": false`, name it as the `waxed` twin in
+`neoforge:waxables` and leave it out of `neoforge:oxidizables`: it never ages, and a lightning strike leaves it
+unchanged but still starts the walks.
 
 `render_shape` says how a block is drawn whatever its template does, as vanilla's `getRenderShape`:
 `"MODEL"` puts its block model in the chunk mesh, `"ENTITYBLOCK_ANIMATED"` leaves the model out for a block whose
@@ -351,6 +375,12 @@ The model and **declared** outline, collision and interaction shapes follow the 
 block-local; the position is applied at query time. The occlusion cache uses the outline after applying
 its column offset at `(0, 0, 0)`, as vanilla's state cache does.
 This works on both sides and does not require a hook.
+
+`outline_offset: false` keeps the selection outline still under an `offset`, for a block whose model moves with its
+column but whose `getShape` ignores `getOffset`; the model, collision and interaction shapes still move. `true` makes the outline follow the offset, as a declared outline does
+by default. Unset keeps what the template does, or the declared outline's follow-the-offset default. A declared
+entity-context outline (`outline_context_shapes`) stays still too. It has no effect on a block without an offset.
+In code, `BlockProperties::outline_offset` takes the same flag.
 
 `instrument` takes any vanilla `NoteBlockInstrument` constant name (for example `HARP` or `FLUTE`);
 code declarations use `NoteInstrument`. A note block reads ordinary instruments from the block
@@ -386,6 +416,27 @@ only for those two. It is read once at load into the block's spawn tables, so it
 uses the template's top face and the declared `light` or `state_light` (the template's when none is declared), not a
 `dynamic_light` cell's (sunrise-org/sunrise#5518: a declared shape doesn't change the top face yet). Unset keeps
 the template's rule. In code, `BlockProperties::spawn_rule` takes the same rules as `SpawnRule`.
+
+`redstone_conductor` answers `BlockBehaviour.Properties.isRedstoneConductor` for the block: `false` makes every
+state of it pass no redstone through it, so a repeater or wire powering a machine cell activates that cell without
+relaying power through that one block to a wire or component on another face; `true` makes every state conduct. The
+answer is written once at load into `block-behaviours.json` (read by redstone and `is_redstone_conductor`, winning
+even over shulker-box templates) and into the spawn tables' own copy of the fact (`mob-data.json`); no hook runs per
+query. When unset, redstone and `is_redstone_conductor` follow vanilla's rule over a declared collision shape (a full
+cube conducts), else the template's answer, while the spawn tables keep the template's answer. In code,
+`BlockProperties::redstone_conductor` takes the same flag.
+
+`force_solid` takes `"on"` or `"off"`, vanilla's `forceSolidOn` and `forceSolidOff` (`BlockBehaviour.Properties`): it
+decides `BlockState.isSolid` for every state of the block whatever its declared shape, as vanilla does for a snow
+layer (on) or a full-sized block that must not count (off). `isSolid` is what fluids, fire, leaf decay and mob spawning
+read. It is written once at load into `block-behaviours.json` and the spawn tables' copy (`mob-data.json`). Unset
+keeps the template's forcing, else the declared shape's answer. In code, `BlockProperties::force_solid` takes
+`ForceSolid`.
+
+`shape_for_light` is vanilla's `useShapeForLightOcclusion`: `false` makes light pass the block by its dampening alone,
+as if it had no occlusion shape, even when a partial outline would stop it by face; `true` makes the occlusion shape
+stop it face by face. It only counts for a state that can occlude (`occludes` is not `false`). Unset keeps the
+template's answer, else the partial-outline rule above. In code, `BlockProperties::shape_for_light` takes the same flag.
 
 `destroy_overlay: false` hides the breaking crack (`destroy_stage_0` to `9`) on the block, for one broken by use
 (a feast or a cake taken apart bite by bite). It is read once at load into the block's facts, and only the overlay
@@ -503,10 +554,25 @@ signs `template_hanging_sign_rot_0` to `_rot_3`, `template_attached_hanging_sign
 wall form a loot table of its own, or name it `<x>_wall_sign` so that it drops what `<x>_sign`'s table does.
 
 `sign_text_color` (a `DyeColor` name such as `"white"` or `"light_blue"`, black when unset) and `sign_text_glow`
-(`true` or `false`) are the text a new sign starts with, as `SignBlockEntity.createDefaultSignText` gives it, for a
-dark board whose black text would not read. They apply to the front and back text of a sign when it is placed, and
-dye and glow ink work on it as usual; a saved sign loads as vanilla's does. A sign and its `wall_block` declare the
-same values, so a sign does not change colour when it is hung on a wall.
+(`true` or `false`) are the text a new sign starts with (replacing vanilla `SignBlockEntity`'s default `SignText.EMPTY`)
+for a dark board whose black text would not read. They apply to the front and back text of a sign when it is placed, and
+dye and glow ink work on it as usual; a saved sign keeps any readable loaded side, while missing or unreadable sides
+fall back to the declared text. A sign and its `wall_block` declare the same values, so a sign does not change colour
+when it is hung on a wall.
+
+A native mod can choose the default text dynamically instead (as a mod customizing its `SignBlockEntity` subclass
+does): answer the `BlockPart::sign_default_text` hook of your sign block with `Some(SignDefaultText)`, a
+`SignSideDefault` (colour name, glow and up to four plain lines) for the front and for the back. It is asked in a live
+level when the sign's block entity is created (by placement, `/setblock`, or any level write) and again for each new
+sign, so an answer read from the mod's settings can differ between two placements. Left empty, the declared
+`sign_text_color` and `sign_text_glow` apply. As a Sunrise content-sign-only contract, when a content sign that
+declares custom text or registers `sign_default_text` is loaded with a missing or unreadable `front_text` or
+`back_text` side, any present readable side keeps its loaded text while only the missing or unreadable side falls back
+to the sign's default text: live level loads (`/setblock`, `/data`, live structure placement, and client
+`BlockEntityData`) consult `sign_default_text` first and then the declared colour/glow, whereas chunk loads and
+worldgen structure promotion do not call `sign_default_text` and fall back only to the statically declared
+`sign_text_color` and `sign_text_glow`. Vanilla `minecraft:` signs and ordinary content signs without declared text
+or a hook are never affected and keep `SignText.EMPTY` on missing or unreadable sides.
 
 A block can override its targeting outline with `shapes`. The declared outline also controls render
 solidity, face occlusion and default lighting: an occluding full cube is solid and blocks light; a partial
@@ -888,8 +954,9 @@ They come after vanilla's tabs, ten to a page; the
 buttons above the inventory turn the pages. The title is a lang key or English
 text: `"title": "itemGroup.ruby"` uses that key from the mod's lang files, and a
 lang file's `itemGroup.<mod id>.<file name>` (`creative_tab/gems.json` →
-`itemGroup.ruby.gems`) translates any title. A mod's items join the search tab
-under their names.
+`itemGroup.ruby.gems`) translates any title. As in Java, the search tab holds only what
+the other tabs hold, so a mod item on no tab (none lists it and no listener adds it) is
+not in it.
 
 A file only makes new tabs. To edit a registered tab's contents, listen to
 `build_creative_mode_tab_contents` (NeoForge's `BuildCreativeModeTabContentsEvent`). It fires for every tab on the
@@ -984,9 +1051,9 @@ returns `None` before the effect registry is complete; it never guesses a catego
 #### Entity types
 
 A mod entity type is declared in `data/<id>/sunrise/entity_type/<name>.json`. It copies a vanilla type:
-`minecraft:snowball`, a thrown item projectile, or a living mob (below). A thrown type's `item` is one of the mod's own
-items (one type per item), and `damage` (0 by default) is what a hit deals to anything it hits, as `thrown` damage from
-the thrower (the snowball's 3 to blazes is not copied):
+`minecraft:snowball`, a thrown item projectile, `minecraft:arrow`, an arrow (below), or a living mob (below). A thrown
+type's `item` is one of the mod's own items (one type per item), and `damage` (0 by default) is what a hit deals to
+anything it hits, as `thrown` damage from the thrower (the snowball's 3 to blazes is not copied):
 
 ```json
 { "template": "minecraft:snowball", "item": "ruby:ember", "damage": 2.0 }
@@ -1000,6 +1067,35 @@ mod registers a renderer for it ([entity renderers](client/entity-renderers.md))
 chunk, `/summon <id>:<name>` makes one, and it has its template's row in `entity-types.json`, with `template` naming
 it. A world opened without the
 mod keeps the saved ones as they are, frozen in place. A dispenser does not throw it.
+
+An arrow type copies vanilla's `Arrow`. Its `item` is one of the mod's own items (one type per item): the ammo that
+shoots it, as a mod's `ArrowItem` makes its own arrow in `createArrow`, and what picking it up gives. `base_damage`
+(vanilla's 2.0 by default) is its `AbstractArrow.baseDamage`, which its speed multiplies on a hit. `onHitEntity` rounds
+that product up after clamping it to `0..=i32::MAX`, then a critical arrow adds its random bonus, so a negative base
+damage deals 0, or at most 1 on a critical hit. `damage` is the thrown types' field and is refused, even as 0:
+
+```json
+{ "template": "minecraft:arrow", "item": "ruby:flint_dart", "base_damage": 3.0 }
+```
+
+Which weapons take the item is data, as for vanilla's arrows: a player's bow or crossbow draws it when the item is in
+the `minecraft:arrows` item tag (`ProjectileWeaponItem.ARROW_ONLY`), and a pillager's or piglin's crossbow loads it
+from the mob's hands (`Monster.getProjectile`). A skeleton's bow shoots it when a code mod's `living_get_projectile`
+answer gives the item, and keeps the mob's base damage, which `ProjectileUtil.getMobArrow` sets after `createArrow`. A
+dispenser shoots it as the mod's arrow, as an `ArrowItem` whose `asProjectile` makes its own arrow would. Shot, it is
+that mod's arrow: it flies, sticks, is picked up, crits, pierces, burns and carries its item's potion contents exactly
+as vanilla's arrow does, with the weapon's enchantments applied as to any arrow. It is drawn with vanilla's arrow model
+and the texture `assets/<id>/textures/entity/projectiles/<name>.png` (the missing texture when the pack has none). It
+is saved with its chunk under its own id, `/summon <id>:<name>` makes one (its item and base damage as above unless the
+compound says otherwise), `/data` reads and writes it as an arrow, and it has the arrow's row in `entity-types.json`
+and the arrow's tracking. Vanilla's entity type tags (`minecraft:arrows`, `minecraft:redirectable_projectile`,
+`minecraft:impact_projectiles`...) list vanilla's arrows only: add the type to the ones it belongs in.
+
+A code mod hooks a mod arrow as it hooks vanilla's: `projectile_impact` sees it (its type is the mod's id) and can
+cancel its hit, `host.projectile(entity)` narrows it to a `ProjectileRef` whose pickup, pierce level, base damage and
+critical flag a mod reads and sets, and its entity attachments (`Holder::Entity`) keep the mod's own saved and synced
+data on it ([attachments](../concepts/attachments.md)). A code mod can't yet spawn an arrow type or give it its own
+renderer.
 
 A code mod can spawn a thrown type at a position with a velocity of its own through
 `LevelRef::spawn_entity` with `SpawnBody::Thrown` ([spawning from a level](world/spawning.md#spawning-from-a-level)), or launch one with
@@ -1251,8 +1347,9 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
   fields are the entry's. A dispatch over a registry is required: it has no default (the variants it
   could default to are unknown when the schema is validated), so declare the field
   `DatapackField::optional` to let an entry leave it out;
-- Four vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries) into
-  small `Copy` handles you copy out of `level.datapack_read` and evaluate afterwards:
+- Five vanilla codec kinds, decoded by the engine at load (the first four re-decode on clients for synced
+  registries, while `TextComponent` crosses the snapshot decoded), read from the entry `level.datapack_read` hands
+  your callback:
   - `IntProvider { min, max }` (`IntProviders.codec(min, max)`): `as_int_provider()` gives an `IntProviderValue`,
     evaluated with `value.sample(host, random)`;
   - `BlockStateProvider` (`BlockStateProvider.CODEC`): `as_block_state_provider()` gives a
@@ -1261,8 +1358,15 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
     with `value.test(host, level, pos)`;
   - `HolderSet { registry }` (`RegistryCodecs.homogeneousList`, `minecraft:block` only; any other registry is
     refused at registration): `as_holder_set()` gives a `HolderSetValue`, queried with `value.contains(host, block)`.
-  Handles carry the load's generation number: after `/reload` (or a client snapshot swap), evaluating an older
-  handle returns `Err(DatapackValueError::Stale)` instead of panicking.
+  Those four are engine objects, so they cross as small `Copy` handles that carry the load's generation number:
+  after `/reload` (or a client snapshot swap), evaluating an older handle returns `Err(DatapackValueError::Stale)`
+  instead of panicking.
+  - `TextComponent` (`ComponentSerialization.CODEC`): `as_text_component()` gives the `Text` itself, decoded
+    when the entry loaded — a display name written `{"translate": "upgrade.example.energy"}`, a plain string, or a
+    list of components, with its style, `extra` and content kinds (`text`, `translate`, `keybind`, `score`,
+    `selector`, `nbt`, `object`). It is the API's own `Text`, so nothing about it is load-bound and no client
+    re-decodes it: a snapshot carries the component, and a component the codec refuses fails the entry as
+    `DatapackDecodeError::InvalidVanillaValue` at its field's path.
 
 A dispatch over a variant registry is how a serializer another mod writes joins one. The library mod declares the
 registry and publishes the key and the type, the declaring mod names the key, and any mod registers a variant with
@@ -1399,6 +1503,19 @@ each slot index (vanilla's `ItemStackWithSlot.CODEC`). Content files can declare
 saved block container storage. The container's `faces` say which slots each side reaches; `inputs`
 lists the slots insertion may use, and `outputs` the slots items may leave through a side.
 Per-slot `insert_rules` provide static admission, with missing entries treated as `Any`.
+`items_path` names where the saved `Items` list sits in the block entity's compound, one key per level
+(`vec!["Inventory".into(), "Items".into()]` saves `Inventory.Items`, as a Java mod using an `ItemStackHandler` does).
+Empty keeps the top-level `Items`. The nested compounds keep their other fields. An empty inventory
+is written as `Items: []` at the path, unless loot is pending or a non-compound field blocks the path.
+Ctrl + Pick Block leaves the empty list out of the item's data.
+
+Registration refuses an empty key, more than 8 keys, a first key the engine owns (`id`, `x`, `y`,
+`z`, `components`, `keepPacked`, `lock`, `CustomName`, `LootTable`, `LootTableSeed`,
+`sunrise:published_shapes`, `sunrise:attachments`, `sunrise:stack_limit`) and a path nested under
+`Items`. A list saved at the path replaces a stale top-level `Items` on load; a legacy top-level list
+loads and moves to the path on the next save. When a non-compound field or a non-list value already
+occupies the path, the load ignores it, a save keeps the list at the top-level `Items` without
+touching that field, and an error is logged.
 
 Registration validates the declared shape: `slots` must be at most 256, every index in
 `faces`, `inputs` and `outputs` must be strictly below `slots`, and `insert_rules.len()` must be at
@@ -1634,7 +1751,9 @@ A mod adds to structure sets, template pools and processor lists that are not it
 mod's houses) with a set, pool or processor list file in its own namespace holding `sunrise:add_to`, a key vanilla data
 never has. Its entries are appended to each set, pool or list named, after every mod's own files, by
 `sunrise:priority` (lower first, 1000 when it has none), then in mod and file order; the file is no set, pool or list
-itself. A name nobody defines is skipped.
+itself. A name nobody defines is skipped. A native mod's `data_pack_files` contribution (`worldgen/template_pool/…`,
+`worldgen/processor_list/…`) holding the key adds the same way, after every mod's own additions and by priority among
+the contributions, instead of replacing the pool or list it names; a malformed one is skipped with a warning.
 
 ```json
 { "sunrise:add_to": "minecraft:villages",

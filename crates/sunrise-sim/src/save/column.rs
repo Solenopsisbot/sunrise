@@ -22,14 +22,14 @@ pub(super) fn keep_claims(saved: &mut NamedTag, old: &NamedTag) {
     let Tag::Compound(root) = &mut saved.tag else {
         return;
     };
-    let Some(Tag::Compound(sections)) = root.get_mut(&"Sections".into()) else {
+    let Some(Tag::Compound(sections)) = root.get_str_mut("Sections") else {
         return;
     };
     sections.for_each_mut(|_, section| {
         let Tag::Compound(section) = section else {
             return;
         };
-        let Some(Tag::List(records)) = section.get_mut(&"Records".into()) else {
+        let Some(Tag::List(records)) = section.get_str_mut("Records") else {
             return;
         };
         for r in records {
@@ -38,7 +38,7 @@ pub(super) fn keep_claims(saved: &mut NamedTag, old: &NamedTag) {
             };
             if let Tag::Compound(r) = r {
                 if tickets == 0 {
-                    r.remove(&"free_tickets".into());
+                    r.remove_str("free_tickets");
                 } else {
                     r.insert("free_tickets".into(), Tag::Int(tickets));
                 }
@@ -227,7 +227,7 @@ pub(super) fn put_calculated_blending(root: &mut NamedTag, data: &BlendingData) 
     let Tag::Compound(map) = &mut root.tag else {
         return;
     };
-    let Some(saved) = map.get(&"blending_data".into()) else {
+    let Some(saved) = map.get_str("blending_data") else {
         return;
     };
     let (min_section, max_section, heights) = data.pack();
@@ -465,8 +465,8 @@ pub(super) fn encode_full(
                 && pending.is_none()
                 && let Tag::Compound(map) = &mut saved
             {
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
+                map.remove_str("LootTable");
+                map.remove_str("LootTableSeed");
             }
             // The overlay may restore an unchanged stack's original patch. Apply
             // catalog validation without rebuilding the Java table when replacing or
@@ -474,30 +474,7 @@ pub(super) fn encode_full(
             // fresh field order, including the common metadata tail.
             let live_items = (chest && pending.is_some() && e.slots().iter().any(Option::is_some))
                 .then(|| encode_items(e.slots(), items));
-            if let Some(mut canonical) = crate::block_entity_nbt::canonical_with_stack(
-                &saved,
-                &|tag| {
-                    crate::block_entity_nbt::stack(tag)
-                        .and_then(|tag| item_from_nbt(&tag))
-                        .map(|stack| item_to_nbt(&stack, items))
-                },
-                live_items,
-            ) {
-                if let Tag::Compound(map) = &mut saved
-                    && canonical.keys().all(|key| map.contains_key(key))
-                {
-                    map.retain(|key, value| {
-                        if let Some(admitted) = canonical.remove(key) {
-                            *value = admitted;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                } else {
-                    saved = Tag::Compound(canonical);
-                }
-            }
+            admit_saved_fields(&mut saved, items, live_items);
             if let Some(limit) = stored.and_then(|tag| tag.get("sunrise:stack_limit"))
                 && let Tag::Compound(map) = &mut saved
             {
@@ -613,7 +590,7 @@ pub(super) fn encode_full(
             ])
         });
         if !chunk.structure_refs.is_empty()
-            && let Some(Tag::Compound(s)) = map.get_mut(&"structures".into())
+            && let Some(Tag::Compound(s)) = map.get_str_mut("structures")
         {
             let mut refs: std::collections::BTreeMap<&str, Vec<i64>> = Default::default();
             for (id, (x, z)) in &chunk.structure_refs {
@@ -642,7 +619,7 @@ pub(super) fn encode_full(
             })
             .collect();
         if !starts.is_empty()
-            && let Some(Tag::Compound(s)) = map.get_mut(&"structures".into())
+            && let Some(Tag::Compound(s)) = map.get_str_mut("structures")
         {
             s.insert("starts".into(), Tag::Compound(starts));
         }
@@ -923,7 +900,6 @@ fn decode_column(
                         be.1,
                         crate::containers::BlockEntity::Banner(_)
                             | crate::containers::BlockEntity::Sign(_)
-                            | crate::containers::BlockEntity::Mod(_)
                     ) {
                         text(e.get("CustomName")).map(|name| string(&name))
                     } else {
@@ -941,9 +917,23 @@ fn decode_column(
                         extras.pending_loot.insert(be.0, pending);
                     }
                     let mut source = e.clone();
-                    if randomizable && let Tag::Compound(map) = &mut source {
-                        map.remove(&"LootTable".into());
-                        map.remove(&"LootTableSeed".into());
+                    if let Tag::Compound(map) = &mut source {
+                        if randomizable {
+                            map.remove_str("LootTable");
+                            map.remove_str("LootTableSeed");
+                        }
+                        if matches!(be.1, crate::containers::BlockEntity::Sign(_))
+                            && !block.starts_with("minecraft:")
+                            && crate::block_entity_types::sign_text(block).is_some()
+                        {
+                            for key in ["front_text", "back_text"] {
+                                if map.get_str(key).is_some_and(|side| {
+                                    !crate::block_entity_nbt::sign_side_readable(Some(side))
+                                }) {
+                                    map.remove_str(key);
+                                }
+                            }
+                        }
                     }
                     extras.block_entity_sources.push((be.0, source));
                     chunk.block_entities.push(be);
