@@ -37,6 +37,10 @@ pub trait ClientRenderClientHost {
 
     fn refresh_render_visibility(&mut self);
     /// Side: client.
+    /// Re-evaluates client block-model properties (`sunrise:select`) and marks loaded sections holding changed blocks dirty.
+    #[decline_unavailable]
+    fn refresh_block_model_properties(&mut self);
+    /// Side: client.
     /// Marks the loaded chunk section `section` (section coordinates: block X, Y and Z shifted
     /// right by 4) for remeshing, as `LevelExtractor.setSectionDirty` does; with `with_neighbors`
     /// each loaded section of the 27 from one below to one above it on every axis, whether or

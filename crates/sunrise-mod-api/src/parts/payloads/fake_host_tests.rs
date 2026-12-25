@@ -127,8 +127,10 @@ fn the_recorded_body_decodes_with_the_token_s_value_type() {
 fn a_send_to_a_player_who_changed_handle_is_refused_and_records_nothing() {
     with_channels(|tokens| {
         let (mut host, first, _) = online();
-        // They rejoined as another entity: the old handle no longer names them.
-        host.players.get_mut(1).unwrap().entity = 11;
+        // They rejoined as another player record: the old handle no longer names them.
+        host.players = Default::default();
+        host.join(1, 11);
+        host.join(2, 20);
         assert_eq!(
             tokens.first.send(&mut host, first, &Counter { counter: 1 }),
             Err(PayloadSendError::StaleEpoch)
@@ -164,7 +166,9 @@ fn send_to_all_records_one_entry_per_online_player() {
 fn a_group_send_skips_a_stale_player_and_counts_only_the_accepted() {
     with_channels(|_| {
         let (mut host, first, second) = online();
-        host.players.get_mut(1).unwrap().entity = 11;
+        host.players = Default::default();
+        host.join(1, 11);
+        host.join(2, 20);
         assert_eq!(
             host.players_send_payload(
                 &[first, second],
@@ -219,7 +223,9 @@ fn group_bundle_sends_record_entries_in_order_and_skip_stale_players() {
             ]
         );
         host.payloads.clear();
-        host.players.get_mut(1).unwrap().entity = 11;
+        host.players = Default::default();
+        host.join(1, 11);
+        host.join(2, 20);
         assert_eq!(host.send_bundled_payloads(&[first, second], &bundle), Ok(1));
         assert_eq!(
             recorded(&host),

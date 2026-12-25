@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use sunrise_core::identifier::Identifier;
 
+use crate::Text;
 use crate::wire::limits::{Budget, PAYLOAD_DECODE_BUDGET};
 use crate::wire::{MAX_DEPTH, Reader, Wire, WireError, WireSchema, Writer};
 use crate::world::custom_registries::{FrozenCustomRegistries, RegistryKey};
@@ -144,6 +145,8 @@ pub enum DatapackFieldKind {
         /// The registry whose entries the holder set names (`minecraft:block`).
         registry: String,
     },
+    /// A text component (`ComponentSerialization.CODEC`) decoded into [`DatapackVanillaValue::TextComponent`], read with [`DatapackValue::as_text_component`].
+    TextComponent,
 }
 
 /// Why reading or evaluating a decoded vanilla datapack value handle failed.
@@ -342,6 +345,8 @@ pub trait VanillaValueDecoder {
     fn decode_block_predicate(&mut self, json: &str) -> Result<BlockPredicateValue, String>;
     /// Decode `RegistryCodecs.homogeneousList(registry)` (`minecraft:block`).
     fn decode_holder_set(&mut self, registry: &str, json: &str) -> Result<HolderSetValue, String>;
+    /// Decode `ComponentSerialization.CODEC`'s canonical JSON into the API's [`Text`].
+    fn decode_text_component(&mut self, json: &str) -> Result<Text, String>;
 }
 
 /// A decoder for schemas with no vanilla value kind: every decode is refused.
@@ -358,6 +363,9 @@ impl VanillaValueDecoder for NoVanillaValueDecoder {
         Err("vanilla value kinds require an engine decoder".into())
     }
     fn decode_holder_set(&mut self, _: &str, _: &str) -> Result<HolderSetValue, String> {
+        Err("vanilla value kinds require an engine decoder".into())
+    }
+    fn decode_text_component(&mut self, _: &str) -> Result<Text, String> {
         Err("vanilla value kinds require an engine decoder".into())
     }
 }
@@ -509,15 +517,11 @@ pub enum DatapackValue {
         /// The variant's fields.
         fields: Vec<(String, DatapackValue)>,
     },
-    /// A vanilla codec value ([`DatapackFieldKind::IntProvider`],
-    /// [`DatapackFieldKind::BlockStateProvider`], [`DatapackFieldKind::BlockPredicate`] or
-    /// [`DatapackFieldKind::HolderSet`]), boxed so recursive `DatapackValue` trees keep a small
-    /// stack frame.
+    /// A boxed vanilla codec value (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
     Vanilla(Box<DatapackVanillaValue>),
 }
 
-/// Payload of [`DatapackValue::Vanilla`]: the value's canonical JSON text (synced over snapshots
-/// and re-decoded on clients) paired with its per-load handle.
+/// Payload of [`DatapackValue::Vanilla`]: engine objects carry canonical JSON beside a per-load handle; text components carry the boxed decoded [`Text`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
@@ -551,6 +555,11 @@ pub enum DatapackVanillaValue {
         json: String,
         /// The handle into this load's decoded table.
         value: HolderSetValue,
+    },
+    /// A [`DatapackFieldKind::TextComponent`], boxed so the other variants keep a compact enum layout.
+    TextComponent {
+        /// The decoded component.
+        text: Box<Text>,
     },
 }
 
@@ -592,6 +601,13 @@ impl DatapackValue {
         }))
     }
 
+    /// A [`DatapackFieldKind::TextComponent`] value, for schema defaults or comparing read entries.
+    pub fn text_component(text: Text) -> Self {
+        Self::Vanilla(Box::new(DatapackVanillaValue::TextComponent {
+            text: Box::new(text),
+        }))
+    }
+
     /// The handle of a [`DatapackFieldKind::IntProvider`].
     pub fn as_int_provider(&self) -> Option<IntProviderValue> {
         match self {
@@ -630,6 +646,17 @@ impl DatapackValue {
         match self {
             Self::Vanilla(vanilla) => match vanilla.as_ref() {
                 DatapackVanillaValue::HolderSet { value, .. } => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The component of a [`DatapackFieldKind::TextComponent`].
+    pub fn as_text_component(&self) -> Option<&Text> {
+        match self {
+            Self::Vanilla(vanilla) => match vanilla.as_ref() {
+                DatapackVanillaValue::TextComponent { text } => Some(text),
                 _ => None,
             },
             _ => None,
@@ -946,8 +973,7 @@ pub enum DatapackDecodeError {
         /// The id it names, normalised.
         id: String,
     },
-    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate` or
-    /// `HolderSet`) whose JSON the engine's vanilla codec refused.
+    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`) whose JSON the engine codec refused.
     InvalidVanillaValue {
         /// The offending value's path (`behavior.blocks_to_grow`).
         field: String,
@@ -1044,7 +1070,7 @@ impl DatapackFieldKind {
                 !key.is_empty() && check_dispatch_variants(key, variants)?
             }
             Self::IntProvider { min, max } => min <= max,
-            Self::BlockStateProvider | Self::BlockPredicate => true,
+            Self::BlockStateProvider | Self::BlockPredicate | Self::TextComponent => true,
             Self::HolderSet { registry } => registry == "minecraft:block",
         };
         if ok {
@@ -1124,6 +1150,10 @@ impl DatapackFieldKind {
                     ..
                 } if value_registry == registry && serde_json::from_str::<Value>(json).is_ok()
             ),
+            (Self::TextComponent, DatapackValue::Vanilla(vanilla)) => matches!(
+                vanilla.as_ref(),
+                DatapackVanillaValue::TextComponent { text } if text.validate().is_ok()
+            ),
             _ => false,
         }
     }
@@ -1142,6 +1172,7 @@ impl DatapackFieldKind {
             Self::BlockStateProvider => "block state or block state provider",
             Self::BlockPredicate => "block predicate object",
             Self::HolderSet { .. } => "block id, tag, or list",
+            Self::TextComponent => "text component",
         }
     }
 }
@@ -1546,7 +1577,8 @@ fn preflight_kind(
         | DatapackFieldKind::Identifier
         | DatapackFieldKind::IntProvider { .. }
         | DatapackFieldKind::BlockStateProvider
-        | DatapackFieldKind::BlockPredicate => Ok(()),
+        | DatapackFieldKind::BlockPredicate
+        | DatapackFieldKind::TextComponent => Ok(()),
     }
 }
 
@@ -1620,6 +1652,17 @@ fn preflight_value(
                 DatapackVanillaValue::HolderSet { registry, json, .. } => budget
                     .bytes(registry.len().saturating_add(json.len()) as u64)
                     .map_err(too_large),
+                DatapackVanillaValue::TextComponent { text } => {
+                    // `Box<Text>` takes one more Wire envelope on top of `Box<DatapackVanillaValue>` and the enum.
+                    if next_depth + 3 > max_depth {
+                        return Err(DispatchVariantResolveError::SchemaTooDeep {
+                            max_depth,
+                            chain: chain.to_vec(),
+                        });
+                    }
+                    budget.charge::<Text>(1).map_err(too_large)?;
+                    budget.bytes(text.heap_bytes() as u64).map_err(too_large)
+                }
             }
         }
         DatapackValue::Bool(_)
@@ -1776,7 +1819,8 @@ fn kind_has_vanilla(kind: &DatapackFieldKind) -> bool {
         DatapackFieldKind::IntProvider { .. }
         | DatapackFieldKind::BlockStateProvider
         | DatapackFieldKind::BlockPredicate
-        | DatapackFieldKind::HolderSet { .. } => true,
+        | DatapackFieldKind::HolderSet { .. }
+        | DatapackFieldKind::TextComponent => true,
         DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
             kind_has_vanilla(of)
         }
@@ -1890,6 +1934,8 @@ pub(super) fn unbind_vanilla_values(value: &mut DatapackValue) {
                 *value = BlockPredicateValue::UNBOUND;
             }
             DatapackVanillaValue::HolderSet { value, .. } => *value = HolderSetValue::UNBOUND,
+            // A component arrives decoded and holds no load-bound handle.
+            DatapackVanillaValue::TextComponent { .. } => {}
         },
         DatapackValue::List(items) => items.iter_mut().for_each(unbind_vanilla_values),
         DatapackValue::Map(pairs)
@@ -2405,6 +2451,19 @@ fn decode_value(
                     registry: registry.clone(),
                     json: text,
                     value,
+                },
+            )))
+        }
+        DatapackFieldKind::TextComponent => {
+            let text = decoder
+                .decode_text_component(&json.to_canonical_json())
+                .map_err(|reason| DatapackDecodeError::InvalidVanillaValue {
+                    field: name(),
+                    reason,
+                })?;
+            Ok(DatapackValue::Vanilla(Box::new(
+                DatapackVanillaValue::TextComponent {
+                    text: Box::new(text),
                 },
             )))
         }
@@ -4138,6 +4197,10 @@ pub(crate) mod tests {
                 self.take_index(json)?,
             ))
         }
+        fn decode_text_component(&mut self, json: &str) -> Result<Text, String> {
+            self.take_index(json)?;
+            Ok(Text::literal(json))
+        }
     }
 
     fn ubm_schema() -> DatapackRegistryDeclaration {
@@ -4309,6 +4372,127 @@ pub(crate) mod tests {
                 field: "behavior.spread_sources".into(),
                 reason: "refused #bad:tag".into(),
             }
+        );
+    }
+
+    /// Mekanism's upgrade registry (#7676): a `TextComponent` field decodes through the engine walker, carries the decoded `Text` over Wire, and refuses bad values at their path.
+    #[test]
+    fn a_text_component_field_carries_the_decoded_component() {
+        use crate::wire::{Reader, Wire, Writer};
+        let schema = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:upgrade".into(),
+            fields: vec![
+                DatapackField::required("name", DatapackFieldKind::TextComponent),
+                DatapackField::with_default(
+                    "description",
+                    DatapackFieldKind::TextComponent,
+                    DatapackValue::text_component(Text::translate(
+                        "upgrade.example.description",
+                        Vec::new(),
+                    )),
+                ),
+            ],
+            sync: DatapackRegistrySync::Required,
+        };
+        assert_eq!(check_schema(&schema.fields), Ok(()));
+        let entry = decode_datapack_entry(
+            &schema,
+            r#"{"name": {"translate": "upgrade.example.energy"}}"#,
+            &mut StubDecoder::new(7),
+        )
+        .unwrap();
+        // The stub walker answers with canonical JSON; the absent description takes its schema default.
+        assert_eq!(
+            entry.get("name").and_then(DatapackValue::as_text_component),
+            Some(&Text::literal(r#"{"translate":"upgrade.example.energy"}"#))
+        );
+        assert_eq!(
+            entry
+                .get("description")
+                .and_then(DatapackValue::as_text_component),
+            Some(&Text::translate("upgrade.example.description", Vec::new()))
+        );
+        // The decoded value is one its kind accepts, and crosses the Wire as itself.
+        let name = entry.get("name").unwrap();
+        assert!(schema.fields[0].kind.accepts(name));
+        let mut out = Writer::new();
+        name.put(&mut out);
+        assert_eq!(out.error(), None);
+        assert_eq!(Reader::decode::<DatapackValue>(out.bytes()).unwrap(), *name);
+        assert_eq!(
+            decode_datapack_entry(
+                &schema,
+                r#"{"name": "not a component"}"#,
+                &mut StubDecoder::rejecting("not a component"),
+            )
+            .unwrap_err(),
+            DatapackDecodeError::InvalidVanillaValue {
+                field: "name".into(),
+                reason: "refused not a component".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_text_component_defaults_are_refused_at_schema_registration() {
+        use super::super::datapack_snapshot::DatapackSnapshot;
+        use crate::text::{TextContent, TextObject, TextProfile};
+
+        let mut bad_meta = Text::literal("bad");
+        bad_meta.metadata = crate::Tag::Int(0);
+        let mut bad_style_meta = Text::literal("bad");
+        bad_style_meta.style.metadata = crate::Tag::Byte(1);
+        let bad_profile = Text::new(TextContent::Object(TextObject::Player {
+            profile: TextProfile {
+                name: Some("seventeen-chars!!!".into()),
+                ..Default::default()
+            },
+            hat: true,
+            fallback: None,
+        }));
+
+        for invalid in [bad_meta, bad_style_meta, bad_profile] {
+            let fields = vec![DatapackField::with_default(
+                "name",
+                DatapackFieldKind::TextComponent,
+                DatapackValue::text_component(invalid.clone()),
+            )];
+            assert_eq!(
+                check_schema(&fields),
+                Err(DatapackRegistrationError::InvalidDefault)
+            );
+            let nested = vec![DatapackField::with_default(
+                "lines",
+                DatapackFieldKind::List {
+                    of: Box::new(DatapackFieldKind::TextComponent),
+                    min_len: 0,
+                    max_len: None,
+                },
+                DatapackValue::List(vec![DatapackValue::text_component(invalid)]),
+            )];
+            assert_eq!(
+                check_schema(&nested),
+                Err(DatapackRegistrationError::InvalidDefault)
+            );
+        }
+
+        let valid = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:upgrade".into(),
+            fields: vec![DatapackField::with_default(
+                "name",
+                DatapackFieldKind::TextComponent,
+                DatapackValue::text_component(Text::translate("upgrade.example.name", Vec::new())),
+            )],
+            sync: DatapackRegistrySync::Required,
+        };
+        assert_eq!(check_schema(&valid.fields), Ok(()));
+        let encoded = DatapackSnapshot::encode_offer(std::slice::from_ref(&valid))
+            .expect("valid text default encodes in offer");
+        assert_eq!(
+            DatapackSnapshot::decode_offer(&encoded).unwrap(),
+            vec![valid]
         );
     }
 
