@@ -35,26 +35,27 @@ impl ClientGame<'_> {
     /// client player/level, or for non-finite numeric input. API @API:client_particles@.
     pub(in crate::game) fn add_particle(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         options: &ParticleOptions,
         at: [f64; 3],
         velocity: [f64; 3],
     ) -> bool {
         if !self.common.native_window()
-            || self.common.player.is_none()
+            || lp.common.pl.player.is_none()
             || !at.into_iter().all(f64::is_finite)
             || !velocity.into_iter().all(f64::is_finite)
             || !finite_options(options)
         {
             return false;
         }
-        let Some(options) = self.resolved_particle_options(options) else {
+        let Some(options) = self.resolved_particle_options(lp, options) else {
             return false;
         };
         // The limiter's roll draws the level random: inside a part's `animate_tick`, the one
         // the part holds as `event.random`.
         self.with_lent_level_random(|game| {
             let level = ParticleLevel::new(
-                &game.common.world,
+                &lp.common.lv.world,
                 game.common.res.facts(),
                 game.common.collision,
             );
@@ -67,6 +68,7 @@ impl ClientGame<'_> {
     }
     pub(in crate::game) fn level_add_breaking_particles(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         level: LevelRef,
         pos: [i32; 3],
         state: BlockStateId,
@@ -75,11 +77,12 @@ impl ClientGame<'_> {
         if self.native_client_level() != Some(level) {
             return Err(LevelWriteError::Unavailable);
         }
-        Ok(self.add_breaking_particle(pos, state, face))
+        Ok(self.add_breaking_particle(lp, pos, state, face))
     }
 
     pub(in crate::game) fn level_add_terrain_particle(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         level: LevelRef,
         state: BlockStateId,
         source_pos: [i32; 3],
@@ -92,7 +95,7 @@ impl ClientGame<'_> {
         if !at.into_iter().chain(velocity).all(f64::is_finite) {
             return Ok(false);
         }
-        let Some((sprite, tint)) = self.particle_sprite(state, source_pos) else {
+        let Some((sprite, tint)) = self.particle_sprite(lp, state, source_pos) else {
             return Ok(false);
         };
         let particle =
@@ -106,10 +109,14 @@ impl ClientGame<'_> {
     /// `audible` as a rocket's by its silence. No entity, no damage, nothing on the server.
     /// True means queued; false on a server, without a client player/level or for non-finite
     /// input. API @API:client_fireworks@.
-    pub(in crate::game) fn create_fireworks(&mut self, request: &FireworksRequest) -> bool {
+    pub(in crate::game) fn create_fireworks(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        request: &FireworksRequest,
+    ) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine;
         if !self.common.native_window()
-            || self.common.player.is_none()
+            || lp.common.pl.player.is_none()
             || !request
                 .at
                 .into_iter()
@@ -123,7 +130,7 @@ impl ClientGame<'_> {
             .iter()
             .map(|explosion| explosion.try_into_engine(&()))
             .collect();
-        let camera = self.common.eye_position().unwrap_or(request.at);
+        let camera = self.common.eye_position(&lp.common).unwrap_or(request.at);
         // Without explosions its poofs are added at once, each with the limiter's roll.
         self.with_lent_level_random(|game| {
             game.client.particles.0.fireworks(

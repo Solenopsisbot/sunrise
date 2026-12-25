@@ -97,11 +97,11 @@ def java_classpath():
 
 
 def build_rust():
-    subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'sunrise-world', '--example', 'world_probe'],
+    subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-world', '--example', 'world_probe'],
                    cwd=ROOT, check=True)
     meta = json.loads(subprocess.check_output(['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'],
                                               cwd=ROOT))
-    return Path(meta['target_directory']) / 'release' / 'examples' / 'world_probe'
+    return Path(meta['target_directory']) / 'fast' / 'examples' / 'world_probe'
 
 
 def run_vanilla(classpath, world, out, target=None):

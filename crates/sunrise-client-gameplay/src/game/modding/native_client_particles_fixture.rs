@@ -15,6 +15,7 @@ use sunrise_level::particle_options::{ParticleOptions, ParticleType};
 use sunrise_sim::motion::PlayerMotion;
 
 fn add(
+    lp: &mut crate::game::ClientTurn,
     game: &mut crate::game::ClientGame<'_>,
     options: &ParticleOptions,
     at: [f64; 3],
@@ -24,14 +25,17 @@ fn add(
     let Ok(options) = options.try_into_api() else {
         return false;
     };
-    let host: &mut dyn ClientHost = game;
+    let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+        g: &mut *game,
+        lp: &mut *lp,
+    };
     host.add_particle(&options, at, velocity)
 }
 
 impl ClientGame<'_> {
-    fn particle_fixture_tick(&mut self) {
+    fn particle_fixture_tick(&mut self, lp: &mut crate::game::ClientTurn) {
         let level = ParticleLevel {
-            world: &self.common.world,
+            world: &lp.common.lv.world,
             facts: self.common.res.facts(),
             collision: self.common.collision,
             player: None,
@@ -42,6 +46,7 @@ impl ClientGame<'_> {
 
     pub(in crate::game::client_side) fn run_native_client_particles_fixture(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         directory: &Path,
     ) -> Result<()> {
         // The fixture stands in for a joined client level, where the mods' calls run in the
@@ -49,9 +54,12 @@ impl ClientGame<'_> {
         let at = [0.0, 100.0, 0.0];
         let smoke = ParticleOptions::simple(ParticleType::Smoke);
         self.client.particles.0.requested = Some(Vec::new());
-        self.common.player = None;
-        assert!(!add(self, &smoke, at, [0.0; 3]), "menu has no client level");
-        self.common.player = Some(PlayerMotion::new(
+        lp.common.pl.player.clear();
+        assert!(
+            !add(lp, self, &smoke, at, [0.0; 3]),
+            "menu has no client level"
+        );
+        lp.common.pl.player.set_live(PlayerMotion::new(
             self.common.motion,
             Vec3::new(0.0, 100.0, 0.0),
         ));
@@ -59,7 +67,7 @@ impl ClientGame<'_> {
         let mut custom = ParticleOptions::named("fixture:encoded");
         custom.color = [0.1, 0.2, 0.3, 0.4];
         custom.scale = 2.5;
-        assert!(add(self, &custom, at, encoded));
+        assert!(add(lp, self, &custom, at, encoded));
         let requests = self.client.particles.0.requested.take().unwrap();
         assert_eq!(requests.len(), 1, "menu and server guards queued nothing");
         assert_eq!(requests[0].0.color, custom.color);
@@ -75,15 +83,15 @@ impl ClientGame<'_> {
         );
         self.client.particles.0.requested = Some(Vec::new());
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(!add(self, &smoke, [invalid, 100.0, 0.0], [0.0; 3]));
-            assert!(!add(self, &smoke, at, [0.0, invalid, 0.0]));
+            assert!(!add(lp, self, &smoke, [invalid, 100.0, 0.0], [0.0; 3]));
+            assert!(!add(lp, self, &smoke, at, [0.0, invalid, 0.0]));
         }
         let mut invalid_options = smoke.clone();
         invalid_options.color[1] = f32::NAN;
-        assert!(!add(self, &invalid_options, at, [0.0; 3]));
+        assert!(!add(lp, self, &invalid_options, at, [0.0; 3]));
         invalid_options = smoke.clone();
         invalid_options.scale = f32::INFINITY;
-        assert!(!add(self, &invalid_options, at, [0.0; 3]));
+        assert!(!add(lp, self, &invalid_options, at, [0.0; 3]));
 
         assert!(
             self.client.particles.0.requested.take().unwrap().is_empty(),
@@ -121,13 +129,13 @@ impl ClientGame<'_> {
             .0
             .set_block_state_source(super::native_client_particles::particle_block_states);
         self.client.particles.0.camera = at;
-        assert!(add(self, &smoke, at, [0.0; 3]));
+        assert!(add(lp, self, &smoke, at, [0.0; 3]));
         assert_eq!(
             self.client.particles.0.len(),
             0,
             "engine defers pending spawns until its tick"
         );
-        self.particle_fixture_tick();
+        self.particle_fixture_tick(lp);
         assert_eq!(
             self.client.particles.0.len(),
             1,
@@ -147,33 +155,34 @@ impl ClientGame<'_> {
             "vanilla particle reaches ordinary render data"
         );
         self.client.particles.0.clear();
-        assert!(add(self, &smoke, [64.0, 100.0, 0.0], [0.0; 3]));
-        self.particle_fixture_tick();
+        assert!(add(lp, self, &smoke, [64.0, 100.0, 0.0], [0.0; 3]));
+        self.particle_fixture_tick(lp);
         assert!(
             self.client.particles.0.is_empty(),
             "ordinary camera-distance limiter is retained"
         );
         self.client.particles.0.particle_level = 2;
-        assert!(add(self, &smoke, at, [0.0; 3]));
-        self.particle_fixture_tick();
+        assert!(add(lp, self, &smoke, at, [0.0; 3]));
+        self.particle_fixture_tick(lp);
         assert!(
             self.client.particles.0.is_empty(),
             "ordinary minimal setting is retained"
         );
         self.client.particles.0.particle_level = 0;
         assert!(add(
+            lp,
             self,
             &ParticleOptions::named("fixture:spark"),
             at,
             [0.0; 3]
         ));
-        self.particle_fixture_tick();
+        self.particle_fixture_tick(lp);
         assert_eq!(
             self.client.particles.0.len(),
             1,
             "existing named provider reached the live queue"
         );
-        self.particle_fixture_tick();
+        self.particle_fixture_tick(lp);
         vertices.clear();
         self.client.particles.0.render(
             glam::DVec3::from_array(at),
@@ -190,7 +199,7 @@ impl ClientGame<'_> {
             "named behavior moved the real particle: {center_x}"
         );
         for _ in 0..10 {
-            self.particle_fixture_tick();
+            self.particle_fixture_tick(lp);
         }
         assert!(
             self.client.particles.0.is_empty(),
@@ -416,18 +425,21 @@ mod tests {
         run_with_game_stack(|| {
             mod_platform::testing::with_mods(Default::default(), || {
                 with_client_game(|game| {
+                    game.with_here(|game, lp| {
                     let (pipe, _server) = Pipe::pair();
-                    game.connect_local(pipe, "ParticleFixture").unwrap();
+                    game.connect_local(lp, pipe, "ParticleFixture").unwrap();
                     let registry = game.pack.assets.registry;
                     let stone = registry.default_state("minecraft:stone").unwrap();
                     let dirt = registry.default_state("minecraft:dirt").unwrap();
                     let stone_api = stone.try_into_api().unwrap();
                     let dirt_api = dirt.try_into_api().unwrap();
                     let [x, y, z] = BLOCK;
-                    game.world
+                    lp.common
+                        .lv
+                        .world
                         .chunks
                         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                    game.world.set(x, y, z, stone).unwrap();
+                    lp.common.lv.world.set(x, y, z, stone).unwrap();
 
                     let provider = Provider::default();
                     let mods = vec![ModEntry::new("fixture", Box::new(provider.clone()))];
@@ -445,16 +457,16 @@ mod tests {
                         let at = [5.5, 101.0, 4.5];
                         let velocity = [f64::from(0xff12ab), 7.0, -2.0];
                         let options = ty.options(257);
-                        game.player = Some(PlayerMotion::new(
+                        lp.common.pl.player.set_live(PlayerMotion::new(
                             game.motion,
                             Vec3::new(at[0], at[1], at[2]),
                         ));
                         game.client.particles.0.camera = at;
-                        let host: &mut dyn ClientHost = game;
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt { g: &mut *game, lp: &mut *lp };
                         assert!(host.add_particle(&options, at, velocity));
 
                         // The next construction must see this change through the same level loan path, even though the options arrived via a server packet this time.
-                        game.world.set(x, y, z, dirt).unwrap();
+                        lp.common.lv.world.set(x, y, z, dirt).unwrap();
                         let packet = LevelParticles {
                             particle: Particle {
                                 id: MOD_PARTICLE_ID,
@@ -471,19 +483,19 @@ mod tests {
                             count: 0,
                             randomization: 0,
                         };
-                        game.remote_level_particles(&packet);
+                        game.remote_level_particles(lp, &packet);
 
                         let far = [64.0, 101.0, 4.5];
-                        let host: &mut dyn ClientHost = game;
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt { g: &mut *game, lp: &mut *lp };
                         assert!(host.add_particle(&options, far, velocity));
-                        game.remote_level_particles(&LevelParticles {
+                        game.remote_level_particles(lp, &LevelParticles {
                             pos: far,
                             ..packet.clone()
                         });
                         game.client.particles.0.particle_level = 2;
-                        let host: &mut dyn ClientHost = game;
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt { g: &mut *game, lp: &mut *lp };
                         assert!(host.add_particle(&options, at, velocity));
-                        game.remote_level_particles(&packet);
+                        game.remote_level_particles(lp, &packet);
 
                         // ClientPacketListener.handleParticleEvent multiplies the float fields before widening. These double bits differ from products in f64.
                         let packet_velocity_bits = [
@@ -516,7 +528,7 @@ mod tests {
                             "only admitted requests construct; local values and decoded stream values remain distinct",
                         );
                         assert!(game.client.particles.0.is_empty());
-                        game.particle_fixture_tick();
+                        game.particle_fixture_tick(lp);
                         assert_eq!(game.client.particles.0.len(), 2);
 
                         // Restart the listener's spread stream for the same packet. Drawing from the real engine stream inside create must not move later spawns.
@@ -532,7 +544,7 @@ mod tests {
                             game.client.remote.as_mut().unwrap().particle_packet_random =
                                 LegacyRandom::new(19);
                             game.client.particles.0.random().set_seed(23);
-                            game.remote_level_particles(&multi);
+                            game.remote_level_particles(lp, &multi);
                             std::mem::take(&mut *provider.observed.lock().unwrap())
                         };
                         let without_draws = receive(false);
@@ -543,6 +555,7 @@ mod tests {
                             "engine draws cannot shift packet spread"
                         );
                     });
+                })
                 });
             });
         });
@@ -557,26 +570,33 @@ mod tests {
             mod_platform::testing::with_mods(mods.into(), || {
                 // with_client_game completes the fresh Parts epoch using the same registry resolver as content_root; the prepared base has no sprite JSON for this ID.
                 with_client_game(|game| {
-                    assert!(
-                        game.pack
-                            .source
-                            .read("assets/fixture/particles/encoded.json")
-                            .is_err()
-                    );
-                    let key = mod_api::__private::particle_named_key(TYPE).unwrap();
-                    assert_eq!(
-                        mod_api::__private::particle_kind(key),
-                        Some(mod_api::__private::ParticleKind::Custom)
-                    );
-                    let mut engine = fixture_engine(&game.pack.source);
-                    let level = ParticleLevel::new(&game.world, game.res.facts(), game.collision);
-                    let options = provider.ty.get().unwrap().options(7);
-                    let options = ParticleOptions::typed(options.typed().unwrap().clone()).unwrap();
-                    engine.create_with_level(Some(&level), &options, [0.0; 3], [0.0; 3]);
-                    engine.tick(&level);
-                    assert_eq!(provider.binds.load(Ordering::Relaxed), 0);
-                    assert!(provider.observed.lock().unwrap().is_empty());
-                    assert!(engine.is_empty());
+                    game.with_here(|game, lp| {
+                        assert!(
+                            game.pack
+                                .source
+                                .read("assets/fixture/particles/encoded.json")
+                                .is_err()
+                        );
+                        let key = mod_api::__private::particle_named_key(TYPE).unwrap();
+                        assert_eq!(
+                            mod_api::__private::particle_kind(key),
+                            Some(mod_api::__private::ParticleKind::Custom)
+                        );
+                        let mut engine = fixture_engine(&game.pack.source);
+                        let level = ParticleLevel::new(
+                            &lp.common.lv.world,
+                            game.res.facts(),
+                            game.collision,
+                        );
+                        let options = provider.ty.get().unwrap().options(7);
+                        let options =
+                            ParticleOptions::typed(options.typed().unwrap().clone()).unwrap();
+                        engine.create_with_level(Some(&level), &options, [0.0; 3], [0.0; 3]);
+                        engine.tick(&level);
+                        assert_eq!(provider.binds.load(Ordering::Relaxed), 0);
+                        assert!(provider.observed.lock().unwrap().is_empty());
+                        assert!(engine.is_empty());
+                    })
                 });
             });
         });
@@ -590,45 +610,51 @@ mod tests {
             let mods = vec![ModEntry::new("fixture", Box::new(provider.clone()))];
             mod_platform::testing::with_mods(mods.into(), || {
                 with_client_game(|game| {
-                    let _server = logged_client(game);
-                    game.client.particles.0 = fixture_engine(&sprite_description());
-                    let at = [0.0, 100.0, 0.0];
-                    let options = provider.ty.get().unwrap().options(7);
-                    let debris = [ExplosionParticle {
-                        options: ParticleOptions::typed(options.typed().unwrap().clone()).unwrap(),
-                        scaling: 1.0,
-                        speed: 1.0,
-                        weight: 1,
-                    }];
-                    game.client.particles.0.camera = at;
-                    game.client.particles.0.track_explosion(at, 1.0, 1, &debris);
-                    game.particle_fixture_tick();
-                    assert_eq!(provider.observed.lock().unwrap().len(), 1);
-                    provider.observed.lock().unwrap().clear();
+                    game.with_here(|game, lp| {
+                        let _server = logged_client(game, lp);
+                        game.client.particles.0 = fixture_engine(&sprite_description());
+                        let at = [0.0, 100.0, 0.0];
+                        let options = provider.ty.get().unwrap().options(7);
+                        let debris = [ExplosionParticle {
+                            options: ParticleOptions::typed(options.typed().unwrap().clone())
+                                .unwrap(),
+                            scaling: 1.0,
+                            speed: 1.0,
+                            weight: 1,
+                        }];
+                        game.client.particles.0.camera = at;
+                        game.client.particles.0.track_explosion(at, 1.0, 1, &debris);
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(provider.observed.lock().unwrap().len(), 1);
+                        provider.observed.lock().unwrap().clear();
 
-                    game.client.particles.0.track_explosion(at, 1.0, 1, &debris);
-                    game.handle_packet(Clientbound::Respawn(Respawn {
-                        spawn: SpawnInfo {
-                            dimension_type: 0,
-                            dimension: "minecraft:the_nether".into(),
-                            seed: 0,
-                            game_type: 0,
-                            previous_game_type: None,
-                            debug: false,
-                            flat: false,
-                            last_death: None,
-                            portal_cooldown: 0,
-                            sea_level: 32,
-                        },
-                        keep: 0,
-                    }))
-                    .unwrap();
-                    assert_eq!(game.dim.id(), "minecraft:the_nether");
-                    game.client.particles.0.camera = at;
-                    game.client.particles.0.particle_level = 0;
-                    game.particle_fixture_tick();
-                    assert!(provider.observed.lock().unwrap().is_empty());
-                    assert!(game.client.particles.0.is_empty());
+                        game.client.particles.0.track_explosion(at, 1.0, 1, &debris);
+                        game.handle_packet(
+                            lp,
+                            Clientbound::Respawn(Respawn {
+                                spawn: SpawnInfo {
+                                    dimension_type: 0,
+                                    dimension: "minecraft:the_nether".into(),
+                                    seed: 0,
+                                    game_type: 0,
+                                    previous_game_type: None,
+                                    debug: false,
+                                    flat: false,
+                                    last_death: None,
+                                    portal_cooldown: 0,
+                                    sea_level: 32,
+                                },
+                                keep: 0,
+                            }),
+                        )
+                        .unwrap();
+                        assert_eq!(lp.common.lv.dim().id(), "minecraft:the_nether");
+                        game.client.particles.0.camera = at;
+                        game.client.particles.0.particle_level = 0;
+                        game.particle_fixture_tick(lp);
+                        assert!(provider.observed.lock().unwrap().is_empty());
+                        assert!(game.client.particles.0.is_empty());
+                    })
                 });
             });
         });
@@ -643,170 +669,190 @@ mod tests {
             let mods = vec![ModEntry::new("fixture", Box::new(fragment.clone()))];
             mod_platform::testing::with_mods(mods.into(), || {
                 with_client_game(|game| {
-                    let ty = *fragment.ty.get().unwrap();
-                    let vanilla_item =
-                        mod_api::__private::particle_named_key("minecraft:item").unwrap();
-                    let mut registrations = mod_api::ParticleProviderRegistry::default();
-                    native_register_particle_providers(
-                        &RegistrationContext::new(),
-                        &mut registrations,
-                    );
-                    let engine = ParticleEngine::with_test_providers(
-                        &game.pack.source,
-                        &game.client.gui.atlas.sprites,
-                        registrations,
-                    );
-                    game.client.particles.0 = engine;
-                    game.client
-                        .particles
-                        .0
-                        .set_block_state_source(crate::game::particle_block_states);
-                    game.sync_render_hooks();
-                    // No sprite-set JSON is needed: the stack's model chooses the sprite.
-                    assert!(
-                        game.pack
-                            .source
-                            .read("assets/fixture/particles/crumb.json")
-                            .is_err()
-                    );
-                    assert_eq!(mod_api::__private::particle_name(ty.key()), Some(CRUMB));
-                    assert_eq!(
-                        mod_api::__private::particle_override_limiter(ty.key()),
-                        Some(true)
-                    );
-                    assert!(game.client.particles.0.is_item_fragment(ty.key()));
-
-                    let at = [0.5, 100.0, 0.5];
-                    let stack = mod_api::ItemStack::of(
-                        mod_api::__private::item_key("minecraft:apple").unwrap(),
-                    );
-                    let crumb = |game: &crate::game::ClientGame<'_>| {
+                    game.with_here(|game, lp| {
+                        let ty = *fragment.ty.get().unwrap();
+                        let vanilla_item =
+                            mod_api::__private::particle_named_key("minecraft:item").unwrap();
+                        let mut registrations = mod_api::ParticleProviderRegistry::default();
+                        native_register_particle_providers(
+                            &RegistrationContext::new(),
+                            &mut registrations,
+                        );
+                        let engine = ParticleEngine::with_test_providers(
+                            &game.pack.source,
+                            &game.client.gui.atlas.sprites,
+                            registrations,
+                        );
+                        game.client.particles.0 = engine;
                         game.client
                             .particles
                             .0
-                            .live()
-                            .map(|p| {
-                                (
-                                    p.ty,
-                                    game.client.particles.0.snapshot(p).quad.unwrap().sprite,
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    };
+                            .set_block_state_source(crate::game::particle_block_states);
+                        game.sync_render_hooks();
+                        // No sprite-set JSON is needed: the stack's model chooses the sprite.
+                        assert!(
+                            game.pack
+                                .source
+                                .read("assets/fixture/particles/crumb.json")
+                                .is_err()
+                        );
+                        assert_eq!(mod_api::__private::particle_name(ty.key()), Some(CRUMB));
+                        assert_eq!(
+                            mod_api::__private::particle_override_limiter(ty.key()),
+                            Some(true)
+                        );
+                        assert!(game.client.particles.0.is_item_fragment(ty.key()));
 
-                    // A joined client level: a server's particles reach this engine.
-                    let (pipe, _server) = Pipe::pair();
-                    game.connect_local(pipe, "ItemFragmentFixture").unwrap();
-                    game.client.particles.0.camera = at;
-                    game.player = Some(PlayerMotion::new(
-                        game.motion,
-                        Vec3::new(at[0], at[1], at[2]),
-                    ));
+                        let at = [0.5, 100.0, 0.5];
+                        let stack = mod_api::ItemStack::of(
+                            mod_api::__private::item_key("minecraft:apple").unwrap(),
+                        );
+                        let crumb = |game: &crate::game::ClientGame<'_>| {
+                            game.client
+                                .particles
+                                .0
+                                .live()
+                                .map(|p| {
+                                    (
+                                        p.ty,
+                                        game.client.particles.0.snapshot(p).quad.unwrap().sprite,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        };
 
-                    // Minimal particles suppress an ordinary crumb at the same position.
-                    game.client.particles.0.particle_level = 2;
-                    fragment.observed.lock().unwrap().clear();
-                    let host: &mut dyn ClientHost = game;
-                    let ordinary = host.item_particle_options(&stack).unwrap();
-                    assert!(host.add_particle(&ordinary, at, [0.0; 3]));
-                    game.particle_fixture_tick();
-                    assert!(crumb(game).is_empty());
-                    assert_eq!(*fragment.observed.lock().unwrap(), [vanilla_item]);
+                        // A joined client level: a server's particles reach this engine.
+                        let (pipe, _server) = Pipe::pair();
+                        game.connect_local(lp, pipe, "ItemFragmentFixture").unwrap();
+                        game.client.particles.0.camera = at;
+                        lp.common.pl.player.set_live(PlayerMotion::new(
+                            game.motion,
+                            Vec3::new(at[0], at[1], at[2]),
+                        ));
 
-                    // Local spawns override Minimal and report the custom key to client_particle_add.
-                    fragment.observed.lock().unwrap().clear();
-                    let host: &mut dyn ClientHost = game;
-                    assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
-                    game.particle_fixture_tick();
-                    assert_eq!(crumb(game), [(ParticleType::Item, "item/apple".into())]);
-                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
+                        // Minimal particles suppress an ordinary crumb at the same position.
+                        game.client.particles.0.particle_level = 2;
+                        fragment.observed.lock().unwrap().clear();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        let ordinary = host.item_particle_options(&stack).unwrap();
+                        assert!(host.add_particle(&ordinary, at, [0.0; 3]));
+                        game.particle_fixture_tick(lp);
+                        assert!(crumb(game).is_empty());
+                        assert_eq!(*fragment.observed.lock().unwrap(), [vanilla_item]);
 
-                    // Vanilla's item-stack option over the same registered key.
-                    fragment.observed.lock().unwrap().clear();
-                    let host: &mut dyn ClientHost = game;
-                    assert!(host.add_particle(
-                        &mod_api::ParticleOptions::item_stack(ty.key(), stack.clone()),
-                        at,
-                        [0.0; 3]
-                    ));
-                    game.particle_fixture_tick();
-                    assert_eq!(crumb(game).len(), 2);
-                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
+                        // Local spawns override Minimal and report the custom key to client_particle_add.
+                        fragment.observed.lock().unwrap().clear();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(crumb(game), [(ParticleType::Item, "item/apple".into())]);
+                        assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
 
-                    // Packet delivery resolves the stack locally and reports the custom key.
-                    let value = ty.options(stack.clone()).typed().unwrap().clone();
-                    let bytes = mod_api::__private::encode_particle_stream(
-                        &value,
-                        sunrise_protocol::frame::MAX_UNCOMPRESSED,
-                    )
-                    .unwrap();
-                    let packet = LevelParticles {
-                        particle: Particle {
-                            id: MOD_PARTICLE_ID,
-                            data: Some(ParticleData::Mod {
-                                name: CRUMB.into(),
-                                options: bytes,
-                            }),
-                        },
-                        override_limiter: false,
-                        always_show: false,
-                        pos: at,
-                        dist: [0.0; 3],
-                        max_speed: [0.0; 3],
-                        count: 1,
-                        randomization: 0,
-                    };
-                    fragment.observed.lock().unwrap().clear();
-                    game.remote_level_particles(&packet);
-                    game.particle_fixture_tick();
-                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
-                    assert_eq!(
-                        crumb(game),
-                        std::array::from_fn::<_, 3, _>(|_| (
-                            ParticleType::Item,
-                            "item/apple".to_owned()
-                        ))
-                    );
+                        // Vanilla's item-stack option over the same registered key.
+                        fragment.observed.lock().unwrap().clear();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        assert!(host.add_particle(
+                            &mod_api::ParticleOptions::item_stack(ty.key(), stack.clone()),
+                            at,
+                            [0.0; 3]
+                        ));
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(crumb(game).len(), 2);
+                        assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
 
-                    // client_particle_add cancels both local and packet spawns for the custom key.
-                    fragment.cancel_crumb.store(true, Ordering::Relaxed);
-                    fragment.observed.lock().unwrap().clear();
-                    let host: &mut dyn ClientHost = game;
-                    assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
-                    game.remote_level_particles(&packet);
-                    game.particle_fixture_tick();
-                    assert_eq!(*fragment.observed.lock().unwrap(), [ty.key(), ty.key()]);
-                    assert_eq!(crumb(game).len(), 3);
-                    fragment.cancel_crumb.store(false, Ordering::Relaxed);
-
-                    // A stack this client cannot draw is refused, not drawn as something else.
-                    let mut too_many = stack.clone();
-                    too_many.set_count(99).unwrap();
-                    let host: &mut dyn ClientHost = game;
-                    assert!(!host.add_particle(&ty.options(too_many), at, [0.0; 3]));
-                    game.particle_fixture_tick();
-                    assert_eq!(crumb(game).len(), 3);
-
-                    // The stack's own components choose the model the client resolves.
-                    let mut overridden = stack;
-                    overridden
-                        .set_components(mod_api::Compound::from([(
-                            "minecraft:item_model".into(),
-                            mod_api::Tag::String("minecraft:stick".into()),
-                        )]))
+                        // Packet delivery resolves the stack locally and reports the custom key.
+                        let value = ty.options(stack.clone()).typed().unwrap().clone();
+                        let bytes = mod_api::__private::encode_particle_stream(
+                            &value,
+                            sunrise_protocol::frame::MAX_UNCOMPRESSED,
+                        )
                         .unwrap();
-                    let host: &mut dyn ClientHost = game;
-                    assert!(host.add_particle(&ty.options(overridden), at, [0.0; 3]));
-                    game.particle_fixture_tick();
-                    assert_eq!(
-                        crumb(game)
-                            .into_iter()
-                            .filter(|crumb| crumb.1 == "item/stick")
-                            .count(),
-                        1,
-                        "{:?}",
-                        crumb(game)
-                    );
+                        let packet = LevelParticles {
+                            particle: Particle {
+                                id: MOD_PARTICLE_ID,
+                                data: Some(ParticleData::Mod {
+                                    name: CRUMB.into(),
+                                    options: bytes,
+                                }),
+                            },
+                            override_limiter: false,
+                            always_show: false,
+                            pos: at,
+                            dist: [0.0; 3],
+                            max_speed: [0.0; 3],
+                            count: 1,
+                            randomization: 0,
+                        };
+                        fragment.observed.lock().unwrap().clear();
+                        game.remote_level_particles(lp, &packet);
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(*fragment.observed.lock().unwrap(), [ty.key()]);
+                        assert_eq!(
+                            crumb(game),
+                            std::array::from_fn::<_, 3, _>(|_| (
+                                ParticleType::Item,
+                                "item/apple".to_owned()
+                            ))
+                        );
+
+                        // client_particle_add cancels both local and packet spawns for the custom key.
+                        fragment.cancel_crumb.store(true, Ordering::Relaxed);
+                        fragment.observed.lock().unwrap().clear();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        assert!(host.add_particle(&ty.options(stack.clone()), at, [0.0; 3]));
+                        game.remote_level_particles(lp, &packet);
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(*fragment.observed.lock().unwrap(), [ty.key(), ty.key()]);
+                        assert_eq!(crumb(game).len(), 3);
+                        fragment.cancel_crumb.store(false, Ordering::Relaxed);
+
+                        // A stack this client cannot draw is refused, not drawn as something else.
+                        let mut too_many = stack.clone();
+                        too_many.set_count(99).unwrap();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        assert!(!host.add_particle(&ty.options(too_many), at, [0.0; 3]));
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(crumb(game).len(), 3);
+
+                        // The stack's own components choose the model the client resolves.
+                        let mut overridden = stack;
+                        overridden
+                            .set_components(mod_api::Compound::from([(
+                                "minecraft:item_model".into(),
+                                mod_api::Tag::String("minecraft:stick".into()),
+                            )]))
+                            .unwrap();
+                        let host: &mut dyn ClientHost = &mut crate::game::client_side::ClientAt {
+                            g: &mut *game,
+                            lp: &mut *lp,
+                        };
+                        assert!(host.add_particle(&ty.options(overridden), at, [0.0; 3]));
+                        game.particle_fixture_tick(lp);
+                        assert_eq!(
+                            crumb(game)
+                                .into_iter()
+                                .filter(|crumb| crumb.1 == "item/stick")
+                                .count(),
+                            1,
+                            "{:?}",
+                            crumb(game)
+                        );
+                    });
                 });
             });
         });
