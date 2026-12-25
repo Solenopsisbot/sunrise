@@ -2,8 +2,8 @@
 
 pub trait Hooks {
     /// A hopper or a dropper is about to move one item between containers, a composter's
-    /// bone meal included (`HopperBlockEntity.ejectItems` and `suckInItems`,
-    /// `DropperBlock.dispenseFrom` into a container). Set `cancel` to leave it in its source slot;
+    /// bone meal included (`HopperBlockEntity::ejectItems` and `suckInItems`,
+    /// `DropperBlock::dispenseFrom` into a container). Set `cancel` to leave it in its source slot;
     /// a dropper whose target container is refused keeps the item and drops nothing. A full
     /// target is not asked about. A chest
     /// boat or minecart is reported at the block it is in.

@@ -63,6 +63,9 @@ impl WorldFields {
         self.blender = Some(blender);
         self
     }
+    pub(super) fn field_sampler(&self, field: WorldField) -> Option<&Arc<dyn DensitySampler>> {
+        self.samplers[field as usize].as_ref()
+    }
 }
 impl SamplerContext {
     pub fn with_world_fields(mut self, fields: WorldFields) -> Self {
@@ -93,6 +96,12 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn fused_node(&self) -> Option<FusedNode<'_>> {
+        Some(FusedNode::ContextBound {
+            field: self.field,
+            fallback: &self.fallback,
+        })
+    }
     fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
         Some((1, vec![&self.fallback]))
     }

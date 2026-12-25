@@ -10,7 +10,7 @@ mod player_init;
 mod pose_update;
 use crate::{
     Result, assets::Assets, collisions::SceneCollisions, living_attributes::attribute_error,
-    mobs::LivingLend, world::World,
+    mobs::LivingLend, store::entity_store::SyncBits, world::World,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -172,20 +172,22 @@ pub struct MotionResources {
     player_movement_speed: AttributeId,
     initial_player_health: crate::health::PlayerHealth,
     pub blocks: BoundMovementProperties,
+    // LOOKUP
     pub climbable: BTreeSet<String>,
     /// The bound BlockTags.CAUSES_SUFFOCATION predicate input.
-    pub causes_suffocation: BTreeSet<String>,
+    pub causes_suffocation: BTreeSet<String>, // LOOKUP
     /// `BlockTags.SOUL_SPEED_BLOCKS`: what Soul Speed's effects look for.
-    pub soul_speed_blocks: BTreeSet<String>,
+    pub soul_speed_blocks: BTreeSet<String>, // LOOKUP
     /// `LivingEntity.onClimbable` tags plus open trapdoors above a ladder.
     pub climbing: ClimbingRegistry<'static>,
+    // LOOKUP
     pub fall_reset: BTreeSet<String>,
     /// `BlockTags.INSIDE_STEP_SOUND_BLOCKS`.
-    pub inside_step_sound: BTreeSet<String>,
+    pub inside_step_sound: BTreeSet<String>, // LOOKUP
     /// `BlockTags.COMBINATION_STEP_SOUND_BLOCKS`.
-    pub combination_step_sound: BTreeSet<String>,
+    pub combination_step_sound: BTreeSet<String>, // LOOKUP
     /// `BlockTags.CRYSTAL_SOUND_BLOCKS`: blocks that chime under footsteps.
-    pub crystal_sound: BTreeSet<String>,
+    pub crystal_sound: BTreeSet<String>, // LOOKUP
     pub landing: BlockLandingRegistry,
     pub health: crate::health::HealthResources,
     pub fluids: FluidResources,
@@ -233,9 +235,11 @@ impl MotionResources {
             player_init::load_player_attributes(root, finalize_attributes)?;
         let file = BlockTableFile::open(&root.join("movement-properties.nbt"), assets.registry)?;
         let properties = MovementProperties::from_table(file.table("movement")?)?;
+        // LOOKUP
         let bundle: BTreeMap<String, String> =
             sunrise_world::json_file::read(&root.join("block-tags.json"))?;
         let mut definitions = TagDefinitions::with_conventions("block")?;
+        // ORDER-FREE: each tag is bound by name into sorted sets, never by file order.
         for (name, text) in bundle {
             definitions.apply_json(&name, "vanilla", &text)?;
         }
@@ -525,7 +529,7 @@ pub struct PlayerMotion {
     pub local_crouching: bool,
     pub pose: crate::pose::Pose,
     /// A pose a mod holds (`EntityRef::set_pose` with `hold`): `update_player_pose` keeps it
-    /// instead of taking `Player.getDesiredPose`, until the mod releases it.
+    /// instead of taking `Player::getDesiredPose`, until the mod releases it.
     pub held_pose: Option<crate::pose::Pose>,
     pub dimensions: crate::pose::Dimensions,
     /// What `entity_size` answered for this body's pose and vanilla size (see
@@ -561,8 +565,7 @@ pub struct PlayerMotion {
     /// amethyst chime grows with steps taken close together.
     pub crystal_sound_intensity: f32,
     pub last_crystal_sound_play_tick: i32,
-    pub needs_sync: bool,
-    pub sync_position: bool,
+    pub sync: SyncBits,
     /// Moved by an ender pearl (`ServerPlayer.teleport`): a server sends the
     /// position packet even when the player lands where they stood. The
     /// server takes it at the end of a guest's turn.
@@ -572,6 +575,8 @@ pub struct PlayerMotion {
     /// keeps its motion, an absolute one is a zero change. Read with
     /// `teleported` at the end of a guest's turn.
     pub teleported_delta: [bool; 3],
+    /// How many teleports have been queued for the turn's end: it only grows, so a replaced one shows.
+    pub teleport_seq: u64,
     pub events: Vec<MotionEvent>,
     pub attributes: LiveAttributes<Box<dyn sunrise_world::attributes::live::Identities>>,
     walking_speed_attribute: Key,
@@ -631,12 +636,41 @@ pub struct PlayerMotion {
     pub collision_exclusions: sunrise_world::collision_exclusions::CollisionExclusions,
 }
 impl PlayerMotion {
+    /// Queues a position packet for the turn's end, replacing one still waiting.
+    pub fn queue_teleport(&mut self, delta: [bool; 3]) {
+        self.teleported = true;
+        self.teleported_delta = delta;
+        self.teleport_seq += 1;
+    }
+
     pub fn reset_fall_distance(&mut self) {
         if std::mem::take(&mut self.record_fall_reset) {
             self.events
                 .push(MotionEvent::FallDistanceReset(self.position));
         }
         self.fall_distance = 0.0;
+    }
+
+    pub fn sync_bits(&self) -> SyncBits {
+        self.sync | self.health.sync
+    }
+
+    pub fn request_sync(&mut self, bits: SyncBits) {
+        self.sync
+            .insert(bits & (SyncBits::NEEDS | SyncBits::POSITION));
+        self.health.request_sync(bits & SyncBits::VELOCITY);
+    }
+
+    pub fn ack_sync(&mut self, consumed: SyncBits) {
+        self.sync.remove(consumed);
+        self.health.ack_sync(consumed);
+    }
+
+    pub fn take_sync(&mut self) -> SyncBits {
+        let bits = self.sync | self.health.sync;
+        self.sync = SyncBits::EMPTY;
+        self.health.sync = SyncBits::EMPTY;
+        bits
     }
 
     /// `Entity.setDeltaMovement`: keep only finite values.
@@ -715,12 +749,13 @@ impl PlayerMotion {
     /// `BaseFireBlock.fireIgnite` for a player: advances the fire delay or adds
     /// 1..=2 ticks, ignites for 8s scaled by `burning_time`, clamps for
     /// invulnerable players, and clears freeze when lit.
-    pub fn fire_ignite_contact(&mut self, random: &mut impl sunrise_core::random::RandomSource) {
+    pub fn fire_ignite_contact(&mut self) {
         if self.mod_fire_immune {
             return;
         }
         if let Ok(multiplier) = self.attribute("minecraft:burning_time") {
-            let ticks = environment::ignite_contact(self.fire_ticks, true, random, multiplier);
+            let ticks =
+                environment::ignite_contact(self.fire_ticks, true, &mut self.random, multiplier);
             self.set_remaining_fire_ticks(ticks);
         }
         if self.fire_ticks >= 0 {
@@ -1063,6 +1098,10 @@ pub struct MotionWorld<'p, 'w, 'r> {
     pub entities: &'w [Aabb],
     pub player: &'p mut PlayerMotion,
     pub scene: &'w mut World,
+    /// The server's game time this tick.
+    pub game_time: i64,
+    /// The server's game rules and difficulty the player's health reads.
+    pub health_rules: crate::world::HealthRules,
     pub assets: &'r Assets,
     pub collision_binding: &'w BlockCollisionRegistry<'r>,
     pub resources: &'w MotionResources,
@@ -1070,6 +1109,8 @@ pub struct MotionWorld<'p, 'w, 'r> {
     pub health: &'w crate::health::HealthResources,
     /// Authoritative merged tags, absent on client prediction.
     pub tag_items: Option<&'w crate::items::Items>,
+    /// The owning world's damage-type tags: the damage a hit of this tick takes reads them.
+    pub damage_tags: &'w sunrise_game_data::tags::TagGeneration,
     /// What the motion value hooks are given: the side that owns this player's
     /// tick builds it (server, or the client for its own prediction and replay).
     pub loop_context: &'w LoopContext,
@@ -1271,13 +1312,13 @@ impl MovementEmissionWorld for MotionWorld<'_, '_, '_> {
         if self.resources.crystal_sound.contains(name)
             && tick >= self.player.last_crystal_sound_play_tick + 20
         {
-            // Entity.playAmethystStepSound (the level random stands in for
-            // the entity's).
+            // Entity.playAmethystStepSound draws the player's own random.
             let elapsed = f64::from(tick - self.player.last_crystal_sound_play_tick);
-            let decayed = self.player.crystal_sound_intensity * 0.997_f64.powf(elapsed) as f32;
+            let decay = sunrise_core::jmath::pow(0.997, elapsed) as f32;
+            let decayed = self.player.crystal_sound_intensity * decay;
             let intensity = 1.0_f32.min(decayed + 0.07);
             self.player.crystal_sound_intensity = intensity;
-            let pitch = 0.5 + intensity * self.scene.random.next_float() * 1.2;
+            let pitch = 0.5 + intensity * self.player.random.next_float() * 1.2;
             let volume = 0.1 + intensity * 1.2;
             self.player
                 .events
@@ -1294,8 +1335,7 @@ impl MovementEmissionWorld for MotionWorld<'_, '_, '_> {
     fn next_step(&mut self) -> Result<f32> {
         Ok(self.player.steps.next_step())
     }
-    /// `Entity.waterSwimSound` and `playSwimSound` (the level random stands
-    /// in for the entity's, as for the splash).
+    /// `Entity.waterSwimSound` and `playSwimSound`, drawn from the player's own random.
     #[inline]
     fn water_swim_sound(&mut self) -> Result<()> {
         let v = self.player.velocity;
@@ -1304,7 +1344,7 @@ impl MovementEmissionWorld for MotionWorld<'_, '_, '_> {
                 as f32
                 * 0.35,
         );
-        let random = &mut self.scene.random;
+        let random = &mut self.player.random;
         let pitch = 1.0 + (random.next_float() - random.next_float()) * 0.4;
         self.player.events.push(MotionEvent::Swim { volume, pitch });
         Ok(())
@@ -1392,10 +1432,13 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
         Ok(crate::block_contact::bounce(
             &mut crate::health::DamageLevel::of(
                 &mut *self.scene,
+                self.game_time,
                 self.assets.registry,
                 self.tag_items,
                 self.block_registries,
                 self.damage_hooks,
+                self.damage_tags,
+                &crate::mobs::EmptyRides,
             ),
             crate::block_contact::Contact {
                 entity: self.player.entity_id,
@@ -1413,7 +1456,7 @@ impl RestitutionWorld for MotionWorld<'_, '_, '_> {
     }
     #[inline]
     fn mark_position_for_sync(&mut self) {
-        self.player.sync_position = true;
+        self.player.sync.insert(SyncBits::POSITION);
     }
     #[inline]
     fn set_velocity(&mut self, value: Vec3) -> Result<()> {
@@ -1519,7 +1562,7 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
     }
     #[inline]
     fn mark_needs_sync(&mut self) {
-        self.player.needs_sync = true;
+        self.player.sync.insert(SyncBits::NEEDS);
     }
     #[inline]
     fn no_gravity(&mut self) -> Result<bool> {
@@ -1727,6 +1770,7 @@ pub struct PlayerBlockWalk {
     pass: BlockPass,
     movements: Vec<sunrise_world::entity_move::MovementRecord>,
     sweep: crate::block_contact::MovementSweep,
+    // LOOKUP
     visited: crate::fast_hash::FxHashSet<i64>,
     effects: mod_api::InsideEffects,
 }
@@ -1908,14 +1952,17 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         let Some(id) = id else {
             return false;
         };
-        let rules = self.m.scene.health_rules;
+        let rules = self.m.health_rules;
         match self.m.player.hurt(
             &mut crate::health::DamageLevel::of(
                 self.m.scene,
+                self.m.game_time,
                 self.m.assets.registry,
                 self.m.tag_items,
                 self.m.block_registries,
                 self.m.damage_hooks,
+                self.m.damage_tags,
+                &crate::mobs::EmptyRides,
             )
             .with_player_equipment(self.m.side.player_equipment()),
             self.m.health,
@@ -1970,7 +2017,7 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
                 self.m.player.ticks_frozen = 0;
             }
             mod_api::InsideEffect::FireIgnite => {
-                self.m.player.fire_ignite_contact(&mut self.m.scene.random);
+                self.m.player.fire_ignite_contact();
             }
             mod_api::InsideEffect::LavaIgnite => {
                 if !self.m.player.mod_fire_immune
@@ -2198,6 +2245,14 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+pub(crate) static TEST_DAMAGE_TAGS: std::sync::LazyLock<sunrise_game_data::tags::TagGeneration> =
+    std::sync::LazyLock::new(|| sunrise_entity_data::damage::test_generation(&[]));
+
+#[cfg(test)]
+pub(crate) static TEST_ITEMS: std::sync::LazyLock<crate::items::Items> =
+    std::sync::LazyLock::new(crate::items::Items::empty);
 
 #[cfg(test)]
 mod tests {
@@ -2442,16 +2497,19 @@ mod tests {
         let _recording = record_jumps();
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             // The player fires on either side; a client one stays off the menu test's server count.
             loop_context: &crate::test_resources::loop_context(
                 sunrise_world::native_load_context::LoopSide::Client,
             ),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -2483,13 +2541,16 @@ mod tests {
         )];
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &entities,
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -2516,13 +2577,16 @@ mod tests {
         let mut tick = |player: &mut PlayerMotion, keys| {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &entities,
                 player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2603,13 +2667,16 @@ mod tests {
         for _ in 0..30 {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2625,13 +2692,16 @@ mod tests {
         for _ in 0..10 {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2659,13 +2729,16 @@ mod tests {
         let mut tick = |player: &mut PlayerMotion| {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2707,13 +2780,16 @@ mod tests {
         let mut tick = |player: &mut PlayerMotion| {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2762,13 +2838,16 @@ mod tests {
             player.fire_ticks = fire;
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2832,13 +2911,16 @@ mod tests {
                 });
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2897,13 +2979,16 @@ mod tests {
                 });
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -2955,13 +3040,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -2975,13 +3063,16 @@ mod tests {
         let from = player.position;
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -2994,13 +3085,16 @@ mod tests {
         let mut away = PlayerMotion::new(resources, Vec3::new(22.5, 4.0, 20.5));
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut away,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3034,13 +3128,16 @@ mod tests {
         let tick = |player: &mut PlayerMotion, scene: &mut World| {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player,
                 scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3109,17 +3206,20 @@ mod tests {
         let mut player = PlayerMotion::new(resources, at);
         let mut found = 0;
         for seed in 0..64 {
-            scene.random.set_seed(seed);
+            player.random.set_seed(seed);
             player.events.clear();
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3146,16 +3246,19 @@ mod tests {
             assert_eq!(velocity.y, f64::from(0.05_f32));
         }
         player.events.clear();
-        scene.random.set_seed(1);
+        player.random.set_seed(1);
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3168,13 +3271,16 @@ mod tests {
         player.events.clear();
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3198,13 +3304,16 @@ mod tests {
         let mut travel = |player: &mut PlayerMotion| {
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3274,13 +3383,16 @@ mod tests {
         player.carry_client_movement(Vec3::new(1.2, 0.0, 0.0));
         MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3329,13 +3441,16 @@ mod tests {
         );
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: &loop_context,
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3382,13 +3497,16 @@ mod tests {
         player.ground.on_ground = true;
         let mut world = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -3426,13 +3544,16 @@ mod tests {
                 sunrise_game_data::move_input::spectator_flying_speed(player.flying_speed, steps);
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3487,13 +3608,16 @@ mod tests {
             for _ in 0..4 {
                 MotionWorld {
                     side: crate::motion::dry_side(),
-                    tag_items: None,
+                    tag_items: Some(&crate::motion::TEST_ITEMS),
                     block_registries: None,
                     loop_context: crate::test_resources::server_loop_context(),
                     damage_hooks: &crate::health::DamageHooks::NONE,
+                    damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                     entities: &[],
                     player: &mut player,
                     scene: &mut scene,
+                    game_time: 0,
+                    health_rules: crate::world::HealthRules::default(),
                     assets,
                     collision_binding: binding,
                     resources,
@@ -3611,12 +3735,13 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
-        let mut test_level = crate::health::TestLevel::new(0);
-        let level = &mut test_level.level();
         let Some(v) = crate::test_fixtures::vanilla() else {
             eprintln!("skipped damage regression: prepared resources unavailable");
             return;
         };
+        let mut test_level =
+            crate::health::TestLevel::new(0).with_items(crate::items::Items::empty());
+        let level = &mut test_level.level();
         let resources = &v.motion;
         for name in ["on_fire", "in_fire", "lava"] {
             let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
@@ -3849,13 +3974,16 @@ mod tests {
             player.velocity = Vec3::new(0.4, -0.3, 1.1);
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3888,13 +4016,16 @@ mod tests {
             player.fall_distance = 30.0;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3941,13 +4072,16 @@ mod tests {
             player.fall_distance = 30.0;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -3981,13 +4115,16 @@ mod tests {
             player.local_spectator = spectator;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4015,13 +4152,16 @@ mod tests {
             player.fall_distance = 30.0;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4070,13 +4210,16 @@ mod tests {
             player.status.slow_falling = slow_falling;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4110,13 +4253,16 @@ mod tests {
         player.auto_spin_attack_dmg = 8.0;
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4154,13 +4300,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 10.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4207,13 +4356,16 @@ mod tests {
         assert_eq!(player.dimensions.eye_height, 0.4);
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4245,13 +4397,16 @@ mod tests {
             player.yaw = yaw;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4283,13 +4438,16 @@ mod tests {
             player.fall_distance = 3.0;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4320,13 +4478,16 @@ mod tests {
         player.set_pose(crate::pose::Pose::Swimming).unwrap();
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4392,13 +4553,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4441,13 +4605,16 @@ mod tests {
             player.spin_targets = target.map(|b| (7, b)).into_iter().collect();
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -4479,13 +4646,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.2, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4529,13 +4699,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.2, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4599,13 +4772,16 @@ mod tests {
         }
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4869,13 +5045,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -4970,13 +5149,16 @@ mod tests {
             player.fall_distance = 8.0;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5023,13 +5205,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5038,13 +5223,16 @@ mod tests {
         w.player.air = 123;
         w.player.client_side = true;
         w.player.respiration = 3;
-        let mut untouched_random = w.scene.random.clone();
+        let mut untouched_random = w.player.random.clone();
         for _ in 0..10 {
             w.fluid_base_tick().unwrap();
             w.tick_environment_damage().unwrap();
         }
         assert_eq!(w.player.air, 123);
-        assert_eq!(w.scene.random.next_double(), untouched_random.next_double());
+        assert_eq!(
+            w.player.random.next_double(),
+            untouched_random.next_double()
+        );
         w.player.client_side = false;
         w.player.respiration = 0;
         for _ in 0..10 {
@@ -5067,13 +5255,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5153,13 +5344,16 @@ mod tests {
             player.ground.on_ground = true;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5210,13 +5404,16 @@ mod tests {
             player.ground.on_ground = true;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5248,13 +5445,16 @@ mod tests {
             for _ in 0..ticks {
                 MotionWorld {
                     side: crate::motion::dry_side(),
-                    tag_items: None,
+                    tag_items: Some(&crate::motion::TEST_ITEMS),
                     block_registries: None,
                     loop_context: crate::test_resources::server_loop_context(),
                     damage_hooks: &crate::health::DamageHooks::NONE,
+                    damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                     entities: &[],
                     player: &mut *player,
                     scene: &mut scene,
+                    game_time: 0,
+                    health_rules: crate::world::HealthRules::default(),
                     assets,
                     collision_binding: binding,
                     resources,
@@ -5320,13 +5520,16 @@ mod tests {
             let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5371,13 +5574,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5429,13 +5635,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5481,13 +5690,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5531,13 +5743,16 @@ mod tests {
         player.flying_speed = 0.0;
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5584,13 +5799,16 @@ mod tests {
         let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 10.0, 20.5));
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5647,13 +5865,16 @@ mod tests {
         player.fall_flying = true;
         let mut w = MotionWorld {
             side: crate::motion::dry_side(),
-            tag_items: None,
+            tag_items: Some(&crate::motion::TEST_ITEMS),
             block_registries: None,
             loop_context: crate::test_resources::server_loop_context(),
             damage_hooks: &crate::health::DamageHooks::NONE,
+            damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
             entities: &[],
             player: &mut player,
             scene: &mut scene,
+            game_time: 0,
+            health_rules: crate::world::HealthRules::default(),
             assets,
             collision_binding: binding,
             resources,
@@ -5690,13 +5911,16 @@ mod tests {
             player.client_side = client_side;
             MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5750,13 +5974,16 @@ mod tests {
             for _ in 0..ticks {
                 MotionWorld {
                     side: crate::motion::dry_side(),
-                    tag_items: None,
+                    tag_items: Some(&crate::motion::TEST_ITEMS),
                     block_registries: None,
                     loop_context: crate::test_resources::server_loop_context(),
                     damage_hooks: &crate::health::DamageHooks::NONE,
+                    damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                     entities: &[],
                     player,
                     scene: &mut scene,
+                    game_time: 0,
+                    health_rules: crate::world::HealthRules::default(),
                     assets,
                     collision_binding: binding,
                     resources,
@@ -5815,13 +6042,16 @@ mod tests {
             player.shift_key_down = sneaking;
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5857,13 +6087,16 @@ mod tests {
             player.velocity = Vec3::new(0.1, 0.0, 0.0);
             let mut w = MotionWorld {
                 side: crate::motion::dry_side(),
-                tag_items: None,
+                tag_items: Some(&crate::motion::TEST_ITEMS),
                 block_registries: None,
                 loop_context: crate::test_resources::server_loop_context(),
                 damage_hooks: &crate::health::DamageHooks::NONE,
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                 entities: &[],
                 player: &mut player,
                 scene: &mut scene,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 assets,
                 collision_binding: binding,
                 resources,
@@ -5930,14 +6163,17 @@ mod tests {
                         entities: &[],
                         player: &mut player,
                         scene: &mut scene,
+                        game_time: 0,
+                        health_rules: crate::world::HealthRules::default(),
                         assets: &assets,
                         collision_binding: &collision,
                         resources: &resources,
                         health,
-                        tag_items: None,
+                        tag_items: Some(&crate::motion::TEST_ITEMS),
                         block_registries: None,
                         loop_context: crate::test_resources::server_loop_context(),
                         damage_hooks: &crate::health::DamageHooks::NONE,
+                        damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
                     },
                     7.0,
                     1.0,
@@ -5988,6 +6224,9 @@ mod tests {
                 *slot.lock().unwrap() = Some(view.lava_hurt());
             });
             let mut w = MotionWorld {
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
                 side: crate::motion::dry_side(),
                 entities: &[],
                 player,

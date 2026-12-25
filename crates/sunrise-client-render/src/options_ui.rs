@@ -3942,7 +3942,6 @@ impl OptionsUi {
                 if let Some(code) = self.language_choice.take()
                     && code != s.language
                 {
-                    s.language = code.clone();
                     events.push(Event::Language(code));
                 }
             }
@@ -7801,7 +7800,7 @@ mod tests {
 
     /// `LanguageSelectionList.Entry.keyPressed`: the selection key picks the
     /// row's language and finishes the screen in one press (`onDone`), so the
-    /// page is gone after Enter and the language is already applied.
+    /// page is gone after Enter and the language is requested, left to the publisher to apply.
     #[test]
     fn the_selection_key_picks_a_language_and_finishes_the_page() {
         use winit::keyboard::KeyCode;
@@ -7836,7 +7835,10 @@ mod tests {
             ui.focus = Some(FocusId::Lang(code.clone()));
             ui.focus_from_keyboard = true;
             let events = ui.key(&mut s, &atlas, key, None);
-            assert_eq!(s.language, code, "{key:?} applies the row's language");
+            assert_ne!(
+                s.language, code,
+                "{key:?} leaves the setting to the publisher"
+            );
             assert!(events.contains(&Event::Language(code.clone())), "{key:?}");
             assert_eq!(ui.page(), Page::Main, "{key:?} finishes the language page");
         }
@@ -8419,7 +8421,7 @@ mod tests {
         let events = ui.back(&mut s);
         assert!(events.contains(&Event::Language("de_de".into())));
         assert!(events.contains(&Event::Close));
-        assert_eq!(s.language, "de_de");
+        assert_eq!(s.language, "en_us", "the publisher commits the setting");
     }
 
     /// Every setting a player reaches, from the Options screen through every button that opens

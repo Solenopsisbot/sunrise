@@ -1,8 +1,8 @@
 //! The `player_item_frame_change` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// A server player is about to change an item frame (`ItemFrame.interact`, and the player's
-    /// hit through `ItemFrame.hurtServer`), before the frame, the player's hand, any sound,
+    /// A server player is about to change an item frame (`ItemFrame::interact`, and the player's
+    /// hit through `ItemFrame::hurtServer`), before the frame, the player's hand, any sound,
     /// comparator output or game event changes. `action` is `put` (the held item goes in; the
     /// click does not reach this hook in a frame that already holds one), `rotate`,
     /// `remove_item` or `break`. `item` is the item the click puts in (`put`), the item the frame

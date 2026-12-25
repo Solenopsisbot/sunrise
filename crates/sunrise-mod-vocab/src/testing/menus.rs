@@ -14,8 +14,8 @@ fn next_generation() -> u64 {
     NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
-fn player_key(player: PlayerRef) -> (u128, u32) {
-    (player.uuid(), player.entity().id())
+fn player_key(player: PlayerRef) -> (u128, u64) {
+    (player.uuid(), player.record().get())
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
@@ -48,10 +48,10 @@ pub struct FakeMenus {
     open: BTreeMap<u128, FakeModMenu>,
     /// Opens and closes requested inside a transaction, settled in order at root commit.
     staged: Vec<PendingMenuAction>,
-    /// Each player identity's last window id (`ServerPlayer.containerCounter`).
-    counters: BTreeMap<(u128, u32), i32>,
+    /// Each player identity's last window id (`ServerPlayer::containerCounter`).
+    counters: BTreeMap<(u128, u64), i32>,
     /// Each player identity's live menu generation, unique across fakes.
-    generations: BTreeMap<(u128, u32), u64>,
+    generations: BTreeMap<(u128, u64), u64>,
     /// Baseline generation for players with no open or closed menu yet on this fake.
     base_generation: u64,
     /// Next negative window id for staged open handles.
@@ -675,7 +675,8 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        host.players.get_mut(1).unwrap().entity = 20;
+        host.players = Default::default();
+        host.join(1, 20);
         let changed = host.player(1).unwrap();
         assert!(player.container_menu(&host).is_none());
         assert!(host.menus.for_player(changed).is_none());

@@ -1,13 +1,15 @@
-//! A mod can refuse an item on each route into a container that is not a menu click: an item
-//! frame, a composter (a player's click, a hopper) and a dropper. A refused move changes nothing:
-//! no placement, no sound, no stack change and no composter level; an allowed one is vanilla.
+//! A mod can refuse an item on each non-menu route into a container: an item frame, a composter and a dropper.
 use mod_api::{
-    CompostItemEvent, Flow, Hooks, InventoryMoveItemEvent, PlayerItemFrameChangeEvent, ServerHost,
+    CompostItemEvent, EntityId, Flow, Hooks, InventoryMoveItemEvent, PlayerItemFrameChangeEvent,
+    ServerHost,
 };
 use std::sync::{Arc, Mutex};
+use sunrise_core::geometry::{Aabb, Vec3};
 use sunrise_core::position::BlockPos;
 use sunrise_gameplay::game::native_entity_refs::tests::with_game_at;
+use sunrise_gameplay::game::server_side::ServerTurn;
 use sunrise_gameplay::game::server_side::composter::ComposterUse;
+use sunrise_gameplay::game::server_side::entity_io::admit_loaded_body;
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 use sunrise_gameplay_common::hoppers::Pos;
 use sunrise_items::items::ItemStack;
@@ -16,6 +18,9 @@ use sunrise_level::{
     containers::{BlockEntity, HOPPER_SLOTS},
 };
 use sunrise_sim::entities::ItemFrame;
+use sunrise_sim::store::base::{DEFAULT_MAX_AIR, EntityBase};
+use sunrise_sim::store::cold::ColdBase;
+use sunrise_sim::store::entity_store::FamilyBody;
 
 const PIE: &str = "minecraft:pumpkin_pie";
 
@@ -76,7 +81,7 @@ impl Hooks for Refuser {
 /// A server game with the refusing mod loaded and an empty column; `test` gets what the mod heard.
 fn with_refuser(
     refuse: Refuse,
-    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>, &Mutex<Vec<String>>),
+    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>, &mut ServerTurn, &Mutex<Vec<String>>),
 ) {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
@@ -89,25 +94,35 @@ fn with_refuser(
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_game_at(root(), |game| {
-            // A server hears these hooks.
-            game.options.dedicated = Some(Vec::new());
-            game.world.chunks.insert(
-                (0, 0),
-                Arc::new({
-                    let mut chunk = Chunk::empty(0, 0);
-                    chunk.lit = true;
-                    chunk
-                }),
-            );
-            game.block_ticks
-                .add_empty_chunk(sunrise_core::position::ChunkPos::new(0, 0))
-                .unwrap();
-            test(game, &heard);
+            game.with_turn(|game, lp| {
+                // A server hears these hooks.
+                game.options.dedicated = Some(Vec::new());
+                lp.common.lv.world.chunks.insert(
+                    (0, 0),
+                    Arc::new({
+                        let mut chunk = Chunk::empty(0, 0);
+                        chunk.lit = true;
+                        chunk
+                    }),
+                );
+                lp.common
+                    .lv
+                    .block_ticks
+                    .add_empty_chunk(sunrise_core::position::ChunkPos::new(0, 0))
+                    .unwrap();
+                test(game, lp, &heard);
+            });
         })
     });
 }
 
-fn block(game: &mut sunrise_gameplay::game::ServerGame<'_>, at: Pos, name: &str, level: &str) {
+fn block(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
+    at: Pos,
+    name: &str,
+    level: &str,
+) {
     let state = sunrise_world::chunk::BlockState {
         name: name.into(),
         properties: if level.is_empty() {
@@ -117,14 +132,12 @@ fn block(game: &mut sunrise_gameplay::game::ServerGame<'_>, at: Pos, name: &str,
         },
     };
     let state = game.pack.assets.registry.resolve(&state).unwrap();
-    game.world.set(at.0, at.1, at.2, state).unwrap();
+    lp.common.lv.world.set(at.0, at.1, at.2, state).unwrap();
 }
 
 fn frame() -> ItemFrame {
     ItemFrame {
         attachment_lifetime: Default::default(),
-        join: Default::default(),
-        id: 1,
         pos: [0, 64, 1],
         facing: 3,
         glow: false,
@@ -136,8 +149,60 @@ fn frame() -> ItemFrame {
         check_interval: 0,
         ticks: 0,
         custom_name: None,
-        random: sunrise_core::random::LegacyRandom::new(0),
     }
+}
+
+/// Admits `frame` into the level's store under the wire id `id`.
+fn admit_frame(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
+    id: u32,
+    frame: ItemFrame,
+) {
+    let (lo, hi) = frame.bounds();
+    let at = Vec3::new(
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    );
+    let bounds = Aabb::new(
+        Vec3::new(lo[0], lo[1], lo[2]),
+        Vec3::new(hi[0], hi[1], hi[2]),
+    );
+    let kind = mod_api::__private::entity_types::ITEM_FRAME;
+    let base = EntityBase::new(
+        EntityId::new(id).unwrap(),
+        kind,
+        [0, 0, 0, id as i32],
+        at,
+        DEFAULT_MAX_AIR,
+    );
+    admit_loaded_body(
+        game,
+        lp,
+        base,
+        ColdBase::new(),
+        bounds,
+        FamilyBody::for_kind(kind),
+        &[],
+        true,
+        move |bodies, key| {
+            bodies.item_frames.insert(key, frame);
+        },
+    )
+    .unwrap();
+}
+
+fn frame_at(lp: &ServerTurn, n: usize) -> &ItemFrame {
+    lp.common.lv.bodies.item_frames.iter().nth(n).unwrap().1
+}
+
+fn frame_count(lp: &ServerTurn) -> usize {
+    lp.common.lv.bodies.item_frames.iter().len()
+}
+
+fn dropped_count(lp: &ServerTurn) -> usize {
+    lp.common.lv.bodies.items.iter().len()
 }
 
 fn click() -> Option<sunrise_gameplay_common::game::InteractTarget> {
@@ -147,32 +212,41 @@ fn click() -> Option<sunrise_gameplay_common::game::InteractTarget> {
     })
 }
 
+/// The acting guest, as a listener's frame hook sees it.
+fn acting(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
+    game.server.players.forged_actor().uuid = Some(7);
+    game.server.players.forged_actor().name = Some("Alex".into());
+}
+
 /// A player (the acting guest) holds three sticks and clicks an empty frame.
 fn put_in_frame(refuse: bool) {
     let refuse = Refuse {
         frame: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
-        game.entities.item_frames.push(frame());
-        game.server.lan_acting_uuid = Some(7);
-        game.server.lan_acting_name = Some("Alex".into());
-        *game.held_mut() = Some(ItemStack::new("minecraft:stick", 3));
+    with_refuser(refuse, |game, lp, heard| {
+        admit_frame(game, lp, 1, frame());
+        acting(game);
+        *game.held_mut(&mut lp.common) = Some(ItemStack::new("minecraft:stick", 3));
         game.start_audio_capture();
         game.server.pending_sounds.clear();
 
-        assert!(game.interact_frame(click()));
+        assert!(game.interact_frame(lp, click()));
 
         assert_eq!(*heard.lock().unwrap(), ["frame put minecraft:stick"]);
-        let framed = game.entities.item_frames[0].item.as_ref();
+        let framed = frame_at(lp, 0).item.as_ref();
         let sounded = !game.server.pending_sounds.is_empty();
         if refuse.frame {
             assert!(framed.is_none(), "a refused item is not framed");
-            assert_eq!(game.held().map(|s| s.count), Some(3), "the hand keeps it");
+            assert_eq!(
+                game.held(&lp.common).map(|s| s.count),
+                Some(3),
+                "the hand keeps it"
+            );
             assert!(!sounded, "a refused put makes no sound");
         } else {
             assert_eq!(framed.map(|s| &*s.item), Some("minecraft:stick"));
-            assert_eq!(game.held().map(|s| s.count), Some(2));
+            assert_eq!(game.held(&lp.common).map(|s| s.count), Some(2));
             assert!(sounded);
         }
     });
@@ -196,19 +270,18 @@ fn rotate_frame(refuse: bool) {
         frame: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
+    with_refuser(refuse, |game, lp, heard| {
         let mut held = frame();
         held.item = Some(ItemStack::new("minecraft:stick", 1));
-        game.entities.item_frames.push(held);
-        game.server.lan_acting_uuid = Some(7);
-        game.server.lan_acting_name = Some("Alex".into());
+        admit_frame(game, lp, 1, held);
+        acting(game);
         game.start_audio_capture();
         game.server.pending_sounds.clear();
 
-        assert!(game.interact_frame(click()));
+        assert!(game.interact_frame(lp, click()));
 
         assert_eq!(*heard.lock().unwrap(), ["frame rotate minecraft:stick"]);
-        let turned = game.entities.item_frames[0].rotation;
+        let turned = frame_at(lp, 0).rotation;
         let sounded = !game.server.pending_sounds.is_empty();
         assert_eq!(
             (turned, sounded),
@@ -237,11 +310,15 @@ fn player_composts(refuse: bool) {
         compost: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
-        block(game, COMPOSTER, "minecraft:composter", "0");
-        let before = game.world.block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
+    with_refuser(refuse, |game, lp, heard| {
+        block(game, lp, COMPOSTER, "minecraft:composter", "0");
+        let before = lp
+            .common
+            .lv
+            .world
+            .block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
         let pie = ItemStack::new(PIE, 2);
-        *game.held_mut() = Some(pie.clone());
+        *game.held_mut(&mut lp.common) = Some(pie.clone());
         game.start_audio_capture();
         game.server.pending_sounds.clear();
 
@@ -252,21 +329,25 @@ fn player_composts(refuse: bool) {
         } else {
             ComposterUse::Used
         };
-        assert_eq!(game.use_composter(at, Some(&pie)), expected);
+        assert_eq!(game.use_composter(lp, at, Some(&pie)), expected);
 
         assert_eq!(*heard.lock().unwrap(), [format!("compost {PIE}")]);
-        let after = game.world.block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
+        let after = lp
+            .common
+            .lv
+            .world
+            .block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
         if refuse.compost {
             assert_eq!(after, before, "a refused item adds no layer");
             assert_eq!(
-                game.held().map(|s| s.count),
+                game.held(&lp.common).map(|s| s.count),
                 Some(2),
                 "the stack is not used"
             );
             assert!(game.server.pending_sounds.is_empty());
         } else {
             assert_ne!(after, before);
-            assert_eq!(game.held().map(|s| s.count), Some(1));
+            assert_eq!(game.held(&lp.common).map(|s| s.count), Some(1));
         }
     });
 }
@@ -289,25 +370,35 @@ fn hopper_composts(refuse: bool) {
         compost: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
+    with_refuser(refuse, |game, lp, heard| {
         let hopper = (COMPOSTER.0, COMPOSTER.1 + 1, COMPOSTER.2);
-        block(game, COMPOSTER, "minecraft:composter", "0");
-        block(game, hopper, "minecraft:hopper", "");
+        block(game, lp, COMPOSTER, "minecraft:composter", "0");
+        block(game, lp, hopper, "minecraft:hopper", "");
         let mut slots = vec![None; HOPPER_SLOTS];
         slots[0] = Some(ItemStack::new(PIE, 1));
-        game.world
+        lp.common
+            .lv
+            .world
             .block_entities
             .insert(hopper, BlockEntity::Chest(slots));
-        let before = game.world.block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
+        let before = lp
+            .common
+            .lv
+            .world
+            .block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
 
-        game.hopper_try_move_items(hopper);
+        game.hopper_try_move_items(lp, hopper);
 
         assert!(
             heard.lock().unwrap().contains(&format!("compost {PIE}")),
             "the composter hook hears the hopper"
         );
-        let after = game.world.block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
-        let containers = game.containers();
+        let after = lp
+            .common
+            .lv
+            .world
+            .block(COMPOSTER.0, COMPOSTER.1, COMPOSTER.2);
+        let containers = game.containers(lp);
         let held = containers.get(&containers.view(hopper, false).unwrap(), 0);
         if refuse.compost {
             assert_eq!(after, before, "a refused item adds no layer");
@@ -337,49 +428,36 @@ fn dropper_moves(refuse: bool) {
         moved: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
-        let level = game.level("minecraft:overworld").unwrap();
-        let dropper = game
-            .pack
-            .assets
-            .registry
-            .resolve(&sunrise_world::chunk::BlockState {
-                name: "minecraft:dropper".into(),
-                properties: [("facing".into(), "west".into())].into_iter().collect(),
-            })
-            .unwrap();
-        assert_eq!(
-            game.level_set_block(
-                level,
-                [2, 64, 8],
-                dropper,
-                mod_api::BlockUpdateFlags::NEIGHBORS
-            ),
-            Ok(true)
-        );
-        block(game, (1, 64, 8), "minecraft:chest", "");
-        game.world
+    with_refuser(refuse, |game, lp, heard| {
+        let dropper = dropper_at(game, lp, [2, 64, 8], "west");
+        block(game, lp, (1, 64, 8), "minecraft:chest", "");
+        lp.common
+            .lv
+            .world
             .block_entities
             .insert((1, 64, 8), BlockEntity::Chest(vec![None; 27]));
-        if let Some(BlockEntity::Chest(items)) = game.world.block_entities.get_mut(&(2, 64, 8)) {
+        if let Some(BlockEntity::Chest(items)) =
+            lp.common.lv.world.block_entities.get_mut(&(2, 64, 8))
+        {
             items[0] = Some(ItemStack::new("minecraft:stick", 2));
         }
 
-        game.dispense_from(BlockPos::new(2, 64, 8), dropper)
+        game.dispense_from(lp, BlockPos::new(2, 64, 8), dropper)
             .unwrap();
 
         assert_eq!(
             *heard.lock().unwrap(),
             ["move [2, 64, 8] [1, 64, 8] minecraft:stick"]
         );
-        let count = |at| match game.world.block_entities.get(&at) {
+        let count = |at| match lp.common.lv.world.block_entities.get(&at) {
             Some(BlockEntity::Chest(items)) => items.iter().flatten().map(|s| s.count).sum::<u32>(),
             _ => panic!("no container at {at:?}"),
         };
         let counts = (count((2, 64, 8)), count((1, 64, 8)));
         assert_eq!(counts, if refuse.moved { (2, 0) } else { (1, 1) });
-        assert!(
-            game.entities.dropped.is_empty(),
+        assert_eq!(
+            dropped_count(lp),
+            0,
             "a container in front never gets a dropped item"
         );
     });
@@ -401,30 +479,33 @@ fn a_mod_can_refuse_a_dropper_filling_a_container() {
 #[test]
 #[ignore = "daily"]
 fn a_dropper_does_not_ask_about_a_move_into_a_full_container() {
-    with_refuser(Refuse::default(), |game, heard| {
-        let dropper = dropper_at(game, [2, 64, 8], "west");
-        block(game, (1, 64, 8), "minecraft:chest", "");
+    with_refuser(Refuse::default(), |game, lp, heard| {
+        let dropper = dropper_at(game, lp, [2, 64, 8], "west");
+        block(game, lp, (1, 64, 8), "minecraft:chest", "");
         let full = vec![Some(ItemStack::new("minecraft:dirt", 64)); 27];
-        game.world
+        lp.common
+            .lv
+            .world
             .block_entities
             .insert((1, 64, 8), BlockEntity::Chest(full));
-        set_slot(game, (2, 64, 8), ItemStack::new("minecraft:stick", 2));
+        set_slot(lp, (2, 64, 8), ItemStack::new("minecraft:stick", 2));
 
-        game.dispense_from(BlockPos::new(2, 64, 8), dropper)
+        game.dispense_from(lp, BlockPos::new(2, 64, 8), dropper)
             .unwrap();
 
         assert!(heard.lock().unwrap().is_empty());
-        assert_eq!(slot(game, (2, 64, 8)), Some(("minecraft:stick".into(), 2)));
-        assert!(game.entities.dropped.is_empty());
+        assert_eq!(slot(lp, (2, 64, 8)), Some(("minecraft:stick".into(), 2)));
+        assert_eq!(dropped_count(lp), 0);
     });
 }
 
 fn dropper_at(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut ServerTurn,
     at: [i32; 3],
     facing: &str,
 ) -> sunrise_world::registry::BlockStateId {
-    let level = game.level("minecraft:overworld").unwrap();
+    let level = game.level(lp, "minecraft:overworld").unwrap();
     let dropper = game
         .pack
         .assets
@@ -435,33 +516,36 @@ fn dropper_at(
         })
         .unwrap();
     assert_eq!(
-        game.level_set_block(level, at, dropper, mod_api::BlockUpdateFlags::NEIGHBORS),
+        game.level_set_block(lp, level, at, dropper, mod_api::BlockUpdateFlags::NEIGHBORS),
         Ok(true)
     );
     dropper
 }
 
-fn set_slot(game: &mut sunrise_gameplay::game::ServerGame<'_>, at: Pos, stack: ItemStack) {
-    match game.world.block_entities.get_mut(&at) {
+fn set_slot(lp: &mut ServerTurn, at: Pos, stack: ItemStack) {
+    match lp.common.lv.world.block_entities.get_mut(&at) {
         Some(BlockEntity::Chest(items)) => items[0] = Some(stack),
         _ => panic!("no container at {at:?}"),
     }
 }
 
 /// The first slot of the container at `at`: its item and count.
-fn slot(game: &sunrise_gameplay::game::ServerGame<'_>, at: Pos) -> Option<(String, u32)> {
-    match game.world.block_entities.get(&at) {
+fn slot(lp: &ServerTurn, at: Pos) -> Option<(String, u32)> {
+    match lp.common.lv.world.block_entities.get(&at) {
         Some(BlockEntity::Chest(items)) => items[0].as_ref().map(|s| (s.item.to_string(), s.count)),
         _ => panic!("no container at {at:?}"),
     }
 }
 
 /// A player looks at the frame from two blocks away, as the frame tests do.
-fn look_at_frame(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
-    let feet = sunrise_core::geometry::Vec3::new(0.5, 64.5 - 1.62, -1.0);
-    game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet));
-    game.yaw = 0.0;
-    game.pitch = 0.0;
+fn look_at_frame(game: &mut sunrise_gameplay::game::ServerGame<'_>, lp: &mut ServerTurn) {
+    let feet = Vec3::new(0.5, 64.5 - 1.62, -1.0);
+    lp.common
+        .pl
+        .player
+        .set_live(sunrise_sim::motion::PlayerMotion::new(game.motion, feet));
+    lp.common.pl.yaw = 0.0;
+    lp.common.pl.pitch = 0.0;
 }
 
 /// The acting player hits a frame holding a stick (`remove_item`) or an empty one (`break`).
@@ -470,36 +554,35 @@ fn hit_frame(refuse: bool, holding: bool) {
         frame: refuse,
         ..Default::default()
     };
-    with_refuser(refuse, |game, heard| {
+    with_refuser(refuse, |game, lp, heard| {
         let mut hit = frame();
         hit.item = holding.then(|| ItemStack::new("minecraft:stick", 1));
-        game.entities.item_frames.push(hit);
-        game.server.lan_acting_uuid = Some(7);
-        game.server.lan_acting_name = Some("Alex".into());
-        look_at_frame(game);
+        admit_frame(game, lp, 1, hit);
+        acting(game);
+        look_at_frame(game, lp);
         game.start_audio_capture();
         game.server.pending_sounds.clear();
 
-        assert!(game.attack_frame(), "the frame is in reach");
+        assert!(game.attack_frame(lp), "the frame is in reach");
 
         let action = if holding { "remove_item" } else { "break" };
         let item = if holding { " minecraft:stick" } else { " " };
         assert_eq!(*heard.lock().unwrap(), [format!("frame {action}{item}")]);
         let kept = if holding {
-            game.entities
+            lp.common
+                .lv
+                .bodies
                 .item_frames
-                .first()
-                .is_some_and(|f| f.item.is_some())
+                .iter()
+                .next()
+                .is_some_and(|(_, f)| f.item.is_some())
         } else {
-            !game.entities.item_frames.is_empty()
+            frame_count(lp) != 0
         };
         assert_eq!(kept, refuse.frame);
         if refuse.frame {
             assert!(game.server.pending_sounds.is_empty());
-            assert!(
-                game.entities.dropped.is_empty(),
-                "a refused hit drops nothing"
-            );
+            assert_eq!(dropped_count(lp), 0, "a refused hit drops nothing");
         }
     });
 }
@@ -528,18 +611,12 @@ fn a_mod_can_refuse_a_hit_breaking_an_empty_frame() {
     hit_frame(true, false);
 }
 
-/// Listeners that return `Continue` but change the world while the game is inside the hook: the
-/// game finds the frame, the composter and the hand again and spends the click.
+/// Listeners that return `Continue` but change the world while the game is inside the hook.
 mod listener_changes {
     use super::*;
     use crate::game::server_side::hook_meddler_tests::with_meddler_at;
 
     const COMPOSTER_AT: [i32; 3] = [8, 64, 8];
-
-    fn acting(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
-        game.server.lan_acting_uuid = Some(7);
-        game.server.lan_acting_name = Some("Alex".into());
-    }
 
     #[test]
     #[ignore = "daily"]
@@ -553,19 +630,23 @@ mod listener_changes {
                 );
             },
             |game, gate| {
-                game.entities.item_frames.extend([frame(), {
+                game.with_turn(|game, lp| {
+                    admit_frame(game, lp, 1, frame());
                     let mut other = frame();
-                    other.id = 2;
                     other.pos = [4, 64, 1];
-                    other
-                }]);
-                acting(game);
-                *game.held_mut() = Some(ItemStack::new("minecraft:stick", 3));
-                gate.arm();
-                assert!(game.interact_frame(click()));
-                assert!(gate.fired());
-                assert!(game.entities.item_frames.is_empty());
-                assert_eq!(game.held().map(|s| s.count), Some(3), "the hand keeps it");
+                    admit_frame(game, lp, 2, other);
+                    acting(game);
+                    *game.held_mut(&mut lp.common) = Some(ItemStack::new("minecraft:stick", 3));
+                    gate.arm();
+                    assert!(game.interact_frame(lp, click()));
+                    assert!(gate.fired());
+                    assert_eq!(frame_count(lp), 0);
+                    assert_eq!(
+                        game.held(&lp.common).map(|s| s.count),
+                        Some(3),
+                        "the hand keeps it"
+                    );
+                });
             },
         );
     }
@@ -581,19 +662,21 @@ mod listener_changes {
                 ));
             },
             |game, gate| {
-                game.entities.item_frames.push(frame());
-                acting(game);
-                *game.held_mut() = Some(ItemStack::new("minecraft:stick", 3));
-                gate.arm();
-                assert!(game.interact_frame(click()));
-                assert!(gate.fired());
-                let framed = game.entities.item_frames[0].item.as_ref();
-                assert_eq!(framed.map(|s| &*s.item), Some("minecraft:diamond"));
-                assert_eq!(
-                    game.held().map(|s| s.count),
-                    Some(3),
-                    "the stick stays in the hand"
-                );
+                game.with_turn(|game, lp| {
+                    admit_frame(game, lp, 1, frame());
+                    acting(game);
+                    *game.held_mut(&mut lp.common) = Some(ItemStack::new("minecraft:stick", 3));
+                    gate.arm();
+                    assert!(game.interact_frame(lp, click()));
+                    assert!(gate.fired());
+                    let framed = frame_at(lp, 0).item.as_ref();
+                    assert_eq!(framed.map(|s| &*s.item), Some("minecraft:diamond"));
+                    assert_eq!(
+                        game.held(&lp.common).map(|s| s.count),
+                        Some(3),
+                        "the stick stays in the hand"
+                    );
+                });
             },
         );
     }
@@ -610,14 +693,16 @@ mod listener_changes {
                 );
             },
             |game, gate| {
-                let mut held = frame();
-                held.item = Some(ItemStack::new("minecraft:stick", 1));
-                game.entities.item_frames.push(held);
-                acting(game);
-                gate.arm();
-                assert!(game.interact_frame(click()));
-                assert!(gate.fired());
-                assert!(game.entities.item_frames.is_empty());
+                game.with_turn(|game, lp| {
+                    let mut held = frame();
+                    held.item = Some(ItemStack::new("minecraft:stick", 1));
+                    admit_frame(game, lp, 1, held);
+                    acting(game);
+                    gate.arm();
+                    assert!(game.interact_frame(lp, click()));
+                    assert!(gate.fired());
+                    assert_eq!(frame_count(lp), 0);
+                });
             },
         );
     }
@@ -634,28 +719,35 @@ mod listener_changes {
                 );
             },
             |game, gate| {
-                let mut hit = frame();
-                hit.item = Some(ItemStack::new("minecraft:stick", 1));
-                game.entities.item_frames.push(hit);
-                acting(game);
-                look_at_frame(game);
-                let dropped = game.entities.dropped.len();
-                gate.arm();
-                assert!(game.attack_frame());
-                assert!(gate.fired());
-                assert!(game.entities.item_frames.is_empty());
-                assert_eq!(game.entities.dropped.len(), dropped, "nothing dropped");
+                game.with_turn(|game, lp| {
+                    let mut hit = frame();
+                    hit.item = Some(ItemStack::new("minecraft:stick", 1));
+                    admit_frame(game, lp, 1, hit);
+                    acting(game);
+                    look_at_frame(game, lp);
+                    let dropped = dropped_count(lp);
+                    gate.arm();
+                    assert!(game.attack_frame(lp));
+                    assert!(gate.fired());
+                    assert_eq!(frame_count(lp), 0);
+                    assert_eq!(dropped_count(lp), dropped, "nothing dropped");
+                });
             },
         );
     }
 
-    fn pie_on_composter(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> ItemStack {
-        game.world
+    fn pie_on_composter(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        lp: &mut ServerTurn,
+    ) -> ItemStack {
+        lp.common
+            .lv
+            .world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        block(game, (8, 64, 8), "minecraft:composter", "0");
+        block(game, lp, (8, 64, 8), "minecraft:composter", "0");
         let pie = ItemStack::new(PIE, 2);
-        *game.held_mut() = Some(pie.clone());
+        *game.held_mut(&mut lp.common) = Some(pie.clone());
         pie
     }
 
@@ -668,29 +760,31 @@ mod listener_changes {
                 assert!(host.commands().run_command("setblock 8 64 8 minecraft:air"));
             },
             |game, gate| {
-                let pie = pie_on_composter(game);
-                gate.arm();
-                assert_eq!(
-                    game.use_composter(COMPOSTER_AT, Some(&pie)),
-                    ComposterUse::Refused
-                );
-                assert!(gate.fired());
-                let air = game
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:air")
-                    .unwrap();
-                assert_eq!(
-                    game.world.block(8, 64, 8),
-                    air,
-                    "no layer is added to the air"
-                );
-                assert_eq!(
-                    game.held().map(|s| s.count),
-                    Some(2),
-                    "the stack is not used"
-                );
+                game.with_turn(|game, lp| {
+                    let pie = pie_on_composter(game, lp);
+                    gate.arm();
+                    assert_eq!(
+                        game.use_composter(lp, COMPOSTER_AT, Some(&pie)),
+                        ComposterUse::Refused
+                    );
+                    assert!(gate.fired());
+                    let air = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:air")
+                        .unwrap();
+                    assert_eq!(
+                        lp.common.lv.world.block(8, 64, 8),
+                        air,
+                        "no layer is added to the air"
+                    );
+                    assert_eq!(
+                        game.held(&lp.common).map(|s| s.count),
+                        Some(2),
+                        "the stack is not used"
+                    );
+                });
             },
         );
     }
@@ -704,27 +798,31 @@ mod listener_changes {
                 assert!(host.commands().run_command("setblock 8 64 8 minecraft:air"));
             },
             |game, gate| {
-                pie_on_composter(game);
-                let hopper = (8, 65, 8);
-                block(game, hopper, "minecraft:hopper", "");
-                let mut slots = vec![None; HOPPER_SLOTS];
-                slots[0] = Some(ItemStack::new(PIE, 1));
-                game.world
-                    .block_entities
-                    .insert(hopper, BlockEntity::Chest(slots));
-                gate.arm();
-                game.hopper_try_move_items(hopper);
-                assert!(gate.fired());
-                let air = game
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:air")
-                    .unwrap();
-                assert_eq!(game.world.block(8, 64, 8), air);
-                let containers = game.containers();
-                let held = containers.get(&containers.view(hopper, false).unwrap(), 0);
-                assert_eq!(held.map(|s| s.count), Some(1), "the hopper keeps the item");
+                game.with_turn(|game, lp| {
+                    pie_on_composter(game, lp);
+                    let hopper = (8, 65, 8);
+                    block(game, lp, hopper, "minecraft:hopper", "");
+                    let mut slots = vec![None; HOPPER_SLOTS];
+                    slots[0] = Some(ItemStack::new(PIE, 1));
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .insert(hopper, BlockEntity::Chest(slots));
+                    gate.arm();
+                    game.hopper_try_move_items(lp, hopper);
+                    assert!(gate.fired());
+                    let air = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:air")
+                        .unwrap();
+                    assert_eq!(lp.common.lv.world.block(8, 64, 8), air);
+                    let containers = game.containers(lp);
+                    let held = containers.get(&containers.view(hopper, false).unwrap(), 0);
+                    assert_eq!(held.map(|s| s.count), Some(1), "the hopper keeps the item");
+                });
             },
         );
     }
@@ -740,25 +838,28 @@ mod listener_changes {
                 assert!(host.commands().run_command(SWAP));
             },
             |game, gate| {
-                pie_on_composter(game);
-                let before = game.world.block(8, 64, 8);
-                let hopper = (8, 65, 8);
-                block(game, hopper, "minecraft:hopper", "");
-                game.world
-                    .block_entities
-                    .insert(hopper, BlockEntity::Chest(vec![None; HOPPER_SLOTS]));
-                set_slot(game, hopper, ItemStack::new(PIE, 1));
-                gate.arm_to_cancel();
-                game.hopper_try_move_items(hopper);
-                assert!(gate.fired());
-                assert_eq!(slot(game, hopper), Some(("minecraft:diamond".into(), 1)));
-                assert_eq!(game.world.block(8, 64, 8), before);
+                game.with_turn(|game, lp| {
+                    pie_on_composter(game, lp);
+                    let before = lp.common.lv.world.block(8, 64, 8);
+                    let hopper = (8, 65, 8);
+                    block(game, lp, hopper, "minecraft:hopper", "");
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .insert(hopper, BlockEntity::Chest(vec![None; HOPPER_SLOTS]));
+                    set_slot(lp, hopper, ItemStack::new(PIE, 1));
+                    gate.arm_to_cancel();
+                    game.hopper_try_move_items(lp, hopper);
+                    assert!(gate.fired());
+                    assert_eq!(slot(lp, hopper), Some(("minecraft:diamond".into(), 1)));
+                    assert_eq!(lp.common.lv.world.block(8, 64, 8), before);
+                });
             },
         );
     }
 
-    /// A dropper above the composter holds two pies; the listener swaps them for a diamond
-    /// and refuses (`cancel`) or lets the move go on.
+    /// A dropper above the composter holds two pies; the listener swaps them for a diamond and `cancel` refuses.
     fn swap_the_droppers_slot(cancel: bool) {
         with_meddler_at(
             root(),
@@ -766,23 +867,22 @@ mod listener_changes {
                 assert!(host.commands().run_command(SWAP));
             },
             move |game, gate| {
-                pie_on_composter(game);
-                let before = game.world.block(8, 64, 8);
-                let dropper = dropper_at(game, [8, 65, 8], "down");
-                set_slot(game, (8, 65, 8), ItemStack::new(PIE, 2));
-                if cancel {
-                    gate.arm_to_cancel();
-                } else {
-                    gate.arm();
-                }
-                game.dispense_from(BlockPos::new(8, 65, 8), dropper)
-                    .unwrap();
-                assert!(gate.fired());
-                assert_eq!(
-                    slot(game, (8, 65, 8)),
-                    Some(("minecraft:diamond".into(), 1))
-                );
-                assert_eq!(game.world.block(8, 64, 8), before);
+                game.with_turn(|game, lp| {
+                    pie_on_composter(game, lp);
+                    let before = lp.common.lv.world.block(8, 64, 8);
+                    let dropper = dropper_at(game, lp, [8, 65, 8], "down");
+                    set_slot(lp, (8, 65, 8), ItemStack::new(PIE, 2));
+                    if cancel {
+                        gate.arm_to_cancel();
+                    } else {
+                        gate.arm();
+                    }
+                    game.dispense_from(lp, BlockPos::new(8, 65, 8), dropper)
+                        .unwrap();
+                    assert!(gate.fired());
+                    assert_eq!(slot(lp, (8, 65, 8)), Some(("minecraft:diamond".into(), 1)));
+                    assert_eq!(lp.common.lv.world.block(8, 64, 8), before);
+                });
             },
         );
     }
@@ -810,15 +910,17 @@ mod listener_changes {
                 assert!(host.commands().run_command(FIX_FRAME));
             },
             |game, gate| {
-                game.entities.item_frames.push(frame());
-                acting(game);
-                *game.held_mut() = Some(ItemStack::new("minecraft:stick", 3));
-                gate.arm();
-                assert!(game.interact_frame(click()));
-                assert!(gate.fired());
-                assert!(game.entities.item_frames[0].fixed);
-                assert!(game.entities.item_frames[0].item.is_none());
-                assert_eq!(game.held().map(|s| s.count), Some(3));
+                game.with_turn(|game, lp| {
+                    admit_frame(game, lp, 1, frame());
+                    acting(game);
+                    *game.held_mut(&mut lp.common) = Some(ItemStack::new("minecraft:stick", 3));
+                    gate.arm();
+                    assert!(game.interact_frame(lp, click()));
+                    assert!(gate.fired());
+                    assert!(frame_at(lp, 0).fixed);
+                    assert!(frame_at(lp, 0).item.is_none());
+                    assert_eq!(game.held(&lp.common).map(|s| s.count), Some(3));
+                });
             },
         );
     }
@@ -832,16 +934,18 @@ mod listener_changes {
                 assert!(host.commands().run_command(FIX_FRAME));
             },
             |game, gate| {
-                let mut hit = frame();
-                hit.item = Some(ItemStack::new("minecraft:stick", 1));
-                game.entities.item_frames.push(hit);
-                acting(game);
-                look_at_frame(game);
-                gate.arm();
-                assert!(game.attack_frame());
-                assert!(gate.fired());
-                assert!(game.entities.item_frames[0].item.is_some());
-                assert!(game.entities.dropped.is_empty());
+                game.with_turn(|game, lp| {
+                    let mut hit = frame();
+                    hit.item = Some(ItemStack::new("minecraft:stick", 1));
+                    admit_frame(game, lp, 1, hit);
+                    acting(game);
+                    look_at_frame(game, lp);
+                    gate.arm();
+                    assert!(game.attack_frame(lp));
+                    assert!(gate.fired());
+                    assert!(frame_at(lp, 0).item.is_some());
+                    assert_eq!(dropped_count(lp), 0);
+                });
             },
         );
     }
