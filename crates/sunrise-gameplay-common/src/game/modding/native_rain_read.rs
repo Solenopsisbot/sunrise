@@ -1,7 +1,9 @@
 use crate::game::{Dim, mod_api_host_common::weather_for_level};
 use mod_api::{LevelDimensionShape, LevelDimensionType, LevelRef};
 use sunrise_core::{
-    dimension::Dimension as LevelDimension, position::BlockPos, random::LegacyRandom,
+    dimension::Dimension as LevelDimension,
+    position::BlockPos,
+    random::{LegacyRandom, LevelRandom},
 };
 use sunrise_level::world::World;
 use sunrise_world::{level::LevelAccess, registry::BlockStateId};
@@ -20,10 +22,11 @@ pub fn rain_at(
     biome_zoom: sunrise_core::biome::BiomeZoom,
     behaviours: &sunrise_world::level::Behaviours,
     dim: Dim,
+    game_time: i64,
     pos: BlockPos,
 ) -> bool {
     rain_at_with_fallback(
-        world, facts, biomes, biome_zoom, behaviours, dim, pos, false,
+        world, facts, biomes, biome_zoom, behaviours, dim, game_time, pos, false,
     )
 }
 
@@ -35,6 +38,7 @@ pub fn rain_at_with_fallback(
     biome_zoom: sunrise_core::biome::BiomeZoom,
     behaviours: &sunrise_world::level::Behaviours,
     dim: Dim,
+    game_time: i64,
     pos: BlockPos,
     client_plains_fallback: bool,
 ) -> bool {
@@ -46,7 +50,8 @@ pub fn rain_at_with_fallback(
         client_plains_fallback,
         dimension: dim.level(),
         raining: weather_flags(weather_for_world(world, dim == Dim::End)).0,
-        random: LegacyRandom::new(0),
+        game_time,
+        random: LevelRandom::for_level(LegacyRandom::new(0)),
     };
     behaviours.is_raining_at(&view, pos)
 }
@@ -56,13 +61,14 @@ struct RainView<'a> {
     world: &'a World,
     facts: &'a sunrise_items::blocks::BlockFacts,
     biomes: &'a sunrise_level::biome::Biomes,
-    /// `BiomeManager`'s zoom of this level, for `LevelReader.getBiome`.
+    /// `BiomeManager`'s zoom of this level, for `LevelReader::getBiome`.
     biome_zoom: sunrise_core::biome::BiomeZoom,
     client_plains_fallback: bool,
     dimension: LevelDimension,
     raining: bool,
+    game_time: i64,
     /// `LevelAccess::random` asks for a generator; the read draws none.
-    random: LegacyRandom,
+    random: LevelRandom,
 }
 
 impl sunrise_world::level::BlockEntityNeighbors for RainView<'_> {}
@@ -77,11 +83,11 @@ impl LevelAccess for RainView<'_> {
     fn is_loaded(&self, pos: BlockPos) -> bool {
         self.world.loaded(pos.x, pos.z)
     }
-    fn random(&mut self) -> &mut LegacyRandom {
+    fn random(&mut self) -> &mut LevelRandom {
         &mut self.random
     }
     fn game_time(&self) -> i64 {
-        self.world.game_time
+        self.game_time
     }
     fn min_y(&self) -> i32 {
         self.world.shape.min_y
@@ -115,17 +121,25 @@ impl LevelAccess for RainView<'_> {
 
 pub trait NativeRainReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// `Level.getSkyDarken` for an active or parked level, without switching dimensions.
-    fn level_get_sky_darken(&self, level: LevelRef) -> Option<i32> {
-        let world = self.native_level_read_world(level)?;
-        if level.dimension() == self.native_level_key() {
-            return Some(self.sky_darken());
+    fn level_get_sky_darken(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<i32> {
+        let world = self.native_level_read_world(lp, level)?;
+        if level.dimension() == self.native_level_key(lp) {
+            return Some(self.sky_darken(lp));
         }
-        Some(self.sky_darken_in(world, Dim::from_id(level.dimension_id())))
+        Some(self.sky_darken_in(lp, world, Dim::try_from_id(level.dimension_id())?))
     }
 
     /// Dimension shape of a loaded server level, including parked levels.
-    fn level_dimension_shape(&self, level: LevelRef) -> Option<LevelDimensionShape> {
-        let shape = self.native_level_world(level)?.shape;
+    fn level_dimension_shape(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<LevelDimensionShape> {
+        let shape = self.native_level_world(lp, level)?.shape;
         Some(LevelDimensionShape::new(
             shape.min_y,
             shape.height,
@@ -136,7 +150,11 @@ pub trait NativeRainReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     /// The level's dimension type with its gameplay attributes, from the facts the game uses.
-    fn level_dimension_type<'a>(&'a self, level: LevelRef) -> Option<LevelDimensionType<'a>>
+    fn level_dimension_type<'a>(
+        &'a self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<LevelDimensionType<'a>>
     where
         '__sg: 'a,
     {
@@ -149,7 +167,7 @@ pub trait NativeRainReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             if let Some(pending) = self.side_state().side_constructing_dimension_facts(level) {
                 pending.unwrap_or_else(|| DimensionFacts::of_builtin_level(key))
             } else {
-                self.native_level_read_world(level)?;
+                self.native_level_read_world(lp, level)?;
                 self.dimension_facts_for(key)
             };
         Some(LevelDimensionType {
@@ -200,16 +218,24 @@ pub trait NativeRainReadGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         })
     }
 
-    fn level_read_is_raining(&self, level: LevelRef) -> Option<bool> {
-        Some(weather_flags(self.level_weather(level)?).0)
+    fn level_read_is_raining(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<bool> {
+        Some(weather_flags(self.level_weather(lp, level)?).0)
     }
 
     /// The rain and thunder levels, each 0.0 to 1.0 (`Level.getRainLevel`,
     /// `getThunderLevel` at partial tick 1.0): both 0 in a level with no weather.
     /// Reads any open server level or the client's current synchronized level;
     /// None for a stale handle, an unavailable level or a client not logged in.
-    fn level_weather(&self, level: LevelRef) -> Option<(f32, f32)> {
-        let world = self.native_level_read_world(level)?;
+    fn level_weather(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<(f32, f32)> {
+        let world = self.native_level_read_world(lp, level)?;
         Some(weather_for_world(
             world,
             level.dimension() == Dim::End.key(),
@@ -229,9 +255,9 @@ use crate::game::native_level_refs_common::NativeLevelRefsCommonGameExt1 as _;
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::HashMap;
     use std::sync::Arc;
     use sunrise_core::biome::{BiomeZoom, obfuscate_seed};
+    use sunrise_core::fast_hash::FxHashMap;
     use sunrise_items::blocks::BlockFacts;
     use sunrise_level::biome::Biomes;
     use sunrise_level::chunk::Chunk;
@@ -257,8 +283,8 @@ mod tests {
         let facts = BlockFacts {
             states: Vec::new(),
             air: BlockStateId(0),
-            woods: HashMap::new(),
-            sign_texts: HashMap::new(),
+            woods: FxHashMap::default(),      // LOOKUP
+            sign_texts: FxHashMap::default(), // LOOKUP
         };
         let view = RainView {
             world: &world,
@@ -268,7 +294,8 @@ mod tests {
             client_plains_fallback: true,
             dimension: LevelDimension::Overworld,
             raining: true,
-            random: LegacyRandom::new(0),
+            game_time: 0,
+            random: LevelRandom::for_level(LegacyRandom::new(0)),
         };
         // Block (16, 64, 8) lies in chunk (1, 0) (desert), but zoom picks chunk (0, 0) (plains).
         assert_eq!(world.noise_biome(16, 64, 8), Some(1));
@@ -291,7 +318,8 @@ mod tests {
             client_plains_fallback: true,
             dimension: LevelDimension::Overworld,
             raining: true,
-            random: LegacyRandom::new(0),
+            game_time: 0,
+            random: LevelRandom::for_level(LegacyRandom::new(0)),
         };
         assert_eq!(
             client_view.biome_name(BlockPos::new(16, 64, 8)),

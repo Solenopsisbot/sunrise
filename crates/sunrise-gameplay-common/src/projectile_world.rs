@@ -39,7 +39,7 @@ pub fn clip_projectile_blocks(
     };
     let context =
         sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
-    let r = traverse_blocks(from, to, 256, |p: BlockPos| {
+    let r = traverse_blocks(from, to, usize::MAX, |p: BlockPos| {
         let state = world.block(p.x, p.y, p.z);
         if facts.is_air(state) {
             return None;

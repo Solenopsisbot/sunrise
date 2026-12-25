@@ -66,41 +66,43 @@ fn assert_late_first_frame_fades_in(game: &mut ClientGame<'_>) {
 fn a_players_reload_with_no_frames_applies_at_the_deadline_and_still_fades_in() {
     assert_eq!(OVERLAY_FADE_IN_DEADLINE, Duration::from_secs(1));
     with_client_game(|game| {
-        game.spawn_pack_reload(ReloadKind::Selection).unwrap();
-        wait_for_worker(game);
-        started_ago(game, Duration::from_millis(800));
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            Some(ReloadKind::Selection),
-            "waits for a frame"
-        );
-        started_ago(game, Duration::from_secs(1));
-        game.tick_server_packs();
-        assert_eq!(reload_kind(game), None, "applied at the deadline");
-        assert_late_first_frame_fades_in(game);
+        game.with_here(|game, lp| {
+            game.spawn_pack_reload(lp, ReloadKind::Selection).unwrap();
+            wait_for_worker(game);
+            started_ago(game, Duration::from_millis(800));
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                Some(ReloadKind::Selection),
+                "waits for a frame"
+            );
+            started_ago(game, Duration::from_secs(1));
+            game.tick_server_packs(lp);
+            assert_eq!(reload_kind(game), None, "applied at the deadline");
+            assert_late_first_frame_fades_in(game);
 
-        // Pre-deadline first extraction holds for fade-in, then applies without waiting a second.
-        game.client.reload_overlay = None;
-        game.spawn_pack_reload(ReloadKind::Selection).unwrap();
-        wait_for_worker(game);
-        started_ago(game, Duration::from_millis(200));
-        let (_, fade) = game.reload_overlay_frame().unwrap();
-        assert_eq!(fade, FIRST_FADE_IN_FRAME);
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            Some(ReloadKind::Selection),
-            "holds while fade-in is in progress"
-        );
-        game.client.reload_overlay.as_mut().unwrap().fade_in =
-            Some(Instant::now() - OVERLAY_FADE_IN);
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            None,
-            "applies once fade-in finishes before the deadline"
-        );
+            // Pre-deadline first extraction holds for fade-in, then applies without waiting a second.
+            game.client.reload_overlay = None;
+            game.spawn_pack_reload(lp, ReloadKind::Selection).unwrap();
+            wait_for_worker(game);
+            started_ago(game, Duration::from_millis(200));
+            let (_, fade) = game.reload_overlay_frame().unwrap();
+            assert_eq!(fade, FIRST_FADE_IN_FRAME);
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                Some(ReloadKind::Selection),
+                "holds while fade-in is in progress"
+            );
+            game.client.reload_overlay.as_mut().unwrap().fade_in =
+                Some(Instant::now() - OVERLAY_FADE_IN);
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                None,
+                "applies once fade-in finishes before the deadline"
+            );
+        });
     });
 }
 
@@ -119,56 +121,58 @@ fn a_players_stalled_reload_releases_the_servers_pack_which_replies_before_a_fra
     .unwrap();
     zip.finish().unwrap();
     with_client_game(|game| {
-        let packs = &mut game.client.server_packs.0.packs;
-        packs.connect(Prompt::Allowed);
-        packs.record_feedback();
-        game.spawn_pack_reload(ReloadKind::Selection).unwrap();
-        game.client
-            .server_packs
-            .0
-            .packs
-            .push_local(SERVER_PACK, zip_path.clone());
-        wait_for_worker(game);
+        game.with_here(|game, lp| {
+            let packs = &mut game.client.server_packs.0.packs;
+            packs.connect(Prompt::Allowed);
+            packs.record_feedback();
+            game.spawn_pack_reload(lp, ReloadKind::Selection).unwrap();
+            game.client
+                .server_packs
+                .0
+                .packs
+                .push_local(SERVER_PACK, zip_path.clone());
+            wait_for_worker(game);
 
-        started_ago(game, OVERLAY_FADE_IN_DEADLINE - Duration::from_millis(200));
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            Some(ReloadKind::Selection),
-            "waits for a frame"
-        );
-        assert!(
-            game.client.server_packs.0.active.is_empty(),
-            "the server's pack waits"
-        );
+            started_ago(game, OVERLAY_FADE_IN_DEADLINE - Duration::from_millis(200));
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                Some(ReloadKind::Selection),
+                "waits for a frame"
+            );
+            assert!(
+                game.client.server_packs.0.active.is_empty(),
+                "the server's pack waits"
+            );
 
-        started_ago(game, OVERLAY_FADE_IN_DEADLINE);
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            Some(ReloadKind::Server),
-            "the player's reload applied and the server's started in the same pump"
-        );
-        assert_eq!(game.client.server_packs.0.active.len(), 1);
+            started_ago(game, OVERLAY_FADE_IN_DEADLINE);
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                Some(ReloadKind::Server),
+                "the player's reload applied and the server's started in the same pump"
+            );
+            assert_eq!(game.client.server_packs.0.active.len(), 1);
 
-        wait_for_worker(game);
-        started_ago(game, OVERLAY_HOLD - Duration::from_millis(200));
-        game.tick_server_packs();
-        assert_eq!(
-            reload_kind(game),
-            Some(ReloadKind::Server),
-            "sunrise's worker-relative gate holds"
-        );
-        started_ago(game, OVERLAY_HOLD);
-        game.tick_server_packs();
-        assert_eq!(reload_kind(game), None);
-        assert_eq!(
-            game.client.server_packs.0.packs.take_recorded_feedback(),
-            [
-                (SERVER_PACK, action::ACCEPTED),
-                (SERVER_PACK, action::SUCCESSFULLY_LOADED)
-            ]
-        );
-        assert_late_first_frame_fades_in(game);
+            wait_for_worker(game);
+            started_ago(game, OVERLAY_HOLD - Duration::from_millis(200));
+            game.tick_server_packs(lp);
+            assert_eq!(
+                reload_kind(game),
+                Some(ReloadKind::Server),
+                "sunrise's worker-relative gate holds"
+            );
+            started_ago(game, OVERLAY_HOLD);
+            game.tick_server_packs(lp);
+            assert_eq!(reload_kind(game), None);
+            assert_eq!(
+                game.client.server_packs.0.packs.take_recorded_feedback(),
+                [
+                    (SERVER_PACK, action::ACCEPTED),
+                    (SERVER_PACK, action::SUCCESSFULLY_LOADED)
+                ]
+            );
+            assert_late_first_frame_fades_in(game);
+        });
     });
 }

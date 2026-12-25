@@ -100,9 +100,6 @@ pub(crate) mod item_void_tests;
 #[path = "entities/kill_die_vibration_tests.rs"]
 pub(crate) mod kill_die_vibration_tests;
 #[cfg(test)]
-#[path = "entities/knot_residency_tests.rs"]
-pub(crate) mod knot_residency_tests;
-#[cfg(test)]
 #[path = "network/lan_menus_tests.rs"]
 pub(crate) mod lan_menus_tests;
 #[cfg(test)]
@@ -238,6 +235,9 @@ pub(crate) mod native_registry_ids_tests;
 #[path = "modding/native_shield_totem_tests.rs"]
 pub(crate) mod native_shield_totem_tests;
 #[cfg(test)]
+#[path = "modding/native_sign_default_text_tests.rs"]
+pub(crate) mod native_sign_default_text_tests;
+#[cfg(test)]
 #[path = "modding/native_singleplayer_owner_tests.rs"]
 pub(crate) mod native_singleplayer_owner_tests;
 #[cfg(test)]
@@ -261,9 +261,6 @@ pub(crate) mod play_ping_tests;
 #[cfg(test)]
 #[path = "blocks/player_destroy_tests.rs"]
 pub(crate) mod player_destroy_tests;
-#[cfg(test)]
-#[path = "entities/player_residency_tests.rs"]
-pub(crate) mod player_residency_tests;
 #[cfg(test)]
 #[path = "world/player_save_projection_tests.rs"]
 pub(crate) mod player_save_projection_tests;
@@ -881,9 +878,6 @@ pub(crate) mod explosion_detonate;
 
 #[path = "entities/explosion.rs"]
 pub(crate) mod explosion;
-
-#[path = "entities/entity_residency.rs"]
-pub(crate) mod entity_residency;
 
 #[path = "entities/entity.rs"]
 pub(crate) mod entity_server;

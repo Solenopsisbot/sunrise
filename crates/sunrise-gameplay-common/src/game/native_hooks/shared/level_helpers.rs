@@ -39,6 +39,78 @@ impl GameLevel<'_> {
         true
     }
 
+    /// `LevelRef::visit_entities_in` for a hook's `LevelWriteHost`: the entities of this level whose boxes meet the box, in
+    /// `ServerLevel.getEntities` order, as `ServerGame::server_level_visit_entities_in` visits them, except that it cannot skip an entity
+    /// the server holds out of its level for its own tick. Players are not in the walk. Reads only.
+    pub(in crate::game) fn native_visit_entities_in(
+        &self,
+        min: [f64; 3],
+        max: [f64; 3],
+        visit: &mut dyn FnMut(mod_api::EntityRef) -> core::ops::ControlFlow<()>,
+    ) -> Result<core::ops::ControlFlow<()>, mod_api::LevelReadError> {
+        let (crate::game::LevelEntities::Server(store), Some(level), true) =
+            (self.store, self.api_level, self.native_authoritative)
+        else {
+            return Err(mod_api::LevelReadError::Unavailable);
+        };
+        if !min.iter().chain(&max).all(|v| v.is_finite()) {
+            return Err(mod_api::LevelReadError::Unavailable);
+        }
+        let bounds = sunrise_core::geometry::Aabb::new(
+            sunrise_core::geometry::Vec3::new(min[0], min[1], min[2]),
+            sunrise_core::geometry::Vec3::new(max[0], max[1], max[2]),
+        );
+        Ok(
+            crate::game::native_entity_refs_common::visit_server_store_in(
+                store,
+                bounds,
+                &mut |id, key| {
+                    let accessible = self.store.base(key).is_some_and(|base| {
+                        sunrise_sim::lan::entity::entity_section_accessible(
+                            &self.world.chunks,
+                            base.position().components(),
+                        )
+                    });
+                    let entity =
+                        mod_api::EntityRef::new(level.epoch(), id, mod_api::Incarnation::ENTITY);
+                    if accessible && visit(entity).is_break() {
+                        core::ops::ControlFlow::Break(())
+                    } else {
+                        core::ops::ControlFlow::Continue(())
+                    }
+                },
+            ),
+        )
+    }
+    /// `Entity.teleportTo` (in `dimension` when given) for a hook's `LevelWriteHost`: queued with the level's other effects and run by the server
+    /// as `/tp` does once the enclosing batch of block updates has finished. False off an authoritative server, for another epoch's handle or for a non-finite place.
+    /// Inside a transaction it waits for the outermost commit and an abort drops it.
+    pub(in crate::game) fn native_queue_entity_teleport(
+        &mut self,
+        entity: mod_api::EntityRef,
+        dimension: Option<&str>,
+        pos: [f64; 3],
+        rotation: Option<[f32; 2]>,
+    ) -> bool {
+        let accepted = self
+            .native_authoritative
+            .then(|| {
+                crate::game::spill_common::EntityTeleport::accept(
+                    self.api_level.map(mod_api::LevelRef::epoch),
+                    entity,
+                    dimension,
+                    pos,
+                    rotation,
+                )
+            })
+            .flatten();
+        let Some(teleport) = accepted else {
+            return false;
+        };
+        self.spill.teleports.push(teleport);
+        true
+    }
+
     /// Queue particles in this authoritative level. A zero count sends one
     /// directional particle. The return value means accepted, not delivered.
     /// Block particle types require their block state; item, trail and
@@ -108,11 +180,90 @@ impl GameLevel<'_> {
             return block_entity_for_block(self.registry, self.facts, name, nbt?);
         }
         let mut entity = self.new_block_entity(name)?;
+        if let BlockEntity::Sign(sign) = &mut entity
+            && !name.starts_with("minecraft:")
+        {
+            let mut answer = None;
+            self.native_sign_default_text(state, &mut answer);
+            if let Some(text) = answer {
+                apply_sign_default_text(name, sign, &text);
+            }
+        }
         // `TestBlockEntity` and `StructureBlockEntity` take `mode` from the initial block state.
         if let Some(mode) = placed.properties.get("mode") {
             entity.take_state_mode(mode);
         }
         Some(entity)
+    }
+
+    /// Fills any missing or unreadable side of a loaded content sign from its declared
+    /// `sign_text_color`/`sign_text_glow` and `sign_default_text` hook. Vanilla `minecraft:`
+    /// signs and ordinary content signs (neither declared text nor hook) stay untouched.
+    pub fn apply_sign_defaults_for_missing_sides(
+        &self,
+        state: BlockStateId,
+        sign: &mut sunrise_level::signs_data::SignData,
+        tag: &Tag,
+    ) {
+        let front_missing =
+            !sunrise_game_data::block_entity_nbt::sign_side_readable(tag.get("front_text"));
+        let back_missing =
+            !sunrise_game_data::block_entity_nbt::sign_side_readable(tag.get("back_text"));
+        self.apply_sign_default_sides(state, sign, front_missing, back_missing);
+    }
+
+    /// Fills the requested missing/unreadable sides of a content sign from its declared
+    /// `sign_text_color`/`sign_text_glow` and `sign_default_text` hook.
+    pub fn apply_sign_default_sides(
+        &self,
+        state: BlockStateId,
+        sign: &mut sunrise_level::signs_data::SignData,
+        front_missing: bool,
+        back_missing: bool,
+    ) {
+        if !front_missing && !back_missing {
+            return;
+        }
+        let Some(placed) = self.registry.state(state) else {
+            return;
+        };
+        let name = &placed.name;
+        if name.starts_with("minecraft:") {
+            return;
+        }
+        let declared = self.facts.sign_text(name);
+        let listens = crate::game::api_values::block_state::block_listens(
+            mod_api::HookId::SignDefaultText,
+            state,
+        );
+        if declared.is_none() && !listens {
+            return;
+        }
+        if let Some(d) = declared {
+            let text = sunrise_level::signs_data::SignText {
+                color: d.color,
+                glowing: d.glowing,
+                ..Default::default()
+            };
+            if front_missing {
+                sign.front = text.clone();
+            }
+            if back_missing {
+                sign.back = text;
+            }
+        }
+        if listens {
+            let mut answer = None;
+            self.native_sign_default_text(state, &mut answer);
+            if let Some(text) = answer {
+                if front_missing {
+                    apply_sign_side_default(name, "front", &mut sign.front, &text.front);
+                }
+                if back_missing {
+                    apply_sign_side_default(name, "back", &mut sign.back, &text.back);
+                }
+            }
+        }
     }
     /// Replaces the block at `pos` with `state` through `Level.setBlock`, as
     /// `Game::native_set_block` does for the Host, from a hook that gets the
@@ -171,6 +322,60 @@ impl GameLevel<'_> {
         }
         self.behaviours
             .remove_block(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), moved)
+    }
+    /// `isValidBonemealTarget` at `pos` for a hook's `LevelWriteHost`, a mod's answer first; false for an unloaded position. Reads only.
+    pub(in crate::game) fn native_bonemeal_valid(&mut self, pos: [i32; 3]) -> bool {
+        if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return false;
+        }
+        let at = BlockPos::new(pos[0], pos[1], pos[2]);
+        let (b, client) = (self.behaviours, self.client_side);
+        b.is_valid_bonemeal_target(self, at, client).is_valid()
+    }
+    /// `Behaviours::perform_bonemeal` for a hook's `LevelWriteHost`; false off an authoritative server, for an unloaded position, or on re-entry.
+    pub(in crate::game) fn native_bonemeal_perform(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+    ) -> bool {
+        if !self.native_authoritative || !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return false;
+        }
+        let Some(_active) = crate::game::native_hooks::bonemeal_guard::enter(&*self.world, pos)
+        else {
+            return false;
+        };
+        let b = self.behaviours;
+        b.perform_bonemeal(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]))
+    }
+    /// `Level.destroyBlock(pos, drop)` from a hook that gets the level's `ticks`: the break
+    /// effects, optional loot with no tool or breaker, and the `block_destroy` game event stay
+    /// queued for the caller. False off an authoritative server, for a position that is not
+    /// loaded, or when nothing broke.
+    pub(in crate::game) fn destroy_block_write(
+        &mut self,
+        ticks: &mut Ticks,
+        pos: [i32; 3],
+        drop: bool,
+    ) -> bool {
+        if !self.native_authoritative || !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return false;
+        }
+        let kept = (
+            self.drop_tool.take(),
+            self.drop_entity.take(),
+            self.drop_breaker_at.take(),
+            self.drop_into.take(),
+        );
+        let at = BlockPos::new(pos[0], pos[1], pos[2]);
+        let changed = self.behaviours.destroy_block(self, ticks, at, drop);
+        (
+            self.drop_tool,
+            self.drop_entity,
+            self.drop_breaker_at,
+            self.drop_into,
+        ) = kept;
+        changed
     }
     /// Schedules a tick of `block` (a block name) at `pos` in `delay` game
     /// ticks, as a falling block's shape update schedules its fall
@@ -326,6 +531,61 @@ pub fn block_entity_for_block(
     BlockEntity::for_block(name)
 }
 
+/// Applies one side of a mod's `sign_default_text` answer; an unknown colour logs a warning once and keeps the existing side.
+fn apply_sign_side_default(
+    block: &str,
+    side_name: &'static str,
+    side: &mut sunrise_level::signs_data::SignText,
+    answer: &mod_api::SignSideDefault,
+) {
+    let Some(color) = sunrise_level::signs_data::DYE_TEXT
+        .iter()
+        .position(|(name, _)| *name == answer.color)
+    else {
+        const MAX_WARNED: usize = 64;
+        static WARNED: std::sync::OnceLock<
+            std::sync::Mutex<sunrise_core::fast_hash::FxHashSet<(String, &'static str)>>,
+        > = std::sync::OnceLock::new();
+        let should_warn = {
+            let mut warned = WARNED
+                .get_or_init(|| std::sync::Mutex::new(Default::default()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            warned.len() < MAX_WARNED && warned.insert((block.to_owned(), side_name))
+        };
+        if should_warn {
+            log::warn!(
+                "sign_default_text on {block} ({side_name}): unknown dye colour {:?}, keeping declared side",
+                answer.color
+            );
+        }
+        return;
+    };
+    side.color = color as u8;
+    side.glowing = answer.glowing;
+    side.click = Default::default();
+    side.saved = Default::default();
+    for (line, message) in side.lines.iter_mut().zip(
+        answer
+            .lines
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::repeat("")),
+    ) {
+        *line = message.to_owned();
+    }
+}
+
+/// Puts a mod's `sign_default_text` answer on a new sign; an unknown colour keeps that side's declared text.
+fn apply_sign_default_text(
+    block: &str,
+    sign: &mut sunrise_level::signs_data::SignData,
+    text: &mod_api::SignDefaultText,
+) {
+    apply_sign_side_default(block, "front", &mut sign.front, &text.front);
+    apply_sign_side_default(block, "back", &mut sign.back, &text.back);
+}
+
 /// After a `Level.setBlock` of `state` over `previous`: the block whose block
 /// entity the write creates, when the write changed the block's name and the
 /// new block landed.
@@ -353,4 +613,54 @@ fn put_block_entity(world: &mut sunrise_level::world::World, pos: [i32; 3], enti
         world.forget_block_entity_source(key);
     }
     world.block_entities.insert(key, entity);
+}
+
+#[cfg(test)]
+mod sign_default_text_tests {
+    use super::apply_sign_default_text;
+    use sunrise_level::signs_data::{SignData, SignText};
+
+    fn declared() -> SignData {
+        let text = SignText {
+            color: 15,
+            glowing: true,
+            ..Default::default()
+        };
+        SignData {
+            front: text.clone(),
+            back: text,
+            ..Default::default()
+        }
+    }
+
+    fn side(color: &str, glowing: bool, lines: &[&str]) -> mod_api::SignSideDefault {
+        let mut side = mod_api::SignSideDefault::new(color);
+        side.glowing = glowing;
+        side.lines = lines.iter().map(|line| (*line).to_owned()).collect();
+        side
+    }
+
+    #[test]
+    fn an_answer_replaces_each_side_of_the_declared_text() {
+        let mut sign = declared();
+        sign.front.lines[3] = "stale".into();
+        let mut answer = mod_api::SignDefaultText::both(side("light_blue", false, &["a", "b"]));
+        answer.back = side("white", true, &["1", "2", "3", "4", "5"]);
+        apply_sign_default_text("sign_text:board", &mut sign, &answer);
+        assert_eq!((sign.front.color, sign.front.glowing), (3, false));
+        assert_eq!(sign.front.lines, ["a", "b", "", ""].map(String::from));
+        assert_eq!((sign.back.color, sign.back.glowing), (0, true));
+        assert_eq!(sign.back.lines, ["1", "2", "3", "4"].map(String::from));
+    }
+
+    #[test]
+    fn an_unknown_colour_keeps_that_sides_declared_text() {
+        let mut sign = declared();
+        let mut answer = mod_api::SignDefaultText::both(side("white", false, &["x"]));
+        answer.front = side("not_a_dye", false, &["y"]);
+        apply_sign_default_text("sign_text:board", &mut sign, &answer);
+        assert_eq!((sign.front.color, sign.front.glowing), (15, true));
+        assert_eq!(sign.front.lines[0], "");
+        assert_eq!(sign.back.lines[0], "x");
+    }
 }

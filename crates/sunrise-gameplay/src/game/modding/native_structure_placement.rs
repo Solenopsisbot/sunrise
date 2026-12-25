@@ -9,6 +9,7 @@ use mod_api::{
 };
 use sunrise_core::nbt::Limits;
 use sunrise_core::position::BlockPos;
+use sunrise_gameplay_common::game::irrevocable_gate::SharedResources;
 use sunrise_world::compression::Compression;
 use sunrise_world::level::TemplateSettings;
 use sunrise_world::registry::BlockRegistry;
@@ -24,6 +25,7 @@ impl crate::game::ServerGame<'_> {
     /// vanilla's placement.
     pub(in crate::game) fn level_place_template(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         level: LevelRef,
         source: &StructureTemplateSource,
         at: [i32; 3],
@@ -34,12 +36,18 @@ impl crate::game::ServerGame<'_> {
         let rotation =
             engine_rotation(rotation).ok_or(StructureTemplateError::UnsupportedTransform)?;
         let mirror = engine_mirror(mirror).ok_or(StructureTemplateError::UnsupportedTransform)?;
-        self.with_server_level_mut(
+        self.admit_irrevocable_strict(
+            lp,
+            None,
+            SharedResources::RAND_SEQUENCES.union(SharedResources::SNAPSHOT_JOURNALS),
+        )
+        .map_err(|_| StructureTemplateError::Unsettled)?;
+        self.in_handle_level(
+            lp,
             level,
             StructureTemplateError::Unavailable,
             StructureTemplateError::Stale,
-            Some(StructureTemplateError::InTransaction),
-            |game| {
+            |game, lp| {
                 let transforms = game
                     .state_transforms()
                     .ok_or(StructureTemplateError::Unavailable)?;
@@ -71,7 +79,7 @@ impl crate::game::ServerGame<'_> {
                 let area = template.bounding_box(at, rotation, local_pivot, mirror);
                 for cx in area.min[0] >> 4..=area.max[0] >> 4 {
                     for cz in area.min[2] >> 4..=area.max[2] >> 4 {
-                        if !game.common.world.chunks.contains_key(&(cx, cz)) {
+                        if !lp.common.lv.world.chunks.contains_key(&(cx, cz)) {
                             return Err(StructureTemplateError::UnloadedChunk { chunk: [cx, cz] });
                         }
                     }
@@ -95,6 +103,7 @@ impl crate::game::ServerGame<'_> {
                     ..settings
                 };
                 if !game.place_template_object(
+                    lp,
                     &template,
                     BlockPos::new(at[0], at[1], at[2]),
                     settings,
@@ -109,7 +118,7 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
-/// `TemplateSource.readStructure` on gzipped or plain mod-supplied structure NBT under vanilla limits.
+/// `TemplateSource::readStructure` on gzipped or plain mod-supplied structure NBT under vanilla limits.
 fn template_from_nbt(
     bytes: &[u8],
     registry: &BlockRegistry,
@@ -464,7 +473,10 @@ mod tests {
     }
 
     /// The game fixture's own chunk, the level of the placement.
-    fn ready_chunked_game(game: &mut crate::game::ServerGame<'_>) {
+    fn ready_chunked_game(
+        game: &mut crate::game::ServerGame<'_>,
+        lp: &mut crate::game::server_side::ServerTurn,
+    ) {
         // The templates' resources the level places from, as opening a world
         // installs them.
         sunrise_gameplay_common::game::growth_features::install_live_features(
@@ -473,7 +485,7 @@ mod tests {
             &game.options,
             &Default::default(),
         );
-        game.world.chunks.insert(
+        lp.common.lv.world.chunks.insert(
             (0, 0),
             std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
         );
@@ -490,64 +502,74 @@ mod tests {
         use sunrise_sim::mobs::Species;
 
         with_game(|game| {
-            ready_chunked_game(game);
-            let level = game.level_ref(game.native_lifecycle.epoch().unwrap(), game.dim.key());
-            let registry = game.pack.assets.registry;
-            let at = [2, 64, 2];
-            let placed = game.level_place_template(
-                level,
-                &StructureTemplateSource::nbt(carried_structure_nbt()),
-                at,
-                at,
-                StructureRotation::Clockwise90,
-                StructureMirror::None,
-            );
-            assert_eq!(
-                placed,
-                Ok(()),
-                "a carried structure places as /place template does"
-            );
-            // A quarter turn takes (x, y, z) to (-z, y, x): the stone stays on the
-            // corner `at`, the chest moves one block along +z, and the block it
-            // would have covered without the turn keeps the air it had.
-            let name = |state| {
-                registry
-                    .state(state)
-                    .map(|state| state.name.clone())
-                    .unwrap_or_else(|| format!("no state {}", state.0))
-            };
-            assert_eq!(
-                name(game.world.block(at[0], at[1], at[2])),
-                "minecraft:stone"
-            );
-            assert_eq!(
-                name(game.world.block(at[0], at[1], at[2] + 1)),
-                "minecraft:chest"
-            );
-            assert_eq!(
-                name(game.world.block(at[0] + 1, at[1], at[2])),
-                "minecraft:air"
-            );
-            // The block entity came with the block, its data with it.
-            let entity = game
-                .world
-                .block_entities
-                .get(&(at[0], at[1], at[2] + 1))
-                .cloned()
-                .expect("the chest's block entity");
-            assert!(
-                matches!(&entity, BlockEntity::Chest(_)),
-                "the block entity is the chest the template held, not another"
-            );
-            // And the template's own entity is in the level, where vanilla's
-            // placement of a relative (0.5, 0, 0.5) puts it.
-            assert!(
-                game.entities
-                    .mobs
-                    .iter()
-                    .any(|mob| mob.species() == Species::Pig),
-                "the pig the template brought was spawned"
-            );
+            game.with_turn(|game, lp| {
+                ready_chunked_game(game, lp);
+                let level = game.level_ref(
+                    game.native_lifecycle.epoch().unwrap(),
+                    lp.common.lv.dim().key(),
+                );
+                let registry = game.pack.assets.registry;
+                let at = [2, 64, 2];
+                let placed = game.level_place_template(
+                    lp,
+                    level,
+                    &StructureTemplateSource::nbt(carried_structure_nbt()),
+                    at,
+                    at,
+                    StructureRotation::Clockwise90,
+                    StructureMirror::None,
+                );
+                assert_eq!(
+                    placed,
+                    Ok(()),
+                    "a carried structure places as /place template does"
+                );
+                // A quarter turn takes (x, y, z) to (-z, y, x): the stone stays on the
+                // corner `at`, the chest moves one block along +z, and the block it
+                // would have covered without the turn keeps the air it had.
+                let name = |state| {
+                    registry
+                        .state(state)
+                        .map(|state| state.name.clone())
+                        .unwrap_or_else(|| format!("no state {}", state.0))
+                };
+                assert_eq!(
+                    name(lp.common.lv.world.block(at[0], at[1], at[2])),
+                    "minecraft:stone"
+                );
+                assert_eq!(
+                    name(lp.common.lv.world.block(at[0], at[1], at[2] + 1)),
+                    "minecraft:chest"
+                );
+                assert_eq!(
+                    name(lp.common.lv.world.block(at[0] + 1, at[1], at[2])),
+                    "minecraft:air"
+                );
+                // The block entity came with the block, its data with it.
+                let entity = lp
+                    .common
+                    .lv
+                    .world
+                    .block_entities
+                    .get(&(at[0], at[1], at[2] + 1))
+                    .cloned()
+                    .expect("the chest's block entity");
+                assert!(
+                    matches!(&entity, BlockEntity::Chest(_)),
+                    "the block entity is the chest the template held, not another"
+                );
+                // And the template's own entity is in the level, where vanilla's
+                // placement of a relative (0.5, 0, 0.5) puts it.
+                assert!(
+                    lp.common
+                        .lv
+                        .bodies
+                        .mobs
+                        .iter()
+                        .any(|(_, mob)| mob.species() == Species::Pig),
+                    "the pig the template brought was spawned"
+                );
+            });
         });
     }
 
@@ -557,57 +579,65 @@ mod tests {
         use crate::game::native_entity_refs::tests::with_game;
 
         with_game(|game| {
-            ready_chunked_game(game);
-            let level = game.level_ref(game.native_lifecycle.epoch().unwrap(), game.dim.key());
-            let registry = game.pack.assets.registry;
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            // A 17x1x1 box from `at`: its first column is in chunk (0, 0), which
-            // this fixture has loaded, and its last one in chunk (1, 0), which it
-            // has not.
-            let pos = |x: i32| Tag::List(vec![Tag::Int(x), Tag::Int(0), Tag::Int(0)]);
-            let block = |x: i32| Tag::compound([("pos", pos(x)), ("state", Tag::Int(0))]);
-            let tag = Tag::compound([
-                ("DataVersion", Tag::Int(DATA_VERSION)),
-                (
-                    "size",
-                    Tag::List(vec![Tag::Int(17), Tag::Int(1), Tag::Int(1)]),
-                ),
-                (
-                    "palettes",
-                    Tag::List(vec![Tag::List(vec![Tag::compound([(
-                        "id",
-                        Tag::String("minecraft:stone".into()),
-                    )])])]),
-                ),
-                ("blocks", Tag::List(vec![block(0), block(16)])),
-            ]);
-            let named = nbt::NamedTag {
-                name: "".into(),
-                tag,
-            };
-            let bytes = nbt::write_named(&named, Limits::templates()).unwrap();
-            let at = [10, 64, 2];
-            // The loaded column holds stone the placement would overwrite.
-            game.world
-                .set(at[0], at[1], at[2], stone)
-                .expect("a write in the loaded chunk");
-            let refused = game.level_place_template(
-                level,
-                &StructureTemplateSource::nbt(bytes),
-                at,
-                at,
-                StructureRotation::None,
-                StructureMirror::None,
-            );
-            assert_eq!(
-                refused,
-                Err(StructureTemplateError::UnloadedChunk { chunk: [1, 0] })
-            );
-            assert_eq!(
-                game.world.block(at[0], at[1], at[2]),
-                stone,
-                "the checked box refused the whole placement, the loaded part included"
-            );
+            game.with_turn(|game, lp| {
+                ready_chunked_game(game, lp);
+                let level = game.level_ref(
+                    game.native_lifecycle.epoch().unwrap(),
+                    lp.common.lv.dim().key(),
+                );
+                let registry = game.pack.assets.registry;
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                // A 17x1x1 box from `at`: its first column is in chunk (0, 0), which
+                // this fixture has loaded, and its last one in chunk (1, 0), which it
+                // has not.
+                let pos = |x: i32| Tag::List(vec![Tag::Int(x), Tag::Int(0), Tag::Int(0)]);
+                let block = |x: i32| Tag::compound([("pos", pos(x)), ("state", Tag::Int(0))]);
+                let tag = Tag::compound([
+                    ("DataVersion", Tag::Int(DATA_VERSION)),
+                    (
+                        "size",
+                        Tag::List(vec![Tag::Int(17), Tag::Int(1), Tag::Int(1)]),
+                    ),
+                    (
+                        "palettes",
+                        Tag::List(vec![Tag::List(vec![Tag::compound([(
+                            "id",
+                            Tag::String("minecraft:stone".into()),
+                        )])])]),
+                    ),
+                    ("blocks", Tag::List(vec![block(0), block(16)])),
+                ]);
+                let named = nbt::NamedTag {
+                    name: "".into(),
+                    tag,
+                };
+                let bytes = nbt::write_named(&named, Limits::templates()).unwrap();
+                let at = [10, 64, 2];
+                // The loaded column holds stone the placement would overwrite.
+                lp.common
+                    .lv
+                    .world
+                    .set(at[0], at[1], at[2], stone)
+                    .expect("a write in the loaded chunk");
+                let refused = game.level_place_template(
+                    lp,
+                    level,
+                    &StructureTemplateSource::nbt(bytes),
+                    at,
+                    at,
+                    StructureRotation::None,
+                    StructureMirror::None,
+                );
+                assert_eq!(
+                    refused,
+                    Err(StructureTemplateError::UnloadedChunk { chunk: [1, 0] })
+                );
+                assert_eq!(
+                    lp.common.lv.world.block(at[0], at[1], at[2]),
+                    stone,
+                    "the checked box refused the whole placement, the loaded part included"
+                );
+            });
         });
     }
 }

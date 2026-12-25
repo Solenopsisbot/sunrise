@@ -76,8 +76,8 @@ impl crate::game::CommonGame<'_> {
 
     /// The parts that answer this tick's collision queries, until the guard drops: none when no
     /// mod has a part that answers them, so the tick pays nothing.
-    pub fn collision_parts(&self) -> Option<InParts> {
-        enter_parts(&self.loop_context, self.dim.id())
+    pub fn collision_parts(&self, lp: &crate::game::CommonTurn) -> Option<InParts> {
+        enter_parts(&self.loop_context, lp.lv.dim().id())
     }
 }
 
@@ -564,9 +564,21 @@ mod tests {
                 Vec3::new(0.2, 64.5, 1.5),
                 None,
             );
-            arrow.core.id = 41;
-            arrow.core.velocity = Vec3::new(1.5, 0.0, 0.0);
-            let (_, arrow_hit) = arrows::tick(&mut arrow, &scene, &[]);
+            let mut pos = Vec3::new(0.2, 64.5, 1.5);
+            let mut random =
+                sunrise_core::random::EntityRandom::own(sunrise_core::random::LegacyRandom::new(0));
+            let mut vel = Vec3::new(1.5, 0.0, 0.0);
+            let (_, arrow_hit) = arrows::tick(
+                &mut arrow,
+                arrows::ArrowBody {
+                    id: 41,
+                    pos: &mut pos,
+                    vel: &mut vel,
+                    random: &mut random,
+                },
+                &scene,
+                &[],
+            );
             assert!(
                 matches!(
                     arrow_hit,
@@ -632,15 +644,17 @@ mod tests {
             SEEN.lock().unwrap().clear();
             let mut snowball =
                 Projectile::new(ProjectileKind::Snowball, Vec3::new(0.2, 64.5, 1.5), None);
-            snowball.core.id = 43;
-            snowball.core.velocity = Vec3::new(1.5, 0.0, 0.0);
+            let mut pos = Vec3::new(0.2, 64.5, 1.5);
+            let mut random =
+                sunrise_core::random::EntityRandom::own(sunrise_core::random::LegacyRandom::new(0));
+            let mut vel = Vec3::new(1.5, 0.0, 0.0);
             let proj_world = ClipProjWorld {
                 world: &world,
                 facts: &facts,
                 collision: &binding,
-                projectile: EntityIdentity(u64::from(snowball.core.id)),
+                projectile: EntityIdentity(43),
             };
-            let (keep, snowball_hit) = snowball.tick(&proj_world);
+            let (keep, snowball_hit) = snowball.tick(&proj_world, &mut pos, &mut vel, &mut random);
             assert!(!keep);
             assert!(
                 matches!(
@@ -891,14 +905,26 @@ mod tests {
                 Vec3::new(0.5, 64.2, 1.5),
                 None,
             );
-            low_arrow.core.id = 51;
+            let mut pos = Vec3::new(0.5, 64.2, 1.5);
+            let mut random =
+                sunrise_core::random::EntityRandom::own(sunrise_core::random::LegacyRandom::new(0));
             low_arrow.age = 10;
-            low_arrow.core.velocity = Vec3::new(2.0, 0.5, 0.0);
+            let mut vel = Vec3::new(2.0, 0.5, 0.0);
             let low_target = [(
                 Who::Mob(99),
                 Aabb::new(Vec3::new(2.2, 64.0, 1.3), Vec3::new(2.6, 64.4, 1.7)),
             )];
-            let (_, low_hit) = arrows::tick(&mut low_arrow, &scene, &low_target);
+            let (_, low_hit) = arrows::tick(
+                &mut low_arrow,
+                arrows::ArrowBody {
+                    id: 51,
+                    pos: &mut pos,
+                    vel: &mut vel,
+                    random: &mut random,
+                },
+                &scene,
+                &low_target,
+            );
             assert!(
                 matches!(low_hit, Hit::None),
                 "margin clip must use arrow live y (64.2) so slab blocks target: {low_hit:?}"
@@ -920,14 +946,26 @@ mod tests {
                 Vec3::new(0.5, 64.8, 1.5),
                 None,
             );
-            high_arrow.core.id = 52;
+            let mut pos = Vec3::new(0.5, 64.8, 1.5);
+            let mut random =
+                sunrise_core::random::EntityRandom::own(sunrise_core::random::LegacyRandom::new(0));
             high_arrow.age = 10;
-            high_arrow.core.velocity = Vec3::new(2.0, -0.5, 0.0);
+            let mut vel = Vec3::new(2.0, -0.5, 0.0);
             let high_target = [(
                 Who::Mob(99),
                 Aabb::new(Vec3::new(2.2, 64.0, 1.3), Vec3::new(2.6, 64.2, 1.7)),
             )];
-            let (_, high_hit) = arrows::tick(&mut high_arrow, &scene, &high_target);
+            let (_, high_hit) = arrows::tick(
+                &mut high_arrow,
+                arrows::ArrowBody {
+                    id: 52,
+                    pos: &mut pos,
+                    vel: &mut vel,
+                    random: &mut random,
+                },
+                &scene,
+                &high_target,
+            );
             assert!(
                 matches!(
                     high_hit,
