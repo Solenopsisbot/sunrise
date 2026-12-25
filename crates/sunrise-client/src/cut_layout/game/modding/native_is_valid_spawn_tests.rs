@@ -101,8 +101,13 @@ impl Hooks for RecordingNaturalMod {
 }
 
 /// `BlockState.isValidSpawn` of `pos`, as natural spawning and the nether portal ask it.
-fn spawnable_on(game: &sunrise_gameplay::game::ServerGame<'_>, pos: [i32; 3]) -> bool {
-    let w = game.mob_world_base(&[]);
+fn spawnable_on(
+    game: &sunrise_gameplay::game::ServerGame<'_>,
+    lp: &sunrise_gameplay::game::server_side::ServerTurn,
+    pos: [i32; 3],
+) -> bool {
+    let view = sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp };
+    let w = view.mob_world_base(&[]);
     spawn_rules::is_valid_spawn(
         "minecraft:zombie",
         Species::Zombie,
@@ -120,71 +125,75 @@ fn a_block_part_answers_the_spawn_rule_at_its_own_position() {
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
-            // Only an authoritative server asks block parts for is_valid_spawn.
-            game.options.dedicated = Some(Vec::new());
-            game.build_registries();
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-            let dirt = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:dirt")
-                .unwrap();
-            let stone = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:stone")
-                .unwrap();
-            let air = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:air")
-                .unwrap();
-            let gold = game
-                .pack
-                .assets
-                .registry
-                .default_state("minecraft:gold_block")
-                .unwrap();
-            game.world.set(0, 62, 0, dirt).unwrap();
-            game.world.set(0, 63, 0, stone).unwrap();
-            game.world.set(0, 64, 0, air).unwrap();
-            game.world.set(0, 65, 0, air).unwrap();
+            game.with_turn(|game, lp| {
+                // Only an authoritative server asks block parts for is_valid_spawn.
+                game.options.dedicated = Some(Vec::new());
+                game.build_registries();
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+                let dirt = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:dirt")
+                    .unwrap();
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                let air = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:air")
+                    .unwrap();
+                let gold = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:gold_block")
+                    .unwrap();
+                lp.common.lv.world.set(0, 62, 0, dirt).unwrap();
+                lp.common.lv.world.set(0, 63, 0, stone).unwrap();
+                lp.common.lv.world.set(0, 64, 0, air).unwrap();
+                lp.common.lv.world.set(0, 65, 0, air).unwrap();
 
-            assert!(
-                spawnable_on(game, [0, 63, 0]),
-                "stone's own rule admits a zombie over open air"
-            );
+                assert!(
+                    spawnable_on(game, lp, [0, 63, 0]),
+                    "stone's own rule admits a zombie over open air"
+                );
 
-            // The structure forms: the cell above the stone is part of it.
-            game.world.set(0, 64, 0, gold).unwrap();
-            assert!(
-                !spawnable_on(game, [0, 63, 0]),
-                "the Part refuses the cell it is part of"
-            );
+                // The structure forms: the cell above the stone is part of it.
+                lp.common.lv.world.set(0, 64, 0, gold).unwrap();
+                assert!(
+                    !spawnable_on(game, lp, [0, 63, 0]),
+                    "the Part refuses the cell it is part of"
+                );
 
-            // Dirt carries no Part: the formed cell above it changes nothing.
-            game.world.set(0, 63, 0, gold).unwrap();
-            assert!(
-                spawnable_on(game, [0, 62, 0]),
-                "a block with no Part keeps its own rule"
-            );
+                // Dirt carries no Part: the formed cell above it changes nothing.
+                lp.common.lv.world.set(0, 63, 0, gold).unwrap();
+                assert!(
+                    spawnable_on(game, lp, [0, 62, 0]),
+                    "a block with no Part keeps its own rule"
+                );
 
-            // The structure comes apart: the Part stops answering no.
-            game.world.set(0, 63, 0, stone).unwrap();
-            assert!(
-                !spawnable_on(game, [0, 63, 0]),
-                "the formed cell still refuses"
-            );
-            game.world.set(0, 64, 0, air).unwrap();
-            assert!(
-                spawnable_on(game, [0, 63, 0]),
-                "the stone Part admits the cell again once the structure is unformed"
-            );
+                // The structure comes apart: the Part stops answering no.
+                lp.common.lv.world.set(0, 63, 0, stone).unwrap();
+                assert!(
+                    !spawnable_on(game, lp, [0, 63, 0]),
+                    "the formed cell still refuses"
+                );
+                lp.common.lv.world.set(0, 64, 0, air).unwrap();
+                assert!(
+                    spawnable_on(game, lp, [0, 63, 0]),
+                    "the stone Part admits the cell again once the structure is unformed"
+                );
+            })
         })
     });
 }
@@ -205,11 +214,12 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(|game, lp| {
             // Only an authoritative server asks block parts for is_valid_spawn.
             game.options.dedicated = Some(Vec::new());
             game.build_registries();
-            game.world.health_rules.difficulty = Difficulty::Normal;
-            game.player = Some(sunrise_sim::motion::PlayerMotion::new(
+            game.level_data.health_rules.difficulty = Difficulty::Normal;
+            lp.common.pl.player.set_live(sunrise_sim::motion::PlayerMotion::new(
                 game.motion,
                 Vec3::new(0.5, 64.0, 0.5),
             ));
@@ -220,7 +230,7 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
                     let section = chunk.section_index(64).unwrap();
                     Arc::make_mut(&mut chunk.sections[section]).light = Light::Uniform(0);
                     chunk.lit = true;
-                    game.world.chunks.insert((cx, cz), Arc::new(chunk));
+                    lp.common.lv.world.chunks.insert((cx, cz), Arc::new(chunk));
                 }
             }
             let stone = game
@@ -231,20 +241,20 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
                 .unwrap();
             for x in 16..64 {
                 for z in 16..64 {
-                    game.world.set(x, 63, z, stone).unwrap();
+                    lp.common.lv.world.set(x, 63, z, stone).unwrap();
                 }
             }
 
-            let natural = game.natural_level();
+            sunrise_gameplay::game::server_side::ServerAtRef{g:game,lp}.with_natural_level(|natural| {
             let players = vec![SpawnPlayer {
                 position: [0.5, 64.0, 0.5],
                 spectator: false,
             }];
 
             // Acceptance evaluates the supporting block in isSpawnPositionOk and again in Mob.checkMobSpawnRules.
-            let mut state = SpawnState::new(&natural, 289, players.clone(), &[], |_, _| true);
+            let mut state = SpawnState::new(natural, 289, players.clone(), &[], |_, _| true);
             let mut cluster = SpawnCluster::new(
-                &natural,
+                natural,
                 &mut state,
                 Category::Monster,
                 (2, 2),
@@ -253,7 +263,7 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             .unwrap();
             let mut tried = Vec::new();
             let accepted = cluster.next_candidate(
-                &natural,
+                natural,
                 &mut LegacyRandom::new(42),
                 &mut state,
                 &mut |event| {
@@ -278,9 +288,9 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             calls.lock().unwrap().clear();
             tried.clear();
             allow.store(false, Ordering::Relaxed);
-            let mut state = SpawnState::new(&natural, 289, players, &[], |_, _| true);
+            let mut state = SpawnState::new(natural, 289, players, &[], |_, _| true);
             let mut cluster = SpawnCluster::new(
-                &natural,
+                natural,
                 &mut state,
                 Category::Monster,
                 (2, 2),
@@ -288,7 +298,7 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             )
             .unwrap();
             let refused = cluster.next_candidate(
-                &natural,
+                natural,
                 &mut LegacyRandom::new(42),
                 &mut state,
                 &mut |event| {
@@ -321,7 +331,7 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             ] {
                 assert!(spawn_rules::check_spawn_rules(
                     zombie.as_ref().into(),
-                    &natural,
+                    natural,
                     reason,
                     &mut LegacyRandom::new(42),
                     [support.x, 64, support.z],
@@ -330,7 +340,8 @@ fn natural_monster_attempt_asks_is_valid_spawn_per_evaluation_and_short_circuits
             assert!(
                 calls.lock().unwrap().is_empty(),
                 "spawner reasons bypass BlockState.isValidSpawn in Mob.checkMobSpawnRules"
-            );
+            ); });
+        })
         })
     });
 }

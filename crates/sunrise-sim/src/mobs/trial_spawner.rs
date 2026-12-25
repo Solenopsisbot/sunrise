@@ -14,10 +14,8 @@ use super::{
     spawner::{self, SpawnData, SpawnDataExt, SpawnerLevel, SpawnerSpawn},
 };
 pub use crate::chunk::block_entity::{ConfigSlot, TrialConfig, TrialSpawner};
-use std::{
-    collections::HashMap,
-    sync::{Arc, PoisonError, RwLock},
-};
+use crate::fast_hash::FxHashMap;
+use std::sync::{Arc, PoisonError, RwLock};
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 use sunrise_core::{
     java_hash_set::{JavaHashSet, JavaUuid},
@@ -175,7 +173,7 @@ impl TrialConfigExt for TrialConfig {
 }
 
 /// The `trial_spawner` registry of the open world: the snapshot [`install`] last published.
-static REGISTRY: RwLock<Option<Arc<HashMap<String, TrialConfig>>>> = RwLock::new(None);
+static REGISTRY: RwLock<Option<Arc<FxHashMap<String, TrialConfig>>>> = RwLock::new(None); // LOOKUP
 
 /// `TrialSpawnerConfig.DIRECT_CODEC` over a world's `trial_spawner` file, strictly: a field of the
 /// wrong type or outside its range, or a malformed list entry, refuses the whole load
@@ -252,11 +250,11 @@ pub fn validate_config(value: &serde_json::Value) -> Result<(), String> {
 
 /// Publish the open world's decoded `trial_spawner` entries (`Registries.TRIAL_SPAWNER_CONFIG`,
 /// not synchronized to clients), replacing the last world's.
-pub fn install(configs: HashMap<String, TrialConfig>) {
+pub fn install(configs: FxHashMap<String, TrialConfig>) {
     *REGISTRY.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(configs));
 }
 
-fn installed() -> Option<Arc<HashMap<String, TrialConfig>>> {
+fn installed() -> Option<Arc<FxHashMap<String, TrialConfig>>> {
     REGISTRY
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -423,9 +421,9 @@ pub trait TrialSpawnerLevel: SpawnerLevel {
 
 fn load_uuids(
     tag: Option<&Tag>,
-    previous: Option<&JavaHashSet<JavaUuid>>,
+    previous: Option<&JavaHashSet<JavaUuid>>, // ORDER: TrialSpawnerStateData.detectedPlayers/currentMobs
 ) -> JavaHashSet<JavaUuid> {
-    let mut live = previous.map_or_else(JavaHashSet::default, JavaHashSet::cleared);
+    let mut live = previous.map_or_else(JavaHashSet::default, JavaHashSet::cleared); // ORDER: TrialSpawnerStateData.detectedPlayers/currentMobs
     if let Some(Tag::List(list)) = tag {
         let uuids: Vec<_> = list
             .iter()
@@ -434,7 +432,7 @@ fn load_uuids(
                 _ => None,
             })
             .collect();
-        let decoded = JavaHashSet::from_collection(uuids.into_iter());
+        let decoded = JavaHashSet::from_collection(uuids.into_iter()); // ORDER: TrialSpawnerStateData.detectedPlayers/currentMobs
         live.extend(decoded.iter().copied());
     }
     live

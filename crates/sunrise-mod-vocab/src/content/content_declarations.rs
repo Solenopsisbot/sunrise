@@ -1,7 +1,7 @@
 //! Load-time content declarations. These are drafts: the game admits a namespace atomically
 //! using the same checks as content JSON files. Registry-dependent validity is not promised
 //! by these records; no engine state is written by constructing or editing them.
-use crate::ArmPose;
+use crate::{ArmPose, WeatheringAge};
 use std::collections::BTreeMap;
 
 /// A fence gate's sound override, resolved once when content loads.
@@ -107,10 +107,29 @@ pub struct BlockProperties {
     /// Which mobs may spawn on the block (`BlockBehaviour.Properties.isValidSpawn`), the same
     /// `spawn_rule` key a content file's `properties` take; unset keeps the template block's rule.
     pub spawn_rule: Option<SpawnRule>,
+    /// Overrides `BlockBehaviour.Properties::isRedstoneConductor` for every state; unset keeps shape or template rules.
+    pub redstone_conductor: Option<bool>,
+    /// Vanilla's `forceSolidOn` / `forceSolidOff` (`BlockBehaviour.Properties`), which decide
+    /// `BlockState.isSolid` for every state whatever the declared shape; unset keeps the
+    /// template's answer, else the shape's.
+    pub force_solid: Option<ForceSolid>,
+    /// Whether the selection outline follows the model offset. `false` keeps the outline still
+    /// under an `offset`, as for a block whose `getShape` ignores `getOffset`; collision and
+    /// interaction shapes still move. `true` follows the offset; unset keeps the template's.
+    pub outline_offset: Option<bool>,
+    /// `BlockBehaviour.Properties.useShapeForLightOcclusion`: `false` makes light pass the block
+    /// as if it had no occlusion shape, `true` makes the occlusion shape stop it by face.
+    /// Needs `occludes`; unset keeps the template's answer, else a partial declared outline's.
+    pub shape_for_light: Option<bool>,
     /// Opt into `VegetationBlock` survival and neighbour checks independently of the
     /// template. Templates that already inherit `VegetationBlock` keep their rules.
     /// Otherwise the default support is `minecraft:supports_vegetation`.
     pub vegetation: bool,
+    /// Weathering copper oxidation stage (`WeatheringCopper.WeatherState`): marks the
+    /// block as `WeatheringCopper` at that stage so it participates in copper oxidation
+    /// walks and lightning cleaning, and enables random ticks for stages before
+    /// `Oxidized` unless `random_ticks` is set explicitly.
+    pub weathering_stage: Option<WeatheringAge>,
 }
 
 /// A data rule describing when a block's culled face is skipped (`skip_rendering`) or hides an
@@ -288,6 +307,17 @@ pub enum SpawnRule {
     Never,
     /// Only ocelots and parrots spawn on the block (`Blocks::ocelotOrParrot`).
     OcelotOrParrot,
+}
+
+/// Vanilla's `BlockBehaviour.Properties.forceSolidOn` and `forceSolidOff`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: these are vanilla's two forcing flags.
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum ForceSolid {
+    /// `forceSolidOn`: `isSolid` is true, as for a snow layer.
+    On,
+    /// `forceSolidOff`: `isSolid` is false.
+    Off,
 }
 
 /// Vanilla's per-column offset mode (`BlockBehaviour.OffsetType`).

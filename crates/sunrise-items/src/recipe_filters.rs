@@ -53,7 +53,7 @@ impl RecipeFilters {
     /// The filters of the content root's mods (`data/<ns>/recipe_filter/`)
     /// with the world's packs' files over them.
     pub fn load(root: &Path, overlay: &PackOverlay) -> Self {
-        let mut files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+        let mut files: std::collections::BTreeMap<String, Vec<u8>> = Default::default(); // LOOKUP
         for ns in crate::content_namespaces::namespaces(root) {
             let dir = root.join("data").join(&ns).join("recipe_filter");
             read_dir(&dir, &format!("{ns}:"), &mut files);
@@ -65,14 +65,14 @@ impl RecipeFilters {
     }
 
     fn parse(
-        files: std::collections::BTreeMap<String, Vec<u8>>,
+        files: std::collections::BTreeMap<String, Vec<u8>>, // LOOKUP
         conditions: &sunrise_world::conditions::LoadConditions,
     ) -> Self {
         Self::parse_with_warnings(files, conditions, &mut |warning| log::warn!("{warning}"))
     }
 
     fn parse_with_warnings(
-        files: std::collections::BTreeMap<String, Vec<u8>>,
+        files: std::collections::BTreeMap<String, Vec<u8>>, // LOOKUP
         conditions: &sunrise_world::conditions::LoadConditions,
         warn: &mut dyn FnMut(String),
     ) -> Self {

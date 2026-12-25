@@ -5,14 +5,19 @@ use sunrise_world::registry::BlockStateId;
 impl crate::game::ServerGame<'_> {
     /// `BlockState.isValidSpawn`: asks the block's parts whether `entity_type` may spawn on `state` at `pos`.
     #[inline(always)]
-    pub(in crate::game) fn native_is_valid_spawn(&self, call: super::fire::IsValidSpawnCall<'_>) {
-        self.fire_is_valid_spawn(call);
+    pub(in crate::game) fn native_is_valid_spawn(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        call: super::fire::IsValidSpawnCall<'_>,
+    ) {
+        self.fire_is_valid_spawn(lp, call);
     }
 
     /// `BlockState.isValidSpawn(level, pos, entity)` for `state` at `pos`, resolving `level` only when subscribed.
     #[inline]
     pub(in crate::game) fn block_spawnable_at(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         level: impl FnOnce() -> Option<LevelRef>,
         entity: &str,
         pos: [i32; 3],
@@ -35,13 +40,16 @@ impl crate::game::ServerGame<'_> {
         };
         let mut spawnable = declared;
         if let Err(error) = sunrise_level::crash::contain(|| {
-            self.native_is_valid_spawn(super::fire::IsValidSpawnCall {
-                level,
-                pos: BlockPos::new(pos[0], pos[1], pos[2]),
-                state,
-                entity_type,
-                spawnable: &mut spawnable,
-            });
+            self.native_is_valid_spawn(
+                lp,
+                super::fire::IsValidSpawnCall {
+                    level,
+                    pos: BlockPos::new(pos[0], pos[1], pos[2]),
+                    state,
+                    entity_type,
+                    spawnable: &mut spawnable,
+                },
+            );
         }) {
             log::warn!("is_valid_spawn callback failed: {error}");
             return declared;

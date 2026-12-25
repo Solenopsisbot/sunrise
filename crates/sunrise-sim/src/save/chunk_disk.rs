@@ -308,8 +308,9 @@ impl SaveDir {
             };
             let records = std::thread::scope(|scope| scope.spawn(work).join())
                 .map_err(|_| "chunk disk worker unwound")?;
-            self.write_records("region", records, true)?;
-            self.save_poi(chunks, true)?;
+            let ticket = self.admit()?;
+            self.write_records_with(&ticket, "region", records, true)?;
+            self.save_poi(&ticket, chunks, true)?;
             Ok(chunks.len())
         })())
     }

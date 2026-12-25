@@ -1,7 +1,6 @@
 //! Fixes of 1.12.2 to 1.13.2 (keys 1450 to 1624, DataVersion 1343 to 1631): the
 //! flattening and what came with it. The options fixes of this range (1344, 1446)
 //! are client settings, not world data.
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::block_state_data as bsd;
@@ -12,6 +11,7 @@ use super::dynamic::{
 use super::schema::{Key, Ty, key};
 use super::tables as t;
 use super::{Cx, FixFn, items, mark_read, reread, reread_as};
+use sunrise_core::fast_hash::FxHashMap;
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 
 pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
@@ -443,7 +443,7 @@ fn block_name_flattening(cx: &mut Cx) {
 
 /// `ItemStackTheFlatteningFix.updateItem`.
 fn update_item(name: &str, data: i32) -> t::Result<Option<&'static str>> {
-    type ItemTable = (HashMap<&'static str, &'static str>, Vec<&'static str>);
+    type ItemTable = (FxHashMap<&'static str, &'static str>, Vec<&'static str>); // LOOKUP
     static MAP: OnceLock<t::Result<ItemTable>> = OnceLock::new();
     let entries = t::item_flattening()?;
     let table = MAP.get_or_init(|| {
