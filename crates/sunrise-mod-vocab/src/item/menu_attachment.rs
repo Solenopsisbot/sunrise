@@ -19,11 +19,15 @@ impl MenuRef {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EntityRef, WorldEpoch};
+    use crate::{PlayerRecord, WorldEpoch};
 
     #[test]
     fn a_menu_handle_is_its_openings_attachment_holder() {
-        let player = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(43), 29), 7);
+        let player = crate::__private::game::player_ref(
+            WorldEpoch::new(43),
+            PlayerRecord::new(29).unwrap(),
+            7,
+        );
         let menu = crate::__private::game::menu_ref(player, -2, 0x99);
         assert_eq!(
             menu.holder(),

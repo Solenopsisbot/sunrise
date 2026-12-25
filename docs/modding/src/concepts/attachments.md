@@ -52,8 +52,9 @@ holder from one whose family does not support attachments at all. See `Attachmen
 A `Holder` addresses a level, chunk, block entity, non-player entity ID, player UUID or menu
 opening in the relevant storage scope (server or client). A menu opening is `MenuRef::holder`: its
 value lives while that opening is open and is dropped immediately when it closes, is replaced, or
-its player leaves, changes level or reconnects. Menu openings are never saved, and keys with
-`.sync(codec)` sync only to the viewing player while that opening stays open. To retain a
+its player leaves, changes level or reconnects. Menu openings are never saved. Keys with
+`.sync(codec)` reach only the viewing player on a nonzero window when both peers negotiated
+attachment sync and menu revision 4 or later. The inventory menu (window zero) stays local. To retain a
 world-scoped identity, use `AttachmentHolder`, which carries the typed handle; it does not keep the
 object loaded. Mutable level hosts can reach their level, loaded chunks and block entities.
 Read-only level hosts cannot access attachments.

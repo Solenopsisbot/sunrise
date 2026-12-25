@@ -44,9 +44,9 @@ pub struct BiomeGenerationRegistries<'a> {
     dir: &'a Path,
     packs: &'a WorldgenOverrides,
     blocks: &'static BlockRegistry,
-    biome_ids: BTreeMap<String, BiomeId>,
+    biome_ids: BTreeMap<String, BiomeId>, // LOOKUP
     bindings: OnceCell<FeatureBlockBindings<'static>>,
-    named: RefCell<BTreeMap<String, Arc<PlacedFeatureDefinition>>>,
+    named: RefCell<BTreeMap<String, Arc<PlacedFeatureDefinition>>>, // LOOKUP
 }
 
 impl<'a> BiomeGenerationRegistries<'a> {
@@ -54,7 +54,7 @@ impl<'a> BiomeGenerationRegistries<'a> {
         dir: &'a Path,
         packs: &'a WorldgenOverrides,
         blocks: &'static BlockRegistry,
-        candidates: BTreeSet<String>,
+        candidates: BTreeSet<String>, // LOOKUP
     ) -> Result<Self, GeneratorError> {
         let carvers = load_carvers(dir, packs)?;
         let features = FeatureCatalog::from_resources(
@@ -326,7 +326,7 @@ impl BiomeDefinition {
 struct NetworkBiome {
     climate: BiomeTemperatureSettings,
     attributes: AttributeMap,
-    effects: BTreeMap<&'static str, String>,
+    effects: BTreeMap<&'static str, String>, // LOOKUP
 }
 
 impl NetworkBiome {
@@ -342,7 +342,7 @@ impl NetworkBiome {
             .get("effects")
             .and_then(Value::as_object)
             .ok_or(DecodeError::Field("effects"))?;
-        let mut effects = BTreeMap::new();
+        let mut effects = BTreeMap::new(); // LOOKUP
         // BiomeSpecialEffects.CODEC and ExtraCodecs.STRING_RGB_COLOR.
         for (key, field, required) in [
             ("water_color", "effects.water_color", true),

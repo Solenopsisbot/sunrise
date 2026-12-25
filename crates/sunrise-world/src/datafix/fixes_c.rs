@@ -7,7 +7,7 @@ use super::fixes_a::{block_rename, component_fix};
 use super::fixes_b::{advancements_rename, attributes_rename, feature_flag_remove};
 use super::schema::{Key, Ty, key};
 use super::{Cx, FixFn, id_is, renamer};
-use sunrise_core::nbt::Tag;
+use sunrise_core::{nbt::Tag, text::parse_java_integer};
 
 pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
     // NamedEntityConvertUncheckedFix: the typed Particle is written as
@@ -541,20 +541,11 @@ fn convert(v: Tag, conv: Conv) -> Tag {
     match conv {
         Conv::Bool => boolean(parse_bool(&s)),
         Conv::NotBool => boolean(!parse_bool(&s)),
-        Conv::Int(min, max) => match parse_int(&s) {
+        Conv::Int(min, max) => match parse_java_integer(&s) {
             Some(i) => Tag::Int(i.clamp(min, max)),
             None => v,
         },
     }
-}
-
-/// `Integer.parseInt`.
-fn parse_int(s: &str) -> Option<i32> {
-    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
 }
 
 fn game_rule_registry(cx: &mut Cx) {

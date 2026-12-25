@@ -163,7 +163,6 @@ pub fn start(
     crash::install(home.clone(), side, move || {
         panic_diagnostics.suppressed_summary()
     });
-    let _ = sunrise_world::loot::types::install(crate::game::loot_types::capture);
     if sunrise_world::native_load_hooks::install(
         sunrise_world::native_load_hooks::NativeLoadHooks {
             item_ability_default: sunrise_items::item_abilities::vanilla_can_perform,
@@ -188,6 +187,7 @@ pub fn start(
                 let context = reader.context();
                 mod_api::dispatch_modify_default_components(&context, item, components);
             },
+            loot_registry: sunrise_gameplay_common::game::loot_types::optional_registry,
         },
     )
     .is_err()
@@ -206,6 +206,13 @@ pub fn start(
     .is_err()
     {
         log::warn!("Native worldgen hooks already installed; keeping the first callbacks");
+    }
+    if sunrise_world::native_survival_hooks::install(
+        sunrise_gameplay_common::game::native_worldgen_survive::HOOKS,
+    )
+    .is_err()
+    {
+        log::warn!("Native survival hooks already installed; keeping the first callbacks");
     }
     if sunrise_items::native_enchantment_hooks::install(
         sunrise_sim::enchantment_levels::get_enchantment_level,

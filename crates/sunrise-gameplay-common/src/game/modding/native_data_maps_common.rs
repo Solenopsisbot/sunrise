@@ -9,7 +9,11 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
-use sunrise_core::{identifier::Identifier, nbt::Tag};
+use sunrise_core::{
+    fast_hash::{FxHashMap, FxHashSet},
+    identifier::Identifier,
+    nbt::Tag,
+};
 use sunrise_sim::neoforge_mob_maps::{BuiltinMap, NeoForgeMobMaps};
 
 /// The registries mods read through a typed key (`DataMapEntry`): always
@@ -41,7 +45,7 @@ pub trait MapRegistries {
 /// declared registries' admitted entries, and the candidate's bound tags.
 /// Standalone readers can also supply their own registry metadata and packs.
 pub struct WorldRegistries<'a> {
-    ids: BTreeMap<&'a str, &'a [String]>,
+    ids: BTreeMap<&'a str, &'a [String]>, // LOOKUP
     biome_keys: Option<&'a [mod_api::BiomeKey]>,
     candidate: Option<&'a super::load_conditions::RegistryView>,
     datapack: Option<&'a mod_api::DatapackRegistrySet>,
@@ -49,8 +53,8 @@ pub struct WorldRegistries<'a> {
     bound_tags: Option<&'a PackTags>,
     root: &'a std::path::Path,
     overlay: &'a sunrise_world::loot::PackOverlay<'a>,
-    id_sets: RefCell<HashMap<String, HashSet<String>>>,
-    tags: RefCell<HashMap<String, HashMap<String, Vec<String>>>>,
+    id_sets: RefCell<FxHashMap<String, FxHashSet<String>>>, // LOOKUP
+    tags: RefCell<FxHashMap<String, FxHashMap<String, Vec<String>>>>, // LOOKUP
 }
 pub type PackTags = sunrise_sim::lan::data::PackTags;
 impl<'a> WorldRegistries<'a> {
@@ -62,7 +66,7 @@ impl<'a> WorldRegistries<'a> {
         overlay: &'a sunrise_world::loot::PackOverlay<'a>,
     ) -> Self {
         Self {
-            ids: ids.into_iter().collect(),
+            ids: ids.into_iter().collect(), // ORDER-FREE: sorted keys
             biome_keys: None,
             candidate: None,
             datapack,
@@ -146,7 +150,7 @@ impl MapRegistries for WorldRegistries<'_> {
             let mut sets = self.id_sets.borrow_mut();
             let set = sets
                 .entry(registry.to_owned())
-                .or_insert_with(|| ids.iter().cloned().collect());
+                .or_insert_with(|| ids.iter().cloned().collect()); // ORDER-FREE: collected into a set
             return set.contains(entry);
         }
         // A typed registry the sync did not list: no source says its entries.
@@ -191,6 +195,7 @@ impl MapRegistries for WorldRegistries<'_> {
                 if let Some(tag_registry) = match registry {
                     "minecraft:worldgen/biome" => Some(TagRegistry::Biome),
                     "minecraft:enchantment" => Some(TagRegistry::Enchantment),
+                    "minecraft:instrument" => Some(TagRegistry::Instrument),
                     "minecraft:worldgen/structure" => Some(TagRegistry::Structure),
                     "minecraft:potion" => Some(TagRegistry::Potion),
                     "minecraft:damage_type" => Some(TagRegistry::DamageType),
@@ -223,9 +228,10 @@ impl MapRegistries for WorldRegistries<'_> {
                             self.overlay,
                             |id| dir.contains_id(id),
                         )
+                        .map(|tags| tags.into_iter().collect::<FxHashMap<_, _>>()) // ORDER-FREE: keyed copy
                         .unwrap_or_else(|e| {
                             log::warn!("Sunrise: the {registry} tags data maps read: {e}");
-                            HashMap::new()
+                            FxHashMap::default()
                         })
                     } else if let Some(ids) = self
                         .candidate
@@ -237,9 +243,10 @@ impl MapRegistries for WorldRegistries<'_> {
                             self.overlay,
                             |id| ids.contains(id),
                         )
+                        .map(|tags| tags.into_iter().collect::<FxHashMap<_, _>>()) // ORDER-FREE: keyed copy
                         .unwrap_or_else(|e| {
                             log::warn!("Sunrise: the {registry} tags data maps read: {e}");
-                            HashMap::new()
+                            FxHashMap::default()
                         })
                     } else {
                         sunrise_items::items::load_tags(self.root, &folder(registry), self.overlay)
@@ -247,15 +254,15 @@ impl MapRegistries for WorldRegistries<'_> {
                                 loaded
                                     .into_iter()
                                     .map(|(tag_id, ids)| {
-                                        let mut ordered: Vec<String> = ids.into_iter().collect();
+                                        let mut ordered: Vec<String> = ids.into_iter().collect(); // ORDER-FREE: sorted below
                                         ordered.sort();
                                         (tag_id, ordered)
                                     })
-                                    .collect()
+                                    .collect::<FxHashMap<_, _>>()
                             })
                             .unwrap_or_else(|e| {
                                 log::warn!("Sunrise: the {registry} tags data maps read: {e}");
-                                HashMap::new()
+                                FxHashMap::default()
                             })
                     }
                 });
@@ -270,7 +277,7 @@ pub type LoadedMaps<V> = BTreeMap<String, HashMap<String, BTreeMap<String, V>>>;
 #[derive(Default)]
 pub struct DataMaps {
     pub biome_keys: std::sync::Arc<mod_api::__private::BiomeKeys>,
-    maps: BTreeMap<String, HashMap<String, Vec<(String, Tag)>>>,
+    maps: BTreeMap<String, FxHashMap<String, Vec<(String, Tag)>>>, // LOOKUP
     pub mob_maps: std::sync::Arc<sunrise_sim::neoforge_mob_maps::NeoForgeMobMaps>,
 }
 
@@ -436,9 +443,10 @@ impl DataMaps {
         );
         let mut published = Self::default();
         for (registry, maps) in merged {
-            let mut types = HashMap::with_capacity(maps.len());
+            let mut types = FxHashMap::with_capacity_and_hasher(maps.len(), Default::default()); // LOOKUP
+            // ORDER-FREE: keyed insert
             for (id, values) in maps {
-                types.insert(id, values.into_iter().collect());
+                types.insert(id, values.into_iter().collect()); // ORDER-FREE: sorted keys
             }
             published.maps.insert(registry, types);
         }
@@ -451,7 +459,7 @@ impl DataMaps {
         registry: String,
         maps: HashMap<String, Vec<(String, Tag)>>,
     ) {
-        self.maps.insert(registry, maps);
+        self.maps.insert(registry, maps.into_iter().collect()); // ORDER-FREE: keyed copy
     }
 
     /// Build the network-projected snapshot of all synced (`Optional` and `Required`) maps
@@ -459,6 +467,7 @@ impl DataMaps {
     pub fn synced_snapshot(&self) -> sunrise_sim::data_map_net::SyncedDataMapsSnapshot {
         let registered = mod_api::__private::installed_data_maps();
         let mut registries = BTreeMap::new();
+        // ORDER-FREE: sorted keys
         for (registry, by_map) in &self.maps {
             let mut out_maps = Vec::new();
             for (map_id, entries) in by_map {
@@ -513,7 +522,7 @@ impl DataMaps {
             self.insert_builtin(
                 definition.registry,
                 definition.id,
-                values.into_iter().collect(),
+                values.into_iter().collect(), // ORDER-FREE: sorted keys
                 true,
             );
         }
@@ -547,7 +556,7 @@ impl DataMaps {
 
     /// The registries with a loaded type, in id order: what `data_maps_updated` names.
     pub fn registries(&self) -> Vec<String> {
-        self.maps.keys().cloned().collect()
+        self.maps.keys().cloned().collect() // ORDER-FREE: sorted keys
     }
 
     /// Map `type_id` of `registry`, refused where no mod registered it there.

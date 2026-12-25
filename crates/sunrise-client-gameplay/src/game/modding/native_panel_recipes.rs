@@ -461,7 +461,7 @@ impl Pages {
         } else {
             let fit = font.fit(&self.title, room - font.width("..."));
             let kept: String = self.title.chars().take(fit).collect();
-            format!("{}...", kept.trim_end())
+            format!("{}...", sunrise_core::java_string::strip_trailing(&kept))
         };
         self.fitted_title = Some((bits, shown));
     }
@@ -861,7 +861,10 @@ fn fit_text_width(text: &str, max_width: f32, measure: &impl Fn(&str) -> f32) ->
         kept.push(ch);
     }
     if use_ellipsis {
-        format!("{}{ellipsis}", kept.trim_end())
+        format!(
+            "{}{ellipsis}",
+            sunrise_core::java_string::strip_trailing(&kept)
+        )
     } else {
         kept
     }
@@ -1122,7 +1125,7 @@ fn chance_text(chance: f32) -> String {
     if (chance - chance.round()).abs() < 0.05 {
         format!("{}%", chance.round() as u32)
     } else {
-        format!("{chance:.1}%")
+        format!("{chance:.1}%") // java-string: mod panel chance text, not vanilla
     }
 }
 
@@ -1248,6 +1251,7 @@ impl crate::game::ClientGame<'_> {
     /// Draws the title row, the page's recipes and the page arrows.
     pub(in crate::game::client_side) fn draw_browser_recipes(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         batch: &mut HudBatch,
         layout: &Layout,
     ) {
@@ -1298,7 +1302,7 @@ impl crate::game::ClientGame<'_> {
                 true,
             );
         }
-        self.draw_recipe_tabs(batch, layout);
+        self.draw_recipe_tabs(lp, batch, layout);
         if pages_n > 1 {
             let labels = [
                 self.translate_with_fallback("gui.recipebook.previous_page", "Previous Page"),
@@ -1442,7 +1446,7 @@ impl crate::game::ClientGame<'_> {
                     else {
                         continue;
                     };
-                    self.draw_item(batch, stack, x + sx + 1.0, y + sy + 1.0);
+                    self.draw_item(lp, batch, stack, x + sx + 1.0, y + sy + 1.0);
                     let chance = k
                         .checked_sub(slots.input_count)
                         .and_then(|j| r.chances[j].as_deref());
@@ -1489,11 +1493,11 @@ impl crate::game::ClientGame<'_> {
                 }
                 for (j, well) in r.extra_inputs.iter().enumerate() {
                     let (sx, sy) = wells.extra_input(j);
-                    self.draw_extra_well(batch, well, x + sx, y + sy, vp);
+                    self.draw_extra_well(lp, batch, well, x + sx, y + sy, vp);
                 }
                 for (j, well) in r.extra_outputs.iter().enumerate() {
                     let (sx, sy) = wells.extra_output(j);
-                    self.draw_extra_well(batch, well, x + sx, y + sy, vp);
+                    self.draw_extra_well(lp, batch, well, x + sx, y + sy, vp);
                 }
                 y += recipe_h;
             }
@@ -1505,7 +1509,7 @@ impl crate::game::ClientGame<'_> {
                 sunrise_game_data::text::Text::literal(warning.clone()).resolve_legacy(),
                 rgba(255, 100, 100, 255),
             )];
-            if let Some(rect) = self.draw_tooltip_lines(batch, &lines, cursor.0, cursor.1) {
+            if let Some(rect) = self.draw_tooltip_lines(lp, batch, &lines, cursor.0, cursor.1) {
                 sunrise_client::widgets::record(&warning, rect, false);
             }
         }
@@ -1560,6 +1564,7 @@ impl crate::game::ClientGame<'_> {
     /// Draws an extra well (slot, icon, hover highlight, compact amount) clipped to `vp`.
     fn draw_extra_well(
         &self,
+        lp: &mut crate::game::ClientTurn,
         batch: &mut HudBatch,
         well: &ExtraWell,
         x: f32,
@@ -1576,7 +1581,7 @@ impl crate::game::ClientGame<'_> {
             ExtraWellKind::Item {
                 stack: Some(stack), ..
             } => {
-                self.draw_item(batch, stack, dst[0], dst[1]);
+                self.draw_item(lp, batch, stack, dst[0], dst[1]);
             }
             ExtraWellKind::Item { stack: None, .. } => {}
             ExtraWellKind::Fluid { sprite, tint, .. } => {
@@ -1622,7 +1627,12 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// The tabs, on slots; the selected one framed.
-    fn draw_recipe_tabs(&self, batch: &mut HudBatch, layout: &Layout) {
+    fn draw_recipe_tabs(
+        &self,
+        lp: &mut crate::game::ClientTurn,
+        batch: &mut HudBatch,
+        layout: &Layout,
+    ) {
         let Some(pages) = &self.client.panel.recipes else {
             return;
         };
@@ -1643,7 +1653,7 @@ impl crate::game::ClientGame<'_> {
             let Some((stack, tab_label)) = resolved else {
                 continue;
             };
-            self.draw_item(batch, stack, x + 1.0, y + 1.0);
+            self.draw_item(lp, batch, stack, x + 1.0, y + 1.0);
             // The selected tab: a white frame around its slot.
             if i == selected {
                 let white = rgba(255, 255, 255, 255);
@@ -1674,6 +1684,7 @@ impl crate::game::ClientGame<'_> {
     /// do (`wheel_turn`, telling the mod of a turn); false off the panel.
     pub(in crate::game::client_side) fn browser_recipes_wheel(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         layout: &Layout,
         owner: &Owner,
         d: f32,
@@ -1698,7 +1709,7 @@ impl crate::game::ClientGame<'_> {
             p.page = to;
         }
         if to != page {
-            self.panel_event(owner, BrowserEvent::Page(first_of_target));
+            self.panel_event(lp, owner, BrowserEvent::Page(first_of_target));
         }
         true
     }
@@ -1706,6 +1717,7 @@ impl crate::game::ClientGame<'_> {
     /// A press on the recipes: true when it hit one of their parts.
     pub(in crate::game::client_side) fn browser_recipes_press(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         layout: &Layout,
         owner: &Owner,
         right: bool,
@@ -1739,13 +1751,13 @@ impl crate::game::ClientGame<'_> {
             if let Some(p) = self.client.panel.recipes.as_mut() {
                 p.page = to;
             }
-            self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-            self.panel_event(owner, BrowserEvent::Page(first_recipe));
+            self.play_audio(lp, "minecraft:ui.button.click", None, 0.25, 1.0);
+            self.panel_event(lp, owner, BrowserEvent::Page(first_recipe));
             return true;
         }
         if inside(cursor, self.back_button(layout).0) {
-            self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-            self.panel_event(owner, BrowserEvent::Back);
+            self.play_audio(lp, "minecraft:ui.button.click", None, 0.25, 1.0);
+            self.panel_event(lp, owner, BrowserEvent::Back);
             return true;
         }
         let press_event = self.client.panel.recipes.as_ref().and_then(|pages| {
@@ -1775,8 +1787,8 @@ impl crate::game::ClientGame<'_> {
         });
         match press_event {
             Some(PressHit::Tab(tab)) => {
-                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-                self.panel_event(owner, BrowserEvent::Tab(tab));
+                self.play_audio(lp, "minecraft:ui.button.click", None, 0.25, 1.0);
+                self.panel_event(lp, owner, BrowserEvent::Tab(tab));
                 return true;
             }
             Some(PressHit::Slot {
@@ -1790,7 +1802,7 @@ impl crate::game::ClientGame<'_> {
                     stack,
                     right,
                 };
-                self.panel_event(owner, event);
+                self.panel_event(lp, owner, event);
                 return true;
             }
             None => {}
@@ -1827,8 +1839,8 @@ impl crate::game::ClientGame<'_> {
         });
         if let Some((i, enabled)) = action {
             if enabled {
-                self.play_audio("minecraft:ui.button.click", None, 0.25, 1.0);
-                self.panel_event(owner, BrowserEvent::Action(i as u32));
+                self.play_audio(lp, "minecraft:ui.button.click", None, 0.25, 1.0);
+                self.panel_event(lp, owner, BrowserEvent::Action(i as u32));
             }
             return true;
         }
