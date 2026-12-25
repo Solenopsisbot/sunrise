@@ -68,6 +68,24 @@ impl crate::game::ServerGame<'_> {
             && (dimension != lp.common.lv.dim().key() || self.entity_target_accessible(lp, target)))
         .then_some(entity)
     }
+    /// Read the level's own id index, including when the level is parked.
+    pub fn server_level_entity_by_network_id(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef> {
+        self.native_level_world(lp, level)?;
+        let dimension = level.dimension();
+        let id = EntityId::new(id)?;
+        let occupant = self.handle_parts(lp, level).ok()?.common.store.by_id(id)?;
+        let entity = EntityRef::new(level.epoch(), id, server_occupant_incarnation(occupant)?);
+        // The level in place requires an accessible section, as `entity` does; a parked level's sections are not read.
+        let (target, _) = self.resolve_server_entity_in(lp, entity, dimension).ok()?;
+        (self.resident_source_target_visible(lp, dimension, target)
+            && (dimension != lp.common.lv.dim().key() || self.entity_target_accessible(lp, target)))
+        .then_some(entity)
+    }
     /// The live lookup-member entities of the level in place, in vanilla `EntityLookup` insertion order (excluding dragon parts).
     pub(in crate::game::server_side) fn level_entity_candidates<'a>(
         &'a self,
@@ -547,6 +565,23 @@ impl crate::game::ServerGame<'_> {
         let _ = self.server_process_level_events(lp);
         Ok(true)
     }
+    /// Vanilla's tile-only change notification at `pos`: the six neighbours' `onNeighborChange`
+    /// and `neighborChanged`, then the weak-changes hop through a redstone conductor. False,
+    /// with nothing done, off the level in place or for a position that isn't loaded.
+    pub(in crate::game) fn level_notify_tile_change(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !self.native_level_write_position(lp, level, pos)? {
+            return Ok(false);
+        }
+        let at = sunrise_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level(lp, |b, level, ticks| b.notify_tile_change(level, ticks, at));
+        let _ = self.server_process_level_events(lp);
+        Ok(true)
+    }
     /// Loaded server levels in `MinecraftServer.getAllLevels` dimension order.
     pub(in crate::game) fn native_visit_levels(
         &self,
@@ -690,6 +725,57 @@ impl crate::game::ServerGame<'_> {
         });
         let _ = self.server_process_level_events(lp);
         Some(drops)
+    }
+
+    /// `Block.dropResources` of the block at `pos` rolled and kept: the loot, the block entity's
+    /// contribution, the `block_drops` hook and the experience, with `doTileDrops` answered as if
+    /// it were on when `ignore_do_tile_drops`. The level random draws are `level_drop_resources`'s.
+    /// None where that refuses; air is refused there and drops nothing here.
+    pub fn level_collect_block_drops(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        level: LevelRef,
+        pos: [i32; 3],
+        tool: Option<&ItemStack>,
+        breaker: Option<EntityRef>,
+        ignore_do_tile_drops: bool,
+    ) -> Option<(Vec<ItemStack>, u32)> {
+        if !self.native_level_write_position(lp, level, pos).ok()? {
+            return None;
+        }
+        if let Some(entity) = breaker
+            && (self.native_entity_target(lp, entity).is_none()
+                || !self.native_entity_here(lp, entity))
+        {
+            return None;
+        }
+        let [x, y, z] = pos;
+        let state = lp.common.lv.world.block(x, y, z);
+        if self.common.res.behaviours().is_air(state) {
+            return None;
+        }
+        if let Some(mut write) = super::journal_level_write::JournalLevelWrite::new(lp, self, level)
+        {
+            return Some(write.collect_block_drops(
+                pos,
+                state,
+                tool,
+                breaker,
+                ignore_do_tile_drops,
+            ));
+        }
+        let at = sunrise_core::position::BlockPos::new(x, y, z);
+        let collected = self.with_level(lp, |b, level, ticks| {
+            level.drop_tool = Some(((x, y, z), tool.cloned()));
+            level.drop_entity = breaker;
+            level.drop_breaker_at = breaker.map(|_| at);
+            let Some(state) = b.dropped_state(level, ticks, at, state, ignore_do_tile_drops) else {
+                return (Vec::new(), 0);
+            };
+            level.collect_drop_resources(at, state, ignore_do_tile_drops)
+        });
+        let _ = self.server_process_level_events(lp);
+        Some(collected)
     }
 
     pub(in crate::game) fn post_destroy_block_game_event(

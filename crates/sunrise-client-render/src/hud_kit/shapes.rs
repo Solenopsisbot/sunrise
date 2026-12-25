@@ -1,6 +1,7 @@
 //! Shapes: triangles, fans, arcs and discs for `HudBatch`, and changes to what was drawn since a
-//! point (`alpha_since`, `translate_since`). An overlay that isn't made of rectangles (the radial
-//! dial's ring, its lit sector and the dark disc behind it) draws with these.
+//! point (`alpha_since`, and the batch's `translate_since` and `scale_since`). An overlay that
+//! isn't made of rectangles (the radial dial's ring, its lit sector and the dark disc behind it)
+//! draws with these.
 //!
 //! Every shape is made of 6-vertex units, as the batch's rectangles are: a triangle is the
 //! quad `a, b, c, a, c, c`. So `clip_since`, the blend runs (`blend_since`) and anything that
@@ -209,18 +210,6 @@ impl HudBatch {
         }
         for v in &mut self.vertices[start..] {
             v.color = faded(v.color, factor);
-        }
-    }
-
-    /// Moves every vertex added since `start` by `(dx, dy)` GUI px.
-    #[cfg(test)]
-    pub(crate) fn translate_since(&mut self, start: usize, dx: f32, dy: f32) {
-        if dx == 0.0 && dy == 0.0 {
-            return;
-        }
-        for v in &mut self.vertices[start..] {
-            v.pos[0] += dx;
-            v.pos[1] += dy;
         }
     }
 }

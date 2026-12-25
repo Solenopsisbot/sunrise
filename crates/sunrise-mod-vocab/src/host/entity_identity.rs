@@ -72,6 +72,13 @@ pub trait EntityIdentityBackend {
     /// stale handle.
     fn entity_is_multipart(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
+    /// Whether the entity is one hitbox of a multipart body (`entity instanceof PartEntity`): a
+    /// handle naming one of the ender dragon's eight parts, which carries the dragon's type, its
+    /// own box and no living state. A teleporter that scans a box moves a whole body by asking
+    /// this before it moves a handle. False for a whole entity, the multipart one included; None
+    /// for a stale handle.
+    fn entity_is_part(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: both.
     /// The stack picking the entity gives (`Entity.getPickResult`), on the side that holds it:
     /// a mob's spawn egg (none for a mob without one), a boat's or a minecart's own item, an
     /// item frame's framed item (else the frame), a painting, an armor stand, an end crystal, a

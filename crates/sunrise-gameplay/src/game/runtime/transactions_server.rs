@@ -401,7 +401,7 @@ fn restore_energy_only(world: &mut World, entries: &mut FxHashMap<Pos, KeptEnerg
 
 fn reinstate(world: &mut World, pos: Pos, row: BlockEntity, generation: u64) {
     let entities = &mut world.block_entities;
-    entities.remove(&pos);
+    entities.remove_without_retirement(&pos);
     entities.insert(pos, row);
     entities.restore_generation(pos, generation);
     entities.reattach_retired(pos, generation);
@@ -722,6 +722,10 @@ impl crate::game::ServerGame<'_> {
         transactions.release_hold(key);
         if let Some(PhysicalLevel { level, .. }) = self.server.levels.0.physical_level(lp, key) {
             level.world.block_entities.publish_retirement();
+            if level.world.block_entities.has_retired_mods() {
+                let _ =
+                    self.in_level_key(lp, key, |game, lp| game.flush_retired_block_entities(lp));
+            }
         }
     }
 
@@ -749,6 +753,9 @@ impl crate::game::ServerGame<'_> {
         let Some(journal) = self.common.transactions.level_mut(key) else {
             return;
         };
+        journal
+            .retirement_offset
+            .get_or_insert_with(|| lp.common.lv.world.block_entities.retirement_offset());
         journal
             .block_entities
             .entry(pos)
@@ -811,11 +818,13 @@ impl crate::game::ServerGame<'_> {
         } else {
             None
         };
+        let sync_queued = lp.common.lv.world.attachment_syncs.contains(&holder);
         let Ok(kept) = self
             .attachment_slot(lp, holder, mod_api::AttachmentAccess::Existing)
             .map(|map| KeptAttachments {
                 contents: map.clone(),
                 indexed: entity_bound.unwrap_or_else(|| map.has_index_binding()),
+                sync_queued,
             })
         else {
             return;
@@ -1618,7 +1627,7 @@ impl crate::game::ServerGame<'_> {
         let native = (g
             .menu
             .as_ref()
-            .is_some_and(|menu| menu.slots == sunrise_sim::lan::menu::Slots::Native)
+            .is_some_and(sunrise_sim::lan::menu::Menu::has_native_slots)
             && !frame.native_menu_slots.contains_key(&g.menu_generation))
         .then(|| (g.menu_generation, g.native_menu.clone()));
         if grid.is_none() && native.is_none() {
@@ -2666,12 +2675,15 @@ impl crate::game::ServerGame<'_> {
                 _ => None,
             }
         }
+        if let Some(offset) = journal.retirement_offset.take() {
+            level.world.block_entities.rewind_retirements(offset);
+        }
         for (pos, kept) in journal.block_entities.drain(..) {
             let world = &mut level.world;
             let current = world.block_entities.generation(&pos);
             let replaced = current != kept.generation;
             if replaced && current.is_some() {
-                world.block_entities.remove(&pos);
+                world.block_entities.remove_without_retirement(&pos);
             }
             if let (Some(BlockEntity::Mod(entity)), Some(fields)) =
                 (&kept.entity, kept.client_update_fields)
@@ -2912,7 +2924,27 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         for (holder, kept) in journal.attachments.drain() {
+            if kept.sync_queued {
+                level.world.attachment_syncs.insert(holder);
+            } else {
+                level.world.attachment_syncs.remove(&holder);
+            }
             match holder {
+                Holder::Menu { window, opening } => {
+                    if let Some(map) = self
+                        .server
+                        .lan
+                        .as_mut()
+                        .and_then(|host| host.hub.guests.menu_attachments_mut(window, opening))
+                    {
+                        map.replace_contents(kept.contents);
+                        if map.has_pending_sync() {
+                            level.world.attachment_syncs.insert(holder);
+                        } else {
+                            level.world.attachment_syncs.remove(&holder);
+                        }
+                    }
+                }
                 Holder::Entity(id) => {
                     if let Some(map) = self.common.entity_attachments.get_mut(&id) {
                         map.replace_contents(kept.contents);
@@ -3241,6 +3273,7 @@ impl crate::game::ServerGame<'_> {
             } => {
                 self.post_destroy_block_game_event(lp, pos, state, breaker);
             }
+            After::BlockTransform(effects) => self.commit_block_transform_effects(lp, *effects),
             After::BlockDropSpawns(items, orbs) => self.publish_block_spawns(lp, items, orbs),
             After::Changed(pos) => self.container_changed(lp, pos),
             After::ChangedWithoutHook(pos) => self.container_changed_without_hook(lp, pos),

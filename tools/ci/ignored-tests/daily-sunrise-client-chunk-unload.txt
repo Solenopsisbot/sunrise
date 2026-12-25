@@ -1,0 +1,2 @@
+# ServerChunkCache.tick's unload sweep for mods (LevelRef::unload_unneeded_chunks, #7762): the pass drops a loaded column nothing holds, keeps a forced one, answers how many it dropped, and a second pass with nothing to drop answers 0.
+sunrise-client cut_layout::game::server_side::native_level_refs::tests::unload_unneeded_chunks_drops_unticketed_columns_and_counts_them lib daily child-process

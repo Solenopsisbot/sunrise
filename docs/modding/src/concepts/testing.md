@@ -12,11 +12,14 @@ the event as the game does.
 the game: `registries` (item reports, items with slots of their own, content menu types and their declared data
 slots, the loaded mods), `players` (who is online,
 their inventories by slot, what you give to them and show on their action bar), `level` (blocks, block entities
-with item slots, fluid tanks and energy storage as the game answers them, and entities), `menus` (the blockless mod
+with item slots, fluid tanks, energy storage and transient menu data slots as the game answers them, entities, and the Overworld’s build and
+logical height, sea level, dimension key and world and spawnable bounds), `menus` (the blockless mod
 menus opened, the request each was opened with and its live data), `commands` and
-`messages` (what ran and what was said), `world_dir` (answered by `ServerHost::world_dir`), and `journal`, which keeps
+`messages` (what ran and what was said), `world_dir` (answered by `ServerHost::world_dir`), `data_maps` (seed a registry map with
+`set(registry, map, &[(entry, Tag)])` and read it with a key’s `data`, `data_map_value` or `data_map_entries`),
+and `journal`, which keeps
 the players, the level, the opened menus and the payload sends on each transaction and puts them back when it aborts.
-The fake has no client backend, so client handle writes refuse.
+The fake records local sounds and accepts writes through their `SoundRef` handles. Other client handle writes refuse.
 
 Set up the world through those fields, run your code with `&mut host`, then inspect
 the fakes. This example moves three items between two containers:
@@ -72,16 +75,35 @@ commit, while in-transaction reads and data writes continue against the live men
 the old menu and restores its data.
 
 Sounds and game events a hook plays in the level are kept in `host.sounds` and `host.game_events`, in order and
-outside the journal, as the game sends them at once. Fluids a test uses are resolved with
+outside the journal, as the game sends them at once. The block updates your code sends are kept in
+`host.block_updates` the same way, each `FakeBlockUpdate` naming the call it came from
+(`set_break_progress`, `send_block_updated`, `block_event` or a neighbour notice) with its arguments; the fake
+delivers none of them. `level.invalidate_capabilities(host, pos)` moves that position's capability generation, so a
+`BlockCapabilityCache` on a fake level polls: the fake answers no push listener, and the cache looks its capability
+up again at its next `get` when the generation it kept has moved. Read it back with
+`level.capability_generation(host, pos)`. The recipe data a test's files name lives in `host.recipes`:
+`item_tag` and `fluid_tag` give a tag its members, and `recipe(kind, id, json)` carries a recipe file. Reads then go
+through the game's own parse — `host.recipe_ingredient`, `host.recipes_of_type`, or
+`SizedFluidIngredient::from_json(&json, &host.recipes)`, since `host.recipes` is a `DataLoadContext`. A hook's own sound — `ClientHost::play_local_sound`, the one
+this player hears and no one else does — is kept too: `host.local_sounds()` lists each play with the event, volume,
+source and position it asked for and where the `SoundRef` it returned stands, the read and writes
+[client effects](../how-to/client/client-effects.md) describes. Fluids a test uses are resolved with
 `host.registries.resolve_fluids([...])`, `host.registries.fluid_sounds(fluid, fill, empty)` gives one the
 bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer through `host.block_states()`, and
 `host.registries.fluid_bucket(fluid, item)` the bucket the game registers for it, which `FluidKey::bucket` answers
 and `ItemKey::bucket_fluid` answers back through `host.block_states()`, so the empty bucket's `ITEM_FLUIDS` fills
-to it and the filled one drains.
+to it and the filled one drains. `FluidKey::id(host)` names a fluid the test resolved, the same answer the game's
+registry gives, so a tank's save and load round trip.
+
+Game rules answer from the fake level's `game_rules`, seeded with vanilla's defaults: `level.game_rule(host,
+"keep_inventory")` (namespaced or bare), the typed `level.game_rule_bool`/`level.game_rule_int` for a rule your mod
+declared, and `level.visit_game_rules(host, &mut visit)` for all of them with their values. `level.set_game_rule(host,
+rule, value)` writes the table inside the transaction, refusing an unknown rule and a value of the other kind or
+outside the rule's range as `/gamerule` does, so an aborted transaction puts the rule back. The fake fires no hook
+from a write: `dispatch_game_rule_changed` is what a test calls to reach a listener.
 
 A fake's constructors do not install or resolve entity types. Declare its entities with
-`host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.
-This freezes the current load's table with requested mod keys, the player type and every kind in
+`host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.This freezes the current load's table with requested mod keys, the player type and every kind in
 that fake level. After `host.join(1, 10)` and this explicit setup, read the entity type with
 `host.player(1).unwrap().body(&host).unwrap().entity().kind(&host).unwrap()` (with `PlayersHost` in scope).
 Assert that `kind.id(&host).as_deref() == Some("minecraft:player")` without copying the name.
@@ -108,3 +130,13 @@ let profile = GameProfileFixture::new(42, "Alex", [
 If the host stores the fixture as `self.profile`, its `PlayerSessionBackend::player_profile`
 returns `Some(self.profile.profile())` for the matching player, borrowing the fixture instead of
 rebuilding `GameProfile<'_>` on each call.
+
+Three reads answer from the fake's own tables rather than a window or a running game. An item's
+`ItemResource::creator_mod_id` is the item id's namespace once `host.registries.resolve_items` has taken the item
+(`test:osmium` answers `test`), as the game answers before any item `creator_mod_id` Part names another mod; the
+fake asks no Part. `host.players.set_profile(uuid, name)` notes an account the user cache knows, and
+`Players::profile_by_uuid` and `Players::profile_by_name` answer it and every player online, by name in any case,
+with no login properties; an account neither knows answers none. `host.client` holds the input a screen or input
+callback reads: `set_cursor`, `set_millis` and `set_modifiers` answer `ClientHost::cursor`, `millis` and
+`modifiers`, and a read the test did not set answers the state before any input. Every other client input read
+keeps its panic.

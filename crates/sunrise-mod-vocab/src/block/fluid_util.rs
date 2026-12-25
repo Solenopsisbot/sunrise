@@ -6,7 +6,7 @@
 //! [`pickup_fluid`](LevelRef::pickup_fluid) and [`place_fluid`](LevelRef::place_fluid), and a
 //! dispenser's answer for a fluid container ([`dispense_container`]): nothing changes until a mod
 //! calls them.
-use crate::content::resource::{Ends, advance_transfer_index, move_once};
+use crate::content::resource::{Ends, advance_transfer_index, move_once, transfer_amount};
 use crate::{
     Capability, Direction, DispenseItemEvent, Dispensed, FLUIDS, FluidResource, FluidStack,
     GameEventContext, Hand, HostBlockStates, HostTransaction, ITEM_FLUIDS, ItemPlace, LevelRef,
@@ -358,7 +358,7 @@ pub fn first_stack_contained(host: &mut dyn ServerHost, place: &ItemPlace) -> Op
     let mut indices = 0..item.size(host);
     while let Some(index) = advance_transfer_index(&item, host, &mut indices, None) {
         if let Some(fluid) = item.resource(host, index) {
-            let amount = item.amount(host, index);
+            let amount = transfer_amount(item.amount(host, index));
             if amount > 0 {
                 return Some(fluid.to_stack(amount));
             }
@@ -382,7 +382,7 @@ fn move_first(
         let Some(fluid) = from.resource(host, index) else {
             continue;
         };
-        let want = from.amount(host, index);
+        let want = transfer_amount(from.amount(host, index));
         let ends = Ends {
             from: Some(from.owner_str()),
             to: Some(to.owner_str()),

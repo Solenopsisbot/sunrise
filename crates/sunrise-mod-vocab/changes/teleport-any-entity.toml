@@ -1,0 +1,3 @@
+ids = ["method:prelude::EntityPositionServerHost::entity_teleport_to_level"]
+why = "EntityPositionServerHost::entity_teleport_to_level follows vanilla Entity.teleport for every saved entity kind, including saved projectiles, armor stands and falling blocks, and accepts an optional finite yaw and pitch rotation while preserving motion and cross-level state."
+migrate = "Existing calls keep the same signature and return value. Rebuild native mods against the current SDK and account for the broader set of entities that can move across levels. The call still refuses wall-mounted entities, dragon parts, entities without a save codec, invalid rotations and unavailable dimensions."

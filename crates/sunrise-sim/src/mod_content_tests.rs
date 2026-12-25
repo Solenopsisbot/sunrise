@@ -12,6 +12,42 @@ mod jar_tests;
 #[path = "mod_content_waterlogged_tests.rs"]
 mod waterlogged_tests;
 
+/// A living type a code mod declared reaches the root as a template-less row: its
+/// base, box, category and attribute bases, with no vanilla template and a muted
+/// ambient slot (`Mob.getAmbientSound` is null).
+#[test]
+fn a_declared_living_type_row_carries_its_base_box_and_muted_ambient() {
+    let declaration = mod_api::__private::LivingEntityTypeDeclaration {
+        mod_id: "mymod".into(),
+        id: "mymod:robit".into(),
+        declaration: mod_api::LivingEntityType {
+            base: mod_api::LivingEntityBase::PathfinderMob,
+            category: mod_api::MobCategory::Monster,
+            width: 0.8,
+            height: 1.6,
+            eye_height: 1.36,
+            attributes: vec![("minecraft:max_health".into(), 40.0)],
+            fire_immune: true,
+            allowed_in_peaceful: false,
+            tracking_chunks: 5,
+            update_interval: 3,
+        },
+    };
+    let text = serde_json::to_string(&living_entity_row(&declaration).unwrap()).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(row["base"], "pathfinder");
+    assert_eq!(row["category"], "monster");
+    assert_eq!(row["width"], 0.8);
+    assert_eq!(row["height"], 1.6);
+    assert_eq!(row["eye_height"], 1.36);
+    assert_eq!(row["attributes"]["minecraft:max_health"], 40.0);
+    assert_eq!(row["fire_immune"], true);
+    assert_eq!(row["allowed_in_peaceful"], false);
+    assert_eq!(row["sounds"]["ambient"], "none");
+    // A row with a template copies a vanilla class; this one must not have one.
+    assert!(row.get("template").is_none());
+}
+
 const CONTENT_PLAN_INPUTS: &[&str] = &["facts.json", "gameplay-facts.json", "items.json"];
 
 /// An absent original refuses publication before either the tables or the
@@ -793,6 +829,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         effects: Vec::new(),
         fluids: Vec::new(),
         entity_types: Vec::new(),
+        living_entity_types: &[],
         block_entity_types: Vec::new(),
         block_entity_factories: BTreeMap::new(),
         menu_types: Vec::new(),
@@ -5411,6 +5448,78 @@ fn biome_modifiers_change_mob_spawns_and_spawn_costs() {
             "minecraft:stray": {"energy_budget": 0.85, "charge": 0.2}
         })
     );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// `sunrise:add_spawns_from` copies the monster-category spawners of the parent it names,
+/// scaling the weight in double and the group size in float with `ceil` as Mekanism's baby
+/// spawns do, from the table the additions before it built (a data pack's, another mod's or an
+/// earlier modifier's), and only ever from `monster`.
+#[test]
+fn derived_spawns_copy_a_parents_monster_spawners_with_scaled_weight_and_size() {
+    let base = biome_base("biome-modifiers-derived-spawns");
+    let scratch = base.parent().unwrap().to_owned();
+    let m = zinc_mod(
+        &scratch.join("zinc"),
+        &[
+            // Before the derived modifiers: a zombie range in `monster` the copy must see.
+            (
+                "a_add_zombies",
+                r#"{"type":"neoforge:add_spawns","biomes":"minecraft:plains",
+                    "spawners":{"type":"minecraft:zombie","weight":20,"minCount":2,"maxCount":5}}"#,
+            ),
+            // A tag parent: vanilla's skeleton (count 4, weight 100) yields a stray at 50 and 2.
+            (
+                "b_baby_strays",
+                r##"{"type":"sunrise:add_spawns_from","biomes":"minecraft:plains",
+                    "parent":"#minecraft:skeletons","child":"minecraft:stray",
+                    "weight_percentage":0.5,"size_percentage":0.5}"##,
+            ),
+            // An earlier derived copy is a parent too: the stray (count 2, weight 50) yields a
+            // skeleton at `ceil(50 * 0.1)` = 5 and `ceil(2 * 0.25)` = 1.
+            (
+                "c_baby_skeletons",
+                r#"{"type":"sunrise:add_spawns_from","biomes":"minecraft:plains",
+                    "parent":"minecraft:stray","child":"minecraft:skeleton",
+                    "weight_percentage":0.1,"size_percentage":0.25}"#,
+            ),
+            // A creature-only parent has nothing in `monster`, so it adds nothing.
+            (
+                "d_baby_rabbits",
+                r#"{"type":"sunrise:add_spawns_from","biomes":"minecraft:plains",
+                    "parent":"minecraft:rabbit","child":"minecraft:stray",
+                    "weight_percentage":1.0,"size_percentage":1.0}"#,
+            ),
+        ],
+    );
+    let out = scratch.join("out");
+    let warnings = build_fixture(&base, Path::new(""), &[m], &out).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = |root: &Path| -> BTreeMap<String, String> {
+        serde_json::from_slice(&fs::read(root.join("worldgen/biomes.json")).unwrap()).unwrap()
+    };
+    let biomes = text(&out);
+    let plains: serde_json::Value = serde_json::from_str(&biomes["minecraft:plains"]).unwrap();
+    assert_eq!(
+        plains["attributes"]["minecraft:gameplay/natural_mob_spawns"]["argument"]["spawns_by_category"],
+        serde_json::json!({
+            "monster": [
+                {"type": "minecraft:zombie", "count": 4, "weight": 95},
+                {"type": "minecraft:skeleton", "count": 4, "weight": 100},
+                {
+                    "type": "minecraft:zombie",
+                    "count": {"type": "minecraft:uniform", "min_inclusive": 2, "max_inclusive": 5},
+                    "weight": 20
+                },
+                {"type": "minecraft:stray", "count": 2, "weight": 50},
+                {"type": "minecraft:skeleton", "count": 1, "weight": 5}
+            ]
+        })
+    );
+    // A biome the modifiers do not name keeps its text byte for byte.
+    let unchanged = |id: &str| assert_eq!(biomes[id], text(&base)[id]);
+    unchanged("minecraft:desert");
+    unchanged("minecraft:nether_wastes");
     let _ = fs::remove_dir_all(&scratch);
 }
 

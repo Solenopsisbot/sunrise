@@ -52,8 +52,13 @@ fn register_block_tint_sources(
 Colours are ARGB; the faces take their RGB, as vanilla's block renderer does. The mesher asks `color_in_world`
 on its worker threads, once per block and tint index each time it meshes the section, so a source keeps no
 mutable state and gets no `Host`. Each colour method receives an explicit immutable `BlockMetadata` resource, also used by `BlockState::property`, `with` and `of`. `level` is a `BlockAndTintGetter` over the section's chunk and its eight
-neighbours: block and fluid states, light, face shading and `block_tint(pos, resolver)` for the biome colours.
-Block entities are not part of it. A block with no mod layers meshes as before, and the registrations hold after
+neighbours: block and fluid states, light, face shading, `block_tint(pos, resolver)` for the biome colours, and
+`block_tint_data(pos)` for per-position `u32` values attached on the client with `ClientHost::set_block_tint_data(pos, data)`.
+Block entities are not part of the region; a block whose world colour comes from its block entity (a dyed chest,
+tinted glass or a painted pipe) publishes its colour via `ClientHost::set_block_tint_data` on the client thread
+(re-meshing the section and adjacent 1-block border sections when the slice changes, cleared on block state change,
+column unload or level change, and preserved across a resend of unchanged cells) and reads `level.block_tint_data(pos)`
+inside `color_in_world` or `color_as_terrain_particle`. A block with no mod layers meshes as before, and the registrations hold after
 a pack change or F3+T. Fluids take their colour from their fluid model, not from these registrations."#]
     #[hook(
         target = "sunrise_gameplay_common::game::native_hooks::register_block_tint_sources::native_register_block_tint_sources",

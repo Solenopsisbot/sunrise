@@ -1,0 +1,2 @@
+ids = ["handle:InsideEntityView::lava_hurt"]
+why = "A block or fluid at or above lava temperature needs vanilla's Entity.lavaHurt on the swept entity from its own inside callback: fire immunity, minecraft:lava damage of 4.0, the burn sound and its random draw, the same action the built-in lava slot runs (#7687)."

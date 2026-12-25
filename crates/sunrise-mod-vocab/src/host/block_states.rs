@@ -277,6 +277,9 @@ pub trait BlockStatesBackend {
     /// The read of `BlockStates::is_liquid_block_container`.
     fn block_state_is_liquid_block_container(&self, state: BlockState) -> Option<bool>;
     /// Side: both.
+    /// The read of `BlockStates::is_bucket_pickup`.
+    fn block_state_is_bucket_pickup(&self, state: BlockState) -> Option<bool>;
+    /// Side: both.
     /// The read of `BlockStates::is_simple_waterlogged`.
     fn block_state_is_simple_waterlogged(&self, state: BlockState) -> Option<bool>;
     /// Side: both.

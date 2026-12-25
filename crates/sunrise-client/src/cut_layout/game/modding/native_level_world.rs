@@ -28,7 +28,10 @@ mod tests {
                 let overworld = game.level(lp, "minecraft:overworld").unwrap();
                 // The harness skips terrain construction, so seed the value make_streaming records.
                 let debug = mod_api::Identifier::parse("minecraft:debug").unwrap();
-                lp.common.lv.world.generator_type = Some(debug.clone());
+                lp.common.lv.world.generator = Some(sunrise_level::world::LevelGenerator {
+                    id: debug.clone(),
+                    biome_settings: Default::default(),
+                });
                 assert_eq!(
                     overworld.generator_type(&sunrise_gameplay::game::server_side::ServerAtRef {
                         g: game,
@@ -36,7 +39,7 @@ mod tests {
                     }),
                     Some(debug)
                 );
-                lp.common.lv.world.generator_type = None;
+                lp.common.lv.world.generator = None;
                 assert_eq!(
                     overworld.generator_type(&sunrise_gameplay::game::server_side::ServerAtRef {
                         g: game,
@@ -48,8 +51,10 @@ mod tests {
                     mod_api::WorldEpoch::new(overworld.epoch().get() + 1),
                     overworld.dimension(),
                 );
-                lp.common.lv.world.generator_type =
-                    Some(mod_api::Identifier::parse("minecraft:noise").unwrap());
+                lp.common.lv.world.generator = Some(sunrise_level::world::LevelGenerator {
+                    id: mod_api::Identifier::parse("minecraft:noise").unwrap(),
+                    biome_settings: Default::default(),
+                });
                 assert_eq!(
                     stale.generator_type(&sunrise_gameplay::game::server_side::ServerAtRef {
                         g: game,

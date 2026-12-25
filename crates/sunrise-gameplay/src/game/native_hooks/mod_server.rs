@@ -7,12 +7,9 @@ pub use sunrise_gameplay_common::game::native_hooks::mob_kind;
 pub use sunrise_gameplay_common::game::native_hooks::*;
 use sunrise_level::containers::ModBlockEntity as EngineBlockEntity;
 use sunrise_sim::block_contact::Pending;
+use sunrise_sim::merchant::MerchantOffer;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_world::level::PlaceContext;
-use {
-    sunrise_level::containers::ModContainer, sunrise_level::containers::ModEnergyBuffer,
-    sunrise_level::containers::ModFluidTanks, sunrise_sim::merchant::MerchantOffer,
-};
 
 impl mod_api::PackDiscoveryContext for crate::game::server_side::ServerAt<'_, '_> {
     fn live_host(&mut self) -> Option<mod_api::HostSide<'_>> {
@@ -54,6 +51,8 @@ pub mod exp_drop;
 #[path = "explosion_notice_containment_server.rs"]
 pub mod explosion_notice_containment;
 
+pub(in crate::game) mod running_effects;
+
 mod general_entity_hurt;
 
 #[path = "general_entity_tick_server.rs"]
@@ -88,6 +87,9 @@ pub mod player_leave;
 
 pub mod register_enchantment_effects;
 pub mod register_mob_parts;
+
+#[path = "set_removed_server.rs"]
+pub mod set_removed;
 
 #[path = "shared/item_fallthrough_server.rs"]
 pub mod item_fallthrough;
@@ -477,9 +479,14 @@ impl crate::game::ServerGame<'_> {
     ) {
         self.fire_pending_block_entity_data_loads(lp);
         let loaded = std::mem::take(&mut lp.common.lv.world.loaded_chunks);
-        let dimension = lp.common.lv.dim().id();
+        if loaded.is_empty() || !mod_api::__private::listened(mod_api::HookId::ChunkLoad) {
+            return;
+        }
+        let Some(level) = self.level(lp, lp.common.lv.dim().id()) else {
+            return;
+        };
         for (x, z, new) in loaded {
-            self.native_chunk_load(lp, dimension, [x, z], new);
+            self.native_chunk_load(lp, mod_api::ChunkRef::new(level, [x, z]), new);
         }
     }
     pub(in crate::game) fn server_chunks_unloaded(
@@ -780,84 +787,6 @@ impl crate::game::ServerGame<'_> {
         for (player, name) in players {
             self.native_player_logged_out(lp, player, &name);
         }
-    }
-    /// The containers of the mod blocks' block entities, by block state
-    /// (`native_block_entity_container`).
-    pub fn native_containers(&self) -> FxHashMap<u32, Arc<ModContainer>> {
-        let registry = self.common.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModContainer>>> = FxHashMap::default(); // LOOKUP
-        let mut out = FxHashMap::default(); // LOOKUP
-        for i in 0..registry.len() as u32 {
-            let Some(state) = registry.state(sunrise_world::registry::BlockStateId(i)) else {
-                continue;
-            };
-            if !mod_api::__private::is_content_block(&state.name) {
-                continue;
-            }
-            let container = by_block.entry(state.name.clone()).or_insert_with(|| {
-                let mut container = None;
-                self.native_block_entity_container(&state.name, &mut container);
-                container.map(|mut c| {
-                    let n = c.slots;
-                    c.menu = c
-                        .menu
-                        .filter(|m| mod_menu(m).is_some_and(|(_, size)| size == n));
-                    Arc::new(c)
-                })
-            });
-            if let Some(c) = container {
-                out.insert(i, Arc::clone(c));
-            }
-        }
-        out
-    }
-    /// The energy buffers of the mod blocks' block entities, by block state
-    /// (`native_block_entity_energy`).
-    pub fn native_energy_tables(&self) -> FxHashMap<u32, Arc<ModEnergyBuffer>> {
-        let registry = self.common.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModEnergyBuffer>>> = FxHashMap::default(); // LOOKUP
-        let mut out = FxHashMap::default(); // LOOKUP
-        for i in 0..registry.len() as u32 {
-            let Some(state) = registry.state(sunrise_world::registry::BlockStateId(i)) else {
-                continue;
-            };
-            if !mod_api::__private::is_content_block(&state.name) {
-                continue;
-            }
-            let buffer = by_block.entry(state.name.clone()).or_insert_with(|| {
-                let mut energy = None;
-                self.native_block_entity_energy(&state.name, &mut energy);
-                energy.map(Arc::new)
-            });
-            if let Some(b) = buffer {
-                out.insert(i, Arc::clone(b));
-            }
-        }
-        out
-    }
-    /// The fluid tanks of the mod blocks' block entities, by block state
-    /// (`native_block_entity_fluids`).
-    pub fn native_fluid_tables(&self) -> FxHashMap<u32, Arc<ModFluidTanks>> {
-        let registry = self.common.pack.assets.registry;
-        let mut by_block: FxHashMap<String, Option<Arc<ModFluidTanks>>> = FxHashMap::default(); // LOOKUP
-        let mut out = FxHashMap::default(); // LOOKUP
-        for i in 0..registry.len() as u32 {
-            let Some(state) = registry.state(sunrise_world::registry::BlockStateId(i)) else {
-                continue;
-            };
-            if !mod_api::__private::is_content_block(&state.name) {
-                continue;
-            }
-            let tanks = by_block.entry(state.name.clone()).or_insert_with(|| {
-                let mut fluids = None;
-                self.native_block_entity_fluids(&state.name, &mut fluids);
-                fluids.map(Arc::new)
-            });
-            if let Some(t) = tanks {
-                out.insert(i, Arc::clone(t));
-            }
-        }
-        out
     }
     /// The acting player's hit landed on the mob or Ender Dragon `key` names, holding `stack`.
     pub(in crate::game) fn native_hurt_enemy_event(

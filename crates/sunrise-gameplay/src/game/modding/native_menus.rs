@@ -338,9 +338,6 @@ impl crate::game::ServerGame<'_> {
         if kind.owned_slots.is_some() && kind.crafting.is_some() {
             return Err(OpenMenuError::OwnedSlotsWithCrafting);
         }
-        if kind.player_equipment {
-            return Err(OpenMenuError::PlayerEquipmentWithoutBlock);
-        }
         if data.len() != kind.data_slots {
             return Err(OpenMenuError::DataCountMismatch);
         }
@@ -486,7 +483,7 @@ impl crate::game::ServerGame<'_> {
             .guest(conn)?
             .menu
             .as_ref()
-            .filter(|m| m.window == window && m.slots == Slots::Native && !m.removed)?;
+            .filter(|m| m.window == window && m.has_native_slots() && !m.removed)?;
         self.player_container_menu(lp, self.player(lp, uuid)?)
             .filter(|menu| menu.fields().window == window)
     }
@@ -517,40 +514,67 @@ impl crate::game::ServerGame<'_> {
         let open = guest
             .menu
             .as_ref()
-            .filter(|m| m.slots == Slots::Native && !m.removed)
+            .filter(|m| m.has_native_slots() && !m.removed)
             .ok_or(MenuItemsRefusal::NotOpen)?;
         if open.owned_slots().is_some() {
             return Err(MenuItemsRefusal::OwnedSlots);
         }
-        let size = open.size;
         let gi = self.guest_index(conn).ok_or(MenuItemsRefusal::NoPlayer)?;
+        let block_slots = open.mapped_block_slots();
+        if !block_slots.is_empty() && !open.backing_valid(&lp.common.lv.world) {
+            return Err(MenuItemsRefusal::NotOpen);
+        }
+        let backed = self.active_menu_places(lp, conn);
         let mut items = items;
-        items.resize(size, None);
+        items.resize(open.size, None);
+        // set_items replaces display slots only. Container slots have no mirror, and
+        // provider mirrors keep their committed value until publication re-reads the place.
+        for (slot, item) in items.iter_mut().enumerate() {
+            if block_slots.get(slot).is_some_and(Option::is_some) {
+                *item = None;
+            } else if backed
+                .is_some_and(|backed| backed.places.get(slot).is_some_and(Option::is_some))
+            {
+                item.clone_from(&guest.native_menu[slot]);
+            }
+        }
+        let has_places = backed.is_some();
         let transactional = !self.common.transactions.is_empty();
         if transactional {
             self.journal_menus(lp, player);
-            self.server
-                .lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .guests
-                .update(gi, |g| g.native_menu = items);
-        } else {
-            self.with_lan_records(lp, |host, players, _, _| {
-                host.hub
-                    .guests
-                    .update(gi, |g| g.native_menu = items.clone());
-                host.hub.send_menu_content(gi, items, players);
-                Some(())
-            });
         }
-        if transactional {
+        self.server
+            .lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .guests
+            .update(gi, |g| g.native_menu = items);
+        if has_places {
+            self.after_commit(
+                lp,
+                sunrise_gameplay_common::game::transactions::After::BackedMenuClick(
+                    conn,
+                    player.uuid(),
+                    menu,
+                    window,
+                ),
+            );
+        } else if transactional {
             self.reply_menu_click(
                 lp,
                 conn,
                 sunrise_gameplay_common::game::lan_menu_data::ClickReply::Resend(window),
             );
+        } else {
+            let items = self
+                .mapped_menu_contents(lp, conn, window)
+                .ok_or(MenuItemsRefusal::NotOpen)?;
+            self.with_lan_records(lp, |host, players, _, _| {
+                host.hub.send_menu_content(gi, items, players);
+                Some(())
+            })
+            .ok_or(MenuItemsRefusal::NotOpen)?;
         }
         Ok(())
     }

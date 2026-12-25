@@ -242,7 +242,8 @@ pub trait GuiCanvas {
     ) -> Result<(), GuiDrawError>;
 
     /// Draw a present GUI sprite by id at `dst = [x, y, w, h]`, with an optional source region.
-    /// A removed sprite is refused. Accepts `Blend::Textured` and `Blend::Crosshair`.
+    /// A removed sprite is refused. Accepts `Blend::Textured`, `Blend::Crosshair` and
+    /// `Blend::DstColor`, which multiplies the sprite onto what is already drawn.
     fn blit_sprite(
         &mut self,
         name: &str,

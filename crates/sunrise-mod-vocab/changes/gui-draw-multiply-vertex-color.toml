@@ -1,0 +1,15 @@
+ids = [
+    "type:Blend.DstColor",
+    "method:DrawContext::fill_blended",
+    "method:DrawContext::sprite_region_blended",
+    "method:DrawContext::sprite_region_gradient",
+]
+why = """A GUI draw can multiply onto what is beneath it and carry a colour per corner (#7788):
+
+- `Blend::DstColor` is `RenderPipelines.GUI_DST_COLOR` (`dst = src * dst`), the pipeline vanilla's bar uses to darken the flame sprite beneath it per column.
+- `DrawContext::fill_blended` and `DrawContext::sprite_region_blended` draw through a chosen pipeline instead of always source-over; `Blend::Textured` draws exactly what `fill` and `sprite_region` draw, which now forward to them.
+- `DrawContext::sprite_region_gradient` draws a sprite with one colour at its top (or left) edge and another at its bottom (or right) edge, interpolated across the quad, so a progress arrow's fill ramps from one colour to another in one draw instead of a column at a time.
+
+All of it is the GUI batch the other GUI draws use, with a blend run and a per-vertex colour: no second batch and no extra geometry.
+"""
+migrate = "Nothing to change for a mod that keeps using `fill` and `sprite_region`: same signature, same source-over drawing. Only the engine implements `DrawContext`, whose new methods default to the other methods' old answers."

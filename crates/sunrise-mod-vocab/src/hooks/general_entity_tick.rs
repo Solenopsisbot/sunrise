@@ -7,8 +7,9 @@ pub trait Hooks {
     /// registry owns (#792 stage 4). The row's `Entity.commonTick` and
     /// `Entity.baseTick` have run first: its tick count went up, its previous
     /// position is its current one, its boarding cooldown counted down, and
-    /// `updateFluidInteraction` refreshed its fluids (the eye is `0.85` of the
-    /// type's height above its feet), pushed its velocity by a current
+    /// `updateFluidInteraction` refreshed its fluids (the eye is the type's
+    /// declared eye height above its feet, `height * 0.85` of the box unless the
+    /// declaration names one), pushed its velocity by a current
     /// (`isPushedByFluid`; a riding row's velocity is zeroed first, as
     /// `rideTick` does, and the current then pushes it too), reset its fall
     /// distance in water and halved it in lava. A row below the world

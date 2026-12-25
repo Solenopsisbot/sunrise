@@ -92,7 +92,7 @@ fn extreme_cell_coordinates_do_not_overflow() {
 fn explicit_origin_moves_widgets_but_not_absolute_overlay_or_ghosts() {
     let search = Search::default();
     let tabs = [TabView {
-        icons: ("minecraft:stone".into(), None),
+        icons: TabIcon::single(ItemStack::new("minecraft:stone", 1)),
         selected: true,
         anim: 0.0,
     }];
@@ -158,7 +158,10 @@ fn a_book_draws_its_own_filter_look_and_two_icon_tabs() {
     };
     let search = Search::default();
     let tabs = [TabView {
-        icons: ("demo:dumpling".into(), Some("demo:sauce".into())),
+        icons: TabIcon::new(
+            ItemStack::new("demo:dumpling", 1),
+            Some(ItemStack::new("demo:sauce", 1)),
+        ),
         selected: false,
         anim: 0.0,
     }];

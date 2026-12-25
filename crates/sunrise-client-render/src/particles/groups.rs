@@ -380,7 +380,7 @@ mod tests {
     fn spawn(e: &mut ParticleEngine, level: &ParticleLevel<'_>, options: &ParticleOptions, x: f64) {
         let at = [x, 0.0, 0.0];
         let mut p = match &options.typed_particle {
-            Some((value, _)) => e
+            Some(value) => e
                 .make_typed_particle(level, value, at, [0.0; 3], 1)
                 .unwrap(),
             None => e.make(options, at, [0.0; 3], 1),
@@ -562,7 +562,7 @@ mod tests {
                 let mut quad = mod_api::ParticleQuad::default();
                 quad.layer = ParticleBlend::Additive;
                 quad.center = [4.0, 0.0, 10.0];
-                quad.half_size = 0.5;
+                quad.half_extent = [0.5; 2];
                 output.add(quad);
             }
         }
@@ -596,7 +596,7 @@ mod tests {
         let spawn_in_view = |e: &mut ParticleEngine, options: &ParticleOptions, x: f64| {
             let at = [x, 0.0, 10.0];
             let mut p = match &options.typed_particle {
-                Some((value, _)) => e
+                Some(value) => e
                     .make_typed_particle(&level, value, at, [0.0; 3], 1)
                     .unwrap(),
                 None => e.make(options, at, [0.0; 3], 1),

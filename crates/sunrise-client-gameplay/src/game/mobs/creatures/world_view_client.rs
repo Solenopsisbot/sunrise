@@ -61,6 +61,10 @@ impl SideLevel for crate::game::client_side::ClientAtRef<'_, '_> {
             .block_entity_data(world, registry, entity)
     }
 
+    fn dimension_id(&self) -> Option<&'static str> {
+        Some(self.lp.common.lv.dim().id())
+    }
+
     fn world_epoch(&self) -> Option<mod_api::WorldEpoch> {
         self.g.common.native_lifecycle.epoch()
     }

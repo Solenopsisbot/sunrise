@@ -183,7 +183,7 @@ pub(crate) mod tests {
     use sunrise_core::random::RandomSource;
     use sunrise_gameplay_common::game::GameGameExt1;
 
-    use crate::game::spill_common::BlockDropEntity;
+    use crate::game::spill_common::{BlockDropEntity, BlockDropPolicy};
 
     use sunrise_world::level::removal;
 
@@ -611,7 +611,10 @@ pub(crate) mod tests {
                             None,
                             BlockDropEntity::None,
                             vec![ItemStack::new(item, 1)],
-                            exp_to_drop,
+                            BlockDropPolicy {
+                                experience: exp_to_drop,
+                                ..Default::default()
+                            },
                         )
                     });
                     (dropped, lp.common.lv.world.random.get_mut().next_int())
@@ -754,7 +757,7 @@ pub(crate) mod tests {
                                     ItemStack::new("minecraft:stone", 1),
                                     ItemStack::new("minecraft:cobblestone", 1),
                                 ],
-                                None,
+                                BlockDropPolicy::default(),
                             )
                         });
                         (dropped, lp.common.lv.world.random.get_mut().next_int())
@@ -873,7 +876,10 @@ pub(crate) mod tests {
                                 Some(&tool),
                                 BlockDropEntity::None,
                                 vec![ItemStack::new("minecraft:diamond", 1)],
-                                Some(3),
+                                BlockDropPolicy {
+                                    experience: Some(3),
+                                    ..Default::default()
+                                },
                             )
                         });
                         assert!(!edited.canceled);
@@ -889,7 +895,10 @@ pub(crate) mod tests {
                                 Some(&tool),
                                 BlockDropEntity::None,
                                 vec![ItemStack::new("minecraft:dirt", 1)],
-                                Some(3),
+                                BlockDropPolicy {
+                                    experience: Some(3),
+                                    ..Default::default()
+                                },
                             )
                         });
                         assert!(canceled.canceled);

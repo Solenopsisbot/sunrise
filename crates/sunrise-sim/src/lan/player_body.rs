@@ -1314,6 +1314,14 @@ pub struct BodyPartsRef<'a> {
 }
 
 impl<'a> BodyParts<'a> {
+    /// Keep turn input and the live entity's secondary-use flag in sync.
+    pub fn set_sneaking(&mut self, sneaking: bool) {
+        self.presence.sneaking = sneaking;
+        if let Some(motion) = self.body.motion_mut() {
+            motion.shift_key_down = sneaking;
+        }
+    }
+
     pub fn reborrow(&mut self) -> BodyParts<'_> {
         BodyParts {
             body: self.body.reborrow(),

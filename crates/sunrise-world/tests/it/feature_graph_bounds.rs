@@ -67,7 +67,7 @@ fn nested_count_chain_exceeds_former_graph_quota_without_drawing_randomness() {
     let mut random = LegacyRandom::new(5);
     let mut expected = random.clone();
     assert!(
-        root.place(&mut world, &mut random, [0; 3], blocks())
+        root.place(&mut world, &mut random, [0; 3], blocks(), None)
             .unwrap()
     );
     assert_eq!(world.height_queries, 68_921);

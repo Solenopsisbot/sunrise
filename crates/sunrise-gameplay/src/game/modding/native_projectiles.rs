@@ -779,7 +779,7 @@ impl crate::game::ServerGame<'_> {
         let include_guests = mob_shot || pvp;
         let query = TargetQuery::for_projectile(p.id, &p.body, include_guests);
         let view = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
-        let live = view.live_proj_world(query, &[]);
+        let live = view.live_proj_world(query, &[], p.id);
         let rain = self.arrow_rain(lp);
         let scene = view.arrow_scene(&rain);
         let (keep, _) = if p.body.arrow.is_some() {

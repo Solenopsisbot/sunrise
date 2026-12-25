@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod exp_drop_tests;
+#[cfg(test)]
 pub(in crate::game) mod item_picked_up_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod on_block_placed_by_tests;
@@ -137,6 +139,8 @@ pub mod is_possible_to_respawn_in;
 
 pub mod is_pathfindable;
 
+pub mod is_valid_spawn;
+
 pub mod is_not_replaceable_by_pick_action;
 
 pub mod grindstone_take;
@@ -234,6 +238,8 @@ pub mod adjacent_block_path_type;
 pub mod add_server_reload_listeners;
 
 pub mod anvil_update_server;
+#[cfg(test)]
+mod chunk_load_tests;
 pub mod dragon_fight;
 pub mod gaze_disguise;
 pub mod map_color;

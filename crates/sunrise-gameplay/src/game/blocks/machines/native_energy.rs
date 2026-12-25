@@ -290,13 +290,11 @@ mod tests {
                 );
                 use mod_api::LevelHost as _;
                 use sunrise_gameplay_common::game::GameGameExt1 as _;
-                // Before the block entity pass builds the declared-buffer table (as on a client,
-                // which never builds it), the view cannot resolve the game's buffer at the mod
-                // block entity, and still tells a block with none.
-                assert!(!lp.common.lv.world.block_entities.has_mod_energy_table());
+                // The server already knows the block has no declared buffer.
+                assert!(lp.common.lv.world.block_entities.has_mod_energy_table());
                 game.with_level(lp, |_, world, ticks| {
                     let view = world.view(ticks);
-                    assert_eq!(view.has_energy_capability(pos, None), None);
+                    assert_eq!(view.has_energy_capability(pos, None), Some(false));
                     assert_eq!(view.has_energy_capability([1, 64, 0], None), Some(false));
                 });
                 lp.common
@@ -692,10 +690,10 @@ mod tests {
             sink_pos: [i32; 3],
         }
         impl EnergyHandler for CableEnergy {
-            fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost) -> i64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+            fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
                 100_000
             }
             fn insert(

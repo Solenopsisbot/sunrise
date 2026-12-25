@@ -515,6 +515,14 @@ pub mod game {
         place.handler(host, player)
     }
 
+    /// The place a backed menu slot reads and writes, for the engine's own sync and probes.
+    pub fn menu_slot_place_item_place(
+        place: crate::MenuSlotPlace,
+        player: crate::PlayerRef,
+    ) -> crate::ItemPlace {
+        place.item_place(player)
+    }
+
     include!(concat!(env!("OUT_DIR"), "/mod_api_exports_private_game.rs"));
     use crate::*;
     use std::fmt::Debug;
@@ -1097,20 +1105,20 @@ pub mod game {
     }
 }
 
-/// Install the frozen per-stack instance identity component IDs (single source of truth shared
-/// with `sunrise-items` and `mod_api::ItemStack::split`).
-pub fn install_instance_identity_components(ids: Vec<String>) {
-    crate::item::item_stack::install_instance_identity_components(ids);
+/// Install the frozen custom component types (single source of truth shared with `sunrise-items`,
+/// `sunrise-gameplay-common` and the hand's swap decision).
+pub fn install_component_types(types: Vec<crate::ComponentType>) {
+    crate::item::item_stack::install_component_types(types);
 }
 
-/// Whether any custom component is registered with `per_stack_instance_identity`.
-pub fn has_instance_identity_components() -> bool {
-    crate::item::item_stack::has_instance_identity_components()
+/// Whether any registered custom component type satisfies `flag`.
+pub fn has_component_type(flag: impl Fn(&crate::ComponentType) -> bool) -> bool {
+    crate::item::item_stack::has_component_type(flag)
 }
 
-/// Whether `id` (or a `!id` removal entry) is registered with `per_stack_instance_identity`.
-pub fn is_instance_identity_component(id: &str) -> bool {
-    crate::item::item_stack::is_instance_identity_component(id)
+/// Whether `id` (or a `!id` removal entry) names a registered type satisfying `flag`.
+pub fn is_component_type(id: &str, flag: impl Fn(&crate::ComponentType) -> bool) -> bool {
+    crate::item::item_stack::is_component_type(id, flag)
 }
 
 /// Construct a fluid state from load-resolved data supplied by the engine boundary.
@@ -1141,6 +1149,10 @@ pub fn parse_runtime_fluid_ingredient(
 pub mod ingredient_parser;
 #[path = "__private/platform.rs"]
 pub mod platform;
+/// What a registration run declared, for tests that must run one without installing it.
+#[cfg(any(test, feature = "testing"))]
+#[path = "__private/recorded_registration.rs"]
+pub mod recorded_registration;
 
 /// Side- and override-filtered ordinary dependency rows, in their original direction.
 /// Host-only: this is not the author-facing package inventory.

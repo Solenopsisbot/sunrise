@@ -91,7 +91,10 @@ impl ParticleEngine {
         }
         let seed = self.seeds.next_long();
         let made = match &options.typed_particle {
-            Some((value, _)) => {
+            Some(value) if self.is_item_fragment(value.key()) => {
+                self.make_item_fragment(options, p, v, seed)
+            }
+            Some(value) => {
                 let Some(level) = level else { return true };
                 match self.make_typed_particle(level, value, p, v, seed) {
                     Ok(particle) => particle,

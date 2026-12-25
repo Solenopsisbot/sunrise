@@ -510,9 +510,11 @@ impl MobHookMask {
         .into_iter()
         .any(mod_api::__private::listened)
             || [
+                mod_api::HookId::AddRunningEffects,
                 mod_api::HookId::CanEntityDestroy,
                 mod_api::HookId::BlockPathType,
                 mod_api::HookId::AdjacentBlockPathType,
+                mod_api::HookId::IsValidSpawn,
             ]
             .into_iter()
             .any(mod_api::__private::has_scoped_hook)

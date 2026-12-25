@@ -73,6 +73,7 @@ fn a_mod_menu_part_decides_whether_its_menu_stays_open() {
         id: "test:shell",
         owner: "test",
         slots: 27,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -253,6 +254,7 @@ fn a_mod_menu_part_decides_whether_its_menu_stays_open() {
                     drag: None,
                     sent_data: Vec::new(),
                     reported_unsent_data_len: None,
+                    attachments: None,
                     blockless_data: Vec::new(),
 
                     mod_type: Some(shell),

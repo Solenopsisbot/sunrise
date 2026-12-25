@@ -7,7 +7,6 @@ use sunrise_gameplay::game::commands::items::{Owner, Slot};
 use sunrise_level::{
     chunk::Chunk,
     containers::{BlockEntity, ModBlockEntity, ModRevision},
-    world::World,
 };
 use sunrise_mod_package::content::{Block, Content};
 use sunrise_sim::mod_content::{ContentMod, build};
@@ -178,9 +177,7 @@ fn actual_data_commands_preserve_same_mod_entity_runtime_state() {
             crate::game::profile_resolver,
         )
         .unwrap();
-        game.with_turn(|game, lp| {game.replace_world_for_test(lp, World::new(game.res.facts().air, 1));
-        let containers = game.native_containers();
-        lp.common.lv.world.block_entities.set_mod_containers(containers);
+        game.with_turn(|game, lp| {game.replace_world_for_test(lp, sunrise_gameplay_common::game::authoritative_world_for_mods(&game.res, 1, game.pack.assets.registry));
         lp.common.lv
             .world
             .chunks

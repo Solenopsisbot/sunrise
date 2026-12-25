@@ -11,6 +11,10 @@ pub trait Hooks {
     /// prediction. The fluid utility lends its optional player; dispensers and
     /// spreading fluid lend `None`. The host is
     /// read-only on both sides. Answer from its reads, not from side effects.
+    ///
+    /// The level is the read-only `LevelView`, so a read-only query answers here
+    /// too: `LevelRef::fluid_placeable` asks the block at a position whether a
+    /// fluid would go into it before anything is written.
     #[hook(
         receiver = "read",
         dispatch = "flat",
@@ -19,7 +23,7 @@ pub trait Hooks {
         scope = "block",
         key = "state",
         out = "answer",
-        target = "sunrise_gameplay_common::game::native_hooks::place_liquid::GameLevel<'_>::native_can_place_liquid",
+        target = "sunrise_gameplay_common::game::native_hooks::place_liquid::LevelView<'_>::native_can_place_liquid",
         neoforge = "none (vanilla LiquidBlockContainer.canPlaceLiquid)"
     )]
     fn can_place_liquid(

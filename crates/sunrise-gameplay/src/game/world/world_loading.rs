@@ -393,7 +393,7 @@ impl PreparedWorld {
         level.dimension = dim.id().to_owned();
         let shape = shapes.get(dim.id());
         let streaming_step = startup::step("world.make_streaming");
-        let (mut streaming, save, locator, generator_type) = make_streaming(
+        let (mut streaming, save, locator, active_generator) = make_streaming(
             res,
             pack,
             options,
@@ -412,11 +412,14 @@ impl PreparedWorld {
         drop(streaming_step);
         self.session.hold(save.clone());
         streaming.radius = settings.render_distance;
-        let mut world =
-            sunrise_gameplay_common::game::authoritative_world_for_mods(res, level.seed);
+        let mut world = sunrise_gameplay_common::game::authoritative_world_for_mods(
+            res,
+            level.seed,
+            pack.assets.registry,
+        );
         world.attachments = save.load_attachments();
         world.shape = shape;
-        world.generator_type = Some(generator_type);
+        world.generator = Some(active_generator);
         world.fast_lava = sunrise_world::dimension_type::DimensionFacts::of_level(
             sunrise_core::LevelKey::parse(dim.id()).unwrap_or(sunrise_core::LevelKey::OVERWORLD),
         )
@@ -944,7 +947,7 @@ pub fn make_streaming(
     ChunkStreamer,
     Arc<SaveDir>,
     Option<Arc<VanillaTerrain>>,
-    Identifier,
+    sunrise_level::world::LevelGenerator,
 )> {
     use sunrise_sim::save::WorldGen;
     let world = root.with_dir(std::path::Path::to_path_buf)?;
@@ -974,6 +977,7 @@ pub fn make_streaming(
     let mut locator = None;
     // Record the codec of the generator that actually builds the level.
     let generator_type;
+    let mut generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Raw;
     let overworld_settings = generator.filter(|_| dim == Dim::Overworld);
     use sunrise_sim::flatgen::FlatTerrain;
     let flat = if runtime.is_none() {
@@ -1032,16 +1036,16 @@ pub fn make_streaming(
         runtime
     {
         // A level a mod opened with the default layers or with air alone.
-        let inner = sunrise_sim::flatgen::FlatTerrain::of_layers(
-            pack.assets.registry,
-            shape,
-            *flat,
-            *biome,
-        )
-        .ok_or("a runtime level's layers use a block the game lacks")?;
         // These layers specify no sea level: their value is -63 regardless of the ID's past.
         register_sea_level(-63);
         generator_type = Identifier::parse("minecraft:flat").unwrap();
+        let settings = FlatTerrain::runtime_settings(*flat, biomes.get(*biome).name.clone());
+        let inner = FlatTerrain::from_decoded(&settings, pack.assets.registry, &biomes, shape)
+            .ok_or("a runtime level's layers use a block the game lacks")?;
+        generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Flat {
+            settings,
+            level_height: shape.height,
+        };
         ChunkStreamer::new(
             Arc::new(Persistent {
                 inner: Arc::new(inner),
@@ -1074,6 +1078,10 @@ pub fn make_streaming(
             .map_err(|e| format!("{}: cannot build flat dimension: {e}", dim.id()))?;
         register_flat_sea_level();
         generator_type = Identifier::parse("minecraft:flat").unwrap();
+        generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Flat {
+            settings: flat.clone(),
+            level_height: shape.height,
+        };
         locator = staged.clone();
         if let Some(inner) = staged.filter(|_| automatic_structures || flat.features || flat.lakes)
         {
@@ -1242,7 +1250,15 @@ pub fn make_streaming(
         sunrise_core::LevelKey::builtin_or_overworld(dim.id()),
     );
     streaming.sky_light = facts.height.has_skylight;
-    Ok((streaming, save, locator, generator_type))
+    Ok((
+        streaming,
+        save,
+        locator,
+        sunrise_level::world::LevelGenerator {
+            id: generator_type,
+            biome_settings: generator_biome_settings,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1453,7 +1469,7 @@ mod tests {
                     return;
                 }
                 let (mut streaming, _, locator, generator_type) = built.unwrap();
-                assert_eq!(generator_type.as_str(), "minecraft:flat");
+                assert_eq!(generator_type.id.as_str(), "minecraft:flat");
                 assert_eq!(
                     locator.unwrap().noise_biomes(&[[0, 0, 0]]),
                     [Some("test:glade".into())]
@@ -1650,7 +1666,7 @@ mod tests {
                 );
                 if debug {
                     let (_, _, _, generator_type) = built.unwrap();
-                    assert_eq!(generator_type.as_str(), "minecraft:debug");
+                    assert_eq!(generator_type.id.as_str(), "minecraft:debug");
                 } else {
                     let Err(error) = built else {
                         panic!("no registered generator builds test:missing");

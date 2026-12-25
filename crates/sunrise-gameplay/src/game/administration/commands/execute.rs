@@ -216,6 +216,8 @@ impl crate::game::ServerGame<'_> {
                     || self.common.type_eye_height(&self.target_type(lp, t)),
                     |i| f64::from(i.height * 0.85),
                 ),
+            // Entity.getEyeHeight of a general row: the eye height its type declares.
+            Target::General(id) => self.general_eye_height(lp, id).map_or(0.0, f64::from),
             // Entity.getEyeHeight: the type's dimensions.
             _ => self.common.type_eye_height(&self.target_type(lp, t)),
         }
@@ -798,5 +800,7 @@ pub mod passenger_relation_tests {
 }
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
+
+use sunrise_gameplay_common::game::remote::general::GeneralGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_hooks::block_entity_save_additional::BlockEntitySaveAdditionalGameExt1 as _;

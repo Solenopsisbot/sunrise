@@ -1,0 +1,1 @@
+sunrise-client cut_layout::game::server_side::native_menu_refs_server::tests::an_openings_attachment_lives_only_while_the_opening_does lib daily resources

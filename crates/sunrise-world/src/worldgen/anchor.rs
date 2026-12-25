@@ -33,7 +33,7 @@ impl WorldGenerationContext {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VerticalAnchor {
     Absolute(i32),
     AboveBottom(i32),

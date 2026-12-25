@@ -14,6 +14,8 @@ use sunrise_sim::{
 /// What one frame kept of one level's storage, entities and streams, keyed inside by position or id.
 pub struct LevelJournal {
     pub key: LevelKey,
+    /// Position in the level retirement log before the first block entity write.
+    pub retirement_offset: Option<usize>,
     /// Each block entity as it was before this frame first wrote it, in first-write order.
     pub block_entities: IndexMap<Pos, Kept, FxBuild>, // ORDER: first-write replay order (no vanilla field)
     /// Rows moved out of storage when their block was replaced; the first `Some` wins.
@@ -73,6 +75,7 @@ impl LevelJournal {
     pub fn new(key: LevelKey) -> Self {
         Self {
             key,
+            retirement_offset: None,
             block_entities: Default::default(),
             removed_block_entities: Default::default(),
             no_creation: Default::default(),
@@ -109,6 +112,7 @@ impl LevelJournal {
 
     /// Empties every map, keeping their capacities.
     pub fn reset(&mut self) {
+        self.retirement_offset = None;
         self.block_entities.clear();
         self.removed_block_entities.clear();
         self.no_creation.clear();
@@ -226,6 +230,7 @@ impl LevelJournal {
     /// A nested commit: first images win, so the parent's older ones stay. Drains `child`.
     pub fn merge_child(&mut self, child: &mut LevelJournal) {
         debug_assert!(self.key == child.key);
+        self.retirement_offset = self.retirement_offset.or(child.retirement_offset.take());
         self.level_save_gate = self.level_save_gate.take().or(child.level_save_gate.take());
         // Narrow images go up only where this frame holds no whole capture of the position.
         for (pos, kept) in child.energy_only.drain() {
@@ -745,6 +750,7 @@ pub enum After {
         Vec<super::super::spill_common::Spawn>,
         Vec<([f64; 3], u32, i32)>,
     ),
+    BlockTransform(Box<BlockTransformEffects>),
     /// Save, remesh and resend a changed biome column.
     Biome((i32, i32)),
     /// Deferred interaction effects, replayed in the same root-commit order.
@@ -874,6 +880,7 @@ impl After {
             | Self::BlockGameEvent(..)
             | Self::DestroyBlockGameEvent { .. }
             | Self::BlockDropSpawns(..)
+            | Self::BlockTransform(_)
             | Self::Biome(_)
             | Self::Drop(..)
             | Self::GrindstoneEvent(_)
@@ -911,6 +918,24 @@ impl After {
             | Self::RecipeBookSettings(..) => Scope::Global,
         }
     }
+}
+
+pub struct BlockTransformEffects {
+    pub player: Option<PlayerRef>,
+    pub hand: mod_api::Hand,
+    pub stack: ItemStack,
+    pub pos: [i32; 3],
+    pub old: BlockStateId,
+    pub new: BlockStateId,
+    pub drops: Vec<super::super::spill_common::Spawn>,
+    pub durability_trigger: Option<(ItemStack, i32)>,
+    pub broke_tool: Option<(ItemStack, ItemStack)>,
+    pub consumed_last: Option<ItemStack>,
+    pub sound: String,
+    pub particle: String,
+    pub copper_chest: bool,
+    pub exclude_predicted_guest: Option<u32>,
+    pub fallback_actor: Option<sunrise_sim::mobs::Who>,
 }
 
 /// Effects shared by transactional interaction contexts.

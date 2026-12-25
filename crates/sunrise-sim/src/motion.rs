@@ -1777,9 +1777,24 @@ pub struct PlayerBlockWalk {
 
 impl PlayerBlockWalk {
     fn run(&mut self, world: &mut MotionWorld<'_, '_, '_>, pause: bool) -> Result<bool> {
+        // Skip early ServerStuck and replayed client ticks, which revisit already-dispatched contacts.
+        let fluid_part = crate::block_contact::HOOKS.get().and_then(|hooks| {
+            if !(hooks.any_fluid_inside)() {
+                return None;
+            }
+            let dimension = match self.pass {
+                BlockPass::ServerDamage => crate::block_contact::current_level(),
+                BlockPass::Client if world.player.client_side && !world.player.replaying => {
+                    world.side.dimension_id()
+                }
+                _ => None,
+            }?;
+            Some((hooks, dimension))
+        });
         let mut inside = PlayerInside {
             m: world,
             pass: self.pass,
+            fluid_part,
         };
         self.sweep.run(
             &mut inside,
@@ -1794,6 +1809,7 @@ impl PlayerBlockWalk {
 struct PlayerInside<'a, 'p, 'w, 'r> {
     m: &'a mut MotionWorld<'p, 'w, 'r>,
     pass: BlockPass,
+    fluid_part: Option<(&'static crate::block_contact::Hooks, &'static str)>,
 }
 
 impl PlayerInside<'_, '_, '_, '_> {
@@ -1980,6 +1996,22 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         }
     }
 
+    /// `Entity.lavaHurt`: skips fire-immune players and applies 4.0 `minecraft:lava` environment damage, returning whether the hit landed.
+    fn lava_hurt(&mut self) -> bool {
+        if self.m.player.mod_fire_immune {
+            return false;
+        }
+        match self.m.environment_hurt("minecraft:lava", 4.0) {
+            Ok(hurt) => hurt,
+            Err(err) => {
+                if self.error.is_none() {
+                    self.error = Some(err);
+                }
+                false
+            }
+        }
+    }
+
     fn set_block(&mut self, _pos: [i32; 3], _state: mod_api::BlockState) -> bool {
         false
     }
@@ -2041,12 +2073,7 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
                 }
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if !self.m.player.mod_fire_immune
-                    && let Err(err) = self.m.environment_hurt("minecraft:lava", 4.0)
-                    && self.error.is_none()
-                {
-                    self.error = Some(err);
-                }
+                self.lava_hurt();
             }
         }
     }
@@ -2140,6 +2167,62 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
         }
         InsideShape::Boxes(boxes)
     }
+    fn collided_with_fluid(&self, at: BlockPos, from: Vec3, to: Vec3) -> bool {
+        let Some((hooks, _)) = self.fluid_part else {
+            return false;
+        };
+        let Some(fluid) = self
+            .m
+            .resources
+            .fluids
+            .fluid(self.block(at))
+            .kind()
+            .declared_mod_fluid()
+        else {
+            return false;
+        };
+        (hooks.fluid_inside_listens)(fluid)
+            && crate::entities::swept_fluid_contact(
+                self.m.scene,
+                &self.m.resources.fluids,
+                at,
+                self.bounds_at(from),
+                to.subtract(from),
+            )
+    }
+    fn fluid_inside(
+        &mut self,
+        at: BlockPos,
+        _: i32,
+        effects: &mut mod_api::InsideEffects,
+    ) -> std::result::Result<(), Self::Error> {
+        if let Some((hooks, dimension)) = self.fluid_part
+            && let Some(fluid) = self
+                .m
+                .resources
+                .fluids
+                .fluid(self.block(at))
+                .kind()
+                .declared_mod_fluid()
+            && (hooks.fluid_inside_listens)(fluid)
+        {
+            self.m
+                .with_contact_level(self.m.side.hit_reads(), |level, player| {
+                    (hooks.fluid_inside_fire)(
+                        level,
+                        dimension,
+                        crate::block_contact::FluidInside {
+                            entity: player.entity_id,
+                            kind: "minecraft:player",
+                            fluid,
+                            position: at,
+                        },
+                        effects,
+                    );
+                });
+        }
+        Ok(())
+    }
     fn entity_inside(
         &mut self,
         p: BlockPos,
@@ -2174,7 +2257,9 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
         // server-side effect.
         crate::block_contact::queue_block_effects(effects, name, state, p);
         match name {
-            "minecraft:cactus" => self.m.environment_hurt("minecraft:cactus", 1.0)?,
+            "minecraft:cactus" => {
+                self.m.environment_hurt("minecraft:cactus", 1.0)?;
+            }
             "minecraft:wither_rose" => {
                 self.m.player.events.push(MotionEvent::InsideWitherRose);
             }
@@ -6184,5 +6269,99 @@ mod tests {
                 assert_eq!(player.health.food.exhaustion, expected, "{name}");
             }
         }
+    }
+
+    /// `PlayerInsideAccess::lava_hurt` returns whether `PlayerMotion::hurt` actually accepted the hit across survival, predicting, creative, invulnerable, fire-immune and fire-resistant players, and preserves the first error when the damage type is missing.
+    #[test]
+    #[ignore = "daily"]
+    fn player_inside_lava_hurt_reports_actual_hit_acceptance_and_records_first_error() {
+        use crate::{assets::Assets, motion::MotionResources, world::World};
+        use std::sync::{Arc, Mutex};
+
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        let assets = Assets::load(&root).unwrap();
+        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let resources = MotionResources::load(&root, &assets).unwrap();
+        let mut scene = World::test_scene_with_placements(&assets, &[], 1).unwrap();
+
+        let run_case = |scene: &mut World,
+                        player: &mut PlayerMotion,
+                        health: &crate::health::HealthResources|
+         -> (Result<()>, bool) {
+            let returned = Arc::new(Mutex::new(None));
+            let slot = Arc::clone(&returned);
+            let mut effects = mod_api::InsideEffects::default();
+            effects.advance_step(0);
+            effects.run_after(mod_api::InsideEffect::LavaIgnite, move |view| {
+                *slot.lock().unwrap() = Some(view.lava_hurt());
+            });
+            let mut w = MotionWorld {
+                damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
+                game_time: 0,
+                health_rules: crate::world::HealthRules::default(),
+                side: crate::motion::dry_side(),
+                entities: &[],
+                player,
+                scene,
+                assets: &assets,
+                collision_binding: &collision,
+                resources: &resources,
+                health,
+                tag_items: None,
+                block_registries: None,
+                loop_context: crate::test_resources::server_loop_context(),
+                damage_hooks: &crate::health::DamageHooks::NONE,
+            };
+            let result = w.flush_inside_hostless(effects);
+            (result, returned.lock().unwrap().unwrap())
+        };
+
+        // Survival server player accepts the 4.0 lava hit.
+        let mut survival = PlayerMotion::new(&resources, Vec3::ZERO);
+        let (res, hit) = run_case(&mut scene, &mut survival, &resources.health);
+        res.unwrap();
+        assert!(hit, "survival player must report true");
+        assert_eq!(survival.health.health(), 16.0);
+        assert_eq!(survival.fire_ticks, 0, "lava_hurt must not ignite");
+
+        // Refused hits: predicting, creative, permanently invulnerable, fire-resistant, fire-immune.
+        for (label, setup) in [
+            (
+                "predicting",
+                (|p: &mut PlayerMotion| p.client_side = true) as fn(&mut PlayerMotion),
+            ),
+            ("creative", |p: &mut PlayerMotion| p.invulnerable = true),
+            ("invulnerable", |p: &mut PlayerMotion| {
+                p.health.permanently_invulnerable = true
+            }),
+            ("fire_resistant", |p: &mut PlayerMotion| {
+                p.status.fire_resistance = true
+            }),
+            ("fire_immune", |p: &mut PlayerMotion| {
+                p.mod_fire_immune = true
+            }),
+        ] {
+            let mut player = PlayerMotion::new(&resources, Vec3::ZERO);
+            setup(&mut player);
+            let (res, hit) = run_case(&mut scene, &mut player, &resources.health);
+            res.unwrap();
+            assert!(!hit, "{label} player must report false");
+            assert_eq!(
+                player.health.health(),
+                20.0,
+                "{label} player took no damage"
+            );
+        }
+
+        // Missing damage type records the first error and returns false.
+        let mut missing_lava = resources.health.clone();
+        missing_lava.damage = Default::default();
+        let mut broken = PlayerMotion::new(&resources, Vec3::ZERO);
+        let (res, hit) = run_case(&mut scene, &mut broken, &missing_lava);
+        assert!(!hit, "error path must return false");
+        assert!(
+            res.is_err(),
+            "first environment_hurt error must be recorded"
+        );
     }
 }

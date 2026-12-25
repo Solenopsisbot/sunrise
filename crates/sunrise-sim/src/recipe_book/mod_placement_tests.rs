@@ -10,6 +10,9 @@ impl DisplayResources for Registry {
     fn stack(&self, _: &mod_api::ItemStack) -> bool {
         false
     }
+    fn icon(&self, _: &mod_api::ItemStack) -> Result<crate::items::ItemStack, DisplayLoadError> {
+        Ok(crate::items::ItemStack::new("minecraft:stone", 1))
+    }
     fn tag(&self, _: &str) -> bool {
         false
     }
@@ -29,13 +32,21 @@ impl DisplayResources for Registry {
         true
     }
 }
+/// A resolved catalogue icon for wire round trips against this thread's item table.
+fn wire_icon() -> mod_api::ItemStack {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).ok();
+    mod_api::__private::resolve_items(["minecraft:stone"]).ok();
+    mod_api::ItemStack::of(
+        mod_api::__private::item_key("minecraft:stone").expect("stone is resolved"),
+    )
+}
 fn batch(info: Option<PlacementInfo>) -> Vec<RecipeBookCategory> {
     let mut wire = mod_api::wire::Writer::new();
     wire.put(&"demo:book".to_owned());
     vec![RecipeBookCategory {
         id: "demo:category".into(),
         recipe_type: "demo:cooking".into(),
-        icon: "minecraft:stone".into(),
+        icon: crate::recipe_book::test_icon(0),
         secondary_icon: None,
         target_menu: "demo:pot".into(),
         book: mod_api::wire::Reader::decode(wire.bytes()).unwrap(),
@@ -115,6 +126,7 @@ fn item_identity_holder_order_and_shape_are_checked_at_load() {
 }
 #[test]
 fn in_process_validation_has_no_wire_depth_cap_while_network_sync_keeps_its_boundary() {
+    let icon = wire_icon();
     let limit = usize::from(mod_api::wire::MAX_DEPTH);
     for (depth, wire_ok) in [(limit - 4, true), (limit - 3, false)] {
         let mut ingredient = mod_api::Ingredient::of(vec!["minecraft:stone".into()]);
@@ -123,10 +135,11 @@ fn in_process_validation_has_no_wire_depth_cap_while_network_sync_keeps_its_boun
             parent.children = Some((Shape::Compound, vec![ingredient]));
             ingredient = parent;
         }
-        let values = batch(Some(PlacementInfo {
+        let mut values = batch(Some(PlacementInfo {
             cells: vec![Some(ingredient)],
             shape: None,
         }));
+        values[0].icon = icon.clone();
         assert!(validate_batch(&values, &Registry).is_ok(), "depth {depth}");
         assert_eq!(
             crate::recipe_book::placement_sync::encode_catalogue(&values).is_ok(),
@@ -142,9 +155,13 @@ fn in_process_validation_has_no_wire_depth_cap_while_network_sync_keeps_its_boun
     let mut deep_display = info();
     deep_display.cells[0].as_mut().unwrap().display =
         Some(Box::new([("data".into(), tag)].into_iter().collect()));
-    let values = batch(Some(deep_display));
+    let mut values = batch(Some(deep_display));
+    values[0].icon = icon;
     assert!(validate_batch(&values, &Registry).is_ok());
-    assert!(crate::recipe_book::placement_sync::encode_catalogue(&values).is_err());
+    assert_eq!(
+        crate::recipe_book::placement_sync::encode_catalogue(&values),
+        Err(crate::recipe_book::placement_sync::Refusal::TooLarge)
+    );
 }
 
 #[test]
@@ -172,6 +189,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
 
     // Direct custom ingredient with partial holder order projects to a plain item set
     // covering all candidate items, while the server's original keeps its predicate.
+    let icon = wire_icon();
     let mut direct = batch(Some(PlacementInfo {
         cells: vec![Some(mod_api::Ingredient {
             items: expected_items.clone(),
@@ -183,6 +201,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
         })],
         shape: None,
     }));
+    direct[0].icon = icon.clone();
     direct[0].displays[0]
         .displays
         .push(mod_api::RecipeBookDisplay::Shapeless {
@@ -226,7 +245,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
     // plain item set carrying the composite's candidate items and full deterministic order.
     let mut child = mod_api::Ingredient::of(vec!["minecraft:stone".into()]);
     child.custom = Some(predicate());
-    let composite = batch(Some(PlacementInfo {
+    let mut composite = batch(Some(PlacementInfo {
         cells: vec![Some(mod_api::Ingredient {
             items: expected_items.clone(),
             order: Vec::new(),
@@ -243,6 +262,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
         })],
         shape: None,
     }));
+    composite[0].icon = icon;
     validate_batch(&composite, &Registry).unwrap();
     let received = decode_catalogue(&encode_catalogue(&composite).unwrap()).unwrap();
     validate_batch(&received, &Registry).unwrap();
@@ -263,6 +283,7 @@ fn network_catalogue_projects_non_empty_custom_ingredients_and_composites_to_ite
 #[test]
 fn network_catalogue_collapses_empty_candidate_ingredients_to_not_placeable() {
     use crate::recipe_book::placement_sync::{decode_catalogue, encode_catalogue};
+    let icon = wire_icon();
     let mut declarations = batch(Some(PlacementInfo {
         cells: vec![
             Some(mod_api::Ingredient::of(vec!["minecraft:stone".into()])),
@@ -285,6 +306,7 @@ fn network_catalogue_collapses_empty_candidate_ingredients_to_not_placeable() {
         ],
         shape: Some([2, 1]),
     }));
+    declarations[0].icon = icon;
     declarations[0].displays[0]
         .displays
         .push(mod_api::RecipeBookDisplay::Shapeless {
@@ -330,16 +352,19 @@ fn deep_native_declarations_are_stack_safe_across_index_compile_drop_and_send() 
         },
     };
     const DEPTH: usize = 16_000;
+    let icon = wire_icon();
     let wrap = |mut leaf: mod_api::Ingredient| {
         for _ in 0..DEPTH {
             let mut parent = mod_api::Ingredient::of(vec!["minecraft:stone".into()]);
             parent.children = Some((Shape::Compound, vec![leaf]));
             leaf = parent;
         }
-        batch(Some(PlacementInfo {
+        let mut categories = batch(Some(PlacementInfo {
             cells: vec![Some(leaf)],
             shape: None,
-        }))
+        }));
+        categories[0].icon = icon.clone();
+        categories
     };
 
     // Valid deep declaration: validate, build index, compile placement, send refusal, drop.
@@ -419,4 +444,108 @@ fn deep_native_declarations_are_stack_safe_across_index_compile_drop_and_send() 
     let client_index = ModBookIndex::build(decoded, &Registry).unwrap();
     drop(client_index);
     drop(custom_index);
+}
+
+#[test]
+fn remote_catalogue_tab_icons_resolve_by_canonical_item_id_across_shifted_slots() {
+    use crate::recipe_book::placement_sync::{
+        BorrowedCategory, BorrowedDisplayEntry, Refusal, decode_catalogue,
+        encode_borrowed_catalogue, encode_catalogue,
+    };
+    use sunrise_core::nbt::{Compound, JavaString, Tag};
+
+    // Server item table: iron_sword=1, diamond_pickaxe=2.
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items([
+        "minecraft:dirt",
+        "minecraft:iron_sword",
+        "minecraft:diamond_pickaxe",
+    ])
+    .unwrap();
+    let server_primary_key = mod_api::__private::item_key("minecraft:iron_sword").unwrap();
+    let server_secondary_key = mod_api::__private::item_key("minecraft:diamond_pickaxe").unwrap();
+
+    let mut primary = mod_api::ItemStack::new(server_primary_key, 3).unwrap();
+    primary.set_damage(7);
+    let primary_custom_data: Compound = [
+        (JavaString::from("fluid"), Tag::String("demo:steam".into())),
+        (JavaString::from("mb"), Tag::Int(500)),
+    ]
+    .into_iter()
+    .collect();
+    let primary_patch: Compound = [
+        (
+            JavaString::from("minecraft:custom_name"),
+            Tag::String("Crucible".into()),
+        ),
+        (
+            JavaString::from("minecraft:custom_data"),
+            Tag::Compound(primary_custom_data.clone()),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    primary.set_components(primary_patch.clone()).unwrap();
+
+    let mut secondary = mod_api::ItemStack::new(server_secondary_key, 2).unwrap();
+    secondary.set_damage(4);
+    let secondary_patch: Compound = [(
+        JavaString::from("minecraft:custom_data"),
+        Tag::Compound(
+            [(JavaString::from("tier"), Tag::Int(2))]
+                .into_iter()
+                .collect(),
+        ),
+    )]
+    .into_iter()
+    .collect();
+    secondary.set_components(secondary_patch.clone()).unwrap();
+
+    let mut categories = batch(None);
+    categories[0].icon = primary;
+    categories[0].secondary_icon = Some(secondary);
+
+    let encoded_owned = encode_catalogue(&categories).unwrap();
+    let borrowed = vec![BorrowedCategory {
+        category: &categories[0],
+        displays: vec![BorrowedDisplayEntry {
+            recipe: &categories[0].displays[0].recipe,
+            displays: categories[0].displays[0].displays.clone(),
+            placement: None,
+        }],
+    }];
+    let encoded_borrowed = encode_borrowed_catalogue(&borrowed).unwrap();
+
+    // Client item table shifted by a client-only item: diamond_pickaxe=1, dirt=2, iron_sword=3.
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items([
+        "clientonly:gadget",
+        "minecraft:diamond_pickaxe",
+        "minecraft:dirt",
+        "minecraft:iron_sword",
+    ])
+    .unwrap();
+    let client_primary_key = mod_api::__private::item_key("minecraft:iron_sword").unwrap();
+    let client_secondary_key = mod_api::__private::item_key("minecraft:diamond_pickaxe").unwrap();
+    assert_ne!(server_primary_key, client_primary_key);
+    assert_ne!(server_secondary_key, client_secondary_key);
+
+    let mut expected_primary = mod_api::ItemStack::new(client_primary_key, 3).unwrap();
+    expected_primary.set_damage(7);
+    expected_primary.set_components(primary_patch).unwrap();
+    let mut expected_secondary = mod_api::ItemStack::new(client_secondary_key, 2).unwrap();
+    expected_secondary.set_damage(4);
+    expected_secondary.set_components(secondary_patch).unwrap();
+
+    for bytes in [&encoded_owned, &encoded_borrowed] {
+        let decoded = decode_catalogue(bytes).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].icon, expected_primary);
+        assert_eq!(decoded[0].secondary_icon, Some(expected_secondary.clone()));
+    }
+
+    // A receiving registry that does not know the icon's canonical item id refuses cleanly.
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:dirt"]).unwrap();
+    assert_eq!(decode_catalogue(&encoded_owned), Err(Refusal::Invalid));
 }

@@ -11,6 +11,7 @@ sunrise-client cut_layout::game::server_side::machines::native_items::storage_at
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::failed_block_pull_stops_but_minecart_falls_back_to_item_entities lib daily resources
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::full_storage_and_fully_stacked_hopper_are_the_only_capacity_shortcuts lib daily resources
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::hopper_respects_a_mod_container_only_when_empty_rule lib daily resources
+sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::hopper_skips_negative_stock_and_pulls_from_the_next_slot lib daily resources
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::nontransactional_storage_loses_a_blocked_extraction_on_abort lib daily resources
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::pull_chooses_the_first_slot_after_extract_and_not_an_existing_stack lib daily resources
 sunrise-client cut_layout::game::server_side::machines::native_items::storage_attempt_tests::push_then_pull_commit_in_one_tick_with_only_the_ordered_hopper_marks lib daily resources

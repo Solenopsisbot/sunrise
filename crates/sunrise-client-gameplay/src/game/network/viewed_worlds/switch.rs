@@ -173,8 +173,9 @@ impl ClientGame<'_> {
         for (x, z) in columns {
             self.client_chunk_unload(lp, x, z, false);
         }
-        // The mods' extra block models were for the player's level.
+        // The mods' extra block models and tint data were for the player's level.
         lp.common.lv.world.clear_extra_models();
+        lp.common.lv.world.clear_tint_data();
         let air = self.common.res.facts().air;
         let world = std::mem::replace(
             &mut lp.common.lv.world,

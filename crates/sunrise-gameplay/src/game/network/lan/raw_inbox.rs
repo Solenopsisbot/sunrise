@@ -11,6 +11,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Vec<HostEvent> {
         // Raw transactions finished above. Reborrow current world state only
         // now; no callback captures a TickCtx or an as_player world swap.
+        self.sync_chunk_encoder_send_level(lp, &mut hub.encoder);
         let clock_rate = self.network_clock_rate();
         let mut ctx = TickCtx {
             level: lp.lv.hub_level(),

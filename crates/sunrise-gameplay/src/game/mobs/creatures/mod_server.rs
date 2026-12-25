@@ -1891,7 +1891,7 @@ impl crate::game::ServerGame<'_> {
                     lp: &*lp,
                 };
                 let scene = view.arrow_scene(&rain);
-                let live = view.live_proj_world(query, &[]);
+                let live = view.live_proj_world(query, &[], aid);
                 sunrise_sim::entities::arrows::step_pierce_next_live(
                     &mut arrow,
                     sunrise_sim::entities::arrows::ArrowBody {
@@ -7489,6 +7489,9 @@ impl crate::game::ServerGame<'_> {
         let mut queued = Vec::new();
         for (_, m) in lp.common.lv.bodies.mobs.iter_mut() {
             queued.append(&mut m.outbox);
+            if self.server.lan.is_none() {
+                m.pending_damage_events.clear();
+            }
         }
         self.handle_mob_events(lp, queued)?;
         // The enderman teleports those hurts asked for (`Enderman.hurtServer`).
@@ -9111,7 +9114,7 @@ impl crate::game::ServerGame<'_> {
                 g: &*self,
                 lp: &*lp,
             };
-            let live = view.live_proj_world(query, &[]);
+            let live = view.live_proj_world(query, &[], pid);
             let (keep, hit) = if p.arrow.is_some() {
                 let rain = self.arrow_rain(lp);
                 let scene = view.arrow_scene(&rain);

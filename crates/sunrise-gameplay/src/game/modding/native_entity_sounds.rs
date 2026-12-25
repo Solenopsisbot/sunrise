@@ -11,6 +11,16 @@ use sunrise_sim::mobs::Species;
 
 pub(in crate::game::server_side) use sunrise_gameplay_common::game::creatures::hostile_species;
 
+/// `Entity.getSoundSource` for a live mob: `Hostile` for monsters, killer rabbits, and non-`Monster` hostiles; `Neutral` otherwise.
+pub(in crate::game) fn mob_sound_source(m: &sunrise_sim::mobs::Mob) -> SoundSource {
+    let evil = m.species() == Species::Rabbit && m.extra.variant == sunrise_sim::mobs::rabbit::EVIL;
+    if evil || hostile_species(m.species()) {
+        SoundSource::Hostile
+    } else {
+        SoundSource::Neutral
+    }
+}
+
 impl crate::game::ServerGame<'_> {
     /// The level in place holds the entity: events and game events are
     /// queued in it.
@@ -43,13 +53,7 @@ impl crate::game::ServerGame<'_> {
             Target::Player | Target::Guest(_) => SoundSource::Players,
             Target::Mob(id) => {
                 let m = body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.mobs, id)?;
-                let evil = m.species() == Species::Rabbit
-                    && m.extra.variant == sunrise_sim::mobs::rabbit::EVIL;
-                if evil || hostile_species(m.species()) {
-                    SoundSource::Hostile
-                } else {
-                    SoundSource::Neutral
-                }
+                mob_sound_source(m)
             }
             Target::Item(_) | Target::Orb(_) => SoundSource::Ambient,
             Target::Dragon(_) => SoundSource::Hostile,

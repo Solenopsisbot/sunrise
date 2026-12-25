@@ -38,7 +38,10 @@ impl crate::game::ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         level: LevelRef,
     ) -> Option<mod_api::Identifier> {
-        self.native_level_world(lp, level)?.generator_type.clone()
+        self.native_level_world(lp, level)?
+            .generator
+            .as_ref()
+            .map(|generator| generator.id.clone())
     }
 
     /// The difficulty (`Level.getDifficulty`): `peaceful`, `easy`, `normal`

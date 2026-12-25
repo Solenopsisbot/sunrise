@@ -1033,6 +1033,17 @@ impl sunrise_sim::menu::SlotRules for crate::game::server_side::ServerAtRef<'_, 
     }
 }
 
+impl mod_api::AttachmentStoreRead for crate::game::server_side::ServerAtRef<'_, '_> {
+    fn decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(self.g,self.lp)
+    }
+    fn attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        self.g.attachment_map_lent(self.lp, holder)
+    }
+}
 impl mod_api::AttachmentHost for crate::game::server_side::ServerAt<'_, '_> {
     fn validate_attachment_key(
         &self,
@@ -1066,6 +1077,13 @@ impl mod_api::AttachmentHost for crate::game::server_side::ServerAt<'_, '_> {
         f: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
     ) -> std::result::Result<bool, mod_api::AttachmentError> {
         self.g.in_attachment_level(&mut *self.lp, level, f)
+    }
+
+    fn lent_attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        self.g.attachment_map_lent(self.lp, holder)
     }
 
     fn attachment_changed(&mut self, holder: mod_api::Holder, persist: bool, sync: bool) {

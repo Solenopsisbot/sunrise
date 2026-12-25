@@ -211,7 +211,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.resource(host, index)
     }
 
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.handler.amount(host, index)
     }
 
@@ -219,7 +219,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.amount_int(host, index)
     }
 
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.handler.capacity(host, index, resource)
     }
 
@@ -562,28 +562,30 @@ impl ResourceHandler<ItemResource> for GameItems {
             },
         )?
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        backend_of(&*host)
-            .and_then(|backend| {
-                read_stack_view(
-                    |view| view.count(),
-                    |lend| {
-                        backend.lend_container_stack(self.0, index, lend);
-                        Some(())
-                    },
-                )
-            })
-            .unwrap_or(0)
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            backend_of(&*host)
+                .and_then(|backend| {
+                    read_stack_view(
+                        |view| view.count(),
+                        |lend| {
+                            backend.lend_container_stack(self.0, index, lend);
+                            Some(())
+                        },
+                    )
+                })
+                .unwrap_or(0),
+        )
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
-        backend_of(&*host).map_or(0, |backend| {
+    ) -> i64 {
+        i64::from(backend_of(&*host).map_or(0, |backend| {
             backend.container_capacity(self.0, index, resource.map(ItemResource::as_stack))
-        })
+        }))
     }
     fn backing(&self, host: &mut dyn ServerHost, index: usize) -> Option<StorageSlot> {
         backend_of(&*host)?.container_slot_backing(self.0, index)

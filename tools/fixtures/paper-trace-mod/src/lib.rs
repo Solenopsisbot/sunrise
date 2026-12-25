@@ -79,10 +79,14 @@ impl Hooks for Mod {
             }
         }
     }
-    fn chunk_load(&self, _: &mut dyn ServerHost, e: &mut mod_api::ChunkLoadEvent<'_>) {
+    fn chunk_load(&self, _: &mut dyn ServerHost, e: &mut mod_api::ChunkLoadEvent) {
         emit(
             "chunk_load",
-            json!({"dimension": e.dimension, "chunk": e.chunk, "new": e.new}),
+            json!({
+                "dimension": e.chunk.level().dimension_id(),
+                "chunk": e.chunk.pos(),
+                "new": e.new,
+            }),
         );
     }
     fn player_switch_hotbar_slot_pre(

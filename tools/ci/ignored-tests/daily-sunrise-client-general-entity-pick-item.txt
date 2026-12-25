@@ -1,0 +1,1 @@
+sunrise-client cut_layout::game::server_side::pick_entity_server::tests::a_general_types_declared_pick_item_is_what_a_middle_click_picks lib daily resources

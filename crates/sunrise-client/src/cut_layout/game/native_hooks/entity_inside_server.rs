@@ -364,6 +364,147 @@ pub(crate) mod sweep_tests {
         });
     }
 
+    /// A mod fluid's part is told once per cell for source and flowing forms under its declared id after block parts, sharing their ordered flush.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms() {
+        if fresh("a_mod_fluids_part_is_told_once_per_cell_for_both_its_forms") {
+            return;
+        }
+        use std::sync::{Arc, Mutex};
+        use sunrise_core::geometry::Vec3;
+
+        /// What the cell's parts saw, in the order they were told and flushed.
+        #[derive(Clone, Default)]
+        struct Seen(Arc<Mutex<Vec<String>>>);
+        struct Hot(Seen);
+        #[mod_api::sunrise_part]
+        impl mod_api::FluidPart for Hot {
+            fn fluid_entity_inside(
+                &self,
+                _: mod_api::LevelRandomSide<'_>,
+                event: &mut mod_api::FluidEntityInsideEvent<'_>,
+            ) {
+                let pos = event.pos;
+                self.0.0.lock().unwrap().push(format!(
+                    "fluid {} ({}, {}, {})",
+                    event.fluid, pos.x, pos.y, pos.z
+                ));
+                let before = self.0.clone();
+                event.run_before(mod_api::InsideEffect::Extinguish, move |_| {
+                    before
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("fluid-before ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+                let after = self.0.clone();
+                event.run_after(mod_api::InsideEffect::Extinguish, move |_| {
+                    after
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("fluid-after ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+            }
+        }
+        struct Liquid(Seen);
+        #[mod_api::sunrise_part]
+        impl mod_api::BlockPart for Liquid {
+            fn entity_inside(
+                &self,
+                _: &mut dyn mod_api::LevelRandomHost,
+                event: &mut mod_api::EntityInsideEvent<'_>,
+            ) {
+                let pos = event.pos;
+                self.0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .push(format!("block ({}, {}, {})", pos.x, pos.y, pos.z));
+                let before = self.0.clone();
+                event.run_before(mod_api::InsideEffect::Extinguish, move |_| {
+                    before
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("block-before ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+                let after = self.0.clone();
+                event.run_after(mod_api::InsideEffect::Extinguish, move |_| {
+                    after
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push(format!("block-after ({}, {}, {})", pos.x, pos.y, pos.z));
+                });
+            }
+        }
+        struct Oily(Seen);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Oily {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                r.declare_world_fluid("oil", mod_api::WorldFluid::default());
+                r.fluid_part("oily:oil", Hot(self.0.clone()));
+                let oil = r.block_key("oily:oil");
+                r.block_part(oil, Liquid(self.0.clone()));
+            }
+        }
+        let seen = Seen::default();
+        let mods: mod_api::Mods =
+            vec![mod_api::ModEntry::new("oily", Box::new(Oily(seen.clone())))].into();
+        mod_platform::__private::install(mods.clone());
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let root = sunrise_gameplay_common::game::mods::content_root(
+            &crate::prepared_test_root::prepared_root(&[]),
+            &Default::default(),
+        )
+        .unwrap();
+        sunrise_gameplay::game::native_entity_refs::tests::with_game_at(
+            root.prepared().into(),
+            |game| {
+                game.with_turn(|game, lp| {
+                    let registry = game.pack.assets.registry;
+                    let oil = registry.default_state("oily:oil").unwrap();
+                    let flowing = registry
+                        .resolve(&sunrise_world::chunk::BlockState {
+                            name: "oily:oil".into(),
+                            properties: [("level".to_string(), "1".to_string())].into(),
+                        })
+                        .unwrap();
+                    lp.common.lv.world.chunks.insert(
+                        (0, 0),
+                        std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+                    );
+                    lp.common.lv.world.set(1, 100, 0, oil).unwrap();
+                    lp.common.lv.world.set(2, 100, 0, flowing).unwrap();
+                    let mut item = sunrise_sim::entities::ItemEntity::new(
+                        sunrise_items::items::ItemStack::new("minecraft:stone", 1),
+                        Vec3::new(2.5, 100.0, 0.5),
+                        0.0,
+                    );
+                    item.previous = Vec3::new(0.5, 100.0, 0.5);
+                    let mut item = lend_item(game, lp, item, Vec3::new(2.5, 100., 0.5));
+                    sunrise_sim::block_contact::in_level(
+                        sunrise_sim::parallel::TickThread::mint(),
+                        Some("minecraft:overworld"),
+                        || item.sweep(game, lp),
+                    );
+                    // Both forms use the declared id, block parts run before fluid parts per cell, and their callbacks interleave per slot and step.
+                    assert_eq!(
+                        seen.0.lock().unwrap().join("; "),
+                        "block (1, 100, 0); fluid oily:oil (1, 100, 0); \
+                     block (2, 100, 0); fluid oily:oil (2, 100, 0); \
+                     block-before (1, 100, 0); fluid-before (1, 100, 0); \
+                     block-after (1, 100, 0); fluid-after (1, 100, 0); \
+                     block-before (2, 100, 0); fluid-before (2, 100, 0); \
+                     block-after (2, 100, 0); fluid-after (2, 100, 0)"
+                    );
+                });
+            },
+        );
+    }
+
     /// Set up a single stone block at `(1, 100, 0)` and return an item sweeping strictly
     /// inside that cell.
     fn single_stone_item(
@@ -1690,6 +1831,441 @@ pub(crate) mod sweep_tests {
                             .is_some_and(|t| t > 0),
                         "run_after(FireIgnite) observes post-ignition fire_ticks"
                     );
+                });
+            });
+        });
+    }
+
+    /// Real engine sweeps calling `InsideEntityView::lava_hurt()` on live server players, mobs, items and projectiles verify accepted/rejected booleans, exact vanilla burn sound categories/pitches/RNG draws, and silence/no-RNG on silent or refused hits.
+    #[test]
+    #[ignore = "daily"]
+    fn inside_view_lava_hurt_engine_sweep_player_mob_item_and_projectile() {
+        if fresh("inside_view_lava_hurt_engine_sweep_player_mob_item_and_projectile") {
+            return;
+        }
+        use std::sync::{Arc, Mutex};
+        use sunrise_core::{
+            geometry::Vec3,
+            nbt::{Compound, Tag},
+            random::{LegacyRandom, RandomSource},
+        };
+        use sunrise_level::chunk::Chunk;
+        use sunrise_sim::{
+            entities::ItemEntity,
+            mobs::Mob,
+            motion::PlayerMotion,
+            projectiles::{Projectile, ProjectileKind},
+            ticket_levels::Sources,
+        };
+
+        const ZOMBIE_DAMAGE_ONLY: u32 = 198;
+        const COW_DAMAGE_ONLY: u32 = 197;
+        #[derive(Clone, Default)]
+        struct LavaHurtPart {
+            results: Arc<Mutex<Vec<(u32, bool)>>>,
+        }
+        #[mod_api::sunrise_part]
+        impl mod_api::BlockPart for LavaHurtPart {
+            fn entity_inside(
+                &self,
+                _: &mut dyn mod_api::LevelRandomHost,
+                event: &mut mod_api::EntityInsideEvent<'_>,
+            ) {
+                let entity = event.entity as u32;
+                let results = Arc::clone(&self.results);
+                event.run_after(mod_api::InsideEffect::LavaIgnite, move |view| {
+                    let hit = if matches!(entity, ZOMBIE_DAMAGE_ONLY | COW_DAMAGE_ONLY) {
+                        view.hurt("minecraft:lava", 4.0)
+                    } else {
+                        view.lava_hurt()
+                    };
+                    results.lock().unwrap().push((entity, hit));
+                });
+            }
+        }
+        struct LavaHurtMod(LavaHurtPart);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for LavaHurtMod {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                let stone = r.block_key("minecraft:stone");
+                r.block_part(stone, self.0.clone());
+            }
+        }
+
+        let part = LavaHurtPart::default();
+        let entry = || {
+            mod_api::ModEntry::new(
+                "inside-lava-hurt-engine",
+                Box::new(LavaHurtMod(part.clone())),
+            )
+        };
+        sunrise_gameplay_common::game::api_values::install_parts(&[entry()]).unwrap();
+        let mods: mod_api::Mods = vec![entry()].into();
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        mod_platform::testing::with_mods(mods, || {
+            sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
+                game.with_turn(|game, lp| {
+                    use sunrise_gameplay_common::game::SideGame as _;
+                    game.options.dedicated = Some(Vec::new());
+                    game.level_data.health_rules.difficulty =
+                        sunrise_world::food::Difficulty::Normal;
+                    game.ui.clocks.set_total(
+                        sunrise_gameplay_common::game::clocks::ClockId::OVERWORLD,
+                        18000,
+                    );
+                    lp.common
+                        .lv
+                        .world
+                        .chunks
+                        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                    lp.lv.chunk_ticking.tickets.update(Some(Sources {
+                        players: vec![(0, 0)],
+                        forced: Vec::new(),
+                        portal: Vec::new(),
+                        spawn: Vec::new(),
+                        dragon: None,
+                        viewed: Vec::new(),
+                        view_distance: 2,
+                        simulation_distance: 2,
+                    }));
+                    let stone = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .unwrap();
+                    lp.common.lv.world.set(1, 100, 0, stone).unwrap();
+                    let _ = sunrise_sim::block_contact::HOOKS.set(BLOCK_CONTACT_HOOKS);
+
+                    let silent_tag = || {
+                        let mut map = Compound::new();
+                        map.insert("Silent".into(), Tag::Byte(1));
+                        Tag::Compound(map)
+                    };
+                    let take_burns = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                        let sounds = std::mem::take(&mut game.server.pending_sounds);
+                        game.stop_audio_capture();
+                        sounds
+                            .into_iter()
+                            .filter(|s| s.event == "minecraft:entity.generic.burn")
+                            .collect::<Vec<_>>()
+                    };
+
+                    // 1) Live server player: accepted non-silent hit plays Players burn sound & advances RNG.
+                    let make_player = |game: &sunrise_gameplay::game::ServerGame<'_>| {
+                        let mut player = PlayerMotion::new(game.motion, Vec3::new(1.5, 100.0, 0.5));
+                        player.entity_id = 10;
+                        player.random.set_seed(0x1234_5678);
+                        player
+                            .history
+                            .add(sunrise_world::entity_move::MovementRecord {
+                                from: Vec3::new(1.2, 100.0, 0.5),
+                                to: Vec3::new(1.5, 100.0, 0.5),
+                                original: None,
+                            });
+                        player
+                    };
+                    let player = make_player(game);
+                    let mut expected_rng = player.random.clone();
+                    let expected_pitch = 2.0 + expected_rng.next_float() * 0.4;
+                    lp.pl.data.persistent = None;
+                    game.hold_console_body(lp, Box::new(player));
+                    part.results.lock().unwrap().clear();
+                    game.start_audio_capture();
+                    sweep_game_player_live(game, lp, Vec3::new(1.2, 100.0, 0.5), false);
+                    let burns = take_burns(game);
+                    assert_eq!(*part.results.lock().unwrap(), vec![(10, true)]);
+                    let p = lp.common.pl.player.as_ref().unwrap();
+                    assert_eq!(p.health.health(), 16.0);
+                    assert_eq!(p.fire_ticks, 0, "lava_hurt must not ignite");
+                    assert_eq!(burns.len(), 1, "accepted player hit plays one burn sound");
+                    assert_eq!(burns[0].source, mod_api::SoundSource::Players.index());
+                    assert_eq!(burns[0].volume, 0.4);
+                    assert_eq!(burns[0].pitch, expected_pitch);
+                    assert_eq!(p.random.state(), expected_rng.state());
+
+                    // 2) Live server player: Silent:1b suppresses burn sound and RNG draw while still landing.
+                    let player = make_player(game);
+                    let rng_before = player.random.state();
+                    lp.pl.data.persistent = Some(silent_tag());
+                    game.hold_console_body(lp, Box::new(player));
+                    part.results.lock().unwrap().clear();
+                    game.start_audio_capture();
+                    sweep_game_player_live(game, lp, Vec3::new(1.2, 100.0, 0.5), false);
+                    let burns = take_burns(game);
+                    assert_eq!(*part.results.lock().unwrap(), vec![(10, true)]);
+                    let p = lp.common.pl.player.as_ref().unwrap();
+                    assert_eq!(p.health.health(), 16.0);
+                    assert!(burns.is_empty(), "silent player must not play burn sound");
+                    assert_eq!(
+                        p.random.state(),
+                        rng_before,
+                        "silent player must not draw RNG"
+                    );
+                    lp.pl.data.persistent = None;
+
+                    // 3) Live server player: creative, fire-resistant and fire-immune hits return false with no sound/RNG.
+                    for (label, setup) in [
+                        (
+                            "creative",
+                            (|p: &mut PlayerMotion| p.invulnerable = true) as fn(&mut PlayerMotion),
+                        ),
+                        ("fire_resistant", |p: &mut PlayerMotion| {
+                            p.status.fire_resistance = true
+                        }),
+                        ("fire_immune", |p: &mut PlayerMotion| {
+                            p.mod_fire_immune = true
+                        }),
+                    ] {
+                        let mut player = make_player(game);
+                        setup(&mut player);
+                        let rng_before = player.random.state();
+                        game.hold_console_body(lp, Box::new(player));
+                        part.results.lock().unwrap().clear();
+                        game.start_audio_capture();
+                        sweep_game_player_live(game, lp, Vec3::new(1.2, 100.0, 0.5), false);
+                        let burns = take_burns(game);
+                        assert_eq!(*part.results.lock().unwrap(), vec![(10, false)], "{label}");
+                        let p = lp.common.pl.player.as_ref().unwrap();
+                        assert_eq!(p.health.health(), 20.0, "{label}");
+                        assert!(burns.is_empty(), "{label} must play no burn sound");
+                        assert_eq!(p.random.state(), rng_before, "{label} must not draw RNG");
+                    }
+                    lp.common.pl.player.as_mut().unwrap().position = Vec3::new(10., 100., 10.);
+
+                    // 4) Live mobs: Monster uses SoundSource::Hostile, passive uses Neutral, silent suppresses sound/RNG, blaze refuses.
+                    let tick_one_mob =
+                        |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                         lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+                         species: &str,
+                         id: u32,
+                         x: f64,
+                         silent: bool| {
+                            let kind = game.res.mob_types().get(species).unwrap().clone();
+                            let mut mob = Mob::new(kind, 0.0);
+                            mob.random.set_seed(0x5555_6666);
+                            let base = EntityBase::new(
+                                mod_api::EntityId::new(id).unwrap(),
+                                mob.kind.type_key,
+                                [0, 0, 0, id as i32],
+                                Vec3::new(x, 100., 0.5),
+                                DEFAULT_MAX_AIR,
+                            );
+                            let key = game.admit_new_mob(lp, base, ColdBase::new(), mob);
+                            let hp_before = game
+                                .with_mob_synced(lp, key, |w| {
+                                    w.set_no_ai(true);
+                                    w.set_no_gravity(true);
+                                    w.set_silent(silent);
+                                    w.read().health()
+                                })
+                                .unwrap();
+                            part.results.lock().unwrap().clear();
+                            game.start_audio_capture();
+                            sunrise_sim::block_contact::in_level(
+                                sunrise_sim::parallel::TickThread::mint(),
+                                Some("minecraft:overworld"),
+                                || game.tick_creatures(lp).unwrap(),
+                            );
+                            let burns = take_burns(game);
+                            let hp_after = game
+                                .with_mob_synced(lp, key, |w| w.read().health())
+                                .unwrap();
+                            let rng = lp.common.lv.bodies.mobs.get(key).unwrap().random.state();
+                            game.remove_mob_now(lp, id, false);
+                            (
+                                part.results.lock().unwrap().clone(),
+                                hp_before - hp_after,
+                                rng,
+                                burns,
+                            )
+                        };
+
+                    // Ordinary hurt draws the voice pitch even when silent. Compare with the same landed hit without the lava burn sound.
+                    let damage_only = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                                       lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+                                       species: &str,
+                                       id| {
+                        let (res, dealt, rng, burns) =
+                            tick_one_mob(game, lp, species, id, 1.5, true);
+                        assert_eq!(res, vec![(id, true)]);
+                        assert!(dealt > 0.0);
+                        assert!(burns.is_empty());
+                        LegacyRandom::from_state(rng)
+                    };
+                    let mut zombie_rng =
+                        damage_only(game, lp, "minecraft:zombie", ZOMBIE_DAMAGE_ONLY);
+                    let zombie_control_rng = zombie_rng.state();
+                    let mut cow_rng = damage_only(game, lp, "minecraft:cow", COW_DAMAGE_ONLY);
+                    let (_, _, blaze_control_rng, _) =
+                        tick_one_mob(game, lp, "minecraft:blaze", 199, 6.5, false);
+
+                    // Hostile mob (zombie): SoundSource::Hostile, volume 0.4, burn pitch drawn from mob RNG.
+                    let (res, dealt, rng_after, burns) =
+                        tick_one_mob(game, lp, "minecraft:zombie", 200, 1.5, false);
+                    assert_eq!(res, vec![(200, true)]);
+                    assert!(dealt > 0.0, "zombie took lava damage");
+                    assert_eq!(burns.len(), 1);
+                    assert_eq!(burns[0].source, mod_api::SoundSource::Hostile.index());
+                    assert_eq!(burns[0].volume, 0.4);
+                    assert_eq!(burns[0].pitch, 2.0 + zombie_rng.next_float() * 0.4);
+                    assert_eq!(rng_after, zombie_rng.state());
+
+                    // Neutral mob (cow): SoundSource::Neutral.
+                    let (res, dealt, rng_after, burns) =
+                        tick_one_mob(game, lp, "minecraft:cow", 201, 1.5, false);
+                    assert_eq!(res, vec![(201, true)]);
+                    assert_eq!(dealt, 4.0);
+                    assert_eq!(burns.len(), 1);
+                    assert_eq!(burns[0].source, mod_api::SoundSource::Neutral.index());
+                    assert_eq!(burns[0].volume, 0.4);
+                    assert_eq!(burns[0].pitch, 2.0 + cow_rng.next_float() * 0.4);
+                    assert_eq!(rng_after, cow_rng.state());
+
+                    // Silent hostile mob: hit lands without the burn sound or its pitch draw.
+                    let (res, dealt, rng_after, burns) =
+                        tick_one_mob(game, lp, "minecraft:zombie", 202, 1.5, true);
+                    assert_eq!(res, vec![(202, true)]);
+                    assert!(dealt > 0.0);
+                    assert!(burns.is_empty(), "silent zombie must not play burn sound");
+                    assert_eq!(
+                        rng_after, zombie_control_rng,
+                        "silent zombie must not draw extra RNG"
+                    );
+
+                    // Fire-immune mob (blaze): returns false, no damage, no sound, no RNG draw beyond baseTick.
+                    let (res, dealt, rng_after, burns) =
+                        tick_one_mob(game, lp, "minecraft:blaze", 203, 1.5, false);
+                    assert_eq!(res, vec![(203, false)]);
+                    assert_eq!(dealt, 0.0);
+                    assert!(burns.is_empty());
+                    assert_eq!(rng_after, blaze_control_rng);
+
+                    // 5) Live items: non-silent plays Ambient + exact pitch; Silent:1b suppresses sound/RNG; fire-immune refuses.
+                    let at = Vec3::new(1.5, 100., 0.5);
+                    for (kind, silent, hit) in [
+                        ("minecraft:stone", false, true),
+                        ("minecraft:stone", true, true),
+                        ("minecraft:netherite_ingot", false, false),
+                    ] {
+                        let mut item =
+                            ItemEntity::new(sunrise_items::items::ItemStack::new(kind, 1), at, 0.);
+                        item.previous = Vec3::new(1.2, 100., 0.5);
+                        let (key, id) = admit_item(game, lp, item, at, 10);
+                        if silent {
+                            assert!(
+                                game.entity(lp, id)
+                                    .unwrap()
+                                    .set_silent(&mut game.at(lp), true)
+                            );
+                        }
+                        let random = lp.common.lv.store.random_mut(key).unwrap();
+                        random.set_seed(0x9999_AAAA);
+                        let mut expected = random.clone();
+                        let mut item = Lent {
+                            id,
+                            item: lp.common.lv.bodies.items.remove(key).unwrap(),
+                            pos: at,
+                            vel: Vec3::ZERO,
+                            fall: 0.,
+                            fire: 0,
+                            ticks: 10,
+                        };
+                        part.results.lock().unwrap().clear();
+                        game.start_audio_capture();
+                        sunrise_sim::block_contact::in_level(
+                            sunrise_sim::parallel::TickThread::mint(),
+                            Some("minecraft:overworld"),
+                            || item.sweep(game, lp),
+                        );
+                        let burns = take_burns(game);
+                        assert_eq!(*part.results.lock().unwrap(), vec![(id, hit)]);
+                        assert_eq!(item.item.health, if hit { 1 } else { 5 });
+                        if hit && !silent {
+                            assert_eq!(burns.len(), 1);
+                            assert_eq!(burns[0].source, mod_api::SoundSource::Ambient.index());
+                            assert_eq!(burns[0].volume, 0.4);
+                            assert_eq!(burns[0].pitch, 2.0 + expected.next_float() * 0.4);
+                        } else {
+                            assert!(burns.is_empty());
+                        }
+                        assert_eq!(
+                            lp.common.lv.store.random_mut(key).unwrap().state(),
+                            expected.state()
+                        );
+                        lp.common.lv.bodies.items.insert(key, item.item);
+                        game.remove_dropped(lp, key);
+                    }
+                    for (hit, silent, seed) in
+                        [(true, false, 400), (true, true, 401), (false, false, 402)]
+                    {
+                        let kind = if hit {
+                            ProjectileKind::ShulkerBullet {
+                                target: None,
+                                dir: None,
+                                steps: 0,
+                                delta: [0.; 3],
+                            }
+                        } else {
+                            ProjectileKind::Snowball
+                        };
+                        let mut random =
+                            sunrise_core::random::EntityRandom::own(LegacyRandom::new(0xABCD_1234));
+                        let mut expected = random.clone();
+                        let (key, id) = game
+                            .add_projectile(
+                                lp,
+                                Projectile::new(kind, at, None),
+                                Vec3::ZERO,
+                                sunrise_sim::save::Constructed::from_random(
+                                    sunrise_core::random::EntityRandom::own(LegacyRandom::new(
+                                        seed,
+                                    )),
+                                ),
+                            )
+                            .unwrap();
+                        if silent {
+                            assert!(
+                                game.entity(lp, id)
+                                    .unwrap()
+                                    .set_silent(&mut game.at(lp), true)
+                            );
+                        }
+                        let mut shot = lp.common.lv.bodies.projectiles.remove(key).unwrap();
+                        shot.previous = Vec3::new(1.2, 100., 0.5);
+                        part.results.lock().unwrap().clear();
+                        game.start_audio_capture();
+                        let mut velocity = Vec3::ZERO;
+                        sunrise_sim::block_contact::in_level(
+                            sunrise_sim::parallel::TickThread::mint(),
+                            Some("minecraft:overworld"),
+                            || {
+                                game.sweep_projectile_inside(
+                                    lp,
+                                    &mut shot,
+                                    ProjectileMotion {
+                                        id,
+                                        pos: at,
+                                        vel: &mut velocity,
+                                        random: &mut random,
+                                    },
+                                )
+                            },
+                        );
+                        let burns = take_burns(game);
+                        assert_eq!(*part.results.lock().unwrap(), vec![(id, hit)]);
+                        assert_eq!(shot.destroyed, hit);
+                        if hit && !silent {
+                            assert_eq!(burns.len(), 1);
+                            assert_eq!(burns[0].source, mod_api::SoundSource::Hostile.index());
+                            assert_eq!(burns[0].volume, 0.4);
+                            assert_eq!(burns[0].pitch, 2.0 + expected.next_float() * 0.4);
+                        } else {
+                            assert!(burns.is_empty());
+                        }
+                        assert_eq!(random.state(), expected.state());
+                        lp.common.lv.bodies.projectiles.insert(key, shot);
+                    }
                 });
             });
         });

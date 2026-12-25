@@ -1,11 +1,11 @@
 //! `BlockStates::block_class`: vanilla's class of a block, subclasses included, not a tag.
 use mod_api::BlockClass::{
-    self, Bonemealable, Entity, Fallable, Fence, IronBars, Slab, StainedGlassPane, Stair, TrapDoor,
-    Wall,
+    self, Bonemealable, BubbleColumn, Entity, Fallable, Fence, IronBars, Liquid, Slab,
+    StainedGlassPane, Stair, TrapDoor, Wall,
 };
 use sunrise_gameplay_common::game::native_block_tables::BlockTables;
 
-const ALL: [BlockClass; 10] = [
+const ALL: [BlockClass; 12] = [
     Stair,
     Entity,
     IronBars,
@@ -16,6 +16,8 @@ const ALL: [BlockClass; 10] = [
     Wall,
     Fence,
     Fallable,
+    Liquid,
+    BubbleColumn,
 ];
 
 #[test]
@@ -68,8 +70,16 @@ fn a_block_is_of_the_vanilla_classes_its_chain_names() {
                     ("minecraft:sulfur_spike", &[Fallable][..]),
                     // Concrete does not fall; only its powder does.
                     ("minecraft:red_concrete", &[][..]),
+                    // LiquidBlock: the still and flowing forms a fluid body is made of, and a
+                    // BucketPickup rather than a LiquidBlockContainer.
+                    ("minecraft:water", &[Liquid][..]),
+                    ("minecraft:lava", &[Liquid][..]),
+                    // BubbleColumnBlock, which a bucket also picks up.
+                    ("minecraft:bubble_column", &[BubbleColumn][..]),
                     ("minecraft:stone", &[][..]),
                     ("minecraft:oak_planks", &[][..]),
+                    // A block that holds water is a container, not a liquid.
+                    ("minecraft:kelp", &[][..]),
                 ] {
                     let state = registry
                         .default_state(block)

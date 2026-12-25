@@ -1696,8 +1696,23 @@ fn a_synced_mod_block_entity_reaches_the_chunks_players_once_a_tick() {
     )
     .unwrap();
     s.hub.encoder = ChunkEncoder::new(states, &builtin, &[], &[], Default::default());
+    let send_level = sunrise_client::lan::chunks::ModSendLevel {
+        level: mod_api::LevelRef::new(
+            mod_api::WorldEpoch::new(1),
+            mod_api::DimensionKey::OVERWORLD,
+        ),
+        game_time: 10,
+        day_time: 20,
+        tick_frozen: false,
+        server_tick_deadline: None,
+    };
+    s.hub.encoder.set_send_level(send_level);
     // A machine shows whether it runs; one without `on` shows nothing.
-    s.hub.encoder.mod_update_tag = Some(|_, entity| {
+    s.hub.encoder.mod_update_tag = Some(|_, entity, send| {
+        assert_eq!(
+            send.pass.level.dimension(),
+            mod_api::DimensionKey::OVERWORLD
+        );
         let on = entity.nbt.get(&JavaString::from("on"))?.clone();
         Some(Compound::from([(JavaString::from("on"), on)]))
     });

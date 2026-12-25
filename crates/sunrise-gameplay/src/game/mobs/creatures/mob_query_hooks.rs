@@ -1,5 +1,12 @@
 // Included in creatures/mod_server.rs (server-only MobHooks impl).
 impl sunrise_sim::mobs::MobHooks for crate::game::server_side::ServerAtRef<'_, '_> {
+    fn running_effects_listen(&self, state: sunrise_world::registry::BlockStateId) -> bool {
+        sunrise_gameplay_common::game::api_values::block_state::block_listens(
+            mod_api::HookId::AddRunningEffects,
+            state,
+        )
+    }
+
     fn block_path_type(
         &self,
         state: sunrise_world::registry::BlockStateId,
@@ -127,6 +134,23 @@ impl sunrise_sim::mobs::MobHooks for crate::game::server_side::ServerAtRef<'_, '
     }
     fn can_entity_destroy(&self, mob: u32, pos: [i32; 3], vanilla: bool) -> bool {
         self.g.entity_may_destroy(self.lp, mob, pos, vanilla)
+    }
+    fn block_spawnable(
+        &self,
+        entity: &str,
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+        declared: bool,
+    ) -> bool {
+        crate::game::ServerGame::block_spawnable_at(
+            self.g,
+            self.lp,
+            || self.g.level(self.lp, self.lp.common.lv.dim().id()),
+            entity,
+            pos,
+            state,
+            declared,
+        )
     }
     fn living_visibility(&self, player: &PlayerView, looking: u32, visibility: f64) -> f64 {
         let uuid = sunrise_sim::lan::playerdata::ints_uuid(player.uuid);

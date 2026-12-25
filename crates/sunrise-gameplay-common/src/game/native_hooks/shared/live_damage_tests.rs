@@ -120,7 +120,6 @@ fn run_simple_hit(original: f32, absorption: f32) -> DamageContainer {
     assert!(!canceled);
     let damage = container.new_damage().max(0.0);
     container.record_new_damage(damage);
-    container.record_should_cause_side_effects(true);
     let mut target = Target {
         level: &mut level,
         entity: 4201,
@@ -709,4 +708,74 @@ fn knockback_reads_a_held_override_past_a_malformed_component() {
         },
     );
     assert_eq!(&*log.lock().unwrap(), &[(Some(17), Some(17), 0)]);
+}
+
+#[test]
+fn trait_mod_toggles_should_cause_side_effects_across_incoming_pre_and_post() {
+    let seen = Arc::new(Mutex::new(Vec::<(&'static str, bool)>::new()));
+    struct SideEffectsSwitch {
+        seen: Arc<Mutex<Vec<(&'static str, bool)>>>,
+        restore_in_pre: bool,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for SideEffectsSwitch {
+        fn living_incoming_damage(
+            &self,
+            _: &mut dyn HitHost,
+            event: &mut LivingIncomingDamageEvent<'_>,
+        ) -> Flow {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(("incoming", event.container.should_cause_side_effects()));
+            event.container.set_should_cause_side_effects(false);
+            Flow::Continue
+        }
+        fn living_damage_pre(&self, _: &mut dyn HitHost, event: &mut LivingDamagePreEvent<'_>) {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(("pre", event.container.should_cause_side_effects()));
+            if self.restore_in_pre {
+                event.container.set_should_cause_side_effects(true);
+            }
+        }
+        fn living_damage_post(&self, _: &mut dyn HitHost, event: &mut LivingDamagePostEvent<'_>) {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(("post", event.container.should_cause_side_effects()));
+        }
+    }
+
+    let mods: Mods = vec![ModEntry::new(
+        "switch_off",
+        Box::new(SideEffectsSwitch {
+            seen: Arc::clone(&seen),
+            restore_in_pre: false,
+        }),
+    )]
+    .into();
+    let container = mod_platform::testing::with_mods(mods, || run_simple_hit(8.0, 0.0));
+    assert!(!container.should_cause_side_effects());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("incoming", true), ("pre", false), ("post", false)]
+    );
+
+    seen.lock().unwrap().clear();
+    let mods: Mods = vec![ModEntry::new(
+        "switch_back",
+        Box::new(SideEffectsSwitch {
+            seen: Arc::clone(&seen),
+            restore_in_pre: true,
+        }),
+    )]
+    .into();
+    let container = mod_platform::testing::with_mods(mods, || run_simple_hit(8.0, 0.0));
+    assert!(container.should_cause_side_effects());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("incoming", true), ("pre", false), ("post", true)]
+    );
 }

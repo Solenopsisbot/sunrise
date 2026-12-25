@@ -8,15 +8,16 @@ category does not register a book, change its settings or unlock recipes.
 For Java-compatible saved flag names, use `recipe_book_type_with_fields`; see
 [Recipe book types and saved flags](../../concepts/recipe-book-types.md).
 
-This example assumes `book` is your registered key and the named menu, items and recipe exist:
+This example assumes `book` is your registered key, `crusher` the `ItemKey` you registered for
+the machine, and the named menu, items and recipe exist:
 
 ```rust,ignore
-use mod_api::{RecipeBookCategory, RecipeBookDisplay, RecipeBookDisplayEntry, RecipeSlotDisplay};
+use mod_api::{ItemStack, RecipeBookCategory, RecipeBookDisplay, RecipeBookDisplayEntry, RecipeSlotDisplay};
 
 event.categories.push(RecipeBookCategory {
     id: "mymod:crushing".into(),
     recipe_type: "mymod:crusher".into(),
-    icon: "mymod:crusher".into(),
+    icon: ItemStack::of(crusher),
     secondary_icon: None,
     target_menu: "mymod:crusher".into(),
     book: book.clone(),
@@ -39,8 +40,8 @@ event.categories.push(RecipeBookCategory {
 | --- | --- |
 | `id` | Unique namespaced category identifier outside `minecraft:`. |
 | `recipe_type` | Namespaced identifier outside `minecraft:` present in the recipe table. Multiple categories can use one type. |
-| `icon` | Registered item identifier other than `minecraft:air`. |
-| `secondary_icon` | `None` for a one-icon tab, or a registered item identifier other than `minecraft:air` drawn beside `icon`, as vanilla's two-icon tabs do. |
+| `icon` | The `ItemStack` drawn on the tab: a registered item other than `minecraft:air`, with the count and components you give it, so a tank's contents show. |
+| `secondary_icon` | `None` for a one-icon tab, or a second such stack drawn beside `icon`, as vanilla's two-icon tabs do. |
 | `target_menu` | Registered menu identifier. |
 | `book` | Registered `RecipeBookTypeKey`. All categories in one book name the same menu and search group. |
 | `search_group` | Namespaced identifier outside `minecraft:` owned by exactly one book; it cannot also name a category. Search includes exactly that book's categories. |

@@ -11,8 +11,52 @@ impl<'__sg, G: crate::game::SideGame<'__sg>> BlockEntityOnLoadGameExt1<'__sg> fo
 pub fn authoritative_world_for_mods(
     resources: &crate::game::Resources,
     seed: i64,
+    registry: &sunrise_world::registry::BlockRegistry,
 ) -> sunrise_level::world::World {
     let mut world = crate::game::world_for_mods(resources.facts().air, seed);
+    if mod_api::__private::has_part_hook(mod_api::HookId::SetRemoved) {
+        world.block_entities.set_removed_filter(Some(|kind| {
+            mod_api::__private::block_entity_key_listens(mod_api::HookId::SetRemoved, kind)
+        }));
+    }
+    use mod_api::__private::parts_installation as parts;
+    let mut containers = FxHashMap::default(); // LOOKUP
+    let mut fluids = FxHashMap::default(); // LOOKUP
+    let mut energy = FxHashMap::default(); // LOOKUP
+    let mut declarations = FxHashMap::default(); // LOOKUP
+    for i in 0..registry.len() as u32 {
+        let Some(state) = registry.state(BlockStateId(i)) else {
+            continue;
+        };
+        if !mod_api::__private::is_content_block(&state.name) {
+            continue;
+        }
+        let (container, tanks, buffer) =
+            declarations.entry(state.name.as_str()).or_insert_with(|| {
+                let container = parts::block_container(&state.name).cloned().map(|mut c| {
+                    let slots = c.slots;
+                    c.menu = c.menu.filter(|m| menu_fits_container(m, slots));
+                    Arc::new(c)
+                });
+                (
+                    container,
+                    parts::block_fluids(&state.name).map(Arc::new),
+                    parts::block_energy(&state.name).map(Arc::new),
+                )
+            });
+        if let Some(c) = container {
+            containers.insert(i, Arc::clone(c));
+        }
+        if let Some(f) = tanks {
+            fluids.insert(i, Arc::clone(f));
+        }
+        if let Some(e) = buffer {
+            energy.insert(i, Arc::clone(e));
+        }
+    }
+    world.block_entities.set_mod_containers(containers);
+    world.block_entities.set_mod_fluids(fluids);
+    world.block_entities.set_mod_energy(energy);
     world.authoritative_group_lifetime(resources.rest().behaviours.clone());
     world
 }

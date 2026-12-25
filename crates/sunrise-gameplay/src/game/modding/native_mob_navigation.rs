@@ -4,15 +4,19 @@ use super::native_mob_refs::{mob_body, mob_body_mut, mob_key, mob_row, mob_row_m
 use mod_api::{MobRef, MoveToPathError, PathType};
 use sunrise_sim::mobs::MobRows as _;
 
-/// The numbers a mod hands a mob's navigation (`moveTo(x, y, z, speed)`): a
-/// finite speed, and finite coordinates small enough for the pathfinder's
-/// block arithmetic. The mob handles' boundary, shared with a goal tick's own
+/// The coordinates a mod hands a mob's navigation (`moveTo(x, y, z, speed)`,
+/// `createPath`): finite ones small enough for the pathfinder's block
+/// arithmetic. The mob handles' boundary, shared with a goal tick's own
 /// `move_to` (#1077) — one check, not a copy per caller.
+pub(in crate::game) fn navigation_point_accepts(at: [f64; 3]) -> bool {
+    at.iter()
+        .all(|v| v.is_finite() && v.abs() <= 2_000_000_000.0)
+}
+
+/// The numbers a mod hands a mob's navigation (`moveTo(x, y, z, speed)`): a
+/// finite speed and a point [`navigation_point_accepts`] takes.
 pub(in crate::game) fn navigation_move_accepts(at: [f64; 3], speed: f64) -> bool {
-    speed.is_finite()
-        && at
-            .iter()
-            .all(|v| v.is_finite() && v.abs() <= 2_000_000_000.0)
+    speed.is_finite() && navigation_point_accepts(at)
 }
 
 /// The coordinates a mod hands a mob's look control (`setLookAt(x, y, z)`):
@@ -330,6 +334,45 @@ impl crate::game::ServerGame<'_> {
             .filter(|(_, b)| !b.is_removed())
             .map(|(m, _)| m.set_malus(kind, malus))
             .is_some()
+    }
+
+    /// `PathNavigation.createPath(target, accuracy) != null`: whether the
+    /// mob's own pathfinder finds a path to the block of `at`, without
+    /// starting it, moving the mob or replacing the path it follows. The
+    /// engine's own search, with the rules a `moveTo` follows, and nothing
+    /// kept of it but a wall climber's climb target, as vanilla's
+    /// `createPath` records that. None for a coordinate outside the block
+    /// range, a negative accuracy, a stale or unavailable mob, a client, and
+    /// the dragon (no navigation).
+    pub(in crate::game) fn mob_can_path_to(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        mob: MobRef,
+        at: [f64; 3],
+        accuracy: i32,
+    ) -> Option<bool> {
+        if !navigation_point_accepts(at) || accuracy < 0 {
+            return None;
+        }
+        let Target::Mob(id) = self.native_entity_target(lp, mob.entity())? else {
+            return None;
+        };
+        let key = mob_key(lp, id)?;
+        let target = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        self.with_lent_mobs(lp, |game, lp, mobs| {
+            let row = mobs.row_mut(key)?;
+            Some(row.mob.can_create_path_to(
+                row.base,
+                row.synced.read(),
+                &crate::game::server_side::ServerAtRef { g: game, lp }.mob_world_base(&[]),
+                target,
+                accuracy,
+            ))
+        })
     }
 
     /// `PathNavigation.setSpeedModifier`: sets the multiplier the current

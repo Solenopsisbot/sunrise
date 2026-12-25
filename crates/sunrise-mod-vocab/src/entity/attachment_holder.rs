@@ -1,6 +1,6 @@
 //! Scoped holder identities shared by attachment lifecycle and query batches.
 
-use crate::{BlockEntityRef, ChunkRef, EntityRef, LevelRef, PlayerRef};
+use crate::{BlockEntityRef, ChunkRef, EntityRef, LevelRef, MenuRef, PlayerRef};
 
 /// A holder's existing scoped handle, without retaining or loading the holder.
 ///
@@ -22,4 +22,6 @@ pub enum AttachmentHolder {
     Chunk(ChunkRef),
     /// A level of the open world.
     Level(LevelRef),
+    /// One opening of a menu ([`MenuRef::holder`](crate::MenuRef::holder)).
+    Menu(MenuRef),
 }

@@ -94,6 +94,19 @@ pub trait FeatureContext {
     /// The configured feature's settings, decoded against the type's schema when the
     /// definition loaded: one value per declared field, defaults filled in.
     fn config(&self) -> &DatapackEntry;
+    /// Sample a config [`IntProviderValue`](crate::IntProviderValue) with this call's random
+    /// (`IntProvider.sample(RandomSource)`), drawing in vanilla's order. A feature has no `Host`,
+    /// so a provider in its config is sampled here rather than through
+    /// [`IntProviderValue::sample`](crate::IntProviderValue::sample); `None` for a handle from
+    /// another config or load.
+    fn int_provider(&mut self, provider: crate::IntProviderValue) -> Option<i32>;
+    /// Whether the block this invocation holds at `pos` matches a config
+    /// [`RuleTestValue`](crate::RuleTestValue) (`RuleTest.test(BlockState, RandomSource)`), the
+    /// way `minecraft:ore` tests its targets: the block is read here and the caller's random
+    /// draws in vanilla's order (`random_block_match` and `random_blockstate_match` draw only
+    /// when the state matched). `None` where the level can't be read or for a handle from
+    /// another config or load.
+    fn rule_test(&mut self, rule: crate::RuleTestValue, pos: [i32; 3]) -> Option<bool>;
     /// The caller's random: the same stream the placement modifiers before this feature drew
     /// from, so draws stay in vanilla's order.
     fn random(&mut self) -> &mut dyn RandomSource;
@@ -188,18 +201,21 @@ pub fn feature_type_declarations() -> Vec<(
 }
 
 /// A configured feature's JSON decoded against its type's schema. The dispatch `type` key is
-/// allowed even if the schema does not declare it; errors name the offending key.
+/// allowed even if the schema does not declare it; errors name the offending key. Vanilla value
+/// kinds (`IntProvider`, `BlockState`, `RuleTest`, ...) decode through `decoder`, which binds
+/// them to the config's own decoded values.
 // hidden: the game decodes configs at load; mods read the decoded entry from their context.
 #[doc(hidden)]
 pub fn decode_feature_config(
     schema: &[DatapackField],
     json: &serde_json::Value,
+    decoder: &mut dyn crate::world::datapack_registry::VanillaValueDecoder,
 ) -> Result<DatapackEntry, String> {
     let serde_json::Value::Object(object) = json else {
         return Err("a configured feature is a JSON object".into());
     };
     use crate::world::datapack_registry::{RecordMetadata, decode_record};
-    decode_record(schema, object, RecordMetadata::FeatureType)
+    decode_record(schema, object, RecordMetadata::FeatureType, decoder)
         .map_err(|error| format!("config: {error:?}"))
 }
 

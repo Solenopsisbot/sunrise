@@ -157,7 +157,10 @@ impl ClientGame<'_> {
         at: [f64; 3],
     ) -> Option<ParticleOptions> {
         if let Some(ParticleData::Mod { name, options }) = &p.data {
-            return decode_mod_particle(name, options);
+            let options = decode_mod_particle(name, options)?;
+            return self
+                .resolved_particle_options(lp, &options)
+                .map(std::borrow::Cow::into_owned);
         }
         let name = self
             .client

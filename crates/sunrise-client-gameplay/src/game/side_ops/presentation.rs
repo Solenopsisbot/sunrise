@@ -86,6 +86,13 @@ impl SideOps for crate::game::client_side::ClientState {
     ) -> EntityContextKind {
         game.client_outline_camera_kind(lp)
     }
+    fn side_outline_query(
+        lp: &crate::game::ClientTurn,
+        game: &Self::Game<'_>,
+        dimension: &str,
+    ) -> mod_api::CollisionQuery {
+        game.client_outline_query(lp, dimension)
+    }
     fn side_close_container(lp: &mut crate::game::ClientTurn, game: &mut Self::Game<'_>) {
         {
             game.close_container_client(lp);

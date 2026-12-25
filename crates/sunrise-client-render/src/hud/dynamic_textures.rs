@@ -29,8 +29,8 @@ use sunrise_core::identifier::Identifier;
 /// `handle` names a texture for as long as its id lives, whatever size it is re-created at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// A texture replacing the handle's at a different size (`update_dynamic_texture`), of
-    /// `mip_levels` levels, with `rgba` in level 0 and the other levels empty. A new id's
+    /// A texture file upload or a resize (`update_dynamic_texture`), of
+    /// `mip_levels` levels, with `rgba` in level 0 and the other levels empty. A new dynamic id's
     /// texture is made within its call instead ([`Store::create_now`]).
     Create {
         handle: u64,
@@ -54,7 +54,7 @@ pub enum Command {
     CopyToAtlas { handle: u64, dst: [u32; 2] },
 }
 
-fn next_id() -> u64 {
+pub(super) fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -81,12 +81,12 @@ struct Image {
 }
 
 /// The length of a full mip chain for a texture of `size`: `32 - max(w, h).leading_zeros()`.
-fn full_chain(size: [u32; 2]) -> u32 {
+pub(super) fn full_chain(size: [u32; 2]) -> u32 {
     32 - size[0].max(size[1]).leading_zeros()
 }
 
 /// The side of mip level `level` of a texture side `side`, at least 1.
-fn level_side(side: u32, level: u32) -> u32 {
+pub(super) fn level_side(side: u32, level: u32) -> u32 {
     side.checked_shr(level).unwrap_or(0).max(1)
 }
 
@@ -581,8 +581,8 @@ impl Store {
                     mip_levels,
                     rgba,
                 } => {
-                    // A resize: the sides were checked against the device's limit when the call
-                    // was made. A failure the device still reports is logged and leaves no GPU
+                    // The sides were checked against the device's limit when the command
+                    // was queued. A failure the device still reports is logged and leaves no GPU
                     // texture, while the client table keeps the id: it draws vanilla's missing
                     // texture (`prepare_dynamic` draws it for a handle with no view), as an id
                     // released after its draw was submitted does (`TextureManager.release`). A

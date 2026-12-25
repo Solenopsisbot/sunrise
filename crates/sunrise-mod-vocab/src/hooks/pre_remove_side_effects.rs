@@ -29,7 +29,8 @@ pub trait Hooks {
   is removed in (comparable with `DimensionKey::OVERWORLD` or a key kept from a `Host`).
   A ticking or menu-hook block entity can be removed through the Host; don't drop its contents separately in that callback.
   The level host is an `ItemIdLookup`: `stack.to_nbt(host)` and `ItemStack::from_nbt(host, tag)` encode or decode
-  a stack here without a game Host."#]
+  a stack here without a game Host.
+  The instance itself leaving the level, with or without this callback, is `set_removed`."#]
     #[hook(
         side = "server",
         dispatch = "flat",

@@ -1,5 +1,6 @@
 use crate::game::ServerGame;
 use mod_api::EntityId;
+use sunrise_gameplay_common::game::pick_entity_common::PickEntityCommonGameExt1 as _;
 use sunrise_gameplay_common::game::pick_entity_common::{CrosshairDecision, CrosshairEntityHit};
 
 impl ServerGame<'_> {
@@ -12,9 +13,7 @@ impl ServerGame<'_> {
             return None;
         };
         let id = hit.id as i32;
-        let pickable = sunrise_gameplay_common::game::pick_entity_common::has_pick_result(
-            self.level_entity(lp, id),
-        );
+        let pickable = self.has_pick_result(lp, self.level_entity(lp, id));
         let suggest_uuid = !EntityId::new(hit.id).is_some_and(|id| {
             lp.common
                 .lv

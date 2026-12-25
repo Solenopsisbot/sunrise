@@ -658,19 +658,27 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
     pub fn drop_resources(&mut self, state: BlockStateId, pos: BlockPos) {
+        if let Some(state) = self.dropped_state(state, pos, false) {
+            self.emit(LevelEvent::DropResources { pos, state });
+        }
+    }
+    /// The state whose resources dropping at `pos` drops
+    /// (`Block.dropResources`): `state`, or, for a moving piston, the block it
+    /// carries. `None` when a moving piston's carried block is gone, and when
+    /// the `doTileDrops` rule stops them unless `ignore_do_tile_drops`.
+    pub fn dropped_state(
+        &mut self,
+        state: BlockStateId,
+        pos: BlockPos,
+        ignore_do_tile_drops: bool,
+    ) -> Option<BlockStateId> {
         // `MovingPistonBlock.getDrops`: a moving piston's loot is the loot of
         // the block it carries.
         // shortcut: the carried block's `spawnAfterBreak` experience comes with
         // it (vanilla spawns it for the moving piston, which gives none);
         // upgrade when a drop harness covers a moving piston.
-        let Some(state) =
-            super::pistons::dropped_state(self.b, &self.ticks.moving_pistons, state, pos)
-        else {
-            return;
-        };
-        if self.level.game_rules().block_drops {
-            self.emit(LevelEvent::DropResources { pos, state });
-        }
+        let state = super::pistons::dropped_state(self.b, &self.ticks.moving_pistons, state, pos)?;
+        (ignore_do_tile_drops || self.level.game_rules().block_drops).then_some(state)
     }
     /// `Block.updateOrDestroy`. A shape update that yields air destroys the block only on a server
     /// (`!level.isClientSide()`): a client's level keeps it, so a predicted break or a piston
@@ -958,6 +966,38 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     self.level
                         .observe_block_entity_neighbor(relative, state, pos);
                 }
+            }
+        }
+    }
+    /// The tile-only half of `Level`'s change notification, for a block entity that changed
+    /// with no block change: all six neighbours, in `Direction.values()` order, hear
+    /// `BlockState.onNeighborChange` (`observe_block_entity_neighbor`, NeoForge's
+    /// `IBlockExtension.onNeighborChange`) and then `Level.neighborChanged` with this cell's
+    /// block as the one that changed. A neighbour that is a redstone conductor passes
+    /// `neighborChanged` one cell farther, in the same direction, to a block whose
+    /// `getWeakChanges` says it receives weak changes ([`LevelAccess::receives_weak_changes`]).
+    /// No cell is loaded: an unloaded neighbour, and a farther cell behind it, are skipped.
+    pub fn notify_tile_change(&mut self, pos: BlockPos) {
+        let changed = self.b.block(self.state(pos));
+        for direction in Direction::ALL {
+            let neighbor = rel(pos, direction);
+            if !self.level.is_loaded(neighbor) {
+                continue;
+            }
+            let state = self.state(neighbor);
+            self.level
+                .observe_block_entity_neighbor(neighbor, state, pos);
+            self.neighbor_changed(state, neighbor, changed, false);
+            if !self.is_redstone_conductor(state, neighbor) {
+                continue;
+            }
+            let farther = rel(neighbor, direction);
+            if !self.level.is_loaded(farther) {
+                continue;
+            }
+            let state = self.state(farther);
+            if self.level.receives_weak_changes(farther, state) {
+                self.neighbor_changed(state, farther, changed, false);
             }
         }
     }

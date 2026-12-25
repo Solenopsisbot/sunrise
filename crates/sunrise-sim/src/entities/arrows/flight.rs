@@ -409,6 +409,10 @@ impl Ticker<'_, '_, '_, '_> {
     fn position(&self) -> Vec3 {
         *self.body.pos
     }
+    /// The arrow this tick flies (`ClipContext` holds the entity it clips for).
+    fn projectile(&self) -> EntityIdentity {
+        EntityIdentity(u64::from(self.body.id))
+    }
     fn block_position(&self) -> BlockPos {
         BlockPos::containing(*self.body.pos)
     }
@@ -707,7 +711,9 @@ impl Ticker<'_, '_, '_, '_> {
             .st
             .canceled_impact_inside
             .then(|| self.block_position());
-        let block = self.scene.clip(from, to, ignored);
+        let block = self
+            .scene
+            .clip(self.projectile(), self.position().y, from, to, ignored);
         let end = block.map_or(to, |b| b.0);
         let (hit, rest) = self.step_once(from, end, block, targets, defer_block_hit, scratch);
         // Keep the hit batch even at pierce 0: a refused hit (e.g. FallingBlock) continues the batch.
@@ -734,7 +740,7 @@ impl Ticker<'_, '_, '_, '_> {
         let centre = b.center();
         let towards = self
             .scene
-            .clip(outside, centre, None)
+            .clip(self.projectile(), self.position().y, outside, centre, None)
             .map_or(centre, |h| h.0);
         b.clip(outside, towards).map(|_| outside)
     }
@@ -1070,7 +1076,7 @@ impl<F: FnMut(BlockStateId, BlockPos, bool)> crate::block_contact::InsideWalk
                 effects.apply(Effect::ClearFreeze);
                 effects.apply(Effect::LavaIgnite);
             }
-            // A mod's fluid does nothing to an entity inside it.
+            // Mod fluid parts run on the shared batch sweep (`Game::sweep_projectile_inside`).
             FluidKind::Empty | FluidKind::Mod(_) | FluidKind::ModFlowing(_) => {}
         }
         Ok(())

@@ -22,12 +22,16 @@ cargo doc -p sunrise-mod-api --no-deps --open
 | `Wire` | Encoding typed payloads and other API data ([Wire types](../concepts/wire-types.md)) |
 
 
-## Block contact callbacks
+## Block and fluid contact callbacks
 
 `BlockPart::entity_inside` is called as the entity sweeps across the block. Use `event.apply` to
 request a vanilla `InsideEffect`. Use `event.run_before` and `event.run_after` to run a closure at an
 effect slot, even if nothing requested the effect itself. The closure receives an `InsideEntityView`
 when the sweep flushes. Each step runs in effect order and stops when the swept entity dies.
+
+`FluidPart::fluid_entity_inside` is the same moment for a mod fluid: it is called for every swept
+cell whose fluid is that fluid, whatever block shares the cell, and its effects queue into the same
+steps and slots as the block parts'.
 
 Read and change the entity and its level through the view. For example, queue a block replacement
 before extinguishing:

@@ -6,7 +6,10 @@ pub trait Hooks {
     /// `namespace:path` via `.into()`, such as `"mymod:charge".into()`). Call
     /// [`crate::ComponentType::per_stack_instance_identity`] on a component type whose value is
     /// a per-stack instance identifier (ignored for stack merging, stripped from the new stack on
-    /// partial split and slot clone, still synced to clients). Invalid and duplicate IDs,
+    /// partial split and slot clone, still synced to clients), and
+    /// [`crate::ComponentType::ignore_swap_animation`] on one whose change while the item is held
+    /// must leave the first-person hand in place instead of playing the re-equip animation.
+    /// Invalid and duplicate IDs,
     /// including IDs already used by built-in components, are refused before the component
     /// registry freezes.
     #[hook(

@@ -795,6 +795,13 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
         world_attachment_ref(self.world, holder)
     }
     #[inline]
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        if !self.native_authoritative {
+            return Err(AttachmentError::MissingHolder);
+        }
+        world_attachment_ref(self.world, holder)
+    }
+    #[inline]
     fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
         self.attachment_decode_context.clone()
     }
@@ -870,6 +877,10 @@ impl mod_api::LevelHost for super::native_hooks::HitLevel<'_> {
         self.0.block(pos).try_into_api().ok()
     }
     #[inline]
+    fn fluid_state(&self, pos: [i32; 3]) -> Option<mod_api::FluidState> {
+        super::native_world_read_common::api_fluid_state(self.0.fluid_state(pos)?)
+    }
+    #[inline]
     fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
         self.0
             .registry()
@@ -931,6 +942,10 @@ impl mod_api::AttachmentHost for super::native_hooks::HitLevel<'_> {
         &mut self,
         holder: Holder,
     ) -> Result<Option<&Attachments>, AttachmentError> {
+        self.0.attachments_read(holder).map(Some)
+    }
+    #[inline]
+    fn lent_attachments(&self, holder: Holder) -> Result<Option<&Attachments>, AttachmentError> {
         self.0.attachments_read(holder).map(Some)
     }
     #[inline]

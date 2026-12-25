@@ -810,6 +810,7 @@ fn open_native_menu(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> i32 {
         drag: None,
         sent_data: Vec::new(),
         reported_unsent_data_len: None,
+        attachments: None,
         blockless_data: Vec::new(),
 
         mod_type: None,
@@ -1641,7 +1642,7 @@ fn a_stale_quick_move_restores_the_original_source_and_menu_without_fallback() {
 #[derive(Debug, PartialEq, Eq)]
 struct QuickMoveNotice {
     at: [i32; 3],
-    source_slots: [u32; 3],
+    source_slots: [i64; 3],
 }
 
 #[derive(Clone, Default)]
@@ -2517,7 +2518,7 @@ fn a_block_menu_click_commits_only_the_replacement_or_a_fresh_default() {
                         guest_common_mut(game).offhand = offhand.clone();
                         let hub = &mut game.server.lan.as_mut().unwrap().hub;
                         let menu = hub.guests[0].menu.as_ref().unwrap();
-                        assert_eq!(menu.player_slots(), 36);
+                        assert_eq!(menu.inventory_slots(), 36);
                         let state = menu.state;
                         let expected = hub.stack(&offhand);
                         assert!(expected.is_some());

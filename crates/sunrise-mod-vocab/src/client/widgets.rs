@@ -783,6 +783,26 @@ pub trait ScreenWidget: Send + 'static {
         let _ = (host, draw, mouse, hovered, focused, partial_tick);
     }
 
+    /// One client tick while the widget is mounted and [`visible`](Self::visible), whether or not
+    /// the screen draws (`Screen.tick` / `AbstractContainerScreen.containerTick`), paused or not.
+    ///
+    /// A widget's timer, sync or request belongs here, not in [`render`](Self::render): drawing
+    /// follows the frame rate, and a paused frame draws none.
+    fn tick(&mut self, host: &mut dyn ClientHost) {
+        let _ = host;
+    }
+
+    /// The widget's screen is going away (`Screen.removed`), whatever opened the close: the
+    /// player closed it, a mod replaced it, or the game left the world. The widget is not drawn
+    /// or ticked again and is disposed after this, while its siblings are still alive.
+    ///
+    /// This is the moment to close what the widget opened: a popup window of its own, or a
+    /// window it opened on the server (`AbstractContainerMenu.setSelectedWindow`). It follows
+    /// `Hooks::screen_closing` for the same close, which stays the screen-level listener.
+    fn removed(&mut self, host: &mut dyn ClientHost) {
+        let _ = host;
+    }
+
     /// Observe pointer movement over the screen (`GuiEventListener.mouseMoved`).
     fn mouse_moved(&mut self, host: &mut dyn ClientHost, mouse: [f32; 2]) {
         let _ = (host, mouse);
@@ -1146,16 +1166,27 @@ mod widget_test_support {
         pub(super) labels: Vec<(Text, [f32; 4])>,
         pub(super) slices: Vec<(String, [f32; 4])>,
         pub(super) scissors: Vec<[f32; 4]>,
+        /// What `translated` has moved the current frame by, so every record is absolute.
+        pub(super) origin: [f32; 2],
+    }
+
+    impl Recorder {
+        fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+            [x + self.origin[0], y + self.origin[1], w, h]
+        }
     }
 
     impl DrawContext for Recorder {
         fn fill(&mut self, rect: [f32; 4], argb: u32) {
+            let rect = self.rect(rect);
             self.fills.push((rect, argb));
         }
         fn gui_nine_slice(&mut self, sprite: &str, rect: [f32; 4], _: u32) {
+            let rect = self.rect(rect);
             self.slices.push((sprite.to_owned(), rect));
         }
         fn sprite(&mut self, name: &str, _: [f32; 4], dst: [f32; 4], _: Option<u32>) -> bool {
+            let dst = self.rect(dst);
             self.sprites.push((name.to_owned(), dst));
             true
         }
@@ -1165,6 +1196,7 @@ mod widget_test_support {
             rect: [f32; 4],
             _: u32,
         ) -> Result<(), crate::TextFormError> {
+            let rect = self.rect(rect);
             self.labels.push((text.clone(), rect));
             Ok(())
         }
@@ -1173,11 +1205,19 @@ mod widget_test_support {
             rect: [f32; 4],
             draw: &mut dyn FnMut(&mut dyn DrawContext),
         ) -> Result<(), GuiClipRefusal> {
+            let rect = self.rect(rect);
             self.scissors.push(rect);
             draw(self);
             Ok(())
         }
+        fn translated(&mut self, by: [f32; 2], draw: &mut dyn FnMut(&mut dyn DrawContext)) {
+            let saved = self.origin;
+            self.origin = [saved[0] + by[0], saved[1] + by[1]];
+            draw(self);
+            self.origin = saved;
+        }
         fn draw_menu_background(&mut self, rect: [f32; 4], _: bool) {
+            let rect = self.rect(rect);
             self.fills.push((rect, 0xFF11_1111));
         }
     }

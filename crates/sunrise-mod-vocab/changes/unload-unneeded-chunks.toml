@@ -1,0 +1,3 @@
+ids = ["handle:LevelRef::unload_unneeded_chunks"]
+why = "Adds the level operation that runs vanilla\u2019s unload sweep for unneeded chunks."
+migrate = "Rebuild against this SDK and call unload_unneeded_chunks on the level host."

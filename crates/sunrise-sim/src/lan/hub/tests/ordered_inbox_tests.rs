@@ -464,3 +464,67 @@ fn raw_never_overtakes_deferred_movement_and_cannot_reset_its_next_tick_deferral
         });
     }
 }
+
+fn use_item_on(sequence: i32) -> S {
+    S::UseItemOn(play::UseItemOn {
+        hand: 0,
+        pos: [0, 64, 0],
+        face: 1,
+        cursor: [0.5, 1.0, 0.5],
+        inside: false,
+        world_border: false,
+        sequence,
+    })
+}
+
+fn player_input(shift: bool) -> S {
+    S::PlayerInput(play::PlayerInput {
+        flags: if shift { 32 } else { 0 },
+    })
+}
+
+#[test]
+fn alternating_player_input_and_use_item_on_preserve_packet_order() {
+    let (mut hub, _out, mut slab) = hub_with_a_guest();
+    let provider = hub.lan.shared.events.clone();
+    hub.guests.update(0, |g| {
+        g.loaded = true;
+        g.load_timeout = 0;
+    });
+    for packet in [
+        use_item_on(1),
+        player_input(true),
+        use_item_on(2),
+        player_input(false),
+    ] {
+        publish_packet(&hub, packet);
+    }
+    let level = hub.register_level(sunrise_core::level_key::LevelKey::OVERWORLD);
+    with_input_context_in(level, |ctx| {
+        drop(hub.poll(ctx, &mut slab));
+        hub.begin_ingress();
+        let mut order = Vec::new();
+        loop {
+            for event in hub.drain_packets(ctx, &mut slab, &RidingGraph::new()) {
+                match event {
+                    HostEvent::Input {
+                        flags,
+                        loaded: true,
+                        ..
+                    } => order.push(i32::from(flags)),
+                    HostEvent::Packet(_, packet) => {
+                        if let S::UseItemOn(p) = *packet {
+                            order.push(p.sequence)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !hub.packets_paused() {
+                break;
+            }
+        }
+        assert_eq!(order, [1, 32, 2, 0]);
+        assert_eq!(provider.stats().reserved_bytes, 0);
+    });
+}

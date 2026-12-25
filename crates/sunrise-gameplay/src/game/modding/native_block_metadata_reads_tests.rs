@@ -1,5 +1,6 @@
 //! What a chunk generator's palette and a region render read of blocks: `BlockState.isSolid`,
-//! the cached full collision test, the liquid container interfaces, and the owned metadata.
+//! the cached full collision test, the interfaces a fluid asks of a block (liquid container,
+//! waterlogged, bucket pickup), and the owned metadata.
 use crate::game::native_entity_refs::tests::with_game;
 use sunrise_gameplay_common::game::native_block_tables::BlockTables;
 use sunrise_world::registry::BlockStateId;
@@ -54,20 +55,24 @@ fn solidity_and_full_collision_are_vanillas_cached_answers() {
 
 #[test]
 #[ignore = "daily"]
-fn liquid_containers_and_waterloggable_blocks_are_their_interfaces() {
+fn liquid_containers_waterloggable_blocks_and_bucket_pickups_are_their_interfaces() {
     with_game(|game| {
         let tables = BlockTables::of(game);
         let registry = &game.common.pack.assets.registry;
-        // (`LiquidBlockContainer`, `SimpleWaterloggedBlock`), Java's `instanceof`.
-        for (block, container, waterlogged) in [
-            ("minecraft:oak_slab", true, true),
-            ("minecraft:chest", true, true),
+        // (`LiquidBlockContainer`, `SimpleWaterloggedBlock`, `BucketPickup`), Java's `instanceof`.
+        for (block, container, waterlogged, pickup) in [
+            ("minecraft:oak_slab", true, true, false),
+            ("minecraft:chest", true, true, false),
             // Holds water without a `waterlogged` property.
-            ("minecraft:kelp", true, false),
-            ("minecraft:seagrass", true, false),
+            ("minecraft:kelp", true, false, false),
+            ("minecraft:seagrass", true, false, false),
             // `LiquidBlock` is a `BucketPickup`, not a container.
-            ("minecraft:water", false, false),
-            ("minecraft:stone", false, false),
+            ("minecraft:water", false, false, true),
+            ("minecraft:lava", false, false, true),
+            // The other two blocks a bucket picks up.
+            ("minecraft:bubble_column", false, false, true),
+            ("minecraft:powder_snow", false, false, true),
+            ("minecraft:stone", false, false, false),
         ] {
             let state = registry
                 .default_state(block)
@@ -82,10 +87,16 @@ fn liquid_containers_and_waterloggable_blocks_are_their_interfaces() {
                 Some(waterlogged),
                 "{block} is waterloggable"
             );
+            assert_eq!(
+                tables.block_state_is_bucket_pickup(state),
+                Some(pickup),
+                "{block} is a bucket pickup"
+            );
         }
         let unknown = BlockStateId(u32::MAX as _);
         assert_eq!(tables.block_state_is_liquid_block_container(unknown), None);
         assert_eq!(tables.block_state_is_simple_waterlogged(unknown), None);
+        assert_eq!(tables.block_state_is_bucket_pickup(unknown), None);
     });
 }
 

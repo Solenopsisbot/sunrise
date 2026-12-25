@@ -1,0 +1,3 @@
+ids = ["handle:BlockStates::is_bucket_pickup", "type:BlockClass"]
+why = "A tool or filter holding a block state, with no position to read a fluid state at, asks whether the block is a liquid block and whether a bucket picks it up, as Java's block instanceof LiquidBlock and instanceof BucketPickup answer (#7683). BlockClass::Liquid is LiquidBlock (still and flowing water and lava), BlockClass::BubbleColumn is BubbleColumnBlock, and BlockStates::is_bucket_pickup reads the BucketPickup interface: the two liquids, the bubble column and powder snow."
+migrate = "A mod that matches BlockClass exhaustively adds the Liquid and BubbleColumn arms. Nothing moves: the new read sits beside BlockStates::is_liquid_block_container."

@@ -303,6 +303,24 @@ pub trait MobsBackendMut {
     /// the dragon, or on a client.
     fn mob_set_pathfinding_malus(&mut self, mob: MobRef, kind: PathType, malus: f32) -> bool;
     /// Side: server.
+    /// `PathNavigation.createPath(target, accuracy) != null`: whether the
+    /// mob's own pathfinder finds a path to the block of `at`, without
+    /// starting it, moving the mob or replacing the path it follows — the
+    /// question a goal asks before it commits. `accuracy` is vanilla's reach
+    /// in blocks (`0` for the block itself, `1` for the spot a `moveTo`
+    /// target uses). The search is the engine's own, with the rules a
+    /// `moveTo` follows: an unloaded target, a mob that cannot update its
+    /// path (a ground mob off the ground, in no liquid and riding nothing)
+    /// and a target beyond the follow range answer false. As
+    /// `WallClimberNavigation.createPath` does, it records `at` as a wall
+    /// climber's climb target; nothing else is kept, so the navigation's
+    /// recompute target, current path, stuck check and speed are untouched.
+    /// `Some(true)` when a path exists and `Some(false)` when none does; none
+    /// for a coordinate too large for the pathfinder's block arithmetic, a
+    /// negative accuracy, a stale or unavailable mob, a client, and the dragon
+    /// (no navigation).
+    fn mob_can_path_to(&mut self, mob: MobRef, at: [f64; 3], accuracy: i32) -> Option<bool>;
+    /// Side: server.
     /// `Mob.setTarget`; None clears it. Only mobs and players whose binding
     /// can be stored in the current level are supported; armor stands are
     /// refused. The dragon stores a mob or a player, which its flight ignores

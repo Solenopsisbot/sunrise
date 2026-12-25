@@ -11,6 +11,7 @@ fn kind() -> Kind {
         id: "test:custom",
         owner: "test",
         slots: 10,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,

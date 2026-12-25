@@ -542,6 +542,7 @@ impl crate::game::ClientGame<'_> {
             body_yaw: m.body_yaw,
         };
         m.hurt_time = 0;
+        m.hurt_animation_time = 0;
         m.death_time = 0;
         let camera = glam::DVec3::new(at.x, at.y, at.z);
         let atlas = &self.client.gui.atlas;

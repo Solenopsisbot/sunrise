@@ -133,6 +133,8 @@ pub struct ResolvedCameraEntity {
     pub may_build: bool,
     pub is_spectator: bool,
     pub is_sleeping: bool,
+    pub is_descending: bool,
+    pub lava_walker: bool,
     pub blocks_sky: bool,
     pub(in crate::game) fog_effects: CameraFogEffects,
     pub hurt: Option<CameraHurt>,
@@ -151,6 +153,27 @@ pub enum CameraPlayer {
     Other(EntityKey),
     Detached,
     Absent,
+}
+
+/// Builds an `outline_shape` query from a resolved non-local camera entity and its main hand.
+pub(in crate::game) fn camera_outline_query(
+    cam: &ResolvedCameraEntity,
+    main_hand: Option<&ItemStack>,
+    dimension: &str,
+) -> mod_api::CollisionQuery {
+    let held_item = main_hand
+        .filter(|stack| stack.count > 0)
+        .map(|stack| &*stack.item);
+    let standable = cam.lava_walker.then_some(&["minecraft:lava"][..]);
+    sunrise_gameplay_common::game::native_hooks::outline_shape::outline_query_from_parts(
+        Some(cam.entity_id),
+        cam.collision_kind,
+        Some(cam.camera.position[1]),
+        cam.is_descending,
+        held_item,
+        dimension,
+        standable,
+    )
 }
 
 /// `Minecraft.setCameraEntity` from a ClientboundSetCameraPacket: the player's
@@ -452,6 +475,27 @@ impl ClientGame<'_> {
             sunrise_world::collision_context::EntityContextKind::Player,
             |c| c.collision_kind,
         )
+    }
+
+    pub(in crate::game) fn client_outline_query(
+        &self,
+        lp: &crate::game::ClientTurn,
+        dimension: &str,
+    ) -> mod_api::CollisionQuery {
+        let Some(cam) = self.camera_subject(lp).filter(|c| !c.is_local_player) else {
+            return sunrise_gameplay_common::game::native_hooks::outline_shape::player_outline_query(
+                &lp.common,
+                self.client_own_entity_id(lp),
+                dimension,
+            );
+        };
+        let main_hand = if let Some(hud) = cam.detached_hud.as_ref() {
+            hud.main_hand.as_ref()
+        } else {
+            self.mob_body(lp, cam.entity_id as i32)
+                .and_then(|(_, m)| m.extra.slot_stack(sunrise_items::equipment::MAINHAND))
+        };
+        camera_outline_query(&cam, main_hand, dimension)
     }
 
     /// Snapshot of a detached watched player's HUD state, if the detached camera was a player.
@@ -846,6 +890,8 @@ impl ClientGame<'_> {
             may_build: self.may_build(lp),
             is_spectator: self.own_player_is_spectator(lp),
             is_sleeping: lp.common.pl.sleeping.is_some(),
+            is_descending: p.shift_key_down,
+            lava_walker: false,
             blocks_sky: fog_effects.blindness.is_some() || fog_effects.darkness_blend.is_some(),
             fog_effects,
             hurt: Some(CameraHurt {
@@ -1026,6 +1072,8 @@ impl ClientGame<'_> {
             may_build: false,
             is_spectator: false,
             is_sleeping: false,
+            is_descending: false,
+            lava_walker: false,
             blocks_sky: false,
             fog_effects: CameraFogEffects::default(),
             hurt: None,
@@ -1085,10 +1133,12 @@ impl ClientGame<'_> {
                     may_build: false,
                     is_spectator: false,
                     is_sleeping: false,
+                    is_descending: false,
+                    lava_walker: false,
                     blocks_sky: false,
                     fog_effects,
                     hurt: Some(CameraHurt {
-                        hurt_time: d.hurt_time,
+                        hurt_time: d.hurt_animation_time,
                         hurt_duration: 10,
                         hurt_dir: 0.0,
                         death_time: dead,
@@ -1130,11 +1180,13 @@ impl ClientGame<'_> {
                     may_build: is_player,
                     is_spectator,
                     is_sleeping,
+                    is_descending: synced.crouching(),
+                    lava_walker: m.kind.flags.lava_walker,
                     blocks_sky: fog_effects.blindness.is_some()
                         || fog_effects.darkness_blend.is_some(),
                     fog_effects,
                     hurt: Some(CameraHurt {
-                        hurt_time: m.hurt_time,
+                        hurt_time: m.hurt_animation_time,
                         hurt_duration: 10,
                         hurt_dir: m.extra.hurt_dir,
                         death_time: dead,
@@ -1167,6 +1219,8 @@ impl ClientGame<'_> {
                     may_build: false,
                     is_spectator: false,
                     is_sleeping: false,
+                    is_descending: false,
+                    lava_walker: false,
                     blocks_sky: fog_effects.blindness.is_some()
                         || fog_effects.darkness_blend.is_some(),
                     fog_effects,
@@ -1534,6 +1588,65 @@ mod fog_blend_tests {
                 assert_eq!(negative.to_bits(), f32::from_bits(1_053_733_188).to_bits());
             });
         });
+    }
+
+    #[test]
+    fn camera_outline_query_carries_descending_and_lava_walker_facts() {
+        use super::{
+            CameraEntity, EntityContextKind, ItemStack, ResolvedCameraEntity, camera_outline_query,
+        };
+        let base_camera = CameraEntity {
+            position: [1.0, 64.0, 2.0],
+            previous: [1.0, 64.0, 2.0],
+            x_rot: 0.0,
+            y_rot: 0.0,
+            x_rot_o: 0.0,
+            y_rot_o: 0.0,
+            eye_height: 1.27,
+            living: None,
+            mount: None,
+        };
+        let watched_player = ResolvedCameraEntity {
+            entity_id: 42,
+            uuid: None,
+            camera: base_camera,
+            is_local_player: false,
+            is_player: true,
+            may_build: true,
+            is_spectator: false,
+            is_sleeping: false,
+            is_descending: true,
+            lava_walker: false,
+            blocks_sky: false,
+            fog_effects: CameraFogEffects::default(),
+            hurt: None,
+            avatar_bob: None,
+            fov_player: None,
+            has_player_passenger: false,
+            collision_kind: EntityContextKind::Player,
+            post_effect: None,
+            detached_hud: None,
+        };
+        let stack = ItemStack::new("test:configurator", 1);
+        let q = camera_outline_query(&watched_player, Some(&stack), "minecraft:overworld");
+        assert_eq!(q.entity(), Some(42));
+        assert!(q.is_descending());
+        assert!(q.is_holding_item("test:configurator"));
+        assert!(!q.can_stand_on_fluid("minecraft:empty", "minecraft:lava"));
+
+        let watched_strider = ResolvedCameraEntity {
+            entity_id: 77,
+            is_player: false,
+            may_build: false,
+            is_descending: false,
+            lava_walker: true,
+            collision_kind: EntityContextKind::Living,
+            ..watched_player
+        };
+        let sq = camera_outline_query(&watched_strider, None, "minecraft:the_nether");
+        assert_eq!(sq.entity(), Some(77));
+        assert!(!sq.is_descending());
+        assert!(sq.can_stand_on_fluid("minecraft:empty", "minecraft:lava"));
     }
 
     fn add_entity(

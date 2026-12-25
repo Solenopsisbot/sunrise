@@ -7,11 +7,7 @@
 
 use super::scroll_panel::ScrollCore;
 use super::{ScreenWidget, WidgetTooltip};
-use crate::{
-    ClientHost, DrawContext, Gui3dError, Gui3dSubject, Gui3dView, GuiCanvas, GuiClipRefusal,
-    GuiDrawError, GuiEntity, GuiEntityError, GuiEntityView, Identifier, ItemKey, ItemStack, Scene,
-    SceneError, SceneView, Text, TextFormError, TooltipFont,
-};
+use crate::{ClientHost, DrawContext};
 
 /// Vanilla `OptionsList` row height in GUI pixels (`25` px for a `20` px widget plus `5` px gap).
 pub const DEFAULT_OPTIONS_ROW_HEIGHT: f32 = 25.0;
@@ -513,26 +509,23 @@ impl ScreenWidget for ContainerObjectSelectionList {
                 let h = entry.height.unwrap_or(default_row_h);
                 if y + h > viewport[1] && y < clip_bottom {
                     let local_mouse = [mouse[0] - row_x, mouse[1] - y];
-                    let mut offset_draw = OffsetDrawContext {
-                        inner: draw,
-                        offset: [row_x, y],
-                        clip: viewport,
-                    };
-                    for (c, child) in entry.children.iter_mut().enumerate() {
-                        if !child.visible() {
-                            continue;
+                    draw.translated([row_x, y], &mut |row: &mut dyn DrawContext| {
+                        for (c, child) in entry.children.iter_mut().enumerate() {
+                            if !child.visible() {
+                                continue;
+                            }
+                            let is_hovered = hovered_child == Some((r, c));
+                            let is_focused = focused_child == Some((r, c));
+                            child.render(
+                                host,
+                                row,
+                                local_mouse,
+                                is_hovered,
+                                is_focused,
+                                partial_tick,
+                            );
                         }
-                        let is_hovered = hovered_child == Some((r, c));
-                        let is_focused = focused_child == Some((r, c));
-                        child.render(
-                            host,
-                            &mut offset_draw,
-                            local_mouse,
-                            is_hovered,
-                            is_focused,
-                            partial_tick,
-                        );
-                    }
+                    });
                 }
                 y += h;
             }
@@ -789,222 +782,5 @@ impl ScreenWidget for ContainerObjectSelectionList {
         } else {
             self.set_focused_child(None);
         }
-    }
-}
-
-/// Translates 2D GUI coordinates for a child widget rendered inside a scrolled row, intersecting
-/// any child scissor with the enclosing viewport clip.
-struct OffsetDrawContext<'a> {
-    inner: &'a mut dyn DrawContext,
-    offset: [f32; 2],
-    clip: [f32; 4],
-}
-
-impl OffsetDrawContext<'_> {
-    #[inline]
-    fn pt(&self, p: [f32; 2]) -> [f32; 2] {
-        [p[0] + self.offset[0], p[1] + self.offset[1]]
-    }
-
-    #[inline]
-    fn rect(&self, r: [f32; 4]) -> [f32; 4] {
-        [r[0] + self.offset[0], r[1] + self.offset[1], r[2], r[3]]
-    }
-
-    fn intersect_clip(&self, r: [f32; 4]) -> [f32; 4] {
-        let x0 = r[0].max(self.clip[0]);
-        let y0 = r[1].max(self.clip[1]);
-        let x1 = (r[0] + r[2]).min(self.clip[0] + self.clip[2]);
-        let y1 = (r[1] + r[3]).min(self.clip[1] + self.clip[3]);
-        [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
-    }
-}
-
-impl DrawContext for OffsetDrawContext<'_> {
-    fn size(&self) -> [f32; 2] {
-        self.inner.size()
-    }
-
-    fn item_model(&mut self, item: ItemKey, model: &str, at: [f32; 2], size: f32) -> bool {
-        self.inner.item_model(item, model, self.pt(at), size)
-    }
-
-    fn quad(&mut self, points: [[f32; 2]; 4], argb: u32) {
-        let pts = points.map(|p| self.pt(p));
-        self.inner.quad(pts, argb);
-    }
-
-    fn fill(&mut self, rect: [f32; 4], argb: u32) {
-        self.inner.fill(self.rect(rect), argb);
-    }
-
-    fn fill_gradient(&mut self, rect: [f32; 4], top: u32, bottom: u32) {
-        self.inner.fill_gradient(self.rect(rect), top, bottom);
-    }
-
-    fn sprite(&mut self, name: &str, src: [f32; 4], dst: [f32; 4], tint: Option<u32>) -> bool {
-        self.inner.sprite(name, src, self.rect(dst), tint)
-    }
-
-    fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
-        self.inner.item(item, self.pt(at), size)
-    }
-
-    fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
-        self.inner.text(text, self.pt(at), argb, shadow);
-    }
-
-    fn text_with_font(
-        &mut self,
-        font: &Identifier,
-        text: &Text,
-        at: [f32; 2],
-        argb: u32,
-        shadow: bool,
-    ) -> Result<f32, TextFormError> {
-        self.inner
-            .text_with_font(font, text, self.pt(at), argb, shadow)
-    }
-
-    fn with_tooltip_font_raw(&self, font: &Identifier, f: &mut dyn FnMut(&dyn TooltipFont)) {
-        self.inner.with_tooltip_font_raw(font, f);
-    }
-
-    fn text_scaled(&mut self, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
-        self.inner
-            .text_scaled(text, self.pt(at), scale, argb, shadow);
-    }
-
-    fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
-        self.inner.item_stack(stack, self.pt(at), size)
-    }
-
-    fn draw_gui(
-        &mut self,
-        _draw: &mut dyn FnMut(&mut dyn GuiCanvas) -> Result<(), GuiDrawError>,
-    ) -> Result<(), GuiDrawError> {
-        Err(GuiDrawError::Unavailable)
-    }
-
-    fn gui_nine_slice(&mut self, sprite: &str, rect: [f32; 4], color: u32) {
-        self.inner.gui_nine_slice(sprite, self.rect(rect), color);
-    }
-
-    fn gui_tooltip(&mut self, lines: &[Text], at: [f32; 2]) -> Result<(), TextFormError> {
-        self.inner.gui_tooltip(lines, self.pt(at))
-    }
-
-    fn text_width(&self, text: &str) -> f32 {
-        self.inner.text_width(text)
-    }
-
-    fn fluid(&mut self, fluid: &str, at: [f32; 2], size: f32) {
-        self.inner.fluid(fluid, self.pt(at), size);
-    }
-
-    fn draw_scene(
-        &mut self,
-        rect: [f32; 4],
-        scene: &Scene,
-        view: SceneView,
-    ) -> Result<(), SceneError> {
-        let translated = [
-            rect[0] + self.offset[0],
-            rect[1] + self.offset[1],
-            rect[2] + self.offset[0],
-            rect[3] + self.offset[1],
-        ];
-        self.inner.draw_scene(translated, scene, view)
-    }
-
-    fn with_scissor(
-        &mut self,
-        rect: [f32; 4],
-        draw: &mut dyn FnMut(&mut dyn DrawContext),
-    ) -> Result<(), GuiClipRefusal> {
-        let clipped = self.intersect_clip(self.rect(rect));
-        let offset = self.offset;
-        let mut inner_cb = |ctx: &mut dyn DrawContext| {
-            let mut nested = OffsetDrawContext {
-                inner: ctx,
-                offset,
-                clip: clipped,
-            };
-            draw(&mut nested);
-        };
-        self.inner.with_scissor(clipped, &mut inner_cb)
-    }
-
-    fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
-        let mut shifted = view;
-        shifted.rect = [
-            shifted.rect[0] + self.offset[0],
-            shifted.rect[1] + self.offset[1],
-            shifted.rect[2] + self.offset[0],
-            shifted.rect[3] + self.offset[1],
-        ];
-        self.inner.entity(entity, shifted)
-    }
-
-    fn model_3d(&mut self, subject: Gui3dSubject<'_>, view: Gui3dView) -> Result<(), Gui3dError> {
-        let mut shifted = view;
-        shifted.at = self.pt(shifted.at);
-        self.inner.model_3d(subject, shifted)
-    }
-
-    fn draw_menu_background(&mut self, rect: [f32; 4], in_world: bool) {
-        self.inner.draw_menu_background(self.rect(rect), in_world);
-    }
-
-    fn draw_menu_background_with_piping(&mut self, rect: [f32; 4], in_world: bool, piping: bool) {
-        self.inner
-            .draw_menu_background_with_piping(self.rect(rect), in_world, piping);
-    }
-
-    fn scrolling_text(
-        &mut self,
-        text: &Text,
-        rect: [f32; 4],
-        argb: u32,
-    ) -> Result<(), TextFormError> {
-        self.inner.scrolling_text(text, self.rect(rect), argb)
-    }
-
-    fn ellipsize(&self, text: &Text, width: f32) -> Result<Text, TextFormError> {
-        self.inner.ellipsize(text, width)
-    }
-
-    fn wrap_text(&self, text: &Text, width: f32) -> Result<Vec<Text>, TextFormError> {
-        self.inner.wrap_text(text, width)
-    }
-
-    fn text_width_styled(&self, text: &Text) -> f32 {
-        self.inner.text_width_styled(text)
-    }
-
-    fn sprite_inscribed(&mut self, name: &str, rect: [f32; 4]) -> bool {
-        self.inner.sprite_inscribed(name, self.rect(rect))
-    }
-
-    fn sprite_whole(&mut self, name: &str, dst: [f32; 4], tint: Option<u32>) -> bool {
-        self.inner.sprite_whole(name, self.rect(dst), tint)
-    }
-
-    fn sprite_region(
-        &mut self,
-        name: &str,
-        src: [f32; 4],
-        dst: [f32; 4],
-        tint: Option<u32>,
-    ) -> bool {
-        self.inner.sprite_region(name, src, self.rect(dst), tint)
-    }
-
-    fn tiled_sprite(&mut self, sprite: &str, rect: [f32; 4], size: f32, argb: u32) -> bool {
-        self.inner.tiled_sprite(sprite, self.rect(rect), size, argb)
-    }
-
-    fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
-        self.inner.gui_draw_item_with(stack, self.pt(at), text);
     }
 }

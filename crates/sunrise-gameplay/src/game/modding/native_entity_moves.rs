@@ -34,7 +34,37 @@ pub(in crate::game::server_side) fn facing(yaw: f32) -> &'static str {
     BY_2D[((f64::from(yaw) / 90.0 + 0.5).floor() as i32 & 3) as usize]
 }
 
+/// Whether a mod's teleport can move `t` at all, whatever the place: the kinds
+/// `Entity.teleport` refuses (a wall-mounted entity and a dragon part).
+fn teleportable_target(t: Target) -> bool {
+    !matches!(
+        t,
+        Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
+    )
+}
+
 impl crate::game::ServerGame<'_> {
+    /// Check the same kind restrictions as the move without installing a parked level.
+    pub fn entity_can_change_level(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        entity: EntityRef,
+        to: mod_api::LevelRef,
+    ) -> Option<bool> {
+        if !self.server_level_handle_current(lp, to) {
+            return None;
+        }
+        let (t, from) = if let Some(t) = self.parked_entity_target(lp, entity) {
+            (t, self.server_resident_of(lp, entity)?.dim)
+        } else {
+            let t = self.native_entity_target(lp, entity)?;
+            (t, self.target_level(lp, t))
+        };
+        Some(
+            teleportable_target(t)
+                && (from.key() == to.dimension() || Self::can_teleport_between_levels(t)),
+        )
+    }
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off. With
     /// `rotation` (yaw, pitch in degrees) it also turns. False for a position
@@ -78,6 +108,11 @@ impl crate::game::ServerGame<'_> {
         };
         self.teleport_to_level(lp, t, dim, pos, rotation)
     }
+    /// A cast hook belongs to its caster and a knot to its fence.
+    fn can_teleport_between_levels(t: Target) -> bool {
+        !matches!(t, Target::Hook(_) | Target::Knot(_))
+    }
+
     /// Sends `t` to `pos` in `level`, motion kept: at once in its own level, else a raised mod transfer, or for a player the queued level teleport (true once raised; false without an actor or admissible level).
     pub fn teleport_to_level(
         &mut self,
@@ -94,6 +129,9 @@ impl crate::game::ServerGame<'_> {
                 self.restore_transition_motion(lp, t, motion);
             }
             return true;
+        }
+        if !Self::can_teleport_between_levels(t) {
+            return false;
         }
         if matches!(t, Target::Player | Target::Guest(_)) {
             return match self.teleport_across(
@@ -169,20 +207,10 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<Target> {
         let t = self.native_entity_target(lp, entity)?;
         if !in_bounds(pos)
-            || matches!(
-                t,
-                Target::Frame(_) | Target::Painting(_) | Target::DragonPart(_)
-            )
+            || !teleportable_target(t)
             || rotation.is_some_and(|r| {
-                !r.iter().all(|v| v.is_finite())
-                    || !matches!(
-                        t,
-                        Target::Player
-                            | Target::Guest(_)
-                            | Target::Mob(_)
-                            | Target::Other(_)
-                            | Target::General(_)
-                    )
+                // The transfer carries both angles on the entity base.
+                !r.iter().all(|v| v.is_finite()) || !stores_teleport_rotation(t)
             })
         {
             return None;
@@ -978,6 +1006,11 @@ use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCo
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt5 as _;
 
+/// A hook and a knot have no independently writable rotation.
+fn stores_teleport_rotation(t: Target) -> bool {
+    !matches!(t, Target::Hook(_) | Target::Knot(_))
+}
+
 #[cfg(any(test, feature = "parity-fixtures"))]
 pub(in crate::game) mod tests {
     #[cfg(test)]
@@ -1368,6 +1401,40 @@ pub(in crate::game) mod tests {
                 "{}",
                 input["name"]
             );
+        }
+    }
+    #[test]
+    fn teleport_rotation_supports_transferred_bodies_but_not_hooks_or_knots() {
+        use super::Target;
+        for target in [
+            Target::Player,
+            Target::Guest(1),
+            Target::Mob(2),
+            Target::Item(3),
+            Target::Orb(4),
+            Target::Projectile(5),
+            Target::Stand(6),
+            Target::Boat(7),
+            Target::Cart(8),
+            Target::Other(9),
+            Target::Fangs(10),
+            Target::Crystal(11),
+            Target::Dragon(12),
+            Target::Tnt(13),
+            Target::Cushion(14),
+            Target::Falling(15),
+            Target::Rocket(16),
+            Target::Trident(17),
+            Target::Spawner(18),
+            Target::Cloud(19),
+            Target::Bolt(20),
+            Target::General(21),
+            Target::Eye(22),
+        ] {
+            assert!(super::stores_teleport_rotation(target), "{target:?}");
+        }
+        for no_rotation in [Target::Hook(1), Target::Knot(2)] {
+            assert!(!super::stores_teleport_rotation(no_rotation));
         }
     }
 }

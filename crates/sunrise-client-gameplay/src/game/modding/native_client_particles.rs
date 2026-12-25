@@ -48,6 +48,9 @@ impl ClientGame<'_> {
         {
             return false;
         }
+        let Some(options) = self.resolved_particle_options(lp, options) else {
+            return false;
+        };
         // The limiter's roll draws the level random: inside a part's `animate_tick`, the one
         // the part holds as `event.random`.
         self.with_lent_level_random(|game| {
@@ -59,7 +62,7 @@ impl ClientGame<'_> {
             game.client
                 .particles
                 .0
-                .add_with(Some(&level), options, at, velocity, false, false);
+                .add_with(Some(&level), &options, at, velocity, false, false);
         });
         true
     }

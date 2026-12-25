@@ -2614,6 +2614,16 @@ impl crate::game::ServerGame<'_> {
         pos: [i32; 3],
         stack: Option<&ItemStack>,
     ) -> Result<(), mod_api::TriggerCriterionError> {
+        self.trigger_block_use_state(lp, name, pos, stack, None)
+    }
+    pub(in crate::game) fn trigger_block_use_state(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        name: &str,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+        state_override: Option<sunrise_world::registry::BlockStateId>,
+    ) -> Result<(), mod_api::TriggerCriterionError> {
         #[cfg(any(test, feature = "test-support"))]
         block_use_recording::record(name, stack);
         if self.server.players.actor_fake() || self.no_player_here(lp) {
@@ -2633,7 +2643,9 @@ impl crate::game::ServerGame<'_> {
         let in_bounds = lp.common.lv.world.shape.contains_y(y)
             && column.0.abs().max(column.1.abs()) <= MAX_CHUNK_COORDINATE;
         let registry = self.common.pack.assets.registry;
-        let state = if !in_bounds {
+        let state = if let Some(state) = state_override {
+            Some(state)
+        } else if !in_bounds {
             registry.default_state("minecraft:void_air")
         } else if self.load_full_column(lp, column) {
             lp.common

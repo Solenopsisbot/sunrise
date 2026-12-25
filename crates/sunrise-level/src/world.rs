@@ -19,6 +19,7 @@ mod extra_models;
 pub mod loan;
 mod path_type_cache;
 mod pending_entity;
+mod tint_data;
 pub use pending_entity::{EntityLoadReason, EntityReadGen, LoadedEntityChunk, PendingEntity};
 
 mod modified;
@@ -314,6 +315,12 @@ impl WatchedWrite {
     }
 }
 
+/// The codec and biome generation rules of the generator selected for this level.
+pub struct LevelGenerator {
+    pub id: Identifier,
+    pub biome_settings: sunrise_world::worldgen::live::GeneratorBiomeSettings,
+}
+
 pub struct World {
     // Initialized only for a logical server level, then borrowed by every AI worker.
     path_type_cache: OnceLock<path_type_cache::PathTypeCache>,
@@ -338,9 +345,8 @@ pub struct World {
     /// chunks hold `shape.column()`.
     pub shape: LevelShape,
     pub fast_lava: bool,
-    /// The id of the chunk generator the server built this level with, as
-    /// `BuiltInRegistries.CHUNK_GENERATOR` names its codec; None on a client.
-    pub generator_type: Option<Identifier>,
+    /// The server's active generator, absent on a client.
+    pub generator: Option<LevelGenerator>,
     pub chunks: crate::chunk_map::ChunkMap,
     /// The light the columns that left the level keep (`light_border.rs`).
     pub(crate) border: crate::fast_hash::FxHashMap<(i32, i32), crate::light_border::Border>, // LOOKUP
@@ -602,7 +608,7 @@ impl World {
             revision: 0,
             air,
             fast_lava: false,
-            generator_type: None,
+            generator: None,
             dirty_sections: Default::default(),
             dirty_light: Default::default(),
             light_edits: Vec::new(),
@@ -1414,8 +1420,8 @@ impl World {
         self.capability_generations.unload_chunk(key);
         let chunk = self.chunks.remove(&key)?;
         self.chunk_resends.remove(&key);
-        // A surviving quad may join across any side or corner of the dropped column.
-        for &cell in chunk.connection_groups.keys() {
+        // A surviving quad or cross-border tint source may read any side or corner of the dropped column.
+        for &cell in chunk.connection_groups.keys().chain(chunk.tint_data.keys()) {
             let (x, y, z) = chunk.dynamic_cell_coords(cell);
             if x == 0 || x == 15 || z == 0 || z == 15 {
                 self.mark_remesh_at(

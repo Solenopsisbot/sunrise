@@ -147,6 +147,25 @@ pub enum DatapackFieldKind {
     },
     /// A text component (`ComponentSerialization.CODEC`) decoded into [`DatapackVanillaValue::TextComponent`], read with [`DatapackValue::as_text_component`].
     TextComponent,
+    /// A vanilla block state (`BlockState.CODEC`: a block id, or `{"id": ..., "properties": {...}}`),
+    /// decoded by the same engine codec the game's own features read (`minecraft:ore`'s
+    /// `targets[].state`). Decodes to [`DatapackValue::Vanilla`]
+    /// ([`DatapackVanillaValue::BlockState`]), read with [`DatapackValue::as_block_state`]. A
+    /// field of this kind has no default: its value is the entry's own. Only a configured
+    /// feature's config decodes one, against the feature catalog's block bindings: a datapack
+    /// registry entry that declares one is refused at load.
+    BlockState,
+    /// A vanilla `RuleTest` (`RuleTest.CODEC`: `always_true`, `block_match`, `blockstate_match`,
+    /// `tag_match`, `random_block_match`, `random_blockstate_match`, `height_match`, `not`,
+    /// `all_of`, `any_of`), decoded by the same engine codec the game's own features read
+    /// (`minecraft:ore`'s `targets[].target`). Decodes to [`DatapackValue::Vanilla`]
+    /// ([`DatapackVanillaValue::RuleTest`]), read with [`DatapackValue::as_rule_test`] and
+    /// evaluated against a position through
+    /// [`FeatureContext::rule_test`](crate::FeatureContext::rule_test). A field of this kind has
+    /// no default: its value is the entry's own. Only a configured feature's config decodes one,
+    /// against the feature catalog's block bindings: a datapack registry entry that declares one
+    /// is refused at load.
+    RuleTest,
 }
 
 /// Why reading or evaluating a decoded vanilla datapack value handle failed.
@@ -326,6 +345,23 @@ impl HolderSetValue {
     }
 }
 
+/// An opaque handle to a decoded vanilla `RuleTest` (`RuleTest.CODEC`) from one datapack load, or
+/// from one configured feature's config.
+///
+/// Copy this out of `LevelRef::datapack_read` (or `FeatureContext::config`) and evaluate it with
+/// [`FeatureContext::rule_test`](crate::FeatureContext::rule_test): a feature runs on a worldgen
+/// worker with no `Host`, so the position and the caller's random come from its context. After
+/// `/reload` (or a client snapshot swap), handles from the earlier load return
+/// [`DatapackValueError::Stale`](crate::DatapackValueError::Stale) rather than panicking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sunrise_mod_api_macros::Wire)]
+// exhaustive: opaque handle with private fields; only the game binds live handles
+pub struct RuleTestValue {
+    generation: u64,
+    index: u32,
+}
+
+vanilla_value_handle!(RuleTestValue);
+
 /// Engine-supplied decoder for vanilla datapack value kinds, exported through `__private`
 /// for `DatapackCandidate::build` and `rebind_datapack_vanilla_values`.
 pub trait VanillaValueDecoder {
@@ -345,6 +381,10 @@ pub trait VanillaValueDecoder {
     fn decode_block_predicate(&mut self, json: &str) -> Result<BlockPredicateValue, String>;
     /// Decode `RegistryCodecs.homogeneousList(registry)` (`minecraft:block`).
     fn decode_holder_set(&mut self, registry: &str, json: &str) -> Result<HolderSetValue, String>;
+    /// Decode `BlockState.CODEC` into one of this game's block states.
+    fn decode_block_state(&mut self, json: &str) -> Result<crate::BlockState, String>;
+    /// Decode `RuleTest.CODEC`.
+    fn decode_rule_test(&mut self, json: &str) -> Result<RuleTestValue, String>;
     /// Decode `ComponentSerialization.CODEC`'s canonical JSON into the API's [`Text`].
     fn decode_text_component(&mut self, json: &str) -> Result<Text, String>;
 }
@@ -363,6 +403,12 @@ impl VanillaValueDecoder for NoVanillaValueDecoder {
         Err("vanilla value kinds require an engine decoder".into())
     }
     fn decode_holder_set(&mut self, _: &str, _: &str) -> Result<HolderSetValue, String> {
+        Err("vanilla value kinds require an engine decoder".into())
+    }
+    fn decode_block_state(&mut self, _: &str) -> Result<crate::BlockState, String> {
+        Err("vanilla value kinds require an engine decoder".into())
+    }
+    fn decode_rule_test(&mut self, _: &str) -> Result<RuleTestValue, String> {
         Err("vanilla value kinds require an engine decoder".into())
     }
     fn decode_text_component(&mut self, _: &str) -> Result<Text, String> {
@@ -517,7 +563,7 @@ pub enum DatapackValue {
         /// The variant's fields.
         fields: Vec<(String, DatapackValue)>,
     },
-    /// A boxed vanilla codec value (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`).
+    /// A boxed vanilla codec value.
     Vanilla(Box<DatapackVanillaValue>),
 }
 
@@ -560,6 +606,21 @@ pub enum DatapackVanillaValue {
     TextComponent {
         /// The decoded component.
         text: Box<Text>,
+    },
+    /// A [`DatapackFieldKind::BlockState`]; `None` while the value carries only its JSON (a
+    /// snapshot before the receiving side binds it, or after a client's table is swapped).
+    BlockState {
+        /// Canonical JSON text (synced over snapshots and re-decoded on clients).
+        json: String,
+        /// The decoded state.
+        value: Option<crate::BlockState>,
+    },
+    /// A [`DatapackFieldKind::RuleTest`].
+    RuleTest {
+        /// Canonical JSON text (synced over snapshots and re-decoded on clients).
+        json: String,
+        /// The handle into this load's decoded table.
+        value: RuleTestValue,
     },
 }
 
@@ -646,6 +707,29 @@ impl DatapackValue {
         match self {
             Self::Vanilla(vanilla) => match vanilla.as_ref() {
                 DatapackVanillaValue::HolderSet { value, .. } => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The state of a [`DatapackFieldKind::BlockState`]: `None` for any other kind, and for a
+    /// value that carries only its JSON before the receiving side decodes it.
+    pub fn as_block_state(&self) -> Option<crate::BlockState> {
+        match self {
+            Self::Vanilla(vanilla) => match vanilla.as_ref() {
+                DatapackVanillaValue::BlockState { value, .. } => *value,
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The handle of a [`DatapackFieldKind::RuleTest`].
+    pub fn as_rule_test(&self) -> Option<RuleTestValue> {
+        match self {
+            Self::Vanilla(vanilla) => match vanilla.as_ref() {
+                DatapackVanillaValue::RuleTest { value, .. } => Some(*value),
                 _ => None,
             },
             _ => None,
@@ -800,7 +884,8 @@ pub enum DatapackRegistrationError {
     InvalidFieldName,
     /// A field's kind is unusable (invalid bounds, nested optional, malformed reference/dispatch, empty variant registry, or non-block holder set).
     InvalidFieldKind,
-    /// A default is not a value of its field's kind, or is out of its bounds.
+    /// A default is not a value of its field's kind, or is out of its bounds, or a `BlockState`
+    /// or `RuleTest` field has one (each takes its value from the entry's JSON).
     InvalidDefault,
     /// A default's map has two keys naming the same key once ids are normalised.
     DuplicateKey,
@@ -973,7 +1058,8 @@ pub enum DatapackDecodeError {
         /// The id it names, normalised.
         id: String,
     },
-    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`, `HolderSet` or `TextComponent`) whose JSON the engine codec refused.
+    /// A vanilla value kind (`IntProvider`, `BlockStateProvider`, `BlockPredicate`,
+    /// `HolderSet`, `BlockState`, `RuleTest` or `TextComponent`) whose JSON the engine's vanilla codec refused.
     InvalidVanillaValue {
         /// The offending value's path (`behavior.blocks_to_grow`).
         field: String,
@@ -1070,7 +1156,11 @@ impl DatapackFieldKind {
                 !key.is_empty() && check_dispatch_variants(key, variants)?
             }
             Self::IntProvider { min, max } => min <= max,
-            Self::BlockStateProvider | Self::BlockPredicate | Self::TextComponent => true,
+            Self::BlockStateProvider
+            | Self::BlockPredicate
+            | Self::BlockState
+            | Self::RuleTest
+            | Self::TextComponent => true,
             Self::HolderSet { registry } => registry == "minecraft:block",
         };
         if ok {
@@ -1150,6 +1240,16 @@ impl DatapackFieldKind {
                     ..
                 } if value_registry == registry && serde_json::from_str::<Value>(json).is_ok()
             ),
+            (Self::BlockState, DatapackValue::Vanilla(vanilla)) => matches!(
+                vanilla.as_ref(),
+                DatapackVanillaValue::BlockState { json, .. }
+                    if serde_json::from_str::<Value>(json).is_ok()
+            ),
+            (Self::RuleTest, DatapackValue::Vanilla(vanilla)) => matches!(
+                vanilla.as_ref(),
+                DatapackVanillaValue::RuleTest { json, .. }
+                    if serde_json::from_str::<Value>(json).is_ok()
+            ),
             (Self::TextComponent, DatapackValue::Vanilla(vanilla)) => matches!(
                 vanilla.as_ref(),
                 DatapackVanillaValue::TextComponent { text } if text.validate().is_ok()
@@ -1172,6 +1272,8 @@ impl DatapackFieldKind {
             Self::BlockStateProvider => "block state or block state provider",
             Self::BlockPredicate => "block predicate object",
             Self::HolderSet { .. } => "block id, tag, or list",
+            Self::BlockState => "block state object",
+            Self::RuleTest => "rule test object",
             Self::TextComponent => "text component",
         }
     }
@@ -1264,6 +1366,16 @@ pub(crate) fn check_schema(fields: &[DatapackField]) -> Result<(), DatapackRegis
         field.kind.check()?;
         if matches!(field.kind, DatapackFieldKind::Optional { .. }) && field.default.is_some() {
             // An optional field has no default: `with_default` is the field with one.
+            return Err(DatapackRegistrationError::InvalidDefault);
+        }
+        if field.default.is_some()
+            && matches!(
+                field.kind,
+                DatapackFieldKind::BlockState | DatapackFieldKind::RuleTest
+            )
+        {
+            // A block state and a rule test are decoded from the entry's own JSON; neither has a
+            // value a schema can write, so neither has a default.
             return Err(DatapackRegistrationError::InvalidDefault);
         }
         if field.default.as_ref().is_some_and(repeats_a_key) {
@@ -1578,6 +1690,8 @@ fn preflight_kind(
         | DatapackFieldKind::IntProvider { .. }
         | DatapackFieldKind::BlockStateProvider
         | DatapackFieldKind::BlockPredicate
+        | DatapackFieldKind::BlockState
+        | DatapackFieldKind::RuleTest
         | DatapackFieldKind::TextComponent => Ok(()),
     }
 }
@@ -1646,6 +1760,8 @@ fn preflight_value(
             match vanilla.as_ref() {
                 DatapackVanillaValue::IntProvider { json, .. }
                 | DatapackVanillaValue::BlockStateProvider { json, .. }
+                | DatapackVanillaValue::BlockState { json, .. }
+                | DatapackVanillaValue::RuleTest { json, .. }
                 | DatapackVanillaValue::BlockPredicate { json, .. } => {
                     budget.bytes(json.len() as u64).map_err(too_large)
                 }
@@ -1819,6 +1935,8 @@ fn kind_has_vanilla(kind: &DatapackFieldKind) -> bool {
         DatapackFieldKind::IntProvider { .. }
         | DatapackFieldKind::BlockStateProvider
         | DatapackFieldKind::BlockPredicate
+        | DatapackFieldKind::BlockState
+        | DatapackFieldKind::RuleTest
         | DatapackFieldKind::HolderSet { .. }
         | DatapackFieldKind::TextComponent => true,
         DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
@@ -1887,6 +2005,28 @@ pub(super) fn bind_vanilla_values(
             }
             Ok(())
         }
+        (DatapackFieldKind::BlockState, DatapackValue::Vanilla(vanilla)) => {
+            if let DatapackVanillaValue::BlockState { json, value } = vanilla.as_mut() {
+                *value = Some(decoder.decode_block_state(json).map_err(|reason| {
+                    DatapackDecodeError::InvalidVanillaValue {
+                        field: path.to_owned(),
+                        reason,
+                    }
+                })?);
+            }
+            Ok(())
+        }
+        (DatapackFieldKind::RuleTest, DatapackValue::Vanilla(vanilla)) => {
+            if let DatapackVanillaValue::RuleTest { json, value } = vanilla.as_mut() {
+                *value = decoder.decode_rule_test(json).map_err(|reason| {
+                    DatapackDecodeError::InvalidVanillaValue {
+                        field: path.to_owned(),
+                        reason,
+                    }
+                })?;
+            }
+            Ok(())
+        }
         (DatapackFieldKind::Optional { .. }, DatapackValue::Absent) => Ok(()),
         (DatapackFieldKind::Optional { of }, value) => {
             bind_vanilla_values(of, value, path, decoder)
@@ -1934,6 +2074,8 @@ pub(super) fn unbind_vanilla_values(value: &mut DatapackValue) {
                 *value = BlockPredicateValue::UNBOUND;
             }
             DatapackVanillaValue::HolderSet { value, .. } => *value = HolderSetValue::UNBOUND,
+            DatapackVanillaValue::BlockState { value, .. } => *value = None,
+            DatapackVanillaValue::RuleTest { value, .. } => *value = RuleTestValue::UNBOUND,
             // A component arrives decoded and holds no load-bound handle.
             DatapackVanillaValue::TextComponent { .. } => {}
         },
@@ -2219,13 +2361,13 @@ pub(crate) fn decode_record(
     fields: &[DatapackField],
     object: &serde_json::Map<String, Value>,
     metadata: RecordMetadata<'_>,
+    decoder: &mut dyn VanillaValueDecoder,
 ) -> Result<DatapackEntry, DatapackDecodeError> {
     let object: Vec<_> = object
         .iter()
         .map(|(k, v)| (k.clone(), Json::of(v)))
         .collect();
-    decode_fields(fields, &object, metadata, "", &mut NoVanillaValueDecoder)
-        .map(|values| DatapackEntry { values })
+    decode_fields(fields, &object, metadata, "", decoder).map(|values| DatapackEntry { values })
 }
 
 /// A record's fields at `path` (empty for an entry's own).
@@ -2454,6 +2596,33 @@ fn decode_value(
                 },
             )))
         }
+        DatapackFieldKind::BlockState => {
+            let text = json.to_canonical_json();
+            let value = decoder.decode_block_state(&text).map_err(|reason| {
+                DatapackDecodeError::InvalidVanillaValue {
+                    field: name(),
+                    reason,
+                }
+            })?;
+            Ok(DatapackValue::Vanilla(Box::new(
+                DatapackVanillaValue::BlockState {
+                    json: text,
+                    value: Some(value),
+                },
+            )))
+        }
+        DatapackFieldKind::RuleTest => {
+            let text = json.to_canonical_json();
+            let value = decoder.decode_rule_test(&text).map_err(|reason| {
+                DatapackDecodeError::InvalidVanillaValue {
+                    field: name(),
+                    reason,
+                }
+            })?;
+            Ok(DatapackValue::Vanilla(Box::new(
+                DatapackVanillaValue::RuleTest { json: text, value },
+            )))
+        }
         DatapackFieldKind::TextComponent => {
             let text = decoder
                 .decode_text_component(&json.to_canonical_json())
@@ -2638,13 +2807,13 @@ pub(crate) mod tests {
         );
 
         let feature = json!({"type":"example:crystal"});
-        assert!(decode_feature_config(&[], &feature).is_ok());
+        assert!(decode_feature_config(&[], &feature, &mut NoVanillaValueDecoder).is_ok());
         let schema = [DatapackField::required(
             "type",
             DatapackFieldKind::Identifier,
         )];
         assert_eq!(
-            decode_feature_config(&schema, &feature)
+            decode_feature_config(&schema, &feature, &mut NoVanillaValueDecoder)
                 .unwrap()
                 .get("type"),
             Some(&DatapackValue::Text("example:crystal".into()))
@@ -4196,6 +4365,12 @@ pub(crate) mod tests {
                 self.generation,
                 self.take_index(json)?,
             ))
+        }
+        fn decode_block_state(&mut self, json: &str) -> Result<crate::BlockState, String> {
+            Err(format!("the stub decodes no block state: {json}"))
+        }
+        fn decode_rule_test(&mut self, json: &str) -> Result<RuleTestValue, String> {
+            Err(format!("the stub decodes no rule test: {json}"))
         }
         fn decode_text_component(&mut self, json: &str) -> Result<Text, String> {
             self.take_index(json)?;

@@ -1,0 +1,3 @@
+ids = ["handle:LivingRef::tick_down_effect", "type:ActiveEffect.hidden"]
+why = "Adds effect-duration ticking that promotes the hidden effect chain with vanilla effect semantics."
+migrate = "Rebuild against this SDK and use LivingHost::tick_down_effect for duration changes."

@@ -119,6 +119,7 @@ impl sunrise_sim::motion::SideLevel for GameSide<'_> {
         let borrows = &self.hit_borrows;
         Some(sunrise_sim::health::HitReads {
             epoch: self.level?.epoch(),
+            behaviours: self.behaviours,
             living_types: borrows.living_types,
             attributes: borrows.attributes,
             player_effects: Some(borrows.player_effects),
@@ -154,6 +155,10 @@ impl sunrise_sim::motion::SideLevel for GameSide<'_> {
         crate::game::native_block_entity_read::world_block_entity_data(
             world, registry, self.items, entity,
         )
+    }
+
+    fn dimension_id(&self) -> Option<&'static str> {
+        Some(self.dim.id())
     }
 
     fn world_epoch(&self) -> Option<WorldEpoch> {

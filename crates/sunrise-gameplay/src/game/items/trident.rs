@@ -819,6 +819,7 @@ impl crate::game::ServerGame<'_> {
             let from = pos;
             let flight = vel;
             let clip = clip_block_hit(
+                sunrise_world::entity_obstruction::EntityIdentity(u64::from(id)),
                 &lp.common.lv.world,
                 self.common.res.facts(),
                 self.common.collision,

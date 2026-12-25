@@ -119,6 +119,13 @@ pub enum BlockClass {
     /// speleothems, pointed dripstone and sulfur spikes, which are `Fallable` without being a
     /// `FallingBlock`.
     Fallable,
+    /// `LiquidBlock`: the still and flowing water and lava blocks a fluid body is made of. A liquid
+    /// block is a [`BucketPickup`](BlockStates::is_bucket_pickup), not a
+    /// [`LiquidBlockContainer`](BlockStates::is_liquid_block_container).
+    Liquid,
+    /// `BubbleColumnBlock`: the bubble column soul sand or a magma block raises through water. It
+    /// is a [`BucketPickup`](BlockStates::is_bucket_pickup) too.
+    BubbleColumn,
 }
 
 /// An invalid constraint, identifying its index in the supplied list.
@@ -363,6 +370,9 @@ macro_rules! impl_block_states_without_tables {
                     Err(LevelReadError::Unavailable)
                 }
                 fn block_state_is_liquid_block_container(&self, _: BlockState) -> Option<bool> {
+                    None
+                }
+                fn block_state_is_bucket_pickup(&self, _: BlockState) -> Option<bool> {
                     None
                 }
                 fn block_state_is_simple_waterlogged(&self, _: BlockState) -> Option<bool> {
@@ -719,6 +729,13 @@ impl BlockStates<'_> {
     /// engine's classification of the block, never a tag. None as for `replaceable`.
     pub fn is_liquid_block_container(&self, state: BlockState) -> Option<bool> {
         self.backend.block_state_is_liquid_block_container(state)
+    }
+    /// Whether `state`'s block is a `BucketPickup` (Java's `instanceof`), a block an empty bucket
+    /// picks up: the two liquids ([`BlockClass::Liquid`]), the bubble column
+    /// ([`BlockClass::BubbleColumn`]) and powder snow. The engine's classification of the block,
+    /// never a tag. None as for `replaceable`.
+    pub fn is_bucket_pickup(&self, state: BlockState) -> Option<bool> {
+        self.backend.block_state_is_bucket_pickup(state)
     }
     /// Whether `state`'s block is a `SimpleWaterloggedBlock` (Java's `instanceof`): a block with a
     /// `waterlogged` property that water fills and a bucket empties (slabs, stairs, fences,

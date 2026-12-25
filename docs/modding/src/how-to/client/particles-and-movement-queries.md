@@ -24,6 +24,10 @@ layer particle sprites and resource-pack and stack-component overrides. It retur
 Setup, Reloading and World. Resolve again after resource reloads.
 It allocates a sprite list only when called; it adds no per-tick work.
 
+For an item-shedding effect that should be its own particle type, register a
+`ParticleType<ItemStack>` and bind vanilla's item-fragment provider to it (see
+[item-fragment particles](#item-fragment-particles)); spawn it with `ty.options(stack)`.
+
 ### Changing particles as they are added
 
 `client_particle_add` (vanilla's `ClientLevel.doAddParticle`) sees every particle the client is
@@ -157,6 +161,64 @@ old sprite generation, then binds the factories again.
 without skylight always reads zero on the sky layer. An absent chunk or a position above the build height
 reads full sky where present and no block light; below a loaded column both layers read zero.
 
+### Item-fragment particles
+
+To shed a stack's crumbs under your own type — its own key and `/particle` name, its own
+limiter flag, its own codecs — register a `ParticleType<ItemStack>` and bind vanilla's
+item-fragment provider (`BreakingItemParticle.Provider`, NeoForge's
+`registerSpecial(type, new BreakingItemParticle.Provider())` over `ItemParticleOption`):
+
+```rust,ignore
+// In Hooks::register: vanilla's ItemParticleOption shape, `{item: "minecraft:apple"}`.
+let crumb = registrar.register_particle_type(
+    "example:crumb", false,
+    ParticleMapCodec::new(
+        |fields, registries| {
+            let Some(Tag::String(item)) = fields.get(&"item".into()) else {
+                return Err("item is required".into());
+            };
+            let id = Identifier::parse_namespaced(&item.to_string_lossy())
+                .ok_or("item must be a namespaced id")?;
+            registries.item(&id).map(ItemStack::of).ok_or_else(|| format!("unknown item {id}"))
+        },
+        |stack, registries| {
+            let id = registries.item_id(stack.item()).ok_or("unknown item")?;
+            Ok(Compound::from([("item".into(), Tag::String(id.into()))]))
+        },
+    ),
+    ParticleStreamCodec::item_stack(),
+);
+
+// In Hooks::register_particle_providers:
+event.providers.register_special_item(crumb);
+```
+
+Use `ParticleStreamCodec::item_stack()` (not `ParticleStreamCodec::wire()`) so multiplayer sends
+encode the stack by canonical item identifier, count, damage and component patch rather than local
+`ItemKey` slot indices that can differ across peers.
+
+Each spawn draws one small tumbling crumb of the stack the options carry, reusing Sunrise's
+existing `minecraft:item` (`BreakingItemParticle`) path for crumb shape, motion, reload and
+missing-sprite behavior: the client resolves the stack's ground model when the particle spawns, so
+resource packs and the stack's component overrides choose the sprites. The item-fragment provider
+does not need or use an `assets/<namespace>/particles/<path>.json` sprite set (pack loading still
+scans any `particles/*.json` files present in resource packs). It gets no `create_particle`
+callback of its own, keeps its registered custom key through `client_particle_add` and Polytone
+matching (so `minecraft:item` listeners and overrides do not catch it), and draws its crumbs
+untinted; a tinted crumb is an explicit sprite list
+([tinting an item crumb](#tinting-an-item-crumb)).
+
+Spawn it with `ty.options(stack)` from a client hook, or send it from a server half with
+`LevelWriteHost::send_particles`; `ParticleOptions::item_stack(ty.key(), stack)` builds the same
+request whichever side you are on. The stack travels through the type's own stream codec, so the
+type must be side `both`. Unregistered keys, keys registered with a non-`ItemStack` options type,
+and invalid or oversized stacks are refused and return `false`. A GUI scene draws no item
+fragment: both `ty.options(stack)` and `ParticleOptions::item_stack(ty.key(), stack)` convert
+without item tables and are refused as `SceneError::BadParticle`.
+
+A type takes one provider: registering a sprite set or the item-fragment provider for the same
+type later replaces the earlier binding, and a refused listener binds none.
+
 ### Extracting your own quads
 
 `CustomParticle::extract` runs for each live particle whose current center is in the world
@@ -188,7 +250,7 @@ fn extract(&self, particle: &dyn ParticleView, view: &ParticleExtractView,
         quad.layer = ParticleBlend::Opaque;
         quad.center = [center[0] + offset, center[1], center[2]];
         quad.rotation = rotation;
-        quad.half_size = particle.size();
+        quad.half_extent = [particle.size(); 2];
         quad.frame = particle.sprite_index() as u32;
         quad.color = 0xffcceeff;
         quad.light_coords = view.light_coords;
@@ -198,7 +260,9 @@ fn extract(&self, particle: &dyn ParticleView, view: &ParticleExtractView,
 ```
 
 Centers are camera-relative and rotations are XYZW quaternions; the renderer does not normalize
-rotations. Each `frame` is an existing index into the bind-time sprite list. UVs are local to that
+rotations. `half_extent` holds a half-width and a half-height, each along the quad's own axis
+before the rotation turns it, so `[0.1, 4.0]` is a beam 0.2 blocks wide and 8 blocks long that keeps
+those proportions at any angle. Each `frame` is an existing index into the bind-time sprite list. UVs are local to that
 sprite: `[0.0, 0.0, 1.0, 1.0]` selects it whole. `color` is `0xAARRGGBB`; for packed light use the
 view's value or vanilla's `LightCoordsUtil.pack`/`smoothPack` layout. The explicit layer wins over
 the group's blend. Opaque quads replace covered pixels after the alpha cut; translucent quads
@@ -232,6 +296,11 @@ The packet carries the stack, not sprite names. Each client resolves its ground 
 with seed 0, as in `ClientHost::item_particle_options`, so the client's resources and
 the stack's components choose the particle sprites. The explicit sprite list in
 `ParticleOptions::item` is for local rendering, not server sends.
+
+Sending a registered item-fragment type's key works the same way: the stack is that
+type's value, so it travels through the type's own stream codec inside the mod particle
+envelope, and a vanilla client is sent nothing. See
+[item-fragment particles](#item-fragment-particles).
 
 Block, block-marker, falling-dust, dust-pillar and block-crumble requests need a valid
 block state argument. Server sends refuse trail and vibration requests. For local vibration

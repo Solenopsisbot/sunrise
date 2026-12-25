@@ -658,6 +658,8 @@ pub fn client_fluid_step(
     own: Option<i32>,
     fx: &mut Vec<sunrise_sim::mobs::MobEvent>,
 ) -> Option<(bool, bool)> {
+    m.extra.client_sprint_particle =
+        fluids.is_some() && !base.is_removed() && m.can_spawn_sprint_particle(base, synced);
     if let Some(name) = standing {
         m.standing_on = Some(name);
     }

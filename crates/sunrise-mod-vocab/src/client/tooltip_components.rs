@@ -221,6 +221,10 @@ pub trait TooltipFont {
 
     /// Wrap `text` to `max_width` GUI pixels (`Font.split`).
     fn split(&self, text: &Text, max_width: i32) -> Result<Vec<Text>, TextFormError>;
+
+    /// `Font.isBidirectional`: whether the active language reads right to left, so a
+    /// component lays its pieces out from the right. False for the default language.
+    fn is_right_to_left(&self) -> bool;
 }
 
 /// A client-side tooltip component that measures and draws itself (vanilla `ClientTooltipComponent`).
@@ -745,6 +749,10 @@ mod tests {
 
         fn split(&self, _text: &Text, _max_width: i32) -> Result<Vec<Text>, TextFormError> {
             Ok(vec![Text::literal("a"), Text::literal("b")])
+        }
+
+        fn is_right_to_left(&self) -> bool {
+            false
         }
     }
 

@@ -673,6 +673,7 @@ pub fn build_with_conditions(
         || !plan.effects.is_empty()
         || !plan.fluids.is_empty()
         || !plan.entity_types.is_empty()
+        || !plan.living_entity_types.is_empty()
         || !plan.block_entity_types.is_empty()
         || !plan.menu_types.is_empty()
     {
@@ -777,7 +778,8 @@ pub fn resource_root_with_conditions(
     conditions: &sunrise_world::conditions::LoadConditions,
 ) -> Result<PathBuf> {
     check_namespace_clashes(mods)?;
-    let has_content = mods.iter().any(contributes_tables_or_data);
+    let has_content = mods.iter().any(contributes_tables_or_data)
+        || !mod_api::__private::living_entity_type_declarations().is_empty();
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());
     }

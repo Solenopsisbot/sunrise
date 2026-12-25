@@ -375,6 +375,7 @@ fn carry_over(
     });
     to_base.fall_distance = from_base.fall_distance;
     to.hurt_time = from.hurt_time;
+    to.hurt_animation_time = from.hurt_animation_time;
     to_base.flags.set(
         BaseFlags::ON_GROUND,
         from_base.flags.contains(BaseFlags::ON_GROUND),

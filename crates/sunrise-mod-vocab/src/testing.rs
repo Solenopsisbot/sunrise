@@ -42,10 +42,20 @@ pub fn fresh_case_command(name: &str, flag: &str, case: &str) -> std::process::C
     command
 }
 
+#[path = "testing/client_input.rs"]
+mod client_input;
+
+#[path = "testing/effects.rs"]
+mod effects;
+
 // hidden: only the engine's test platform installs these fixture callbacks.
+#[path = "testing/data_maps.rs"]
+mod data_maps;
 #[doc(hidden)]
 #[path = "testing/engine_platform.rs"]
 pub mod engine_platform;
+#[path = "testing/game_rules.rs"]
+mod game_rules;
 #[path = "testing/journal.rs"]
 mod journal;
 #[path = "testing/level.rs"]
@@ -56,6 +66,8 @@ mod menus;
 mod payloads;
 #[path = "testing/players.rs"]
 mod players;
+#[path = "testing/recipes.rs"]
+mod recipes;
 #[path = "testing/registries.rs"]
 mod registries;
 #[path = "testing/scratch.rs"]
@@ -63,29 +75,38 @@ mod scratch;
 #[path = "testing/services.rs"]
 mod services;
 
+pub use client_input::FakeClientInput;
+
 /// An item forward reference missing from a fake's load-owned catalog.
 pub use crate::parts::ItemKeyError;
+pub use data_maps::FakeDataMaps;
+pub use effects::FakeLocalSound;
 pub use journal::FakeJournal;
 pub use level::{
-    FakeBattery, FakeBlockEntity, FakeContainer, FakeEntity, FakeGameEvent, FakeLevel, FakeSound,
-    FakeTank,
+    FakeBattery, FakeBlockEntity, FakeBlockUpdate, FakeContainer, FakeEntity, FakeGameEvent,
+    FakeLevel, FakeSound, FakeTank,
 };
 pub use menus::{FakeMenus, FakeModMenu};
 pub use payloads::FakePayload;
 pub use players::{FakePlayer, FakePlayers, GameProfileFixture};
+pub use recipes::FakeRecipes;
 pub use registries::FakeRegistries;
 pub use services::{FakeCommands, FakeMessages};
+
+#[cfg(test)]
+#[path = "testing/recipes_tests.rs"]
+mod recipes_tests;
 
 use crate::item::item_stack::component_edits::edit_item_components;
 use crate::item::transaction::{ScratchScopeError, TransactionContext, TransactionScopeError};
 use crate::runtime::Installed;
 use crate::world::ticket_controller::{ControllerInfo, TEST_CONTROLLERS};
 use crate::{
-    Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, BlockEntityTypeKey, BlockSide,
-    ClientHost, Commands, EntityId, EntityRef, FluidStack, Host, Incarnation, InventoryView,
-    ItemComponentEditor, ItemKey, ItemPlace, ItemPlaceEditError, ItemStack, ItemStackView,
-    LevelRef, Messages, Mods, PlayerBodyRef, PlayerRef, Players, ScratchSlot, ServerHost,
-    StackWriteError, TEST_MODS, Tag, Text, WorldEpoch,
+    Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityDataError, BlockEntityError,
+    BlockEntityRef, BlockEntityTypeKey, BlockSide, ClientHost, Commands, EntityId, EntityRef,
+    FluidStack, Host, Incarnation, InventoryView, ItemComponentEditor, ItemKey, ItemPlace,
+    ItemPlaceEditError, ItemStack, ItemStackView, LevelRef, Messages, Mods, PlayerBodyRef,
+    PlayerRef, Players, ScratchSlot, ServerHost, StackWriteError, TEST_MODS, Tag, Text, WorldEpoch,
 };
 
 /// The world epoch of every fake's handles.
@@ -264,18 +285,21 @@ impl Drop for RestoreControllers {
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
-/// A server and client test host composed of per-service fakes (including menus and payload sends) and a journal.
+/// A server and client test host composed of per-service fakes (including data maps, menus and payload sends) and a journal.
 ///
 /// Set a test's world up through the fakes' fields, run the code under test with
 /// `&mut host` as its `&mut dyn ServerHost`, then read the fakes back. A host method no fake
 /// answers panics, naming the method, as a test double's would. The fake does not lend a
-/// level random stream, so [`LevelRef::with_random`] returns `None`. The host has no client
-/// backend, so client handle writes refuse.
+/// level random stream, so [`LevelRef::with_random`] returns `None`. [`FakeHost::local_sounds`] records
+/// each local play and reflects writes through its [`SoundRef`](crate::SoundRef). Other client
+/// handle writes refuse.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FakeHost {
     /// The registries.
     pub registries: FakeRegistries,
+    /// The registries' data maps.
+    pub data_maps: FakeDataMaps,
     /// The players online.
     pub players: FakePlayers,
     /// The one level.
@@ -286,24 +310,40 @@ pub struct FakeHost {
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
-    /// The transaction journal over players, level, opened menus, payload sends, and attachments.
+    /// The recipe tags and recipe files the test hands the host.
+    pub recipes: FakeRecipes,
+    /// The transaction journal over players, level, opened menus, payload sends, and active and parked levels' attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
         FakeMenus,
         Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
     /// played: an aborted transaction does not take them back.
     pub sounds: Vec<FakeSound>,
+    /// The local sounds this client played (`play_local_sound`), in play order, read with
+    /// [`FakeHost::local_sounds`].
+    local_sounds: effects::FakeLocalSounds,
     /// The game events sent in the level, in order, kept as the sounds are.
     pub game_events: Vec<FakeGameEvent>,
+    /// The block updates the level was told about (`set_break_progress`, `send_block_updated`,
+    /// `block_event` and the neighbour notices), in call order after the outermost commit.
+    pub block_updates: Vec<FakeBlockUpdate>,
     /// Queued payload sends in order (one per bundle entry), rolled back on transaction abort.
     pub payloads: Vec<FakePayload>,
-    /// The holders' attachments: a lone map answers for any holder.
+    /// The holders' attachments: a lone map answers for any holder, and is the map of the level
+    /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
-    /// What the backend reports as the count of aborts that restored anything; a test moves it to model one.
+    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
+    /// from these, so a test can tell one level's data from another's.
+    pub level_attachments:
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
+    /// The input state a screen or input callback reads.
+    pub client: FakeClientInput,
+    /// Count of restored transaction scopes, used by polling capability caches.
     pub transaction_abort_epoch: u64,
     /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
     pub client_side: bool,
@@ -395,6 +435,15 @@ impl FakeHost {
             },
         });
     }
+    /// Records `update` in call order: at once outside a transaction, as the game sends it, and
+    /// with what waits for the outermost commit inside one, which an abort drops with the level.
+    fn record_block_update(&mut self, update: FakeBlockUpdate) {
+        if self.journal.depth() == 0 {
+            self.block_updates.push(update);
+        } else {
+            self.level.block_updates.push(update);
+        }
+    }
     fn container_slot(&self, at: BlockSide, slot: usize) -> Option<&ItemStack> {
         let items = self.level.standing(at.level, at.pos)?.items.as_ref()?;
         items.slots.get(slot)?.as_ref()
@@ -468,14 +517,17 @@ impl FakeHost {
                     host.menus.clone(),
                     host.payloads.clone(),
                     host.attachments.clone(),
+                    host.level_attachments.clone(),
                 )
             },
-            |host, (players, level, menus, payloads, attachments)| {
+            |host, (players, level, menus, payloads, attachments, level_attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
+                host.transaction_abort_epoch = host.transaction_abort_epoch.wrapping_add(1);
                 host.menus = menus;
                 host.payloads = payloads;
                 host.attachments = attachments;
+                host.level_attachments = level_attachments;
             },
             |host, tx| run(host, tx, slot),
         )?;
@@ -488,6 +540,8 @@ impl FakeHost {
             for queued in std::mem::take(&mut self.level.fluid_effects) {
                 self.play_fluid_effects(queued);
             }
+            let queued = std::mem::take(&mut self.level.block_updates);
+            self.block_updates.extend(queued);
         }
         Ok((committed, published))
     }
@@ -627,6 +681,31 @@ impl crate::prelude::LevelsHost for FakeHost {
         self.registries.is_loaded(id)
     }
 }
+/// The fake answers the recipe reads from its own tables and the files a test carried:
+/// `recipe_ingredient` walks the ingredient through the walk a recipe load uses, `recipes_of_type`
+/// hands back the test's files, and `known_recipes` is empty because the fake has no recipe book.
+/// `recipe_result` and `recipe_book_category` keep their no-answer panic: a result is read through
+/// the engine's item-template codec, which sits above this crate.
+impl crate::prelude::RecipesHost for FakeHost {
+    fn recipes_of_type(&self, kind: &str) -> std::sync::Arc<[crate::Recipe]> {
+        self.recipes.of_type(kind)
+    }
+    fn recipe_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<crate::Ingredient>, crate::RecipeJsonError> {
+        self.recipes.ingredient(json)
+    }
+    fn recipe_fluid_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<crate::SizedFluidIngredient>, crate::RecipeJsonError> {
+        self.recipes.fluid_ingredient(json)
+    }
+    fn known_recipes(&mut self) -> std::sync::Arc<[i32]> {
+        std::sync::Arc::from([])
+    }
+}
 impl crate::prelude::KeysHost for FakeHost {
     /// The menu types this fake declared, in declaration order; other reads fail by name.
     fn menu_keys(&self) -> Vec<crate::MenuKey> {
@@ -645,6 +724,7 @@ crate::impl_host_areas!(
         mod_state,
         payload_tokens,
         players,
+        recipes,
         tags
     )
 );
@@ -727,6 +807,29 @@ impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
     }
+    fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        &self.attachments
+    }
+}
+impl crate::prelude::ModStateBackendMut for FakeHost {
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        // FakeLevel models one world open and no runtime level generations.
+        let active = self.level.level();
+        if level.epoch() != active.epoch() || level.generation() != 0 {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        }
+        let map = if level == active {
+            &mut self.attachments
+        } else {
+            self.level_attachments.entry(level).or_default()
+        };
+        visit(map);
+        Ok(())
+    }
 }
 impl crate::prelude::ModStateServerHost for FakeHost {
     fn transaction_lifecycle(&self) -> crate::TransactionLifecycle {
@@ -757,7 +860,44 @@ impl crate::prelude::ConfigServerHost for FakeHost {
 }
 crate::impl_server_host_areas!(FakeHost, except(config, mod_state, payloads, services));
 impl ClientHost for FakeHost {}
-crate::impl_client_host_areas!(FakeHost);
+crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
+
+/// The fake answers the pointer, the game clock and the held modifiers from
+/// [`FakeClientInput`], which a test sets; every other client input read keeps the area's
+/// panic, as the fake has no window or key mapping behind it.
+impl crate::prelude::ClientInputClientHost for FakeHost {
+    fn cursor(&self) -> [f32; 2] {
+        self.client.cursor()
+    }
+    fn millis(&self) -> u64 {
+        self.client.millis()
+    }
+    fn modifiers(&self) -> crate::ClientModifiers {
+        self.client.modifiers()
+    }
+}
+impl crate::prelude::EffectsClientHost for FakeHost {
+    fn play_local_sound(&self, sound: &crate::SoundPlay, after: u32) -> Option<crate::SoundRef> {
+        Some(self.local_sounds.record(sound, after))
+    }
+}
+impl crate::prelude::EffectsClientBackend for FakeHost {
+    fn sound_state(&self, sound: crate::SoundRef) -> Option<crate::SoundState> {
+        self.local_sounds.state(sound)
+    }
+    fn sound_stop(&self, sound: crate::SoundRef) -> bool {
+        self.local_sounds.stop(sound)
+    }
+    fn sound_fade(&self, sound: crate::SoundRef, volume: f32, ticks: u32) -> bool {
+        self.local_sounds.fade(sound, volume, ticks)
+    }
+    fn sound_move_to(&self, sound: crate::SoundRef, position: [f64; 3]) -> bool {
+        self.local_sounds.move_to(sound, position)
+    }
+    fn sound_set_pitch(&self, sound: crate::SoundRef, pitch: f32) -> bool {
+        self.local_sounds.set_pitch(sound, pitch)
+    }
+}
 
 impl Backend for FakeHost {}
 impl crate::LevelHost for FakeHost {
@@ -877,11 +1017,6 @@ impl crate::prelude::LevelBlocksBackend for FakeHost {
         Some(crate::__private::block_state_from_ordinal(block, 0))
     }
 }
-impl crate::prelude::LevelBlockUpdatesBackend for FakeHost {
-    fn transaction_abort_epoch(&self) -> u64 {
-        self.transaction_abort_epoch
-    }
-}
 impl crate::prelude::BlockEntitiesBackend for FakeHost {
     fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
         let (generation, resident) = self.level.standing_entry(entity.level, entity.position)?;
@@ -890,8 +1025,24 @@ impl crate::prelude::BlockEntitiesBackend for FakeHost {
         }
         resident.kind().copied()
     }
+    fn block_entity_data_slots(&self, entity: BlockEntityRef) -> Option<Vec<i32>> {
+        let (generation, resident) = self.level.standing_entry(entity.level, entity.position)?;
+        if generation != entity.generation || resident.kind().is_none() {
+            return None;
+        }
+        Some(resident.data().to_vec())
+    }
 }
 impl crate::prelude::ItemsBackend for FakeHost {
+    fn item_resource_creator_mod_id(&self, stack: &ItemStack) -> Option<String> {
+        // The game's answer starts at the item id's namespace; the fake has no item Parts to ask.
+        let id = FakeRegistries::resolved_item_id(stack.item())?;
+        Some(
+            id.split_once(':')
+                .map_or("minecraft", |(namespace, _)| namespace)
+                .to_owned(),
+        )
+    }
     fn container_kind_amount(&self, at: BlockSide, resource: &crate::ItemResource) -> Option<u64> {
         let Some(items) = self
             .level
@@ -1011,11 +1162,13 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         let standing = self.level.standing(at.level, at.pos)?;
         standing.tanks.get(tank)?.held.clone()
     }
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u32 {
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> i64 {
         let standing = self.level.standing(at.level, at.pos);
-        standing
-            .and_then(|standing| standing.tanks.get(tank))
-            .map_or(0, |tank| tank.capacity)
+        i64::from(
+            standing
+                .and_then(|standing| standing.tanks.get(tank))
+                .map_or(0, |tank| tank.capacity),
+        )
     }
     fn energy_amount(&self, at: BlockSide) -> Option<u32> {
         let energy = self.level.standing(at.level, at.pos)?.energy.as_ref()?;
@@ -1026,6 +1179,23 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         standing
             .and_then(|standing| standing.energy.as_ref())
             .map_or(0, |energy| energy.capacity)
+    }
+}
+impl crate::prelude::DataMapsBackend for FakeHost {
+    fn data_map_value(
+        &self,
+        registry: &str,
+        entry: &str,
+        map: &str,
+    ) -> Result<Option<&Tag>, crate::DataMapError> {
+        self.data_maps.value(registry, entry, map)
+    }
+    fn data_map_entries(
+        &self,
+        registry: &str,
+        map: &str,
+    ) -> Result<&[(String, Tag)], crate::DataMapError> {
+        self.data_maps.entries(registry, map)
     }
 }
 impl crate::prelude::EntityIdentityBackend for FakeHost {
@@ -1051,6 +1221,10 @@ impl crate::prelude::KeysBackend for FakeHost {
 
     fn item_key_id(&self, key: crate::ItemKey) -> Option<&str> {
         crate::content::registry_keys::item_id(key)
+    }
+
+    fn fluid_key_id(&self, key: crate::FluidKey) -> Option<&str> {
+        crate::content::registry_keys::fluid_id(key)
     }
 
     fn menu_key_id(&self, key: crate::MenuKey) -> Option<crate::RegistryName> {
@@ -1117,6 +1291,38 @@ impl crate::prelude::PlayerWorldBackend for FakeHost {
         crate::Identifier::parse(level.dimension_id()).ok()
     }
 }
+impl crate::prelude::LevelRulesBackend for FakeHost {
+    fn level_game_rule_bool(&self, level: LevelRef, key: crate::BoolGameRuleKey) -> Option<bool> {
+        self.level.game_rule_bool(level, key)
+    }
+    fn level_game_rule_int(&self, level: LevelRef, key: crate::IntGameRuleKey) -> Option<i32> {
+        self.level.game_rule_int(level, key)
+    }
+    fn level_game_rule(
+        &self,
+        level: LevelRef,
+        rule: &str,
+    ) -> Result<Option<crate::GameRuleValue>, crate::LevelReadError> {
+        self.level.game_rule(level, rule)
+    }
+    fn level_visit_game_rules(
+        &self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&str, crate::GameRuleValue) -> core::ops::ControlFlow<()>,
+    ) -> Result<core::ops::ControlFlow<()>, crate::LevelReadError> {
+        self.level.visit_game_rules(level, visit)
+    }
+}
+impl crate::prelude::LevelRulesBackendMut for FakeHost {
+    fn level_set_game_rule(
+        &mut self,
+        level: LevelRef,
+        rule: &str,
+        value: crate::GameRuleValue,
+    ) -> bool {
+        self.level.set_game_rule(level, rule, value)
+    }
+}
 crate::block::block_states::impl_block_states_without_tables!(FakeHost {
     fn fluid_bucket(
         &self,
@@ -1143,6 +1349,63 @@ crate::block::block_states::impl_block_states_without_tables!(FakeHost {
         Ok(self.registries.fluid_sound(fluid, false))
     }
 });
+/// The fake plays the Overworld: its one level has the Overworld's build and logical height
+/// (`LevelHeightAccessor.getMinY`, `getHeight` and `getLogicalHeight`) and sea level
+/// (`Level.getSeaLevel`), 63. `Level.isInWorldBounds` is the level's build height within
+/// ±30,000,000 blocks on x and z; `Level.isInSpawnableBounds` is ±30,000,000 on x and z and
+/// ±20,000,000 on y, whatever the build height. Every read refuses another `LevelRef`.
+impl crate::prelude::LevelDimensionBackend for FakeHost {
+    fn level_logical_height(&self, level: LevelRef) -> Option<i32> {
+        (level == self.level.level()).then_some(384)
+    }
+    fn dimension_key_id(&self, key: crate::DimensionKey) -> Option<&str> {
+        crate::content::registry_keys::dimension_id(key)
+    }
+    fn level_height(&self, level: LevelRef) -> Option<(i32, i32)> {
+        (level == self.level.level()).then_some((-64, 384))
+    }
+    fn level_in_world_bounds(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        let (min_y, height) = self.level_height(level)?;
+        Some(
+            (-30_000_000..30_000_000).contains(&pos[0])
+                && (-30_000_000..30_000_000).contains(&pos[2])
+                && (min_y..min_y.saturating_add(height)).contains(&pos[1]),
+        )
+    }
+    fn level_in_spawnable_bounds(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        (level == self.level.level()).then(|| {
+            (-30_000_000..30_000_000).contains(&pos[0])
+                && (-30_000_000..30_000_000).contains(&pos[2])
+                && (-20_000_000..20_000_000).contains(&pos[1])
+        })
+    }
+    /// The fake models no dimension type, so its shape is unavailable, as for a level this side
+    /// cannot read.
+    fn level_dimension_shape(&self, _: LevelRef) -> Option<crate::LevelDimensionShape> {
+        None
+    }
+    /// The fake models no dimension type, so its type is unavailable, as for a level this side
+    /// cannot read.
+    fn level_dimension_type(&self, _: LevelRef) -> Option<crate::LevelDimensionType<'_>> {
+        None
+    }
+    /// The fake models no village, so its points of interest are unavailable, as for a level
+    /// this side cannot read.
+    fn level_is_village(&self, _: LevelRef, _: [i32; 3]) -> Result<bool, crate::LevelReadError> {
+        Err(crate::LevelReadError::Unavailable)
+    }
+    fn level_sea_level(&self, level: LevelRef) -> Option<i32> {
+        (level == self.level.level()).then_some(63)
+    }
+    fn level_portal_destination(
+        &self,
+        _: LevelRef,
+        _: [i32; 3],
+        _: [f64; 2],
+    ) -> Result<crate::PortalExit, crate::PortalError> {
+        Err(crate::PortalError::Unavailable)
+    }
+}
 impl crate::prelude::EntitiesBackend for FakeHost {
     fn player_body(&self, player: PlayerRef) -> Option<PlayerBodyRef> {
         self.players.resolve_body(player)
@@ -1153,6 +1416,8 @@ crate::impl_backend_areas!(
     except(
         block_entities,
         block_states,
+        data_maps,
+        effects,
         entities,
         entity_identity,
         fluids_energy,
@@ -1160,6 +1425,8 @@ crate::impl_backend_areas!(
         keys,
         level_block_updates,
         level_blocks,
+        level_rules,
+        level_dimension,
         player_inventory,
         player_menus,
         player_modes,
@@ -1538,17 +1805,163 @@ impl crate::prelude::LevelEffectsBackendMut for FakeHost {
 crate::impl_backend_mut_areas!(
     FakeHost,
     except(
+        block_entities,
         entity_identity,
         fluids_energy,
         items,
+        level_block_updates,
         level_effects,
+        level_rules,
         level_ticking,
         menus,
+        mod_state,
         payloads,
         player_menus,
         player_messages
     )
 );
+
+/// The fake answers the `level_block_updates` area from its own level: the capability
+/// generation a test invalidates, and the block updates a test's code sends, which the fake
+/// records instead of delivering. Its listener answer is the documented one for a mock backend
+/// without push invalidation, so a [`BlockCapabilityCache`](crate::BlockCapabilityCache) there
+/// polls: it compares the level's facts at every `get` and looks its capability up again when
+/// one of them moves.
+impl crate::prelude::LevelBlockUpdatesBackend for FakeHost {
+    fn transaction_abort_epoch(&self) -> u64 {
+        self.transaction_abort_epoch
+    }
+    fn level_capability_generation(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64> {
+        if self.client_side {
+            return None;
+        }
+        self.level.capability_generation(level, pos)
+    }
+}
+impl crate::prelude::LevelBlockUpdatesBackendMut for FakeHost {
+    fn level_invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        !self.client_side && self.level.invalidate_capabilities(level, pos)
+    }
+    fn level_register_capability_listener(
+        &mut self,
+        _: BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )> {
+        None
+    }
+    fn level_set_break_progress(
+        &mut self,
+        level: LevelRef,
+        breaker: i32,
+        pos: [i32; 3],
+        progress: i32,
+    ) -> bool {
+        if self.client_side || !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BreakProgress {
+            level,
+            breaker,
+            pos,
+            progress,
+        });
+        true
+    }
+    fn level_send_block_updated(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        if self.client_side || !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BlockUpdated { level, pos });
+        true
+    }
+    fn level_block_event(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        block: crate::BlockKey,
+        a: i32,
+        b: i32,
+    ) -> bool {
+        if self.client_side || !self.level.loaded(level, pos) {
+            return false;
+        }
+        self.record_block_update(FakeBlockUpdate::BlockEvent {
+            level,
+            pos,
+            block,
+            a,
+            b,
+        });
+        true
+    }
+    fn level_update_neighbors(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        source: crate::BlockState,
+        update: crate::NeighbourUpdate,
+    ) -> Result<bool, crate::LevelWriteError> {
+        if self.client_side || !self.level.loaded(level, pos) {
+            return Ok(false);
+        }
+        self.record_block_update(FakeBlockUpdate::NeighborsUpdated {
+            level,
+            pos,
+            source,
+            update,
+        });
+        Ok(true)
+    }
+    fn level_neighbor_changed(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        source: crate::BlockState,
+    ) -> Result<bool, crate::LevelWriteError> {
+        if self.client_side || !self.level.loaded(level, pos) {
+            return Ok(false);
+        }
+        self.record_block_update(FakeBlockUpdate::NeighborChanged { level, pos, source });
+        Ok(true)
+    }
+}
+
+/// The fake answers the menu data the game keeps on a mod holder, from the resident's own
+/// vector: the single write refuses an absent index or an equal value without resizing, the bulk
+/// write sizes it, and a vanilla resident or a moved generation is answered as the game answers it.
+impl crate::prelude::BlockEntitiesBackendMut for FakeHost {
+    fn block_entity_set_data_slot(
+        &mut self,
+        entity: BlockEntityRef,
+        slot: u32,
+        value: i32,
+    ) -> Result<bool, BlockEntityError> {
+        let resident = self
+            .level
+            .standing_mut_handle(entity)
+            .ok_or(BlockEntityError::Stale)?;
+        if resident.kind().is_none() {
+            return Ok(false);
+        }
+        Ok(resident.set_data_slot(slot as usize, value))
+    }
+    fn block_entity_set_data_slots(
+        &mut self,
+        entity: BlockEntityRef,
+        values: Vec<i32>,
+    ) -> Result<bool, BlockEntityDataError> {
+        let resident = self
+            .level
+            .standing_mut_handle(entity)
+            .ok_or(BlockEntityDataError::Stale)?;
+        if resident.kind().is_none() {
+            return Err(BlockEntityDataError::Unavailable);
+        }
+        Ok(resident.set_data_slots(values))
+    }
+}
 
 /// Use the game fixture's completed Parts registration in place of its earlier probe.
 // hidden: only the game test fixture scopes the controller table after loading Parts.
@@ -1649,17 +2062,39 @@ pub fn attachment_key<T: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
+#[path = "testing/data_maps_tests.rs"]
+mod data_maps_tests;
+
+#[cfg(test)]
+#[path = "testing/block_updates_tests.rs"]
+mod block_updates_tests;
+
+#[cfg(test)]
 #[path = "testing/config_tests.rs"]
 mod config_tests;
+#[cfg(test)]
+#[path = "testing/effects_tests.rs"]
+mod effects_tests;
 
 #[cfg(test)]
 #[path = "testing/handle_level_tests.rs"]
 mod handle_level_tests;
 
 #[cfg(test)]
+#[path = "testing/game_rules_tests.rs"]
+mod game_rules_tests;
+
+#[cfg(test)]
 #[path = "testing/player_authority_tests.rs"]
 mod player_authority_tests;
 
+#[cfg(test)]
+#[path = "testing/creator_profile_input_tests.rs"]
+mod creator_profile_input_tests;
+
+#[cfg(test)]
+#[path = "testing/block_entity_data_tests.rs"]
+mod block_entity_data_tests;
 #[cfg(test)]
 #[path = "testing/host_side_tests.rs"]
 mod host_side_tests;

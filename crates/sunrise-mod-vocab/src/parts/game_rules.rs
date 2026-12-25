@@ -25,6 +25,17 @@ pub fn game_rule_int_slot(key: crate::IntGameRuleKey) -> Option<u32> {
     installed()?.game_rule_slots.get(key.0 as usize).copied()
 }
 
+/// The declaration a dense rule slot holds: the rule a mod declared at that position.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn declared_game_rule(slot: u32) -> Option<&'static crate::GameRuleDecl> {
+    let installed = installed()?;
+    let index = installed
+        .game_rule_slots
+        .iter()
+        .position(|declared| *declared == slot)?;
+    installed.game_rules.get(index)
+}
+
 /// Registrar operations for game rules. Bare declarations use the calling mod's ID as their
 /// namespace. Explicit declarations may use a namespace owned by its manifest or by a content
 /// package it serves via `served_by`.

@@ -978,7 +978,7 @@ static DEFAULT_DRAW_CAMERA: mod_api::Camera = mod_api::Camera {
 
 /// One mod block entity's frame, as `submit` gets it: the render state's
 /// partial tick, game time and light, and the pose stack the helpers draw
-/// under (`native_draw_quad`, `native_draw_cube`, `native_draw_block`).
+/// under (`quad`, `cube`, `block`).
 // Native mods read and drive it; nothing in Sunrise does.
 pub struct BlockEntityDraw<'v> {
     /// Read-only frame state for the world view this draw belongs to.
@@ -1959,10 +1959,7 @@ impl<'v> BlockEntityDraw<'v> {
         };
         let quad = std::array::from_fn(|i| Vertex {
             pos: at[i].to_array(),
-            uv: [
-                sprite.u0 + (sprite.u1 - sprite.u0) * uv[i][0],
-                sprite.v0 + (sprite.v1 - sprite.v0) * uv[i][1],
-            ],
+            uv: sprite.at(uv[i]),
             layer: 0,
             color,
             light,
@@ -3112,29 +3109,24 @@ impl crate::game::ClientGame<'_> {
     }
     /// Draws a quad with `corners` in blocks under `draw`'s pose, in a model
     /// face's order (top left, bottom left, bottom right, top right as seen
-    /// from its front), textured with the `uv` rectangle (u0, v0, u1, v1 in
-    /// texels of 16 per side) of `sprite` (`mymod:entity/screen`,
-    /// `mymod:block/casing`, `block/stone`) times the 0xRRGGBB `tint`
-    /// (0xFFFFFF for none). False, with nothing appended, for an unknown sprite, a coordinate
-    /// that is not finite, or a quad the batch has no room for.
-    pub(in crate::game) fn native_draw_quad(
+    /// from its front), textured with one UV per corner of `sprite`
+    /// (`mymod:entity/screen`, `mymod:block/casing`, `block/stone`) times the 0xRRGGBB
+    /// `tint` (0xFFFFFF for none). `uv` is in texels of 16 per side, as a model face's
+    /// UVs are, so one corner reads the sprite's whole extent at `[0.0, 0.0]` and `[16.0,
+    /// 16.0]`. False, with nothing appended, for an unknown sprite, a coordinate that is not
+    /// finite, or a quad the batch has no room for.
+    pub(in crate::game) fn native_draw_quad_uv(
         &self,
         draw: &mut BlockEntityDraw,
         sprite: &str,
         corners: [[f32; 3]; 4],
-        uv: [f32; 4],
+        uv: [[f32; 2]; 4],
         tint: u32,
     ) -> bool {
         let Some(rect) = self.client.gui.atlas.sprites.get(sprite).copied() else {
             return false;
         };
-        let [u0, v0, u1, v1] = uv.map(|t| t / 16.0);
-        draw.quad(
-            corners,
-            [[u0, v0], [u0, v1], [u1, v1], [u1, v0]],
-            rect,
-            tint,
-        )
+        draw.quad(corners, uv.map(|t| t.map(|c| c / 16.0)), rect, tint)
     }
 
     /// Draws a quad of `corners` under `draw`'s pose showing the dynamic texture `render_type`
@@ -3174,6 +3166,27 @@ impl crate::game::ClientGame<'_> {
             return false;
         };
         draw.textured_quad(corners, uv, overlay, handle, tint)
+    }
+
+    /// Draws a quad of `corners` under `draw`'s pose showing the texture file `texture`
+    /// (`mymod:render/flame`, the PNG `assets/mymod/textures/render/flame.png`) at unit `uv`s
+    /// (`BlockEntityDrawContext::textured_quad_file`). The file is read from the active pack
+    /// stack once per resource load, which is why the first frame a mod draws it appends
+    /// nothing. False, with nothing appended, for a texture the stack does not hold, a
+    /// coordinate `draw` refuses, or one of the first-person hand and arm.
+    pub(in crate::game) fn native_draw_texture_quad(
+        &self,
+        draw: &mut BlockEntityDraw,
+        texture: &str,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        use sunrise_client::gfx::DYNAMIC_TEXTURE_CUTOUT_OVERLAY;
+        let Some(handle) = self.texture_file_handle(texture) else {
+            return false;
+        };
+        draw.textured_quad(corners, uv, DYNAMIC_TEXTURE_CUTOUT_OVERLAY, handle, tint)
     }
 
     /// Draws `text` under `draw`'s pose as vanilla's `Font.drawInBatch` draws a
@@ -3729,7 +3742,7 @@ impl crate::game::ClientGame<'_> {
     /// a campfire does. False for an empty stack or one with no model. The
     /// client's copy of a block entity has no item slots (`entity.items` is
     /// empty there): send the stacks you draw in
-    /// `native_block_entity_update_tag` and read them from `entity.nbt`.
+    /// `block_entity_update_tag` and read them from `entity.nbt`.
     pub(in crate::game) fn native_draw_item(
         &self,
         lp: &crate::game::ClientTurn,
@@ -6237,6 +6250,64 @@ pub mod tests {
                 .unwrap();
             assert!(!game.native_draw_textured_quad(&mut d, eyes, CORNERS, UNIT_UV, 0xFFFFFF));
             assert!(d.vertices.is_empty());
+        });
+    }
+
+    /// A texture file quad names the file's own handle in its vertices, read from the resource
+    /// stack, with the cutout overlay: the same name is the same handle for the rest of the load,
+    /// and a name the stack lacks draws nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_texture_file_quad_draws_the_file_at_its_handle() {
+        use sunrise_client::gfx::DYNAMIC_TEXTURE_CUTOUT_OVERLAY;
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.client.file_textures.borrow_mut().bind(1, 4096);
+            let mut d = draw();
+            // The frame that reads the file draws nothing; the command drains with the frame's
+            // batch, as `dynamic_texture_commands` does, and the next draws it.
+            assert!(!game.native_draw_texture_quad(
+                &mut d,
+                "entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            game.texture_file_commands(&mut Vec::new());
+            assert!(game.native_draw_texture_quad(
+                &mut d,
+                "entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(d.vertices.len(), 4);
+            let named = d.vertices[0].glint_uv;
+            assert_ne!(named, [0.0, 0.0], "the quad names its texture");
+            assert!(
+                d.vertices
+                    .iter()
+                    .all(|v| v.layer == DYNAMIC_TEXTURE_CUTOUT_OVERLAY)
+            );
+            assert!(game.native_draw_texture_quad(
+                &mut d,
+                "minecraft:entity/zombie/zombie",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(
+                d.vertices[4].glint_uv, named,
+                "one texture a file, however it is named"
+            );
+            assert_eq!(d.vertices[4].uv, UNIT_UV[0], "unit UVs, as textured_quad's");
+            assert!(!game.native_draw_texture_quad(
+                &mut d,
+                "example:render/gone",
+                CORNERS,
+                UNIT_UV,
+                0xFFFFFF
+            ));
+            assert_eq!(d.vertices.len(), 8, "a missing file appends nothing");
         });
     }
 

@@ -528,30 +528,15 @@ impl Hub {
                     }
                 }
                 S::PlayerInput(p) => {
-                    let body = players.body_parts(self.guests[i].player).expect(NO_RECORD);
-                    self.guests.update(i, |g| {
-                        g.input = p.flags;
-                        if g.client_loaded(body.view()) {
-                            // The events only tell the mods: nothing is queued with none loaded.
-                            let listening = self.mods_loaded;
-                            if listening {
-                                events.push(HostEvent::Input {
-                                    conn,
-                                    flags: i32::from(p.flags),
-                                });
-                            }
-                            let sneaking = p.flags & 32 != 0;
-                            if body.presence.sneaking != sneaking {
-                                body.presence.sneaking = sneaking;
-                                if listening {
-                                    events.push(HostEvent::Sneak { conn, sneaking });
-                                }
-                            }
-                        }
+                    // Earlier clicks need the previous keys. Resume hub-side
+                    // movement checks once the game has applied this input.
+                    events.push(HostEvent::Input {
+                        conn,
+                        flags: p.flags,
+                        loaded: acted,
                     });
-                    // handlePlayerInput only records keys and updates crouching.
-                    // Sprinting persists after the sprint key is released (or
-                    // starts with a double tap); PlayerCommand changes it.
+                    events.push(HostEvent::InputCredits(credits));
+                    return true;
                 }
                 // OPEN_INVENTORY (the ridden mount's inventory) and
                 // START_FALL_FLYING (checked against the guest's chest slot

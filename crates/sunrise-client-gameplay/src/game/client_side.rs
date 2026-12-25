@@ -453,6 +453,9 @@ pub mod native_render_state_modifiers;
 #[cfg(feature = "client")]
 #[path = "modding/native_section_dirty.rs"]
 pub(in crate::game) mod native_section_dirty;
+#[cfg(feature = "client")]
+#[path = "modding/native_texture_files.rs"]
+pub(in crate::game) mod native_texture_files;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "../proof/p1_p9_client.rs"]
 mod p1_p9_client;
@@ -1593,6 +1596,10 @@ pub struct ClientState {
         std::cell::RefCell<native_block_entity_draw::KeptGeometry>,
     /// Client mods' dynamic textures in the GUI atlas's pool (game/modding/native_dynamic_textures.rs).
     pub dynamic_textures: sunrise_client::hud::dynamic_textures::DynamicTextures,
+    /// Texture files mods draw on their own quads, read once per resource load
+    /// (game/modding/native_texture_files.rs); `&self` draws ask for them by name.
+    pub(in crate::game::client_side) file_textures:
+        std::cell::RefCell<sunrise_client::hud::FileTextures>,
     /// Glyphs from `native_draw_text` (`&self`): uploaded to the font atlas with the frame.
     pub(in crate::game::client_side) text_patches:
         std::cell::RefCell<Vec<sunrise_client::font::Patch>>,
@@ -1977,6 +1984,8 @@ pub struct ClientState {
     /// the game's own draws during the call go through it (`with_lent_level_random`).
     pub lent_level_random:
         ClientOnly<Option<std::rc::Rc<std::cell::RefCell<mod_api::LegacyRandomSource>>>>,
+    /// True inside `add_running_effects` so an explicit `sprint_particles` draws vanilla's crumb.
+    pub(in crate::game) sprint_hook_active: bool,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     pub live_scenes: ClientOnly<std::cell::RefCell<native_scene_live::LiveScenes>>,
     /// The shader pack's state and bound mod pipeline slots as the latest frame's render callbacks read them, set before `Renderer::render` takes `self.renderer` away (`ClientOptionsClientHost::shader_pack_state`, `RenderAssets::pipeline_pack_bound`).
@@ -2393,6 +2402,7 @@ impl ClientState {
             glint_frame: Default::default(),
             kept_block_entities: Default::default(),
             dynamic_textures: Default::default(),
+            file_textures: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
             model_copy_order: RefCell::default(),
@@ -2590,6 +2600,7 @@ impl ClientState {
             renderer: wr.renderer,
             skin_models: wc.skin_models,
             lent_level_random: wc.lent_level_random,
+            sprint_hook_active: false,
             live_scenes: wc.live_scenes,
             pack_frame_state: std::cell::Cell::new(None),
             pack_frame_slots: Default::default(),

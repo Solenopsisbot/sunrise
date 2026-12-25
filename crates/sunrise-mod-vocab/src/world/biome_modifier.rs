@@ -121,6 +121,21 @@ pub enum BiomeModifierOperation {
         /// The spawners to add.
         spawners: Vec<BiomeModifierSpawner>,
     },
+    /// `sunrise:add_spawns_from` (Sunrise's own, for a mob that spawns wherever a parent does):
+    /// each spawner the biome's `monster` category holds for `parent` gets a copy for `child`,
+    /// appended to `monster` after it, with the weight and the group size scaled and rounded up
+    /// (`Mth.ceil`, as Mekanism's baby spawns do). The parent spawners are read from the category
+    /// as the additions before this one, a data pack's or another mod's included, left it.
+    AddSpawnsFrom {
+        /// The spawner whose monster-category entries are copied: an entity type id or a tag.
+        parent: String,
+        /// The entity type the copies spawn.
+        child: String,
+        /// The copies' weight, as a fraction of each parent's (`0.2` is a fifth).
+        weight_percentage: f64,
+        /// The copies' group size, as a fraction of each parent's (`0.5` is half).
+        size_percentage: f32,
+    },
     /// `remove_spawns`: take entity types out of every spawn category.
     RemoveSpawns {
         /// Entity type ids or tags.
@@ -224,7 +239,8 @@ pub enum BiomeModifierError {
     InvalidSpawner,
     /// A spawn cost that is not a finite number.
     InvalidCost,
-    /// A climate number that is not finite, a colour above 0xFFFFFF, or a temperature modifier
+    /// A climate number that is not finite, a spawn percentage that is not finite or negative,
+    /// a colour above 0xFFFFFF, or a temperature modifier
     /// other than `none` or `frozen`.
     InvalidValue,
 }
@@ -288,6 +304,20 @@ impl BiomeModifier {
             BiomeModifierOperation::RemoveSpawns { entity_types }
             | BiomeModifierOperation::RemoveSpawnCosts { entity_types } => {
                 names_ok(entity_types, true)
+            }
+            BiomeModifierOperation::AddSpawnsFrom {
+                parent,
+                child,
+                weight_percentage,
+                size_percentage,
+            } => {
+                names_ok(std::slice::from_ref(parent), true)?;
+                names_ok(std::slice::from_ref(child), false)?;
+                let percentage = |p: f64| p.is_finite() && p >= 0.0;
+                match percentage(*weight_percentage) && percentage(f64::from(*size_percentage)) {
+                    true => Ok(()),
+                    false => Err(BiomeModifierError::InvalidValue),
+                }
             }
             BiomeModifierOperation::AddCarvers { carvers }
             | BiomeModifierOperation::RemoveCarvers { carvers } => names_ok(carvers, true),
@@ -408,6 +438,18 @@ impl BiomeModifier {
                     "minCount": s.min_count,
                     "maxCount": s.max_count,
                 })).collect::<Vec<Value>>(),
+            }),
+            BiomeModifierOperation::AddSpawnsFrom {
+                parent,
+                child,
+                weight_percentage,
+                size_percentage,
+            } => json!({
+                "type": "sunrise:add_spawns_from",
+                "parent": parent,
+                "child": child,
+                "weight_percentage": weight_percentage,
+                "size_percentage": size_percentage,
             }),
             BiomeModifierOperation::RemoveSpawns { entity_types } => json!({
                 "type": "neoforge:remove_spawns",
@@ -806,6 +848,60 @@ mod tests {
         });
         let file: Value = serde_json::from_str(&remove.json()).unwrap();
         assert!(file.get("steps").is_none());
+    }
+
+    #[test]
+    fn derived_spawns_render_their_own_fields_and_refuse_a_tag_child_or_a_bad_percentage() {
+        let op = |parent: &str, child: &str, weight_percentage, size_percentage| {
+            modifier(BiomeModifierOperation::AddSpawnsFrom {
+                parent: parent.into(),
+                child: child.into(),
+                weight_percentage,
+                size_percentage,
+            })
+        };
+        let ok = op("#minecraft:zombies", "ruby:baby_zombie", 0.25, 0.5);
+        assert_eq!(ok.check(), Ok(()));
+        let file: Value = serde_json::from_str(&ok.json()).unwrap();
+        assert_eq!(
+            file,
+            json!({
+                "type": "sunrise:add_spawns_from",
+                "biomes": "#minecraft:is_forest",
+                "parent": "#minecraft:zombies",
+                "child": "ruby:baby_zombie",
+                "weight_percentage": 0.25,
+                "size_percentage": 0.5,
+            })
+        );
+        for (bad, error) in [
+            (
+                op("ruby:", "ruby:baby_zombie", 0.5, 0.5),
+                BiomeModifierError::InvalidName,
+            ),
+            (
+                op("ruby:zombie", "#ruby:babies", 0.5, 0.5),
+                BiomeModifierError::InvalidName,
+            ),
+            (
+                op("zombie", "ruby:baby_zombie", 0.5, 0.5),
+                BiomeModifierError::InvalidName,
+            ),
+            (
+                op("ruby:zombie", "ruby:baby_zombie", -0.5, 0.5),
+                BiomeModifierError::InvalidValue,
+            ),
+            (
+                op("ruby:zombie", "ruby:baby_zombie", 0.5, f32::NAN),
+                BiomeModifierError::InvalidValue,
+            ),
+            (
+                op("ruby:zombie", "ruby:baby_zombie", f64::INFINITY, 0.5),
+                BiomeModifierError::InvalidValue,
+            ),
+        ] {
+            assert_eq!(bad.check(), Err(error));
+        }
     }
 
     #[test]

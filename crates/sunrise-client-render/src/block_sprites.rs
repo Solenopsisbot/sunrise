@@ -69,7 +69,7 @@ pub fn fluid_faces(block: &str) -> Option<(&'static str, Option<TintSource>, boo
     }
 }
 
-/// Each sprite layer's texture name, as `native_draw_cube` and `native_draw_quad` take it: vanilla's
+/// Each sprite layer's texture name, as `cube` and `quad` take it: vanilla's
 /// without its namespace (`block/stone`), a mod's with it (`mymod:block/gear`).
 pub fn texture_names(
     sprite_layers: &std::collections::BTreeMap<String, u32>,

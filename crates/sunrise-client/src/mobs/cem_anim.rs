@@ -656,7 +656,7 @@ fn params(
             MaxHealth => max_health,
             // Whole ticks, as vanilla's `hurtTime` and `deathTime` are ints and EMF reads
             // them so: an expression comparing exact values stays exact.
-            HurtTime => m.hurt_time.max(0) as f32,
+            HurtTime => m.hurt_animation_time.max(0) as f32,
             DeathTime => m.death_time.max(0) as f32,
             PosX => base.position().x as f32,
             PosY => base.position().y as f32,
@@ -702,7 +702,7 @@ fn params(
             Burning => flag(m.is_on_fire_with_synced(base, flags.on_fire)),
             Child => flag(s.baby),
             Glowing => flag(flags.glowing.unwrap_or_else(|| m.is_currently_glowing())),
-            Hurt => flag(m.hurt_time > 0),
+            Hurt => flag(m.hurt_animation_time > 0),
             InWater => flag(
                 base.flags
                     .contains(sunrise_sim::store::base::BaseFlags::IN_WATER),
@@ -995,7 +995,7 @@ mod tests {
     fn the_parameters_come_from_the_mob_and_its_state() {
         let mut m = Mob::new(crate::mobs::sensor_scan_tests::kind(), 0.0);
         let mut base = base_at(&m, sunrise_core::geometry::Vec3::new(3.0, 4.0, 0.0));
-        m.hurt_time = 5;
+        m.hurt_animation_time = 5;
         base.fire_ticks = 3;
         base.flags
             .set(sunrise_sim::store::base::BaseFlags::ON_GROUND, false);

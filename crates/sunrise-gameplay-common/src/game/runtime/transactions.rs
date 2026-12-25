@@ -36,7 +36,10 @@ pub mod lease;
 pub mod level_key;
 #[allow(unused_imports)]
 pub use entities::{Announcement, ArrivalRollback};
-pub use frame::{After, AfterAt, DeferredEffect, Frame, LevelJournal, LevelJournals, Tagged};
+pub use frame::{
+    After, AfterAt, BlockTransformEffects, DeferredEffect, Frame, LevelJournal, LevelJournals,
+    Tagged,
+};
 pub use level_key::LevelKey;
 pub use sunrise_sim::lan::PlayerKey;
 #[path = "transactions/scratch.rs"]
@@ -601,14 +604,17 @@ impl OpenTransactions {
         let Ok(existing) = super::mod_api_host::world_attachment_ref(world, holder) else {
             return;
         };
+        let sync_queued = world.attachment_syncs.contains(&holder);
         let kept = match existing {
             Some(map) => KeptAttachments {
                 contents: map.clone(),
                 indexed: map.has_index_binding(),
+                sync_queued,
             },
             None => KeptAttachments {
                 contents: Attachments::default(),
                 indexed: false,
+                sync_queued,
             },
         };
         journal.attachments.insert(holder, kept);
@@ -996,6 +1002,7 @@ pub struct PlayerCapture {
 pub struct KeptAttachments {
     pub contents: Attachments,
     pub indexed: bool,
+    pub sync_queued: bool,
 }
 
 pub struct Kept {

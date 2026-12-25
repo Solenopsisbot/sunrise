@@ -60,7 +60,7 @@ CauldronInteractions.fillPowderSnowInteraction	inline	crates/sunrise-sim/src/cau
 CauldronInteractions.shulkerBoxInteraction	inline	crates/sunrise-sim/src/cauldron.rs::interact	lowerFillLevel posts BLOCK_CHANGE only, no fluid event in vanilla
 CauldronInteractions.bannerInteraction	inline	crates/sunrise-sim/src/cauldron.rs::interact	lowerFillLevel posts BLOCK_CHANGE only, no fluid event in vanilla
 CauldronInteractions.dyedItemIteration	inline	crates/sunrise-sim/src/cauldron.rs::interact	lowerFillLevel posts BLOCK_CHANGE only, no fluid event in vanilla
-BlockTransformer.playerHasBlockingItemUseIntent	port	crates/sunrise-gameplay-common/src/game.rs::Game::block_transform	gap: minor: checks the off-hand shield for any hand; vanilla checks the main hand only
+BlockTransformer.playerHasBlockingItemUseIntent	port	crates/sunrise-gameplay-common/src/game.rs::Game::block_transform_blocking
 BlockTransformer.BlockTransformData.builder	skip:java		builder
 BlockTransformer.BlockTransformData.Builder.build	skip:java		builder
 DataComponentExactPredicate.someOf	skip:data		builds an exact predicate from a stack; used for datagen-made predicates

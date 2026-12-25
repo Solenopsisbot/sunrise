@@ -90,6 +90,18 @@ pub trait EntityPositionBackend {
     /// The horizontal direction the entity faces (`Entity.getDirection`):
     /// `north`, `south`, `east` or `west`.
     fn entity_direction(&self, entity: EntityRef) -> Option<&'static str>;
+    /// Side: server.
+    /// Whether the entity may enter the level `to` (`Entity.canChangeDimensions`): the entity's
+    /// own answer, the one [`EntityRef::teleport_to_level`] applies before it moves anything, so a
+    /// teleporter that asks first never asks a second rule set. True for a player, whose arrival
+    /// is queued, for the entity's own level, and for every kind that teleport sends into another
+    /// level; false for the kinds it refuses (a dragon part, a hanging entity, a cast hook, a
+    /// leash knot, and the kinds no level saves). None for a stale handle, on a client, or for a
+    /// level handle of an earlier open. It does not promise the move: the travel hook
+    /// (`entity_travel_to_dimension`) can still cancel it, and a fake player neither moves nor
+    /// refuses. A portal's own rule for entering its destination (`ServerLevel.isAllowedToEnterPortal`)
+    /// is asked by `LevelRef::portal_destination`, not here.
+    fn entity_can_change_level(&self, entity: EntityRef, to: LevelRef) -> Option<bool>;
 }
 /// The handles' writes of the `entity_position` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -151,15 +163,10 @@ pub trait EntityPositionBackendMut {
     /// entity keeps its motion as it is, unturned (`Relative.DELTA`; a
     /// minecart's is clamped to 0.4 along x and z, its `getKnownMovement`). A
     /// mod that wants it stopped or turned sets its velocity first
-    /// (`EntityRef::set_delta_movement`). It takes a player, a mob, a boat, a minecart (a
-    /// vehicle takes its passengers along), an item, a primed TNT, an experience
-    /// orb, an arrow, a trident, a firework and the thrown items and fireballs a
-    /// chunk saves. Into another level anything but a player is recreated there
-    /// with its stack, owner, thrower and portal cooldown, under a new handle:
-    /// the old one is stale. That move is a change of level, not a section
-    /// crossing: the section-crossing report (`entity_entering_section`) does not
-    /// tell it, the entity's later moves there are told as any entity's, and this
-    /// call adds no report of its own. A player arrives after the current tick,
+    /// (`EntityRef::set_delta_movement`). It takes players, vehicles and their passengers, and entities such as
+    /// armor stands, falling blocks, ender pearls and wind charges. A finite
+    /// rotation turns the entity on arrival. The server processes cross-level
+    /// moves at the outer transfer boundary. A player arrives after the current tick,
     /// still (its client holds its motion), and `player_teleported` and
     /// `player_changed_dimension` report the move. `player_changed_dimension`
     /// (NeoForge's `PlayerChangedDimensionEvent`) is the point after which the
@@ -168,17 +175,14 @@ pub trait EntityPositionBackendMut {
     /// return, when the player is still in the level it left. In the entity's own level it
     /// moves as `entity_teleport_to` does, keeping its motion. False for a stale
     /// handle, what `entity_teleport_to` refuses, a dimension that isn't
-    /// registered, a primed TNT a mob rides, and the kinds it cannot move into
-    /// another level (armor stands, falling blocks, ender pearls, wind charges,
-    /// entities Sunrise doesn't simulate). A fake player stays where it is, and
+    /// registered, or a cast hook or leash knot sent to another level. A fake player stays where it is, and
     /// so does an entity whose travel a mod cancels (`entity_travel_to_dimension`);
     /// the call is still true. Nothing builds ground at the destination. An entity of a parked
     /// level (one [`LevelRef::visit_entities_in_parked`] or [`LevelRef::entity_by_uuid`] found)
     /// moves from that level, put in place for the move as `/execute in` does, into the level
     /// in place or another one, with its data and UUID (`Entity.teleportCrossDimension`).
-    /// A Host transaction admits the call for a level in place and a parked one alike, and the
-    /// move is written at once: an abort does not move the entity back, and one that changed
-    /// level stays in the level it arrived in.
+    /// A successful call accepts the request. The destination and travel
+    /// hooks can still prevent arrival.
     fn entity_teleport_to_level(
         &mut self,
         entity: EntityRef,

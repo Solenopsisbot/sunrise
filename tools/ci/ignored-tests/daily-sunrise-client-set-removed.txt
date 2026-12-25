@@ -1,0 +1,4 @@
+# set_removed (#6257): central retirement seam across writes, explicit removal, bulk fill, commands, clone, fluid, transactions, and unload exclusion.
+sunrise-client cut_layout::game::native_hooks::set_removed_tests::a_replaced_instance_is_told_once_with_or_without_the_side_effect_flag lib daily resources
+sunrise-client cut_layout::game::native_hooks::set_removed_tests::an_explicit_removal_is_told_once_and_a_rolled_back_one_not_at_all lib daily resources
+sunrise-client cut_layout::game::native_hooks::set_removed_tests::strict_bulk_fill_command_clone_fluid_and_unload_follow_central_retirement lib daily resources

@@ -134,6 +134,7 @@ pub struct PartRegistrar {
     pub(crate) attributes: Vec<AttributeDeclaration>,
     pub(crate) attribute_widenings: Vec<AttributeBoundsWidening>,
     pub(crate) general_entity_types: Vec<GeneralEntityTypeDeclaration>,
+    pub(crate) living_entity_types: Vec<mod_vocab::__private::LivingEntityTypeDeclaration>,
     pub(crate) spawn_placements: Vec<SpawnPlacementDeclaration>,
     /// The entity Part state declarations, for the game to check their entity types.
     pub(crate) entity_part_states: Vec<mod_vocab::__private::EntityPartStateDeclaration>,
@@ -148,6 +149,8 @@ pub struct PartRegistrar {
     pub(crate) pos_rule_test_types: Vec<PosRuleTestTypeInfo>,
     pub(crate) feature_types: Vec<FeatureTypeInfo>,
     pub(crate) placement_modifier_types: Vec<PlacementModifierTypeInfo>,
+    pub(crate) int_provider_types: Vec<IntProviderTypeInfo>,
+    pub(crate) height_provider_types: Vec<HeightProviderTypeInfo>,
     pub(crate) loot_modifier_serializers: Vec<LootModifierSerializerInfo>,
     pub(crate) loot_function_types: Vec<LootFunctionTypeInfo>,
     pub(crate) loot_condition_types: Vec<LootConditionTypeInfo>,
@@ -206,6 +209,7 @@ impl PartRegistrar {
             attributes: Vec::new(),
             attribute_widenings: Vec::new(),
             general_entity_types: Vec::new(),
+            living_entity_types: Vec::new(),
             spawn_placements: Vec::new(),
             entity_part_states: Vec::new(),
             registry_keys: Default::default(),
@@ -219,6 +223,8 @@ impl PartRegistrar {
             pos_rule_test_types: Vec::new(),
             feature_types: Vec::new(),
             placement_modifier_types: Vec::new(),
+            int_provider_types: Vec::new(),
+            height_provider_types: Vec::new(),
             loot_modifier_serializers: Vec::new(),
             loot_function_types: Vec::new(),
             loot_condition_types: Vec::new(),
@@ -381,9 +387,20 @@ pub fn install_parts(
 }
 
 pub(crate) fn install_registrar(
-    mut registrar: PartRegistrar,
+    registrar: PartRegistrar,
     schema: &mod_vocab::__private::RuleSchema<'_>,
 ) -> Result<(), Vec<String>> {
+    let installed = validated_registrar(registrar, schema)?;
+    mod_vocab::__private::parts_installation::install(installed);
+    Ok(())
+}
+
+/// Run every startup check over a finished registrar and build the record installation freezes,
+/// without installing it: the one validation path, shared with the recorder tests run.
+pub(crate) fn validated_registrar(
+    mut registrar: PartRegistrar,
+    schema: &mod_vocab::__private::RuleSchema<'_>,
+) -> Result<Installed, Vec<String>> {
     let slots = schema.validate(&registrar.game_rule_categories, &registrar.game_rules);
     if let Err(errors) = &slots {
         registrar.refused.extend(errors.iter().cloned());
@@ -481,6 +498,7 @@ pub(crate) fn install_registrar(
         attributes: registrar.attributes,
         attribute_widenings: registrar.attribute_widenings,
         general_entity_types: registrar.general_entity_types,
+        living_entity_types: registrar.living_entity_types,
         entity_attribute_modifications: registrar.entity_attribute_modifications,
         spawn_placements: registrar.spawn_placements,
         entity_part_states: registrar.entity_part_states,
@@ -504,6 +522,8 @@ pub(crate) fn install_registrar(
         pos_rule_test_types: registrar.pos_rule_test_types,
         feature_types: registrar.feature_types,
         placement_modifier_types: registrar.placement_modifier_types,
+        int_provider_types: registrar.int_provider_types,
+        height_provider_types: registrar.height_provider_types,
         loot_modifier_serializers: registrar.loot_modifier_serializers,
         loot_function_types: registrar.loot_function_types,
         loot_condition_types: registrar.loot_condition_types,
@@ -513,9 +533,7 @@ pub(crate) fn install_registrar(
         biome_sources: registrar.biome_sources,
         warnings: registrar.warnings,
     };
-    mod_vocab::__private::parts_installation::install(installed);
-
-    Ok(())
+    Ok(installed)
 }
 
 /// Fixtures that tests of other crates use to install Parts.

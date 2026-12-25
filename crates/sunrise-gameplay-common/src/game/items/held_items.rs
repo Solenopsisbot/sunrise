@@ -431,32 +431,53 @@ impl crate::game::CommonGame<'_> {
     pub fn hook_block_hit(
         &self,
         lp: &crate::game::CommonTurn,
+        id: u32,
         from: Vec3,
         to: Vec3,
     ) -> Option<sunrise_core::geometry::BlockHit> {
-        let mut scene = sunrise_level::collisions::SceneCollisions {
-            world: &lp.lv.world,
-            binding: self.collision,
-            subject: None,
-        };
-        sunrise_core::geometry::traverse_blocks(
+        clip_hook_block(
+            &lp.lv.world,
+            self.res.facts(),
+            self.collision,
+            sunrise_world::entity_obstruction::EntityIdentity(u64::from(id)),
             from,
             to,
-            1024,
-            |p: sunrise_core::position::BlockPos| {
-                let state = lp.lv.world.block(p.x, p.y, p.z);
-                if self.res.facts().is_air(state) {
-                    return None;
-                }
-                self.collision
-                    .collision_shape(&mut scene, state, [p.x, p.y, p.z])
-                    .ok()?
-                    .clip(from, to, p)
-            },
         )
-        .ok()
-        .flatten()
     }
+}
+/// Clips a fishing bobber's movement segment against block collision shapes using `CollisionContext::projectile`.
+pub(crate) fn clip_hook_block(
+    world: &sunrise_level::world::World,
+    facts: &sunrise_items::blocks::BlockFacts,
+    collision: &sunrise_world::block_collision::BlockCollisionRegistry<'_>,
+    projectile: sunrise_world::entity_obstruction::EntityIdentity,
+    from: Vec3,
+    to: Vec3,
+) -> Option<sunrise_core::geometry::BlockHit> {
+    let mut scene = sunrise_level::collisions::SceneCollisions {
+        world,
+        binding: collision,
+        subject: None,
+    };
+    let context =
+        sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
+    sunrise_core::geometry::traverse_blocks(
+        from,
+        to,
+        1024,
+        |p: sunrise_core::position::BlockPos| {
+            let state = world.block(p.x, p.y, p.z);
+            if facts.is_air(state) {
+                return None;
+            }
+            collision
+                .collision_shape_with_context(&mut scene, state, p, &context)
+                .ok()?
+                .clip(from, to, p)
+        },
+    )
+    .ok()
+    .flatten()
 }
 
 /// Interpolated hook position between `old_pos` and `pos` at `alpha`.
@@ -689,6 +710,141 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 sunrise_items::items::BlocksAttacks::bare(),
             )),
             _ => None,
+        }
+    }
+
+    /// `LivingEntity.getItemBlockingWith`'s item rule once the component's block delay has passed.
+    fn raised_blocking_component<'__loan>(
+        &'__loan self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        stack: &ItemStack,
+        ticks: u32,
+    ) -> Option<std::borrow::Cow<'__loan, sunrise_items::items::BlocksAttacks>>
+    where
+        '__sg: '__loan,
+    {
+        self.blocks_attacks(lp, stack)
+            .filter(|component| block_delay_passed(component, ticks))
+    }
+
+    fn damage_type_matches(&self, damage_type: &str, spec: &str) -> bool {
+        let tags = &self.stations().enchantments.damage_tags;
+        match spec.strip_prefix('#') {
+            Some(tag) => tags.get(tag).is_some_and(|t| t.contains(damage_type)),
+            None => spec == damage_type,
+        }
+    }
+
+    fn blocking_bypassed(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+        damage_type: &str,
+    ) -> bool {
+        component
+            .bypassed_by
+            .as_deref()
+            .is_some_and(|spec| self.damage_type_matches(damage_type, spec))
+    }
+
+    /// Match the component's damage type filters identically for the live hit and its preview.
+    fn matched_blocking_reduction(
+        &self,
+        reduction: &sunrise_items::items::BlockReduction,
+        damage_type: &str,
+    ) -> sunrise_world::blocking_rules::DamageReduction<bool> {
+        sunrise_world::blocking_rules::DamageReduction {
+            horizontal_angle: reduction.horizontal_angle,
+            types: reduction.types.as_ref().map(|types| {
+                types
+                    .iter()
+                    .any(|spec| self.damage_type_matches(damage_type, spec))
+            }),
+            base: reduction.base,
+            factor: reduction.factor,
+        }
+    }
+
+    /// `LivingEntity.applyItemBlocking` resolution inputs for `component`.
+    fn blocking_inputs(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+        damage_type: &str,
+        position: sunrise_core::geometry::Vec3,
+        head_yaw: f32,
+        from: Option<[f64; 3]>,
+        pierce: bool,
+    ) -> sunrise_sim::health::Blocking {
+        use sunrise_world::blocking_rules::BlockingRules;
+        // LivingEntity.applyItemBlocking: angle from calculateViewVector(0, yHeadRot) or (float)Math.PI.
+        let angle = blocking_angle_for(position, head_yaw, from);
+        sunrise_sim::health::Blocking {
+            rules: BlockingRules {
+                delay_seconds: component.delay_seconds,
+                disable_scale: component.disable_scale,
+                reductions: component
+                    .reductions
+                    .iter()
+                    .map(|r| self.matched_blocking_reduction(r, damage_type))
+                    .collect(),
+                item_damage: self.item_damage_function(component),
+            },
+            bypassed: self.blocking_bypassed(component, damage_type),
+            pierce,
+            angle,
+        }
+    }
+
+    /// Resolve the same reductions without collecting them, skipping wear when the hit bypasses the item.
+    fn resolve_blocking_component(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+        damage_type: &str,
+        damage: f32,
+        position: sunrise_core::geometry::Vec3,
+        head_yaw: f32,
+        from: Option<[f64; 3]>,
+        pierce: bool,
+    ) -> Option<(f32, i32)> {
+        if !damage.is_finite()
+            || damage <= 0.0
+            || pierce
+            || self.blocking_bypassed(component, damage_type)
+        {
+            return None;
+        }
+        struct Matched;
+        impl sunrise_world::blocking_rules::TypeMatchWorld for Matched {
+            type Error = core::convert::Infallible;
+            type Set = bool;
+            fn source_in_set(&mut self, set: bool) -> std::result::Result<bool, Self::Error> {
+                Ok(set)
+            }
+        }
+        let angle = blocking_angle_for(position, head_yaw, from);
+        let reductions = component
+            .reductions
+            .iter()
+            .map(|r| self.matched_blocking_reduction(r, damage_type));
+        let Ok(blocked) = sunrise_world::blocking_rules::resolve_reductions(
+            reductions,
+            &mut Matched,
+            damage,
+            angle,
+        );
+        let item_damage = self.item_damage_function(component).apply(blocked).max(0);
+        Some((blocked, item_damage))
+    }
+
+    /// `BlocksAttacks.ItemDamageFunction` from the component's raw numbers.
+    fn item_damage_function(
+        &self,
+        component: &sunrise_items::items::BlocksAttacks,
+    ) -> sunrise_world::blocking_rules::ItemDamageFunction {
+        let (threshold, base, factor) = component.item_damage;
+        sunrise_world::blocking_rules::ItemDamageFunction {
+            threshold,
+            base,
+            factor,
         }
     }
 
@@ -1446,7 +1602,7 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             }
             State::Flying => {
                 if let Some(hit) =
-                    self.hook_block_hit(&lp.common, position, position.add_vector(velocity))
+                    self.hook_block_hit(&lp.common, id, position, position.add_vector(velocity))
                 {
                     velocity = rebound(velocity, hit.location, position);
                 }
@@ -1499,13 +1655,18 @@ pub trait HeldItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             velocity,
         );
         let wanted = gate.delta();
-        if let Ok(moved) = sunrise_sim::move_gate::scene_resolve(
+        let context = sunrise_world::collision_context::CollisionContext::projectile(
+            sunrise_world::entity_obstruction::EntityIdentity(u64::from(id)),
+            position.y,
+        );
+        if let Ok(moved) = sunrise_sim::move_gate::scene_resolve_with_context(
             &mut gate,
             &mut scene,
             bounds(position),
             wanted,
             0.0,
             ground.on_ground,
+            context,
         ) {
             if sunrise_sim::entities::move_applies(wanted, moved) {
                 position = Vec3::new(
@@ -1766,6 +1927,22 @@ pub fn held_attack_item(inventory: &[Option<ItemStack>], selected: usize) -> Opt
 /// used for `BlocksAttacks.blockDelayTicks` (`Math.round(seconds * 20)`) ticks.
 pub fn block_delay_passed(component: &sunrise_items::items::BlocksAttacks, ticks: u32) -> bool {
     ticks as i32 >= sunrise_core::jmath::round_f32(component.delay_seconds * 20.0)
+}
+
+/// `LivingEntity.applyItemBlocking` angle from `calculateViewVector(0, head_yaw)` or `(float)Math.PI`.
+fn blocking_angle_for(
+    position: sunrise_core::geometry::Vec3,
+    head_yaw: f32,
+    from: Option<[f64; 3]>,
+) -> f64 {
+    match from {
+        Some(src) => sunrise_world::view_direction::blocking_angle(
+            sunrise_core::geometry::Vec3::new(src[0], src[1], src[2]),
+            position,
+            head_yaw,
+        ),
+        None => sunrise_world::view_direction::BLOCKING_FALLBACK_ANGLE,
+    }
 }
 
 /// The point a `ServerboundInteractPacket` carries: `EntityHitResult.getLocation()

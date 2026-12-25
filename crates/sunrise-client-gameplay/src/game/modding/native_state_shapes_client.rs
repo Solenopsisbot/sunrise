@@ -28,7 +28,7 @@ impl ClientGame<'_> {
         })
     }
 
-    pub(in crate::game) fn outline_edges_iter<'a>(
+    pub fn outline_edges_iter<'a>(
         &'a self,
         lp: &'a crate::game::ClientTurn,
         state: BlockStateId,
@@ -42,8 +42,8 @@ impl ClientGame<'_> {
             pos,
             true,
         );
-        let (owned, cached) = match outline {
-            Outline::Published(shape) => (shape.edges(), &[][..]),
+        let (owned, cached, dynamic) = match outline {
+            Outline::Part(ref shape) | Outline::Published(shape) => (shape.edges(), &[][..], None),
             Outline::Declared(_, kind) => (
                 Vec::new(),
                 self.common
@@ -51,9 +51,10 @@ impl ClientGame<'_> {
                     .cached_shapes()
                     .context_outline_edges(state, kind)
                     .unwrap_or_default(),
+                None,
             ),
-            Outline::Dynamic(_) => (sunrise_items::blocks::cube_edges(), &[][..]),
-            Outline::Default(facts) => (Vec::new(), facts.outline_edges.as_ref()),
+            Outline::Dynamic(b) => (sunrise_items::blocks::cube_edges(), &[][..], Some(b)),
+            Outline::Default(facts) => (Vec::new(), facts.outline_edges.as_ref(), None),
         };
         owned
             .into_iter()
@@ -61,9 +62,9 @@ impl ClientGame<'_> {
             .map(move |edge| {
                 std::array::from_fn(|i| {
                     let axis = i % 3;
-                    let local = match outline {
-                        Outline::Dynamic(b) => b[axis] + edge[i] * (b[axis + 3] - b[axis]),
-                        _ => edge[i],
+                    let local = match dynamic {
+                        Some(b) => b[axis] + edge[i] * (b[axis + 3] - b[axis]),
+                        None => edge[i],
                     };
                     f64::from(pos[axis]) + offset[axis] + local
                 })

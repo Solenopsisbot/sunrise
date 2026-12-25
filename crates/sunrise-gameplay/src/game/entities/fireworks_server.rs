@@ -163,13 +163,13 @@ impl crate::game::ServerGame<'_> {
             if let Some((p, v)) = guest {
                 (*pos, *vel) = (p, v);
             }
-            hit = self.rocket_struck(lp, r, *pos, *vel, owner);
+            hit = self.rocket_struck(lp, id, r, *pos, *vel, owner);
         } else if r.attached {
             self.follow_own_player(lp, pos, vel);
-            hit = self.rocket_struck(lp, r, *pos, *vel, owner);
+            hit = self.rocket_struck(lp, id, r, *pos, *vel, owner);
         } else {
             // getHitResultOnMoveVector before the move.
-            hit = self.rocket_struck(lp, r, *pos, r.next_motion(*vel), owner);
+            hit = self.rocket_struck(lp, id, r, *pos, r.next_motion(*vel), owner);
             let mut scene = SceneCollisions {
                 world: &lp.common.lv.world,
                 binding: self.common.collision,
@@ -911,6 +911,7 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn rocket_struck(
         &self,
         lp: &mut crate::game::server_side::ServerTurn,
+        id: u32,
         r: &Rocket,
         from: Vec3,
         motion: Vec3,
@@ -923,7 +924,7 @@ impl crate::game::ServerGame<'_> {
             ..Default::default()
         };
         let view = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
-        let live = view.live_proj_world(query, &[]);
+        let live = view.live_proj_world(query, &[], id);
         let block = live.clip(from, to);
         let entity_end = block.map_or(to, |(at, ..)| at);
         let search_area = r

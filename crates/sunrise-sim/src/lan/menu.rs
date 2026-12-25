@@ -5,6 +5,7 @@
 //! menu are returned for the game to drop.
 #[path = "menu/backing.rs"]
 mod backing;
+use super::containers::menu_player_slot;
 use super::{
     GuestRead, GuestView, PlayerParts,
     guest::{Guest, LiveGuestView},
@@ -97,6 +98,8 @@ pub struct Menu {
     pub sent_data: Vec<Option<i16>>,
     /// Last data count reported as too wide for ContainerSetData on this opening.
     pub reported_unsent_data_len: Option<usize>,
+    /// Mod data owned by this opening through its removal callbacks.
+    pub attachments: Option<Box<sunrise_mod_runtime::attachments::Attachments>>,
     /// Committed live data owned by this blockless mod menu window, not a block entity.
     pub blockless_data: Vec<i32>,
     /// A content mod's menu type: its data slot count. Its clicks run on the
@@ -160,9 +163,15 @@ pub fn asks_still_valid(mod_type: Option<&crate::containers::ModMenuType>, menu:
 }
 
 impl Menu {
-    pub fn player_slots(&self) -> usize {
+    pub fn inventory_slots(&self) -> usize {
         self.mod_type
-            .map_or(36, crate::containers::ModMenuType::player_slots)
+            .map_or(36, crate::containers::ModMenuType::inventory_slots)
+    }
+
+    /// The player's own inventory slots this menu type declared (`player_slots`), in menu
+    /// order before the inventory group.
+    pub fn declared_player_slots(&self) -> usize {
+        self.mod_type.map_or(0, |kind| kind.player_slots.len())
     }
 
     /// The player's armour and off-hand slots after the inventory: a mod menu type's
@@ -173,7 +182,34 @@ impl Menu {
     }
 
     pub fn slot_count(&self) -> usize {
-        self.size + self.player_slots() + self.equipment_slots()
+        self.size + self.declared_player_slots() + self.inventory_slots() + self.equipment_slots()
+    }
+
+    /// The inventory menu's slot (`ServerPlayer.inventoryMenu` numbering) that menu slot
+    /// `slot` shows, for a slot past the container's. None for a container slot or one past
+    /// the menu.
+    pub fn player_menu_slot(&self, slot: usize) -> Option<usize> {
+        match self.mod_type {
+            Some(kind) => kind.player_index(slot).map(inventory_menu_slot),
+            None => {
+                let n = slot.checked_sub(self.size)?;
+                (n < self.inventory_slots()).then(|| menu_player_slot(n))
+            }
+        }
+    }
+
+    /// Which slots of this block menu read the block's container, in menu order.
+    pub fn mapped_block_slots(&self) -> &'static [Option<usize>] {
+        match (self.slots, self.mod_type) {
+            (Slots::Block(_), Some(layout)) => crate::containers::mod_menu_block_slots(layout.id),
+            _ => &[],
+        }
+    }
+
+    /// Whether the guest keeps slot values for this menu (including a mapped block menu's
+    /// display slots and mirrors of places).
+    pub fn has_native_slots(&self) -> bool {
+        self.slots == Slots::Native || !self.mapped_block_slots().is_empty()
     }
 
     /// Stack limits for an explicitly declared transient container; owned types are blockless.
@@ -477,9 +513,16 @@ impl Slots {
         }
     }
 
-    /// The declared insert rules for a mod block's own menu slots. Other menu backings have no
-    /// mod-container declaration here; their own handler remains authoritative.
-    pub fn container_insert_rules(self, world: &World, size: usize) -> Vec<ModContainerInsertRule> {
+    /// The declared insert rules for a mod block's own menu slots, in menu order. A menu that
+    /// names each slot's container position takes the container's rule for that position; a
+    /// slot it leaves to the mod has none. Other menu backings have no mod-container declaration
+    /// here; their own handler remains authoritative.
+    pub fn container_insert_rules(
+        self,
+        world: &World,
+        guest: &Guest,
+        size: usize,
+    ) -> Vec<ModContainerInsertRule> {
         let Self::Block(pos) = self else {
             return Vec::new();
         };
@@ -492,6 +535,22 @@ impl Slots {
         else {
             return Vec::new();
         };
+        if let Some(open) = guest.menu.as_ref().filter(|menu| menu.slots == self)
+            && let block_slots = open.mapped_block_slots()
+            && !block_slots.is_empty()
+        {
+            let mut rules = vec![ModContainerInsertRule::Any; size];
+            for (slot, block) in block_slots.iter().enumerate().take(size) {
+                if let Some(block) = block {
+                    rules[slot] = container
+                        .insert_rules
+                        .get(*block)
+                        .copied()
+                        .unwrap_or_default();
+                }
+            }
+            return rules;
+        }
         container.insert_rules[..container.insert_rules.len().min(size)].to_vec()
     }
 
@@ -598,6 +657,17 @@ impl Slots {
         if self == Slots::Native {
             return guest.native_menu.get(n).cloned().flatten();
         }
+        if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
+            && let Slots::Block(pos) = self
+            && let block_slots = open.mapped_block_slots()
+            && !block_slots.is_empty()
+        {
+            let values = shown(world, pos)?.into_contiguous();
+            return match block_slots.get(n).copied().flatten() {
+                Some(block) => values.get(block)?.clone(),
+                None => guest.native_menu.get(n).cloned().flatten(),
+            };
+        }
         if let Some((slot, result)) = guest.menu.as_ref().and_then(Menu::craft_result)
             && slot == n
         {
@@ -642,6 +712,17 @@ impl Slots {
         {
             return backing;
         }
+        if let Some(open) = guest.menu.as_ref().filter(|open| open.slots == self)
+            && let Slots::Block(pos) = self
+            && let block_slots = open.mapped_block_slots()
+            && !block_slots.is_empty()
+        {
+            return block_slots
+                .get(n)
+                .copied()
+                .flatten()
+                .map(|block| (pos, block));
+        }
         match self.backing(world, n)? {
             SlotBacking::Block(pos, slot) => Some((pos, slot)),
             _ => None,
@@ -655,6 +736,21 @@ impl Slots {
         }
         if self == Slots::Native {
             return Some(guest.native_menu.clone());
+        }
+        if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
+            && let Slots::Block(pos) = self
+            && let block_slots = open.mapped_block_slots()
+            && !block_slots.is_empty()
+        {
+            let values = shown(world, pos)?.into_contiguous();
+            return Some(
+                (0..open.size)
+                    .map(|slot| match block_slots.get(slot).copied().flatten() {
+                        Some(block) => values.get(block).cloned().flatten(),
+                        None => guest.native_menu.get(slot).cloned().flatten(),
+                    })
+                    .collect(),
+            );
         }
         let mut items = Vec::new();
         for k in self.halves() {
@@ -689,6 +785,30 @@ impl Slots {
         if self == Slots::Native {
             if guest.menu.as_ref().and_then(Menu::owned_slots).is_some() {
                 guest.native_menu = items;
+            }
+            return;
+        }
+        if let Some(open) = guest.menu.as_ref().filter(|m| m.slots == self)
+            && let Slots::Block(pos) = self
+            && let block_slots = open.mapped_block_slots()
+            && !block_slots.is_empty()
+        {
+            for (slot, item) in items.into_iter().enumerate() {
+                match block_slots.get(slot).copied().flatten() {
+                    Some(block) => {
+                        if let Some(entity) = world.block_entities.get_mut(&pos)
+                            && entity.slots().get(block).and_then(Option::as_ref) != item.as_ref()
+                            && let Some(held) = entity.slot_mut(block)
+                        {
+                            *held = item;
+                        }
+                    }
+                    None => {
+                        if let Some(held) = guest.native_menu.get_mut(slot) {
+                            *held = item;
+                        }
+                    }
+                }
             }
             return;
         }
@@ -1109,6 +1229,18 @@ impl crate::menu::SlotView for HostedSlotView<'_, '_> {
 /// Inventory index of the n-th player slot of a container menu (27 main, then hotbar).
 fn player_slot(n: usize) -> usize {
     if n < 27 { 9 + n } else { n - 27 }
+}
+
+/// The inventory menu's slot (`ServerPlayer.inventoryMenu` numbering) of the player's
+/// `Inventory` index `index`: hotbar 0..9, main 9..36, armour 36..40 from feet to head, off
+/// hand 40.
+pub(crate) fn inventory_menu_slot(index: usize) -> usize {
+    match index {
+        0..9 => index + 36,
+        9..36 => index,
+        36..40 => 44 - index,
+        _ => 45,
+    }
 }
 
 /// Inventory.add-like merge of `stack` into slots `range` (moveItemStackTo).
@@ -2392,6 +2524,7 @@ pub(crate) mod tests {
             id: "test:station",
             owner: "test",
             slots: 5,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -2429,6 +2562,7 @@ pub(crate) mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
 
             mod_type: Some(t),
@@ -2589,6 +2723,7 @@ pub(crate) mod tests {
             id: "test:station",
             owner: "test",
             slots: 6,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -2614,6 +2749,7 @@ pub(crate) mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
 
             mod_type: Some(t),
@@ -2717,6 +2853,140 @@ pub(crate) mod tests {
             [2, 3, 4, 5]
         );
         assert_eq!(write_links(&mut world, &[chest], vec![stick]), []);
+    }
+
+    /// A menu that names each slot's container position reads and writes the named slots in
+    /// menu order, and the slots it leaves to the mod from its own mirror.
+    #[test]
+    fn a_block_menu_reads_named_container_slots_in_menu_order() {
+        use crate::containers::{ModBlockEntity, ModBlockEntityFields, ModContainer, ModMenuType};
+        let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
+        world.block_entities.set_mod_containers(
+            [(
+                0,
+                Arc::new(ModContainer {
+                    slots: 3,
+                    ..Default::default()
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let k = (0, 64, 0);
+        let mut items = vec![None; 3];
+        items[0] = Some(ItemStack::new("minecraft:stone", 1));
+        items[1] = Some(ItemStack::new("minecraft:dirt", 2));
+        items[2] = Some(ItemStack::new("minecraft:oak_log", 3));
+        world.block_entities.insert(
+            k,
+            BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                "test:machine".into(),
+                ModBlockEntityFields {
+                    items,
+                    ..Default::default()
+                },
+            ))),
+        );
+        let t = Box::leak(Box::new(ModMenuType::from((
+            "test:machine".into(),
+            "test".into(),
+            5,
+            0,
+            vec![],
+            vec![],
+            None,
+            None,
+            true,
+            None,
+        ))));
+        let mut g = guest();
+        g.native_menu = vec![
+            Some(ItemStack::new("minecraft:apple", 4)),
+            Some(ItemStack::new("minecraft:bread", 5)),
+            None,
+            None,
+            None,
+        ];
+        let slots = Slots::Block(k);
+        g.menu = Some(Menu {
+            window: 1,
+            active_chest: None,
+            kind: 0,
+            registry_id: "test:machine".into(),
+            pos: Some(k),
+            slots,
+            size: 5,
+            state: 0,
+            sent: Vec::new(),
+            drag: None,
+            sent_data: Vec::new(),
+            reported_unsent_data_len: None,
+            blockless_data: Vec::new(),
+            mod_type: Some(t),
+            craft: None,
+            links: Vec::new(),
+            asks_still_valid: false,
+            opening_item: None,
+            block_openers: slots.block_openers(&world, Some(k)),
+            opener_block: None,
+            removed: false,
+            slot_changed_seen: None,
+        });
+        let map: &'static [Option<usize>] = &[None, None, Some(0), Some(1), Some(2)];
+        sunrise_level::containers::with_mod_menu_block_slots([("test:machine", map)], || {
+            let mut rec = TestRecord::new();
+            let read = slots
+                .read(
+                    &world,
+                    GuestView {
+                        row: &g,
+                        player: rec.view(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                read,
+                [
+                    Some(ItemStack::new("minecraft:apple", 4)),
+                    Some(ItemStack::new("minecraft:bread", 5)),
+                    Some(ItemStack::new("minecraft:stone", 1)),
+                    Some(ItemStack::new("minecraft:dirt", 2)),
+                    Some(ItemStack::new("minecraft:oak_log", 3)),
+                ]
+            );
+            assert_eq!(
+                slots.get(
+                    &world,
+                    GuestView {
+                        row: &g,
+                        player: rec.view()
+                    },
+                    2
+                ),
+                Some(ItemStack::new("minecraft:stone", 1))
+            );
+            assert_eq!(
+                slots.get(
+                    &world,
+                    GuestView {
+                        row: &g,
+                        player: rec.view()
+                    },
+                    0
+                ),
+                Some(ItemStack::new("minecraft:apple", 4))
+            );
+            // Moving the oak log into menu slot 2 writes the container's slot 0.
+            let mut changed = read;
+            changed[2] = changed[4].take();
+            slots.write(&mut world, &mut g, &mut rec.parts(), changed);
+            let Some(BlockEntity::Mod(m)) = world.block_entities.get(&k) else {
+                panic!("not a mod block entity");
+            };
+            assert_eq!(m.items[0], Some(ItemStack::new("minecraft:oak_log", 3)));
+            assert_eq!(m.items[2], None);
+            assert_eq!(g.native_menu[0], Some(ItemStack::new("minecraft:apple", 4)));
+        });
     }
 
     /// A mod container saved with more items than its menu has slots: the
@@ -3889,6 +4159,7 @@ pub(crate) mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
 
             mod_type: None,
@@ -3998,6 +4269,7 @@ pub(crate) mod tests {
             id: "test:result_menu",
             owner: "test",
             slots: 1,
+            player_slots: Vec::new(),
             player_inventory: true,
             player_equipment: false,
             data_slots: 0,
@@ -4022,6 +4294,7 @@ pub(crate) mod tests {
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
+                attachments: None,
                 mod_type: Some(mod_type),
                 registry_id: "test:result_menu".into(),
                 craft: None,
@@ -4343,6 +4616,7 @@ pub(crate) mod tests {
             sent_data: Vec::new(),
             blockless_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             opening_item: None,
             block_openers: None,
             opener_block: None,
@@ -4436,6 +4710,7 @@ pub(crate) mod tests {
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
+                attachments: None,
                 opening_item: None,
                 block_openers: None,
                 opener_block: None,
@@ -4511,6 +4786,7 @@ pub(crate) mod tests {
                 id: "test:live_slots",
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -4535,6 +4811,7 @@ pub(crate) mod tests {
                 sent_data: Vec::new(),
                 blockless_data: Vec::new(),
                 reported_unsent_data_len: None,
+                attachments: None,
                 opening_item: None,
                 block_openers: None,
                 opener_block: None,
@@ -4691,6 +4968,7 @@ pub(crate) mod tests {
                 id: "test:processor",
                 owner: "test",
                 slots: 3,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -4705,6 +4983,7 @@ pub(crate) mod tests {
                 id: "test:filter",
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -4726,6 +5005,7 @@ pub(crate) mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
             mod_type: Some(kind),
             registry_id: kind.id.into(),
@@ -4816,6 +5096,7 @@ pub(crate) mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
             mod_type: None,
             registry_id: "minecraft:generic_9x3".into(),

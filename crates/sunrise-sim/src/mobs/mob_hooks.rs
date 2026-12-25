@@ -5,6 +5,10 @@ use sunrise_world::registry::BlockStateId;
 
 /// Native mod hooks the mob AI asks while it decides.
 pub trait MobHooks {
+    /// Whether the owning game needs this runner's supporting state before the crumb draws.
+    fn running_effects_listen(&self, _state: BlockStateId) -> bool {
+        false
+    }
     /// Positional block classification, before air and all vanilla rules.
     /// None declines to vanilla; the host reads the same owning level.
     fn block_path_type(&self, _state: BlockStateId, _pos: [i32; 3]) -> Option<PathType> {
@@ -62,6 +66,16 @@ pub trait MobHooks {
     /// `LivingDestroyBlockEvent`.
     fn can_entity_destroy(&self, _mob: u32, _pos: [i32; 3], vanilla: bool) -> bool {
         vanilla
+    }
+    /// `BlockState.isValidSpawn` of `state` at `pos` for `entity`, starting from `declared`.
+    fn block_spawnable(
+        &self,
+        _entity: &str,
+        _pos: [i32; 3],
+        _state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        declared
     }
 }
 impl MobWorld<'_> {

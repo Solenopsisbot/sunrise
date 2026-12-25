@@ -100,9 +100,9 @@ pub use sunrise_gameplay_common::game::native_hooks::{
     mob_effect_events, mob_kind, mob_source, mob_spawn_checks, mob_split, mod_api_host,
     mod_data_root, mod_list, mod_mismatch, mod_particles_ok, mod_settings, must_survive,
     native_add_section_geometry, native_block_entity_on_load, native_block_entity_type_add_blocks,
-    native_block_entity_update_tag, native_blocks, native_can_place_item, native_component_types,
-    native_create_skull_models, native_extend_poi_types, native_items, native_map_decoration_types,
-    native_menu_button, native_menu_quick_move, native_menu_slot_take, native_note_block_change,
+    native_blocks, native_can_place_item, native_component_types, native_create_skull_models,
+    native_extend_poi_types, native_items, native_map_decoration_types, native_menu_button,
+    native_menu_quick_move, native_menu_slot_take, native_note_block_change,
     native_piston_push_reaction, native_potential_spawns, native_register_block_state_models,
     native_register_block_tint_sources, native_register_cauldron_fluid_content,
     native_register_cauldron_interaction, native_register_color_resolvers,
@@ -610,12 +610,12 @@ impl crate::game::ClientGame<'_> {
         Ok(())
     }
     /// Commit a screen transition synchronously (`Gui.setScreen` / `Screen.init`):
-    /// bumps `screen_instance`, clears `last_click` and outgoing mounted widgets,
+    /// bumps `screen_instance`, notifies outgoing widgets, clears them and `last_click`,
     /// rebuilds layout, publishes `screen_state.observed`, and mounts the
     /// incoming screen's widgets immediately.
     pub(in crate::game) fn commit_screen_transition(&mut self, lp: &mut crate::game::ClientTurn) {
         self.client.screen_state.0.bump_instance();
-        self.clear_screen_widgets();
+        self.close_screen_widgets(lp);
         self.build_screen(lp);
         let observed = self.observed_now(lp);
         self.client.screen_state.0.observed = observed.clone();
@@ -710,7 +710,7 @@ impl crate::game::ClientGame<'_> {
             let [x, y] = s.layout().title_label.unwrap_or([8.0, 6.0]);
             batch.text_styled(atlas, &title, ox + x, oy + y, grey, false);
         }
-        if s.player_slots() != 0 {
+        if s.inventory_slots() != 0 {
             let inventory = self.translate_with_fallback("container.inventory", "Inventory");
             let [x, y] = s
                 .layout()
@@ -1058,7 +1058,8 @@ impl crate::game::ClientGame<'_> {
             }
             if revealed_suspended {
                 let overlay_next_id = self.client.screen_state.0.widgets.next_id.get();
-                self.clear_screen_widgets();
+                // The overlay closes: its widgets hear `Screen.removed` and go.
+                self.close_screen_widgets(lp);
                 let (saved_obs, saved_widgets) = self
                     .client
                     .screen_state
@@ -1086,7 +1087,8 @@ impl crate::game::ClientGame<'_> {
                 return;
             }
             self.client.screen_state.0.suspended_under_overlay.clear();
-            self.clear_screen_widgets();
+            // The screen this observed replaced is gone for good: its widgets hear `removed`.
+            self.close_screen_widgets(lp);
             self.client.screen_state.0.observed = current.clone();
             if let Some(new) = &current
                 && self.common.options.execution_role.is_client()
@@ -2662,6 +2664,19 @@ impl crate::game::ClientGame<'_> {
         let [x, y] = self
             .shown_native_screen(lp)?
             .equipment_slot_position(slot)?;
+        Some((x, y))
+    }
+
+    /// Where the open mod screen puts a declared `player_slots` entry backing game slot
+    /// `slot` (0..36 the inventory, 500..505 the armour and off hand).
+    pub(in crate::game) fn native_screen_declared_player_slot(
+        &self,
+        lp: &crate::game::ClientTurn,
+        slot: usize,
+    ) -> Option<(f32, f32)> {
+        let [x, y] = self
+            .shown_native_screen(lp)?
+            .declared_player_position(slot)?;
         Some((x, y))
     }
 

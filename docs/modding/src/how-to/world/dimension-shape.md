@@ -126,10 +126,12 @@ world loading with the dimension id in the error.
 
 There is no portal to a registered level. A mod sends an entity there with
 `entity.teleport_to_level(host, dimension, pos, rotation)` from a server hook, the call vanilla has
-as `Entity.teleport` with a portal's transition. It works for a player, a mob, a boat, a minecart
-(a vehicle takes its passengers along), an item, a primed TNT, an experience orb, an arrow, a
-trident, a firework and the thrown items and fireballs a chunk saves. The entity keeps its motion;
-set it first with `entity.set_delta_movement` to stop or turn it.
+as `Entity.teleport` with a portal's transition. It works for mobile entities
+(players, mobs, vehicles with their passengers, armor stands, falling blocks, items, primed TNT,
+experience orbs, arrows, tridents, fireworks, ender pearls, wind charges and the other saved
+projectiles and entities), and applies an optional `[yaw, pitch]` rotation. Wall-mounted entities,
+dragon parts, cast hooks and leash knots cannot cross levels through this call. The entity keeps its
+motion; set it first with `entity.set_delta_movement` to stop or turn it.
 
 Bind a [server command](../entities/server-commands.md) in `Hooks::register_commands`.
 This executor accepts a player source and returns `Ok(1)` when the move is queued:
@@ -151,8 +153,8 @@ event.commands.push(Command::new("pocket").executes(|host, source, _| {
 tick, when `player_teleported` and `player_changed_dimension` report the move. The call
 answers whether the move was taken, not whether the player arrived: a level that won't open, such
 as one naming a generator nobody registered, logs an error and leaves the player where they were.
-It is false for an unregistered dimension and for an entity that cannot change level (an item, an
-orb, a projectile); a fake player stays where it is. Nothing builds a platform at the destination, so look for the
+It is false for an unregistered dimension, wall-mounted entities, dragon parts, and kinds with no
+save codec (such as a fishing hook or a leash knot); a fake player stays where it is. Nothing builds a platform at the destination, so look for the
 ground first, or place one.
 
 ## Sea level
@@ -388,7 +390,7 @@ While an entity pass or held-out row is borrowed, synchronous saving refuses wit
 `commands.save.failed` feedback and a failed command result, without writing a partial snapshot.
 Requested saves wait for a settled start-of-tick boundary.
 
-## Resolve an entity by UUID
+## Resolve an entity by UUID or network id
 
 In a server hook, wrap a saved `u128` in `EntityUuid` and ask the level that
 should hold the entity with `LevelRef::entity_by_uuid`. The level may be the one
@@ -396,6 +398,13 @@ in place or a parked one; the lookup returns `None` if the entity is unloaded or
 in another level. To search every level, do as vanilla's
 `ServerLevel.getEntityInAnyDimension` does: ask the hook's own level first, then
 each other level `host.levels()` lists.
+
+A payload that names an entity carries its network id (`Entity.getId`, a VarInt),
+not its UUID: `LevelRef::entity_by_network_id` is vanilla's `Level.getEntity(int)`
+for it, on both sides. Ask the level the id belongs to. An id is unique within one
+level, not across the world, so a handler asks the level it accepts the payload
+for (the hook's own level) and an entity that moved elsewhere is gone from it. The
+read is one row of the level's id index, not a walk over the level.
 
 ```rust,ignore
 use mod_api::prelude::*;
@@ -414,6 +423,10 @@ fn find_in_any_level(host: &dyn ServerHost, own: LevelRef, saved_uuid: u128) -> 
             .filter(|level| *level != own)
             .find_map(|level| level.entity_by_uuid(host, uuid))
     })
+}
+
+fn find_payload_entity(host: &dyn Host, level: LevelRef, network_id: u32) -> Option<EntityRef> {
+    level.entity_by_network_id(host, network_id)
 }
 
 fn entity_identity(host: &mut dyn ServerHost, entity: EntityRef) -> Option<EntityUuid> {

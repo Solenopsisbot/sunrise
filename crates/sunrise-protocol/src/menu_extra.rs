@@ -25,9 +25,11 @@ pub const DATA_CHANNEL: &str = "sunrise:menu_data";
 /// First revision that supports the live data payload and slotless menus.
 pub const LIVE_DATA_REVISION: u8 = 2;
 /// Latest supported menu revision. Revision 1 introduced optional opening positions.
-pub const REVISION: u8 = OPENING_REVISION;
+pub const REVISION: u8 = ATTACHMENT_REVISION;
 /// First revision that supplies the opening generation.
 pub const OPENING_REVISION: u8 = 3;
+/// First revision whose viewer accepts menu holders on the negotiated attachment sync channel.
+pub const ATTACHMENT_REVISION: u8 = 4;
 /// Bytes a mod may write at most in revisions 1 and 2: fits within vanilla's 1 MiB clientbound custom
 /// payload limit (`CLIENTBOUND_LIMIT`, 1,048,576 bytes) after the worst-case
 /// envelope header (5-byte VarInt window + 1-byte optional-position flag +
@@ -228,7 +230,7 @@ mod tests {
 
     #[test]
     fn caps_are_enforced_both_ways() {
-        for revision in [LIVE_DATA_REVISION, OPENING_REVISION] {
+        for revision in [LIVE_DATA_REVISION, OPENING_REVISION, ATTACHMENT_REVISION] {
             let mut m = Message {
                 window: 1,
                 pos: Some([0; 3]),

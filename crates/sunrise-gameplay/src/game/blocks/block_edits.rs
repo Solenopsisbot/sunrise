@@ -56,6 +56,8 @@ impl ServerGame<'_> {
             level_data.sculk_watches(s)
                 || f.block_entity
                 || stateful.get(s as usize).copied().unwrap_or(false)
+                // A declared native factory can own a plain template with no stock entity.
+                || sunrise_game_data::block_entity_types::type_for(&f.name).is_some()
                 || BlockEntity::for_block(&f.name).is_some()
         };
         let mut steps = StrictBlockSteps::new();
@@ -150,6 +152,7 @@ impl ServerGame<'_> {
                 ),
             );
         } else {
+            self.flush_retired_block_entities(lp);
             for pos in removed {
                 self.jukebox_removed(lp, pos);
             }

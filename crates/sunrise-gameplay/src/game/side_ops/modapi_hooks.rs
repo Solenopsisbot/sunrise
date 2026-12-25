@@ -59,6 +59,12 @@ impl SideOps for crate::game::server_side::ServerState {
     ) -> Option<PlayerCapture> {
         game.server_player_capture(lp, uuid)
     }
+    fn side_click_sneaking(
+        lp: &crate::game::server_side::ServerTurn,
+        game: &mut Self::Game<'_>,
+    ) -> bool {
+        game.server_acting_sneak(lp)
+    }
     fn side_clicker(
         lp: &mut crate::game::server_side::ServerTurn,
         game: &mut Self::Game<'_>,

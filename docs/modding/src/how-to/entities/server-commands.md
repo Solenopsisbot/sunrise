@@ -5,12 +5,15 @@ In `register_commands`, push each server usage as
 Use `Command::op(usage, level)` for a usage that requires operator permission.
 The executor receives a borrowed `CommandInvocation`, not a raw line to split
 or a command path to route. Read named values through `command.argument(name)`
-and `CommandArgumentValue`. An integer is already an `i32` and a `long` an `i64`, inside the
-bounds of `integer(min,max)` or `long(min,max)` (`<amount:integer(0,1000)>`, `<total:long(0,)>`:
-Brigadier's `IntegerArgumentType.integer(min, max)` and `LongArgumentType.longArg(min, max)`,
-sent to clients with their bounds and refused out of range with `argument.integer.low` / `big`
-or `argument.long.low` / `big` before the executor runs); a player argument is
-a live `PlayerRef`, not selector text.
+and `CommandArgumentValue`. An integer is already an `i32`, a `long` an `i64` and a `number` or
+`float` an `f64`, inside the bounds of `integer(min,max)`, `long(min,max)`, `number(min,max)` or
+`float(min,max)` (`<amount:integer(0,1000)>`, `<total:long(0,)>`,
+`<magnitude:number(4.9e-324,10000)>`: Brigadier's `IntegerArgumentType.integer(min, max)`,
+`LongArgumentType.longArg(min, max)`, `DoubleArgumentType.doubleArg(min, max)` and
+`FloatArgumentType.floatArg(min, max)`), sent to clients with their bounds and refused out of
+range with `argument.integer.low` / `big`, `argument.long.low` / `big`, `argument.double.low` /
+`big` or `argument.float.low` / `big` before the executor runs; a `float` arrives widened from
+its single precision; a player argument is a live `PlayerRef`, not selector text.
 
 Only the executor whose registration owns the parsed node runs, with its mod's
 identity. If the owner is disabled after registration, the command is refused.

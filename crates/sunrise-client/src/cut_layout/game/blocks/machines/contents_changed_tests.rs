@@ -24,7 +24,7 @@ fn entity_key(
 struct Notice {
     level: LevelRef,
     pos: [i32; 3],
-    amount: u32,
+    amount: i64,
     version: Option<i32>,
 }
 
@@ -888,7 +888,7 @@ fn notices_come_in_first_write_order_once_each_whatever_the_journal_keeps() {
                     Ok::<_, ()>(())
                 });
                 assert_eq!(committed, Ok(()));
-                let told: Vec<([i32; 3], u32)> = changes
+                let told: Vec<([i32; 3], i64)> = changes
                     .0
                     .lock()
                     .unwrap()
@@ -912,8 +912,6 @@ fn default_items_notifies_for_committed_mod_container_writes() {
             use sunrise_core::{position::ChunkPos, ticks::TickTypeId};
 
             // The fixture stops short of the first block entity tick that loads this table.
-            let containers = game.native_containers();
-            lp.common.lv.world.block_entities.set_mod_containers(containers);
             let pos = [8, 65, 8];
             place(game, lp, level, pos, DEPOT);
             place(game, lp, level, [9, 64, 8], "minecraft:stone");
@@ -1317,7 +1315,7 @@ fn bookshelf_abort_restores_items_flags_and_last_slot_but_keeps_issued_effects()
                     let expected = Notice {
                         level,
                         pos,
-                        amount: u32::from(!extracting),
+                        amount: i64::from(!extracting),
                         version: None,
                     };
                     changes.0.lock().unwrap().clear();

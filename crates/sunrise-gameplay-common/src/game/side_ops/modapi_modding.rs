@@ -475,6 +475,15 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_level_visit_entities_in(lp, self, level, min, max, visit)
     }
 
+    fn side_level_entity_by_network_id(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef> {
+        <Self::State as SideOps>::side_level_entity_by_network_id(lp, self, level, id)
+    }
+
     fn side_lid_openers<'__side_g>(
         &self,
         lp: &'__side_g crate::game::Turn<Self::TurnSide>,
@@ -1040,6 +1049,12 @@ pub trait SideOps: Sized + crate::game::HasTurn {
         max: [f64; 3],
         visit: &mut dyn FnMut(EntityRef) -> ControlFlow<()>,
     ) -> std::result::Result<ControlFlow<()>, LevelReadError>;
+    fn side_level_entity_by_network_id(
+        lp: &crate::game::Turn<Self::TurnSide>,
+        game: &Self::Game<'_>,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef>;
     fn side_lid_openers<'__side_g>(
         lp: &'__side_g crate::game::Turn<Self::TurnSide>,
         game: &Self::Game<'_>,

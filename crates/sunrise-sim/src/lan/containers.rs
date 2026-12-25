@@ -588,6 +588,14 @@ impl Hub {
             let window = g.next_menu_window(&mut parts);
             if slots == Slots::Native {
                 g.native_menu = items.clone();
+            } else if mod_type
+                .is_some_and(|kind| !crate::containers::mod_menu_block_slots(kind.id).is_empty())
+            {
+                // A block menu that names its slots keeps the mod-backed ones here, so its
+                // container slots are not mirrored; the declared ones read the container.
+                g.native_menu = vec![None; items.len()];
+            } else {
+                g.native_menu.clear();
             }
             let opening = (revision >= menu_extra::OPENING_REVISION).then_some(g.menu_generation);
             if opening.is_some() || extra.is_some() {
@@ -627,6 +635,7 @@ impl Hub {
                 drag: None,
                 sent_data: Vec::new(),
                 reported_unsent_data_len: None,
+                attachments: None,
                 blockless_data: Vec::new(),
 
                 mod_type,
@@ -670,41 +679,6 @@ impl Hub {
             None,
             players,
         )
-    }
-
-    /// Replaces what the guest's open native menu `window` shows with `items` (padded to its
-    /// slots, extra ones dropped) and sends them at once, as
-    /// `AbstractContainerMenu.sendAllDataToRemote`: the screen stays open.
-    pub fn set_native_menu_items(
-        &mut self,
-        conn: u32,
-        window: i32,
-        mut items: Vec<Option<ItemStack>>,
-        send: bool,
-        players: &mut impl PlayerRecords,
-    ) -> Result<(), mod_api::MenuItemsRefusal> {
-        use mod_api::MenuItemsRefusal;
-        let i = self
-            .guests
-            .iter()
-            .position(|g| g.conn == conn)
-            .ok_or(MenuItemsRefusal::NoPlayer)?;
-        let menu = self.guests[i]
-            .menu
-            .as_ref()
-            .filter(|m| m.slots == Slots::Native && m.window == window)
-            .ok_or(MenuItemsRefusal::NotOpen)?;
-        if menu.owned_slots().is_some() {
-            return Err(MenuItemsRefusal::OwnedSlots);
-        }
-        items.resize(menu.size, None);
-        if send {
-            self.guests.update(i, |g| g.native_menu = items.clone());
-            self.send_menu_content(i, items, players);
-        } else {
-            self.guests.update(i, |g| g.native_menu = items);
-        }
-        Ok(())
     }
 
     /// Open a trading window for a guest (`Merchant.openTradingScreen`):
@@ -781,10 +755,16 @@ impl Hub {
             return;
         };
         let record = players.view(self.guests[i].player).expect(NO_RECORD);
-        for j in 0..menu.player_slots() + menu.equipment_slots() {
-            items.push(record.menu_slot(menu_player_slot(j)));
+        for slot in menu.size..menu.slot_count() {
+            let Some(slot) = menu.player_menu_slot(slot) else {
+                continue;
+            };
+            items.push(record.menu_slot(slot));
         }
         let (window, state) = (menu.window, (menu.state + 1) & 0x7FFF);
+        let declared = menu
+            .mod_type
+            .map_or(&[][..], |kind| kind.player_slots.as_slice());
         self.send_menu_snapshot(i, window, state, &items, players);
         let record = players.view(self.guests[i].player).expect(NO_RECORD);
         self.guests.update(i, |g| {
@@ -794,12 +774,13 @@ impl Hub {
             menu.state = state;
             menu.sent = items;
             let equipment = menu.equipment_slots() != 0;
-            if menu.player_slots() != 0 {
+            if menu.inventory_slots() != 0 {
                 g.inventory_told(record);
             }
             if equipment {
                 g.equipment_told(record);
             }
+            g.declared_player_slots_told(record, declared);
         });
     }
 
@@ -872,6 +853,7 @@ impl Hub {
             let carried = g.close_menu_cursor(&mut parts, menu.window);
             let processing_inputs = menu.take_processing_inputs(&mut g.native_menu);
             let closed = menu.native_removed(g.uuid, g.menu_generation, &mut g.native_menu, false);
+
             Some((
                 ClosedHubMenu {
                     carried,
@@ -930,6 +912,18 @@ impl Hub {
             if g.menu_generation == generation && g.menu.as_ref().is_some_and(|m| m.removed) {
                 g.menu = None;
                 g.native_menu.clear();
+            }
+        });
+    }
+
+    /// Retire inventory-menu attachments when `Player.remove` ends the player's menus.
+    pub fn retire_inventory_menu_attachments(&mut self, conn: u32, generation: u64) {
+        let Some(i) = self.guests.connection_index(conn) else {
+            return;
+        };
+        self.guests.update(i, |g| {
+            if g.menu_generation == generation && g.menu.is_none() {
+                g.renew_menu_generation();
             }
         });
     }
@@ -1127,7 +1121,9 @@ impl Hub {
         let player = players.view(g.player).expect(NO_RECORD);
         match &g.menu {
             Some(m) if slot < m.size => m.slots.get(world, GuestView { row: g, player }, slot),
-            Some(m) if slot < m.slot_count() => player.menu_slot(menu_player_slot(slot - m.size)),
+            Some(m) if slot < m.slot_count() => m
+                .player_menu_slot(slot)
+                .and_then(|slot| player.menu_slot(slot)),
             Some(_) => None,
             None => player.menu_slot(slot),
         }
@@ -1243,7 +1239,7 @@ impl Hub {
                 .unwrap_or_default();
             let mut container_insert_rules = source
                 .map(|source| {
-                    source.container_insert_rules(world, items.as_ref().map_or(0, Vec::len))
+                    source.container_insert_rules(world, guest, items.as_ref().map_or(0, Vec::len))
                 })
                 .unwrap_or_default();
             if let Some(range) = guest
@@ -1553,16 +1549,21 @@ impl Hub {
                     .and_then(|items| items.get_mut(slot))
                     .and_then(Option::as_mut),
                 // setSelectedBundleItemIndex: a slot of the menu only.
-                Some((size, total, _)) if slot < total => match menu_player_slot(slot - size) {
-                    s @ 5..=8 => player.items.armor[s - 5].as_mut(),
-                    s @ 9..=35 => player.items.inventory.get_mut(s).and_then(Option::as_mut),
-                    s @ 36..=44 => player
-                        .items
-                        .inventory
-                        .get_mut(s - 36)
-                        .and_then(Option::as_mut),
-                    _ => player.items.offhand.as_mut(),
-                },
+                Some((_, total, _)) if slot < total => g
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| menu.player_menu_slot(slot))
+                    .and_then(|slot| match slot {
+                        s @ 5..=8 => player.items.armor[s - 5].as_mut(),
+                        s @ 9..=35 => player.items.inventory.get_mut(s).and_then(Option::as_mut),
+                        s @ 36..=44 => player
+                            .items
+                            .inventory
+                            .get_mut(s - 36)
+                            .and_then(Option::as_mut),
+                        45 => player.items.offhand.as_mut(),
+                        _ => None,
+                    }),
                 Some(_) => None,
                 None => match slot {
                     9..=35 => player
@@ -1718,7 +1719,11 @@ impl Hub {
                     .chain(changed.iter().copied())
                     .chain(resend.iter().copied());
                 for slot in settled.filter(|&s| (own..total).contains(&s)) {
-                    g.menu_sent[menu_player_slot(slot - own)] = items[slot].clone();
+                    if let Some(target) =
+                        g.menu.as_ref().and_then(|menu| menu.player_menu_slot(slot))
+                    {
+                        g.menu_sent[target] = items[slot].clone();
+                    }
                 }
                 if let Some(m) = g.menu.as_mut() {
                     m.state = state;
@@ -1865,7 +1870,7 @@ impl Hub {
 /// The inventory menu's slot (`InventoryMenu`'s numbering) of the n-th player slot of a
 /// container menu: the 27 main slots, the hotbar, then a mod menu type's armour from head to
 /// feet and off hand (`player_equipment`).
-fn menu_player_slot(n: usize) -> usize {
+pub(crate) fn menu_player_slot(n: usize) -> usize {
     match n {
         0..36 => n + 9,
         36..40 => n - 31,
@@ -1932,6 +1937,7 @@ mod tests {
                 id: MENU,
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: true,
                 data_slots: 0,
@@ -2201,5 +2207,124 @@ mod tests {
         assert!(!within_range(at, at_radius, 16.0));
         assert!(within_range(at, [at[0] + 15.99, at[1], at[2]], 16.0));
         assert!(within_range(at, at, 16.0));
+    }
+
+    #[test]
+    fn menu_close_and_replace_immediately_retire_attachments() {
+        use mod_api::{AttachmentError, Holder};
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        const KIND: &str = "minecraft:generic_9x1";
+        let mut sync = SyncData::empty();
+        sync.builtin
+            .registries
+            .insert("minecraft:menu".into(), Ids::from_names(vec![KIND.into()]));
+        let (mut hub, _packets, mut slab) = hub_with_sync(sync);
+        let conn = hub.guests[0].conn;
+        let title = Tag::String("Menu".into());
+
+        // Attachments live through remove_container_menu (close callbacks) and drop at finish_close_container.
+        let w1 = hub
+            .open_native_menu(conn, 1, title.clone(), vec![None], &mut slab)
+            .unwrap();
+        let gen1 = hub.guest(conn).unwrap().menu_generation;
+        let h1 = Holder::Menu {
+            window: w1,
+            opening: gen1,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w1, gen1).unwrap(), h1, 5)
+            .unwrap();
+        assert!(hub.remove_container_menu(conn, w1, &mut slab).is_some());
+        assert_eq!(
+            PAGE.get_existing(hub.guests.menu_attachments_mut(w1, gen1).unwrap(), h1),
+            Ok(Some(5))
+        );
+        hub.finish_close_container(conn, gen1);
+        assert!(
+            hub.guests[0]
+                .menu
+                .as_ref()
+                .is_none_or(|m| m.attachments.is_none())
+        );
+        assert_eq!(
+            hub.guests.menu_attachments(w1, gen1).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
+        assert!(hub.guests.menu_attachments(0, gen1).unwrap().is_none());
+
+        // Player removal retires the inventory opening even when the same guest row survives.
+        let inventory = Holder::Menu {
+            window: 0,
+            opening: gen1,
+        };
+        PAGE.set(
+            hub.guests.menu_attachments_mut(0, gen1).unwrap(),
+            inventory,
+            11,
+        )
+        .unwrap();
+        hub.retire_inventory_menu_attachments(conn, gen1);
+        let fresh = hub.guest(conn).unwrap().menu_generation;
+        assert_ne!(fresh, gen1);
+        assert_eq!(
+            hub.guests.menu_attachments(0, gen1).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
+        assert!(hub.guests.menu_attachments_mut(0, gen1).is_none());
+        assert!(hub.guests.menu_attachments(0, fresh).unwrap().is_none());
+
+        // A replacement opened during close callbacks keeps its own map when the outer close finishes.
+        let w2 = hub
+            .open_native_menu(conn, 1, title.clone(), vec![None], &mut slab)
+            .unwrap();
+        let gen2 = hub.guest(conn).unwrap().menu_generation;
+        let h2 = Holder::Menu {
+            window: w2,
+            opening: gen2,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w2, gen2).unwrap(), h2, 8)
+            .unwrap();
+        assert!(hub.remove_container_menu(conn, w2, &mut slab).is_some());
+        let w3 = hub
+            .open_native_menu(conn, 1, title, vec![None], &mut slab)
+            .unwrap();
+        let gen3 = hub.guest(conn).unwrap().menu_generation;
+        assert!(
+            hub.guests[0]
+                .menu
+                .as_ref()
+                .is_none_or(|m| m.attachments.is_none())
+        );
+        let h3 = Holder::Menu {
+            window: w3,
+            opening: gen3,
+        };
+        PAGE.set(hub.guests.menu_attachments_mut(w3, gen3).unwrap(), h3, 11)
+            .unwrap();
+        hub.finish_close_container(conn, gen2);
+        assert_eq!(
+            PAGE.get_existing(hub.guests.menu_attachments_mut(w3, gen3).unwrap(), h3),
+            Ok(Some(11))
+        );
+
+        // Hub-side close_container retires the map immediately without any pruner pass.
+        hub.close_container(conn, &mut slab);
+        assert!(
+            hub.guests[0]
+                .menu
+                .as_ref()
+                .is_none_or(|m| m.attachments.is_none())
+        );
+        assert_eq!(
+            hub.guests.menu_attachments(w3, gen3).unwrap_err(),
+            AttachmentError::MissingHolder
+        );
     }
 }

@@ -423,6 +423,14 @@ impl SideOps for crate::game::client_side::ClientState {
     ) -> std::result::Result<ControlFlow<()>, LevelReadError> {
         game.client_level_visit_entities_in(lp, level, min, max, visit)
     }
+    fn side_level_entity_by_network_id(
+        lp: &crate::game::ClientTurn,
+        game: &Self::Game<'_>,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef> {
+        game.client_level_entity_by_network_id(lp, level, id)
+    }
     fn side_lid_openers<'__side_g>(
         lp: &'__side_g crate::game::ClientTurn,
         game: &Self::Game<'_>,

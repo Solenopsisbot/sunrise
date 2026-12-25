@@ -63,7 +63,11 @@ pub fn split_client_command_registration(
 /// `IntegerArgumentType.integer(min, max)`; either bound may be left empty, `integer(0,)`, and a
 /// value out of range is refused with `argument.integer.low` / `big` before the executor runs),
 /// `long` and `long(min,max)` (`LongArgumentType.longArg(min, max)`, delivered as `Long`, refused
-/// with `argument.long.low` / `big`), `number`, `boolean`, `player`, `players`,
+/// with `argument.long.low` / `big`), `number`, `number(min,max)`
+/// (`DoubleArgumentType.doubleArg(min, max)`, delivered as `Number`, refused with
+/// `argument.double.low` / `big`), `float` and `float(min,max)` (`FloatArgumentType.floatArg(min,
+/// max)`, delivered as `Number`, the single-precision value widened, refused with
+/// `argument.float.low` / `big`), `boolean`, `player`, `players`,
 /// `entity`, `entities`, `item`, `block_pos`, `vec3` (a point, `Vec3Argument.vec3()`; delivered
 /// as `Vec3`), `id` (a free `namespace:path` identifier, delivered as that canonical string),
 /// `mod_id` (a loaded package id, delivered as a string), `resource:<registry>` (an id that

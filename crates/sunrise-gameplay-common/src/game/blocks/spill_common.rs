@@ -553,6 +553,17 @@ pub struct BlockDrops {
     pub canceled: bool,
 }
 
+/// How a block's resources are rolled (`GameLevel::block_dropped`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockDropPolicy {
+    /// An explicit experience amount in place of the block's own (`exp_drop`'s
+    /// global answer), applied as given.
+    pub experience: Option<u32>,
+    /// Roll the drops and the experience as if `doTileDrops` were on, for a
+    /// caller that keeps them instead of popping them.
+    pub ignore_do_tile_drops: bool,
+}
+
 #[derive(Default)]
 pub struct Spill {
     pub piston_positions: Vec<super::piston_carry_common::PositionChange>,
@@ -1020,6 +1031,45 @@ impl GameLevel<'_> {
     /// `Block.dropResources(state, level, pos, blockEntity)` popped at once, or kept in `drop_into` while a mod's machine breaks the block.
     pub fn drop_resources_now(&mut self, pos: BlockPos, state: BlockStateId) {
         let key = (pos.x, pos.y, pos.z);
+        let machine = self
+            .drop_tool
+            .as_ref()
+            .is_some_and(|(target, _)| *target == key);
+        let dropped = self.roll_drop_resources(pos, state, false);
+        for item in dropped.items {
+            if let Some(kept) = self.drop_into.as_mut().filter(|_| machine) {
+                kept.push(item.stack);
+            } else {
+                self.spill.spawns.push(Spawn {
+                    random: item.random_with_state(),
+                    stack: item.stack,
+                    pos: item.position,
+                    motion: Some(item.velocity),
+                    delay: item.pickup_delay,
+                });
+            }
+        }
+        if dropped.experience > 0 {
+            let centre = [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ];
+            self.award_orbs(centre, dropped.experience);
+        }
+    }
+    /// `Block.dropResources` rolled and not popped: what `drop_resources_now` rolls, in its
+    /// order and with its random draws — the block entity's contribution, the loot with
+    /// `drop_tool`'s tool and `drop_entity`'s breaker as `this`, and the `block_drops` hook with
+    /// the experience. `doTileDrops` empties both unless `ignore_do_tile_drops`, which rolls
+    /// them as if the rule were on.
+    pub fn roll_drop_resources(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+        ignore_do_tile_drops: bool,
+    ) -> BlockDrops {
+        let key = (pos.x, pos.y, pos.z);
         let at = [pos.x, pos.y, pos.z];
         self.unpack_loot(super::container_loot_level::LootTarget::Block(key), None);
         let packed_data = if let Some(entity) = self.world.block_entities.get(&key) {
@@ -1061,32 +1111,38 @@ impl GameLevel<'_> {
             .drop_entity
             .filter(|_| self.drop_breaker_at == Some(pos));
         let drops = self.roll_block_loot(pos, state, entity, roll, None);
-        let dropped =
-            self.block_dropped(pos, state, None, tool.as_ref(), block_entity, drops, None);
-        for item in dropped.items {
-            if let Some(kept) = self.drop_into.as_mut().filter(|_| machine) {
-                kept.push(item.stack);
-            } else {
-                self.spill.spawns.push(Spawn {
-                    random: item.random_with_state(),
-                    stack: item.stack,
-                    pos: item.position,
-                    motion: Some(item.velocity),
-                    delay: item.pickup_delay,
-                });
-            }
-        }
+        let dropped = self.block_dropped(
+            pos,
+            state,
+            None,
+            tool.as_ref(),
+            block_entity,
+            drops,
+            BlockDropPolicy {
+                ignore_do_tile_drops,
+                ..Default::default()
+            },
+        );
         self.pending.clear(at);
-        if dropped.experience > 0 {
-            let centre = [
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ];
-            self.award_orbs(centre, dropped.experience);
-        }
+        dropped
     }
-    /// Sample before applying the tool's enchantments, which spawners ignore.
+    /// `Block.dropResources` collected instead of popped: the stacks the level would spawn and
+    /// the experience it would award, for a caller that puts them somewhere else (a machine
+    /// dismantling itself into a player's inventory). Nothing spawns, and no orb is awarded or
+    /// drawn: `award_experience` puts the amount where the caller chooses.
+    pub fn collect_drop_resources(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+        ignore_do_tile_drops: bool,
+    ) -> (Vec<ItemStack>, u32) {
+        let dropped = self.roll_drop_resources(pos, state, ignore_do_tile_drops);
+        (
+            dropped.items.into_iter().map(|item| item.stack).collect(),
+            dropped.experience,
+        )
+    }
+    /// Sample block break experience from the block's `exp_drop` part or vanilla before tool enchantments (which spawners ignore).
     pub fn block_break_experience(
         &mut self,
         pos: BlockPos,
@@ -1096,9 +1152,32 @@ impl GameLevel<'_> {
         block_entity: BlockDropEntity<'_>,
     ) -> u32 {
         let name = self.facts.get(state).name.clone();
-        let Some(amount) = self
-            .part_break_experience(pos, state, breaker, tool, block_entity)
-            .or_else(|| removal::break_experience(self.world.random.get_mut(), &name))
+        // Lend the actual stream only after item offsets have been drawn.
+        let answer = if self.part_break_experience_listens(state) {
+            let mut loan =
+                sunrise_level::world::loan::RandomLoan::lend_from(&mut self.world.random)
+                    .expect("break experience owns the level random");
+            let answer = self.part_break_experience(
+                pos,
+                state,
+                breaker,
+                tool,
+                block_entity,
+                &mut crate::game::api_values::LiveLevelRandom(&mut loan.random),
+            );
+            loan.settle_into(&mut self.world.random)
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "break experience random settlement failed: {:?}",
+                        err.reason
+                    )
+                });
+            answer
+        } else {
+            None
+        };
+        let Some(amount) =
+            answer.or_else(|| removal::break_experience(self.world.random.get_mut(), &name))
         else {
             return 0;
         };
@@ -1138,7 +1217,7 @@ impl GameLevel<'_> {
         tool: Option<&ItemStack>,
         block_entity: BlockDropEntity<'_>,
         stacks: Vec<ItemStack>,
-        exp_to_drop: Option<u32>,
+        policy: BlockDropPolicy,
     ) -> BlockDrops {
         let mut items = stacks
             .into_iter()
@@ -1147,7 +1226,7 @@ impl GameLevel<'_> {
                 let position = admitted_pop_position(
                     self.world.random.get_mut(),
                     [pos.x, pos.y, pos.z],
-                    self.rules.block_drops,
+                    self.rules.block_drops || policy.ignore_do_tile_drops,
                 )?;
                 let random = prepare_item_random(None);
                 Some(BlockItemDrop {
@@ -1161,7 +1240,7 @@ impl GameLevel<'_> {
             })
             .collect();
         // An explicit global override is applied as given.
-        let mut experience = exp_to_drop.unwrap_or_else(|| {
+        let mut experience = policy.experience.unwrap_or_else(|| {
             self.block_break_experience(pos, state, breaker, tool, block_entity)
         });
         let mut canceled = false;
@@ -1215,7 +1294,7 @@ impl GameLevel<'_> {
                 cancel: &mut canceled,
             });
         }
-        if canceled || !self.rules.block_drops {
+        if canceled || !(self.rules.block_drops || policy.ignore_do_tile_drops) {
             items.clear();
             experience = 0;
         }
@@ -1516,8 +1595,8 @@ impl GameLevel<'_> {
         self.positions.hoppers.remove(&key);
         self.world.block_names.remove(&key);
         self.world.forget_block_entity_source(key);
-        // BlockEntity.setRemoved: a jukebox always reports its song stopping,
-        // a beacon plays its deactivation.
+        // BlockEntity.setRemoved: notify mod parts before jukebox/beacon template effects.
+        self.drain_retired_mod_block_entities();
         match kind {
             PreRemove::Jukebox => self.jukebox_stopped(pos, old),
             PreRemove::Beacon => self.events.push(LevelEvent::Sound {

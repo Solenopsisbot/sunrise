@@ -310,6 +310,9 @@ mod native_is_fire_source_tests;
 #[path = "game/modding/native_is_piglin_currency_tests.rs"]
 mod native_is_piglin_currency_tests;
 #[cfg(test)]
+#[path = "game/modding/native_is_valid_spawn_tests.rs"]
+mod native_is_valid_spawn_tests;
+#[cfg(test)]
 #[path = "game/modding/native_item_bundle_tests.rs"]
 mod native_item_bundle_tests;
 #[cfg(test)]
@@ -749,6 +752,20 @@ pub(crate) fn run_with(
         .is_err()
         {
             log::warn!("Mod placement modifier types already installed; keeping the first table");
+        }
+        if sunrise_world::worldgen::mod_providers::install_mod_int_provider_types(
+            native_worldgen_providers::installed_int_provider_types(),
+        )
+        .is_err()
+        {
+            log::warn!("Mod int provider types already installed; keeping the first table");
+        }
+        if sunrise_world::worldgen::mod_providers::install_mod_height_provider_types(
+            native_worldgen_providers::installed_height_provider_types(),
+        )
+        .is_err()
+        {
+            log::warn!("Mod height provider types already installed; keeping the first table");
         }
         // The levels they registered, below the data packs of every world opened.
         if sunrise_world::worldgen::overrides::install_mod_dimensions(

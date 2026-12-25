@@ -1697,7 +1697,14 @@ impl crate::game::ServerGame<'_> {
             lp: &*lp,
         };
         let w = mob_at.mob_world_base(&[]);
-        if !spawn_rules::is_valid_spawn(Species::ZombifiedPiglin, &w, pos[0], y, pos[2]) {
+        if !spawn_rules::is_valid_spawn(
+            "minecraft:zombified_piglin",
+            Species::ZombifiedPiglin,
+            &w,
+            pos[0],
+            y,
+            pos[2],
+        ) {
             return;
         }
         let at = [
@@ -2052,6 +2059,14 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<Plan> {
         let base = lp.common.lv.store.base(key)?;
         let family = family_of(base);
+        // A projectile without a portal size cannot use this portal. Its
+        // ordinary entity dimensions still apply to explicit teleports.
+        if family == Some(Family::Projectile) {
+            let p = lp.common.lv.bodies.projectiles.get(key)?;
+            if !is_arrow(p) && !is_portal_projectile(p) {
+                return None;
+            }
+        }
         let size = family
             .and_then(|family| {
                 server_entity!(

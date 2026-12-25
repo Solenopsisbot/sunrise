@@ -4,9 +4,12 @@ use super::{
     DecodeError, Object,
     anchor::{VerticalAnchor, WorldGenerationContext},
     density::identifier,
-    int_range, integer, optional, required,
+    int_range, integer,
+    mod_providers::{self, ModHeightProvider},
+    optional, required,
     weighted::WeightedList,
 };
+use std::sync::Arc;
 use sunrise_core::random::{InvalidBound, RandomSource};
 
 #[derive(Clone, Debug)]
@@ -32,12 +35,26 @@ pub enum HeightProvider {
         max: VerticalAnchor,
         plateau: i32,
     },
+    /// A mod-registered height provider (`BuiltInRegistries.HEIGHT_PROVIDER_TYPE`),
+    /// resolved once at decode.
+    Mod(Arc<dyn ModHeightProvider>),
 }
 impl HeightProvider {
+    /// The underlying mod height provider when this is a [`Self::Mod`].
+    pub fn as_mod(&self) -> Option<&Arc<dyn ModHeightProvider>> {
+        match self {
+            Self::Mod(provider) => Some(provider),
+            _ => None,
+        }
+    }
     pub fn from_json(json: &str) -> Result<Self, DecodeError> {
         Self::decode(json, 0, &mut 65536)
     }
-    fn decode(json: &str, depth: usize, remaining: &mut usize) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(
+        json: &str,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<Self, DecodeError> {
         if depth > 256 || *remaining == 0 {
             return Err(DecodeError::Field("height provider depth or node count"));
         }
@@ -50,20 +67,19 @@ impl HeightProvider {
             required(&object, "type")?.get(),
         )?)?;
         let anchor = |name| VerticalAnchor::from_json(required(&object, name)?.get());
-        if kind == "minecraft:constant" {
-            return Ok(Self::Constant(anchor("value")?));
-        }
-        if kind == "minecraft:weighted_list" {
-            return Ok(Self::Weighted(WeightedList::decode(
+        match kind.as_str() {
+            "minecraft:constant" => Ok(Self::Constant(anchor("value")?)),
+            "minecraft:weighted_list" => Ok(Self::Weighted(WeightedList::decode(
                 required(&object, "distribution")?,
                 |raw| Self::decode(raw.get(), depth + 1, remaining),
-            )?));
-        }
-        let min = anchor("min_inclusive")?;
-        let max = anchor("max_inclusive")?;
-        match kind.as_str() {
-            "minecraft:uniform" => Ok(Self::Uniform { min, max }),
+            )?)),
+            "minecraft:uniform" => Ok(Self::Uniform {
+                min: anchor("min_inclusive")?,
+                max: anchor("max_inclusive")?,
+            }),
             "minecraft:biased_to_bottom" | "minecraft:very_biased_to_bottom" => {
+                let min = anchor("min_inclusive")?;
+                let max = anchor("max_inclusive")?;
                 let inner = optional(&object, "inner")
                     .map(|raw| int_range(raw, "inner", 1, i32::MAX))
                     .transpose()?
@@ -75,14 +91,23 @@ impl HeightProvider {
                 })
             }
             "minecraft:trapezoid" => Ok(Self::Trapezoid {
-                min,
-                max,
+                min: anchor("min_inclusive")?,
+                max: anchor("max_inclusive")?,
                 plateau: optional(&object, "plateau")
                     .map(integer)
                     .transpose()?
                     .unwrap_or(0),
             }),
-            _ => Err(DecodeError::Field("height provider type")),
+            other => {
+                if let Some(ty) = mod_providers::mod_height_provider_type(other) {
+                    let value: serde_json::Value = serde_json::from_str(json)?;
+                    let scope = mod_providers::ProviderDecodeScope::new(depth, *remaining);
+                    let provider = ty.decode(&value, &scope).map_err(DecodeError::Registry)?;
+                    *remaining = scope.remaining();
+                    return Ok(Self::Mod(provider));
+                }
+                Err(DecodeError::Field("height provider type"))
+            }
         }
     }
     pub fn sample(
@@ -93,13 +118,16 @@ impl HeightProvider {
         let (min, max) = match self {
             Self::Weighted(list) => return list.sample(random)?.sample(random, context),
             Self::Constant(anchor) => return Ok(anchor.resolve(context)),
+            Self::Mod(provider) => {
+                return Ok(provider.sample(&mut super::mod_random::EngineRandom(random), context));
+            }
             Self::Uniform { min, max }
             | Self::BiasedToBottom { min, max, .. }
             | Self::VeryBiasedToBottom { min, max, .. }
             | Self::Trapezoid { min, max, .. } => (min.resolve(context), max.resolve(context)),
         };
         match self {
-            Self::Constant(_) | Self::Weighted(_) => unreachable!(),
+            Self::Constant(_) | Self::Weighted(_) | Self::Mod(_) => unreachable!(),
             Self::Uniform { .. } => {
                 if min > max {
                     Ok(min)

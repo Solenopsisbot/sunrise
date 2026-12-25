@@ -15,7 +15,6 @@ pub(super) struct MobHurt {
 pub(super) struct ReducedHurt {
     pub amount: f32,
     pub blocked: f32,
-    pub blocked_hit: bool,
     pub incoming: f32,
     pub cooldown: bool,
     pub absorbed: bool,

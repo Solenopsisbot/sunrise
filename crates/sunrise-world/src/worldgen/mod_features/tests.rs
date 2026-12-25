@@ -93,7 +93,11 @@ enum Kind {
 type Log = Arc<Mutex<Vec<([i32; 3], i32)>>>;
 struct Test(Kind, Log);
 impl ModFeatureType for Test {
-    fn prepare_config(&self, config: &serde_json::Value) -> Result<ModFeatureConfig, String> {
+    fn prepare_config<'a>(
+        &self,
+        config: &serde_json::Value,
+        _: Option<&'a crate::worldgen::block_feature::FeatureBlockBindings<'a>>,
+    ) -> Result<ModFeatureConfig, String> {
         match config.get("height") {
             None => Ok(Arc::new(1_i32)),
             Some(serde_json::Value::Number(n))
@@ -261,7 +265,7 @@ fn modifiers_feed_the_feature_in_vanilla_order() {
         let mut world = World::default();
         assert!(
             placed
-                .place(&mut world, &mut random, [16, 4, 32], blocks())
+                .place(&mut world, &mut random, [16, 4, 32], blocks(), None)
                 .unwrap()
         );
         assert_eq!(*log.lock().unwrap(), [([27, 4, 32], 0), ([16, 4, 36], 0)]);
@@ -283,7 +287,13 @@ fn a_duplicate_final_position_is_placed_twice() {
         // The first call placed, so the placement did.
         assert!(
             placed
-                .place(&mut world, &mut LegacyRandom::new(1), [3, 4, 3], blocks())
+                .place(
+                    &mut world,
+                    &mut LegacyRandom::new(1),
+                    [3, 4, 3],
+                    blocks(),
+                    None
+                )
                 .unwrap()
         );
         assert_eq!(*log.lock().unwrap(), [([3, 4, 3], 0), ([3, 4, 3], 0)]);
@@ -411,7 +421,11 @@ fn more_than_65536_valid_reads_do_not_end_placement() {
 fn immediate_reads_see_the_updated_block_tag_and_height() {
     struct Probe;
     impl ModFeatureType for Probe {
-        fn prepare_config(&self, _: &serde_json::Value) -> Result<ModFeatureConfig, String> {
+        fn prepare_config<'a>(
+            &self,
+            _: &serde_json::Value,
+            _: Option<&'a crate::worldgen::block_feature::FeatureBlockBindings<'a>>,
+        ) -> Result<ModFeatureConfig, String> {
             Ok(Arc::new(()))
         }
         fn place(

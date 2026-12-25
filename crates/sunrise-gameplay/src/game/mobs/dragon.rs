@@ -789,11 +789,11 @@ fn hurt_from_outcome(
     container.record_new_damage(damage);
     // LivingEntity.hurtServer: within the cooldown only what exceeds the last hit.
     let window = d.invulnerable > 10;
-    container.record_should_cause_side_effects(!window);
     let mut dealt = if window {
         if damage <= d.last_hurt {
             return DragonHurt::plain(Hurt::Landed { full: false });
         }
+        container.record_should_cause_side_effects(false);
         container.record_post_attack_invulnerability_ticks(d.invulnerable);
         container.reduce(
             Reduction::Invulnerability,
@@ -827,7 +827,10 @@ fn hurt_from_outcome(
     if !window {
         d.hurt_time = 10;
     }
-    let full = !window;
+    let full = container.should_cause_side_effects();
+    if full {
+        d.hurt_animation_time = 10;
+    }
     if !defer_lethal {
         let lethal = d.health <= 0.0;
         if lethal {
@@ -2437,15 +2440,17 @@ impl crate::game::ServerGame<'_> {
             // Mob.playHurtSound: the ambient sound clock starts again.
             d.ambient_time = -AMBIENT_INTERVAL;
             let at = [d.position.x, d.position.y, d.position.z];
-            if let Some(s) = base_count_source {
-                d.last_source = Some((
+            let source = if let Some(s) = base_count_source {
+                (
                     s.damage_type,
                     (s.causing != 0).then_some(s.causing),
                     (s.direct != 0).then_some(s.direct),
-                ));
+                )
             } else {
-                d.last_source = Some(("minecraft:generic", None, None));
-            }
+                ("minecraft:generic", None, None)
+            };
+            d.last_source = Some(source);
+            d.pending_damage_events.push(source);
             let pitch = 0.8 + lp.common.lv.world.random.get_mut().next_float() * 0.3;
             self.server_play_sound("minecraft:entity.ender_dragon.hurt", at, 5.0, pitch);
             if kind.is("minecraft:thorns") {
@@ -3130,6 +3135,10 @@ impl crate::game::ServerGame<'_> {
             d.last_hurt_mob = None;
         }
         d.hurt_time = (d.hurt_time - 1).max(0);
+        d.hurt_animation_time = (d.hurt_animation_time - 1).max(0);
+        if self.server.lan.is_none() {
+            d.pending_damage_events.clear();
+        }
         d.invulnerable = (d.invulnerable - 1).max(0);
         for part in &mut d.parts {
             part.1 = part.0;
@@ -3661,7 +3670,7 @@ impl crate::game::ServerGame<'_> {
         use sunrise_level::particle_options::ParticleType as T;
         use sunrise_protocol::entity_data::{MOD_PARTICLE_ID, Particle, ParticleData};
         if let Some(name) = &options.mod_particle {
-            let bytes = if let Some((value, _)) = &options.typed_particle {
+            let bytes = if let Some(value) = &options.typed_particle {
                 match mod_api::__private::encode_particle_stream(
                     value,
                     sunrise_protocol::frame::MAX_UNCOMPRESSED,
@@ -6181,6 +6190,58 @@ pub(in crate::game) mod tests {
         let hurt = hurt(&mut d, level, 0, 5.0, HIT, false);
         assert_eq!(hurt, Hurt::Landed { full: true });
         assert_eq!(d.hurt_time, 10);
+        assert_eq!(d.hurt_animation_time, 10);
+    }
+
+    #[test]
+    fn clearing_side_effects_lands_dragon_hit_without_hurt_animation_or_knockback() {
+        static POST_SIDE_EFFECTS: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(true);
+        fn incoming(
+            _: DamageLevel<'_>,
+            _: Hurting<'_>,
+            _: mod_api::entity::health::Victim,
+            container: &mut DamageContainer,
+        ) -> bool {
+            assert!(container.should_cause_side_effects());
+            container.record_should_cause_side_effects(false);
+            false
+        }
+        fn post(_: DamageLevel<'_>, _: Hurting<'_>, container: &DamageContainer) {
+            POST_SIDE_EFFECTS.store(
+                container.should_cause_side_effects(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        POST_SIDE_EFFECTS.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hooks = sunrise_sim::health::DamageHooks {
+            incoming: Some(incoming),
+            post: Some(post),
+            ..sunrise_sim::health::DamageHooks::NONE
+        };
+        let mut test_level = sunrise_sim::health::TestLevel::with_hooks(0, hooks);
+        let level = &mut test_level.level();
+        let mut d = dragon_as(43);
+        let result = hurt_from_outcome(
+            &mut d,
+            level,
+            0,
+            5.0,
+            HIT,
+            false,
+            Some(Push {
+                from: Vec3::new(3.0, 0.0, 0.0),
+                resistance: 0.0,
+            }),
+            true,
+            false,
+        );
+        assert_eq!(result.hurt, Hurt::Landed { full: false });
+        assert_eq!(d.health, MAX_HEALTH - 5.0);
+        assert_eq!(d.hurt_time, 10);
+        assert_eq!(d.hurt_animation_time, 0);
+        assert_eq!(d.velocity, Vec3::ZERO);
+        assert!(!POST_SIDE_EFFECTS.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

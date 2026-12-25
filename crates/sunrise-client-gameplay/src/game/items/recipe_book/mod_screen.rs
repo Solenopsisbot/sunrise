@@ -39,15 +39,36 @@ impl ModRecipeUi {
     fn clamped_tab_page(&self) -> usize {
         self.tab_page.min(self.category_pages().saturating_sub(1))
     }
-    fn visible_tabs(&self) -> Vec<usize> {
-        let total = self.presentation.as_ref().map_or(0, |p| p.tabs.len());
+    fn visible_tab_indices(total: usize, tab_page: usize) -> Vec<usize> {
         if total == 0 {
             return Vec::new();
         }
-        let first = 1 + self.clamped_tab_page() * 4;
+        let first = 1 + tab_page * 4;
         std::iter::once(0)
             .chain(first..total.min(first + 4))
             .collect()
+    }
+    fn visible_tabs(&self) -> Vec<usize> {
+        let total = self.presentation.as_ref().map_or(0, |p| p.tabs.len());
+        Self::visible_tab_indices(total, self.clamped_tab_page())
+    }
+    fn visible_tab_views<'a>(
+        &self,
+        presentation: &'a ModPresentation,
+    ) -> std::borrow::Cow<'a, [TabView]> {
+        let page = self
+            .tab_page
+            .min(presentation.tabs.len().saturating_sub(2) / 4);
+        if page == 0 {
+            std::borrow::Cow::Borrowed(&presentation.tabs[..presentation.tabs.len().min(5)])
+        } else {
+            std::borrow::Cow::Owned(
+                Self::visible_tab_indices(presentation.tabs.len(), page)
+                    .into_iter()
+                    .map(|index| presentation.tabs[index].clone())
+                    .collect(),
+            )
+        }
     }
     fn turn_categories(&mut self, next: bool) -> bool {
         let current = self.clamped_tab_page();
@@ -415,11 +436,7 @@ impl crate::game::ClientGame<'_> {
             .take(20)
             .map(|r| r.button.clone())
             .collect();
-        let tabs: Vec<_> = ui
-            .visible_tabs()
-            .into_iter()
-            .map(|index| presentation.tabs[index].clone())
-            .collect();
+        let tabs = ui.visible_tab_views(presentation);
         let translate = |key: &str| self.translate_with_fallback(key, key);
         let text_width = |s: &str| HudBatch::text_width(&self.client.gui.atlas, s) as i32;
         let layout = Layout {
@@ -925,17 +942,19 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use sunrise_sim::recipe_book::mod_presentation::PresentedRecipe;
+    use sunrise_sim::recipe_book::mod_presentation::{PresentedRecipe, TabIcon};
+
+    fn tab(icon: &str) -> TabView {
+        TabView {
+            icons: TabIcon::single(ItemStack::new(icon, 1)),
+            selected: false,
+            anim: 0.0,
+        }
+    }
 
     #[test]
     fn overflow_tabs_are_reachable_without_moving_search_offscreen() {
-        let tabs = (0..14)
-            .map(|_| TabView {
-                icons: ("minecraft:stone".into(), None),
-                selected: false,
-                anim: 0.0,
-            })
-            .collect();
+        let tabs = (0..14).map(|_| tab("minecraft:stone")).collect();
         let mut ui = ModRecipeUi {
             presentation: Some(ModPresentation {
                 tab_ids: (0..14).map(|i| format!("test:tab{i}")).collect(),
@@ -963,9 +982,8 @@ mod tests {
     #[test]
     fn the_registered_book_region_excludes_recipe_page_arrows() {
         let tab = TabView {
-            icons: ("minecraft:compass".into(), None),
             selected: true,
-            anim: 0.0,
+            ..tab("minecraft:compass")
         };
         let layout = Layout {
             book: BookType::Crafting,
@@ -1014,9 +1032,8 @@ mod tests {
         ui.presentation = Some(ModPresentation {
             tab_ids: vec!["test:search".into()],
             tabs: vec![TabView {
-                icons: ("minecraft:compass".into(), None),
                 selected: true,
-                anim: 0.0,
+                ..tab("minecraft:compass")
             }],
             recipes: (0..21)
                 .map(|index| PresentedRecipe {
@@ -1051,19 +1068,306 @@ mod tests {
     }
 
     #[test]
+    fn remote_component_icon_survives_shifted_slots_load_boundary_and_draws_without_cloning() {
+        use std::sync::Arc;
+        use sunrise_client::recipe_book_screen::{Call, ItemCall};
+        use sunrise_core::nbt::{Compound, JavaString, Tag};
+        use sunrise_gameplay_common::game::native_book_displays::resolve_icon;
+        use sunrise_sim::item_data::StackData;
+        use sunrise_sim::recipe_book::{
+            DisplayLoadError, DisplayResources, ModBookIndex, RecipeBookCategory,
+            mod_presentation::DisplayResolver,
+            placement_sync::{decode_catalogue, encode_catalogue},
+        };
+
+        struct RealIconResources;
+        impl DisplayResources for RealIconResources {
+            fn book(&self, _: &mod_api::RecipeBookTypeKey) -> bool {
+                true
+            }
+            fn item(&self, id: &str) -> bool {
+                matches!(
+                    id,
+                    "minecraft:dirt" | "minecraft:iron_sword" | "minecraft:diamond_pickaxe"
+                )
+            }
+            fn stack(&self, _: &mod_api::ItemStack) -> bool {
+                true
+            }
+            fn icon(&self, stack: &mod_api::ItemStack) -> Result<ItemStack, DisplayLoadError> {
+                resolve_icon(stack, |id| self.item(id))
+            }
+            fn tag(&self, _: &str) -> bool {
+                false
+            }
+            fn component(&self, _: &str) -> bool {
+                false
+            }
+            fn trim_pattern(&self, _: &str) -> bool {
+                false
+            }
+            fn menu(&self, id: &str) -> bool {
+                id == "demo:menu"
+            }
+            fn menu_layout(
+                &self,
+                _: &str,
+            ) -> Option<sunrise_sim::recipe_book::menu_layout::MenuLayoutMetadata> {
+                None
+            }
+            fn recipe_type(&self, id: &str) -> bool {
+                id == "demo:type"
+            }
+            fn recipe(&self, id: &str, kind: &str) -> bool {
+                id.starts_with("demo:") && kind == "demo:type"
+            }
+        }
+        struct Resolver;
+        impl DisplayResolver for Resolver {
+            fn resolve(&self, _: &mod_api::RecipeSlotDisplay) -> Vec<ItemStack> {
+                vec![ItemStack::new("minecraft:dirt", 1)]
+            }
+            fn craftable(
+                &self,
+                _: &str,
+                _: &mod_api::RecipeBookDisplay,
+                _: &[sunrise_sim::crafting::Ingredient],
+            ) -> bool {
+                true
+            }
+            fn search_text(&self, _: &[ItemStack]) -> String {
+                "dirt".into()
+            }
+        }
+
+        // Server item table: iron_sword=1, diamond_pickaxe=2.
+        mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+        mod_api::__private::resolve_items([
+            "minecraft:dirt",
+            "minecraft:iron_sword",
+            "minecraft:diamond_pickaxe",
+        ])
+        .unwrap();
+        let server_primary_key = mod_api::__private::item_key("minecraft:iron_sword").unwrap();
+        let server_secondary_key =
+            mod_api::__private::item_key("minecraft:diamond_pickaxe").unwrap();
+        let dirt_key = mod_api::__private::item_key("minecraft:dirt").unwrap();
+
+        let primary_custom_data: Compound = [
+            (JavaString::from("fluid"), Tag::String("demo:steam".into())),
+            (JavaString::from("mb"), Tag::Int(500)),
+        ]
+        .into_iter()
+        .collect();
+        let mut primary = mod_api::ItemStack::new(server_primary_key, 3).unwrap();
+        primary.set_damage(7);
+        primary
+            .set_components(
+                [
+                    (
+                        JavaString::from("minecraft:custom_name"),
+                        Tag::String("Crucible".into()),
+                    ),
+                    (
+                        JavaString::from("minecraft:custom_data"),
+                        Tag::Compound(primary_custom_data.clone()),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+
+        let secondary_custom_data: Compound = [(JavaString::from("tier"), Tag::Int(2))]
+            .into_iter()
+            .collect();
+        let mut secondary = mod_api::ItemStack::new(server_secondary_key, 2).unwrap();
+        secondary.set_damage(4);
+        secondary
+            .set_components(
+                [(
+                    JavaString::from("minecraft:custom_data"),
+                    Tag::Compound(secondary_custom_data.clone()),
+                )]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+
+        let mut book_wire = mod_api::wire::Writer::new();
+        book_wire.put(&"demo:book".to_owned());
+        let book: mod_api::RecipeBookTypeKey =
+            mod_api::wire::Reader::decode(book_wire.bytes()).unwrap();
+        let make_category =
+            |id: &str, icon: mod_api::ItemStack, sec: Option<mod_api::ItemStack>| {
+                RecipeBookCategory {
+                    id: id.into(),
+                    recipe_type: "demo:type".into(),
+                    icon,
+                    secondary_icon: sec,
+                    target_menu: "demo:menu".into(),
+                    book: book.clone(),
+                    search_group: "demo:search".into(),
+                    displays: vec![mod_api::RecipeBookDisplayEntry {
+                        recipe: format!("{id}_recipe"),
+                        displays: vec![mod_api::RecipeBookDisplay::Shapeless {
+                            ingredients: vec![mod_api::RecipeSlotDisplay::Item(
+                                "minecraft:dirt".into(),
+                            )],
+                            result: mod_api::RecipeSlotDisplay::Item("minecraft:dirt".into()),
+                            station: mod_api::RecipeSlotDisplay::Empty,
+                        }],
+                        placement: None,
+                    }],
+                }
+            };
+        let mut declarations = vec![make_category(
+            "demo:a_tank",
+            primary.clone(),
+            Some(secondary.clone()),
+        )];
+        for i in 0..4 {
+            declarations.push(make_category(
+                &format!("demo:b_pad{i}"),
+                mod_api::ItemStack::of(dirt_key),
+                None,
+            ));
+        }
+        declarations.push(make_category("demo:c_overflow", primary, Some(secondary)));
+        let bytes = encode_catalogue(&declarations).unwrap();
+
+        // Client item table shifted by a client-only item: diamond_pickaxe=1, dirt=2, iron_sword=3.
+        mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+        mod_api::__private::resolve_items([
+            "clientonly:gadget",
+            "minecraft:diamond_pickaxe",
+            "minecraft:dirt",
+            "minecraft:iron_sword",
+        ])
+        .unwrap();
+        assert_ne!(
+            server_primary_key,
+            mod_api::__private::item_key("minecraft:iron_sword").unwrap()
+        );
+        assert_ne!(
+            server_secondary_key,
+            mod_api::__private::item_key("minecraft:diamond_pickaxe").unwrap()
+        );
+
+        let decoded = decode_catalogue(&bytes).unwrap();
+        let index = ModBookIndex::build(decoded, &RealIconResources).unwrap();
+        let (_, indexed_page0) = index.category_tab("demo:a_tank").unwrap();
+        let (_, indexed_page1) = index.category_tab("demo:c_overflow").unwrap();
+        let panel = index.panel("demo:menu", &book).unwrap();
+        let presentation = panel
+            .prepare(&Resolver)
+            .presentation(None, "", false, 0, &Resolver);
+
+        let mut expected_primary_data = StackData::default();
+        expected_primary_data.custom_name = Some(Tag::String("Crucible".into()));
+        expected_primary_data.set_other(
+            "minecraft:custom_data",
+            Some(Tag::Compound(primary_custom_data)),
+        );
+        let expected_primary = ItemStack {
+            item: Arc::from("minecraft:iron_sword"),
+            count: 3,
+            damage: 7,
+            extra: Some(Box::new(expected_primary_data)),
+        };
+
+        let mut expected_secondary_data = StackData::default();
+        expected_secondary_data.set_other(
+            "minecraft:custom_data",
+            Some(Tag::Compound(secondary_custom_data)),
+        );
+        let expected_secondary = ItemStack {
+            item: Arc::from("minecraft:diamond_pickaxe"),
+            count: 2,
+            damage: 4,
+            extra: Some(Box::new(expected_secondary_data)),
+        };
+
+        let search = Search::default();
+        let translate = |k: &str| k.to_owned();
+        let text_width = |s: &str| s.len() as i32 * 6;
+        for (tab_page, indexed, tab_index_in_slice) in [
+            (0usize, indexed_page0, 1usize),
+            (1usize, indexed_page1, 2usize),
+        ] {
+            let ui = ModRecipeUi {
+                tab_page,
+                ..ModRecipeUi::default()
+            };
+            let tabs = ui.visible_tab_views(&presentation);
+            assert_eq!(matches!(tabs, std::borrow::Cow::Borrowed(_)), tab_page == 0);
+            let layout = Layout {
+                book: BookType::Crafting,
+                origin: (100, 40),
+                mouse: (0, 0),
+                index: 0,
+                filtering: false,
+                filter_look: None,
+                search: &search,
+                tabs: &tabs,
+                buttons: &[],
+                page: 0,
+                pages: 1,
+                overlay: None,
+                ghost: None,
+                translate: &translate,
+                text_width: &text_width,
+            };
+            let drawn = sunrise_client::recipe_book_screen::draw_grouped(&layout);
+            // Widgets: 0 = search box, 1.. = tabs; find the target tab's widget range.
+            let widget = &drawn.widgets[1 + tab_index_in_slice];
+            let fakes: Vec<&Arc<ItemStack>> = drawn.calls[widget.range.clone()]
+                .iter()
+                .filter_map(|call| match &call.call {
+                    Call::Item {
+                        call: ItemCall::Fake,
+                        stack,
+                        ..
+                    } => Some(stack),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(fakes.len(), 2, "tab_page {tab_page}");
+            assert_eq!(
+                fakes[0].as_ref(),
+                &expected_primary,
+                "tab_page {tab_page} primary"
+            );
+            assert_eq!(
+                fakes[1].as_ref(),
+                &expected_secondary,
+                "tab_page {tab_page} secondary"
+            );
+            assert!(
+                Arc::ptr_eq(&indexed.primary, fakes[0]),
+                "tab_page {tab_page} must share primary Arc without per-frame cloning"
+            );
+            assert!(
+                Arc::ptr_eq(indexed.secondary.as_ref().unwrap(), fakes[1]),
+                "tab_page {tab_page} must share secondary Arc without per-frame cloning"
+            );
+        }
+    }
+
+    #[test]
     fn shrinking_visible_tabs_clamps_category_page_and_arrows() {
         let make_tabs = |count: usize| ModPresentation {
             tab_ids: (0..count).map(|i| format!("test:tab{i}")).collect(),
             tabs: (0..count)
                 .map(|i| TabView {
-                    icons: (
+                    icons: TabIcon::single(ItemStack::new(
                         if i == 0 {
-                            "minecraft:compass".into()
+                            "minecraft:compass"
                         } else {
-                            "minecraft:stone".into()
+                            "minecraft:stone"
                         },
-                        None,
-                    ),
+                        1,
+                    )),
                     selected: i == 0,
                     anim: 0.0,
                 })

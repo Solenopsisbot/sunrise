@@ -522,3 +522,315 @@ fn a_block_tinted_by_a_mod_resolver_meshes_with_its_colour_and_follows_its_input
     assert!(colours(&biomes, &failing).contains(&packed(0xFF_FFFF)));
     assert!(colours(&biomes, &tables).contains(&packed(0x12_3456)));
 }
+
+/// Reads per-position tint data (self, then +X and +Y neighbours), falling back to `default`.
+struct FromTintData {
+    default: u32,
+}
+impl BlockTintSource for FromTintData {
+    fn color(&self, _: &ModState, _: &dyn BlockMetadata) -> u32 {
+        self.default
+    }
+    fn color_in_world(
+        &self,
+        _: &ModState,
+        _: &dyn BlockMetadata,
+        level: &dyn BlockAndTintGetter,
+        pos @ [x, y, z]: [i32; 3],
+    ) -> u32 {
+        // Out-of-region and out-of-height reads return empty without panicking.
+        assert!(level.block_tint_data([x + 64, y, z]).is_empty());
+        assert!(level.block_tint_data([x, 9999, z]).is_empty());
+        let data = level.block_tint_data(pos);
+        if let Some(&color) = data.first() {
+            return color;
+        }
+        // Neighbouring chunk and vertical section reads work across the meshing region.
+        if let Some(&neighbor) = level.block_tint_data([x + 1, y, z]).first() {
+            return neighbor;
+        }
+        if let Some(&above) = level.block_tint_data([x, y + 1, z]).first() {
+            return above;
+        }
+        self.default
+    }
+}
+
+/// Per-position tint data flows through meshing, `block_tints`, and terrain particles.
+#[test]
+#[ignore = "daily"]
+fn a_block_tint_source_reads_per_position_tint_data() {
+    if !crate::test_process::isolated(concat!(
+        "mesher::mod_tint_tests::",
+        stringify!(a_block_tint_source_reads_per_position_tint_data)
+    )) {
+        return;
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    let assets = Assets::load(&root).unwrap();
+    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let biomes = Biomes::load(&ResourceRoot::directory(root.clone())).unwrap();
+    let render =
+        crate::assets::RenderAssets::load(&ResourceRoot::directory(root.clone()), &assets).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let mut tables = MeshTables::new(&assets, &render, &facts, visibility.clone(), None).unwrap();
+    const DEFAULT: u32 = 0xEE_1122;
+    let layers = BTreeMap::from([(
+        "minecraft:oak_leaves".to_string(),
+        Arc::from([TintLayer::Source(Arc::new(FromTintData {
+            default: DEFAULT,
+        }))]),
+    )]);
+    tables
+        .apply_tint_layers(assets.registry, &layers, Some(tint_values(assets.registry)))
+        .unwrap();
+    let oak = assets
+        .registry
+        .default_state("minecraft:oak_leaves")
+        .unwrap();
+    let y = MIN_Y + 5;
+    let mut center = Chunk::empty(0, 0);
+    center.set(2, y, 2, oak.0);
+    center.set(8, y, 8, oak.0);
+    center.set(15, y, 4, oak.0);
+    let mut east = Chunk::empty(1, 0);
+    let east_cell = east.dynamic_cell(0, y, 4).unwrap();
+    east.tint_data.insert(east_cell, Arc::from([0x33_6699]));
+
+    let mesh_colors = |center: &Chunk, east: &Chunk| {
+        let mut region = [[None; 3]; 3];
+        region[1][1] = Some(center);
+        region[1][2] = Some(east);
+        let mut mesher = Mesher {
+            nether_shading: false,
+            shader_pack_lighting: false,
+            separate_ao: false,
+            shader_pack: false,
+            assets: &assets,
+            render: &render,
+            tables: &tables,
+            biomes: &biomes,
+            visibility: visibility.clone(),
+            zoom: BiomeZoom::new(0),
+            blend_radius: 2,
+            smooth_lighting: false,
+            cutout_leaves: true,
+            opaque_ice: false,
+            translucent_layers: &[],
+            layer_overrides: &[],
+            leaf_culling: LeafCullingMode::Off,
+            hidden_states: &[],
+            part_tables: Default::default(),
+        };
+        let mesh = mesher.mesh(&region, 0);
+        mesh.solid
+            .iter()
+            .chain(&mesh.translucent)
+            .map(|v| v.color)
+            .collect::<Vec<u32>>()
+    };
+    let packed = |tint: u32| pack_rgb([tint >> 16 & 255, tint >> 8 & 255, tint & 255]);
+
+    // Before setting tint data on center, interior blocks use DEFAULT and (15, y, 4) reads east.
+    let before = mesh_colors(&center, &east);
+    assert!(before.contains(&packed(DEFAULT)));
+    assert!(before.contains(&packed(0x33_6699)));
+
+    // Set distinct per-position colours on two identical blocks.
+    let cell_a = center.dynamic_cell(2, y, 2).unwrap();
+    let cell_b = center.dynamic_cell(8, y, 8).unwrap();
+    center.tint_data.insert(cell_a, Arc::from([0x12_3456, 7]));
+    center.tint_data.insert(cell_b, Arc::from([0xAB_CDEF]));
+    let after = mesh_colors(&center, &east);
+    assert!(after.contains(&packed(0x12_3456)));
+    assert!(after.contains(&packed(0xAB_CDEF)));
+    assert!(after.contains(&packed(0x33_6699)));
+    assert!(!after.contains(&packed(DEFAULT)));
+
+    // `block_tints` (ClientHost::block_tint_color) and `terrain_particle_tint` read the same data.
+    let mut region = [[None; 3]; 3];
+    region[1][1] = Some(&center);
+    region[1][2] = Some(&east);
+    let (zoom, blend) = (BiomeZoom::new(0), 2);
+    assert_eq!(
+        tables.block_tints(oak, [2, y, 2], &region, &biomes, zoom, blend, false)(0),
+        Some(0x12_3456)
+    );
+    assert_eq!(
+        tables.block_tints(oak, [8, y, 8], &region, &biomes, zoom, blend, false)(0),
+        Some(0xAB_CDEF)
+    );
+    assert_eq!(
+        tables.terrain_particle_tint(oak, [2, y, 2], &region, &biomes, zoom, blend, false),
+        Some(0x12_3456)
+    );
+
+    // Clearing one position returns it to DEFAULT while leaving the other intact.
+    center.tint_data.remove(&cell_a);
+    let cleared = mesh_colors(&center, &east);
+    assert!(cleared.contains(&packed(DEFAULT)));
+    assert!(cleared.contains(&packed(0xAB_CDEF)));
+    assert!(!cleared.contains(&packed(0x12_3456)));
+}
+
+/// Edge tint data updates and clears remesh an adjacent section through the dirty-section scheduler.
+#[test]
+#[ignore = "daily"]
+fn cross_section_tint_data_remeshes_neighbor_through_scheduler() {
+    use crate::streaming::{
+        ChunkGenerator, ChunkWorkerContext, MeshStreamer, MeshWorkerContext, Proto, WorkerContext,
+    };
+    use crate::world::World;
+    use std::time::Duration;
+    use sunrise_level::light::LightTables;
+    use sunrise_world::registry::BlockStateId;
+
+    if !crate::test_process::isolated(concat!(
+        "mesher::mod_tint_tests::",
+        stringify!(cross_section_tint_data_remeshes_neighbor_through_scheduler)
+    )) {
+        return;
+    }
+    let Some(root) = resources() else {
+        return;
+    };
+    struct RemoteOnly;
+    impl ChunkGenerator for RemoteOnly {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> Result<Proto, String> {
+            panic!("remote scheduler test never generates locally")
+        }
+        fn finish(&self, _: Proto) -> Chunk {
+            panic!("remote scheduler test never generates locally")
+        }
+    }
+
+    let source = ResourceRoot::directory(root.clone());
+    let assets = Arc::new(Assets::load(&root).unwrap());
+    let render = Arc::new(crate::assets::RenderAssets::load(&source, &assets).unwrap());
+    let facts = BlockFacts::load(&root, assets.registry).unwrap();
+    let visibility = crate::models::load_visibility(&root, assets.registry).unwrap();
+    let biomes = Arc::new(Biomes::load(&source).unwrap());
+    let light = Arc::new(LightTables::load(&root, assets.registry, &facts).unwrap());
+    let mut tables = MeshTables::new(&assets, &render, &facts, visibility, None).unwrap();
+    const DEFAULT: u32 = 0xEE_1122;
+    let layers = BTreeMap::from([(
+        "minecraft:oak_leaves".to_string(),
+        Arc::from([TintLayer::Source(Arc::new(FromTintData {
+            default: DEFAULT,
+        }))]),
+    )]);
+    tables
+        .apply_tint_layers(assets.registry, &layers, Some(tint_values(assets.registry)))
+        .unwrap();
+    let oak = assets
+        .registry
+        .default_state("minecraft:oak_leaves")
+        .unwrap();
+    let context = Arc::new(WorkerContext::from_parts(
+        ChunkWorkerContext {
+            assets,
+            biomes,
+            light,
+        },
+        MeshWorkerContext {
+            render,
+            tables: Arc::new(tables),
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        },
+    ));
+
+    let mut world = World::new(BlockStateId(0), 0);
+    let mut streaming = MeshStreamer::new(Arc::new(RemoteOnly), context, 1);
+    streaming.remote = true;
+    streaming.center = (0, 0);
+    streaming.radius = 4;
+    streaming.center_y = world.bottom_y();
+
+    let y = MIN_Y + 5;
+    let y_edge = MIN_Y + 15;
+    for cx in -1..=2 {
+        for cz in -1..=1 {
+            let mut chunk = Chunk::empty(cx, cz);
+            if (cx, cz) == (0, 0) {
+                // East chunk-border block reads (16, y, 4); top section-border block reads (8, y_edge + 1, 8).
+                chunk.set(15, y, 4, oak.0);
+                chunk.set(8, y_edge, 8, oak.0);
+            }
+            streaming.insert_remote(&mut world, chunk);
+        }
+    }
+    world.dirty_sections.clear();
+    world.dirty_sections.insert((0, 0, 0));
+
+    let packed = |tint: u32| pack_rgb([tint >> 16 & 255, tint >> 8 & 255, tint & 255]);
+    let drain_section = |streaming: &mut MeshStreamer, world: &mut World| -> Vec<u32> {
+        let mut colors = None;
+        for _ in 0..200 {
+            let (uploads, _) = streaming.update(world);
+            for upload in &uploads {
+                if upload.key == (0, 0, 0) {
+                    colors = Some(
+                        upload
+                            .mesh
+                            .solid
+                            .iter()
+                            .chain(&upload.mesh.translucent)
+                            .map(|v| v.color)
+                            .collect::<Vec<u32>>(),
+                    );
+                }
+            }
+            streaming.free(uploads);
+            if colors.is_some() && !world.dirty_sections.contains(&(0, 0, 0)) {
+                break;
+            }
+            streaming.wait(Duration::from_millis(20));
+        }
+        colors.expect("section (0, 0, 0) was meshed")
+    };
+
+    // Initial build uses DEFAULT for both edge blocks.
+    let initial = drain_section(&mut streaming, &mut world);
+    assert!(initial.contains(&packed(DEFAULT)));
+    assert!(!initial.contains(&packed(0x33_6699)));
+
+    // Setting and updating tint data across the east chunk border remeshes (0, 0, 0).
+    world.set_tint_data(16, y, 4, &[0x33_6699]).unwrap();
+    assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    let after_east_set = drain_section(&mut streaming, &mut world);
+    assert!(after_east_set.contains(&packed(0x33_6699)));
+    assert!(after_east_set.contains(&packed(DEFAULT)));
+
+    world.set_tint_data(16, y, 4, &[0x44_AA22]).unwrap();
+    assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    let after_east_update = drain_section(&mut streaming, &mut world);
+    assert!(after_east_update.contains(&packed(0x44_AA22)));
+    assert!(!after_east_update.contains(&packed(0x33_6699)));
+
+    // Setting tint data across the vertical section border also remeshes (0, 0, 0).
+    world.set_tint_data(8, y_edge + 1, 8, &[0x99_5511]).unwrap();
+    assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    let after_above_set = drain_section(&mut streaming, &mut world);
+    assert!(after_above_set.contains(&packed(0x44_AA22)));
+    assert!(after_above_set.contains(&packed(0x99_5511)));
+    assert!(!after_above_set.contains(&packed(DEFAULT)));
+
+    // Clearing each cross-border tint source remeshes (0, 0, 0) back to DEFAULT.
+    world.set_tint_data(16, y, 4, &[]).unwrap();
+    assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    let after_east_clear = drain_section(&mut streaming, &mut world);
+    assert!(after_east_clear.contains(&packed(DEFAULT)));
+    assert!(after_east_clear.contains(&packed(0x99_5511)));
+    assert!(!after_east_clear.contains(&packed(0x44_AA22)));
+
+    world.set_tint_data(8, y_edge + 1, 8, &[]).unwrap();
+    assert!(world.dirty_sections.contains(&(0, 0, 0)));
+    let after_above_clear = drain_section(&mut streaming, &mut world);
+    assert!(after_above_clear.contains(&packed(DEFAULT)));
+    assert!(!after_above_clear.contains(&packed(0x99_5511)));
+}

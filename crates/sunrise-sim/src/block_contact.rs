@@ -50,6 +50,10 @@ pub trait SideLevel {
         registry: &BlockRegistry,
         entity: mod_api::BlockEntityRef,
     ) -> Option<mod_api::Compound>;
+    /// The dimension this side is simulating, absent from hostless probes.
+    fn dimension_id(&self) -> Option<&'static str> {
+        None
+    }
     /// The world open that owns motion entities on this side.
     fn world_epoch(&self) -> Option<mod_api::WorldEpoch> {
         None
@@ -740,10 +744,27 @@ pub struct Hooks {
         bool,
         &mut mod_api::InsideEffects,
     ),
+    /// Whether any fluid Part subscribes to `fluid_entity_inside`, checked once when a walk starts.
+    pub any_fluid_inside: fn() -> bool,
+    /// Whether this declared mod fluid has a Part subscribing to `fluid_entity_inside`, checked before swept geometry or host lending.
+    pub fluid_inside_listens: fn(&str) -> bool,
+    /// `FluidState.entityInside` for a mod fluid's parts, told mid-walk with the same staged collector as `inside_fire`.
+    pub fluid_inside_fire:
+        fn(StepLevel<'_, '_>, &'static str, FluidInside<'_>, &mut mod_api::InsideEffects),
     /// Convert an engine block state id to the mod API's `BlockState`.
     pub state_to_api: fn(BlockStateId) -> Option<mod_api::BlockState>,
     /// Convert a mod API `BlockState` to an engine block state id.
     pub state_to_engine: fn(mod_api::BlockState) -> Option<BlockStateId>,
+}
+
+/// The entity and mod fluid a swept cell holds, as `FluidState.entityInside` and fluid Parts see them.
+#[derive(Clone, Copy, Debug)]
+pub struct FluidInside<'a> {
+    pub entity: i32,
+    pub kind: &'a str,
+    /// The id its mod declared the fluid with, shared by its source and flowing forms.
+    pub fluid: &'static str,
+    pub position: BlockPos,
 }
 
 pub static HOOKS: OnceLock<Hooks> = OnceLock::new();

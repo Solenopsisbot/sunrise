@@ -159,6 +159,39 @@ enum Pour {
     Planned(FluidWrite),
 }
 
+/// What `BucketItem.emptyContents` asks of the block at a position before it writes, and what
+/// NeoForge's `FluidType.canBePlacedInLevel` answers from ([`Self::accepts`] without a hit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FluidTrial {
+    /// The block there is air, which takes any fluid.
+    air: bool,
+    /// `BlockState.canBeReplaced(Fluid)`: replaceable or not solid, portal frames aside.
+    may_replace: bool,
+    /// `BlockState.getBlock() instanceof LiquidBlockContainer`.
+    liquid_container: bool,
+    /// The container part's own answer, where a part answered.
+    answer: Option<bool>,
+    /// The block takes `fluid` as a container: a part's answer, else vanilla's own waterlogging.
+    container: bool,
+}
+
+impl FluidTrial {
+    /// `canPlaceFluidInsideBlock`: air takes the fluid, else a block that `fluid` replaces or a
+    /// container that takes it. `hit` is a sneaking player's click with a hit result, which a
+    /// block that merely holds the fluid refuses; a placement without a hit result passes
+    /// `false`.
+    pub fn accepts(&self, hit: bool) -> bool {
+        self.air || (self.may_replace || self.container) && !hit
+    }
+
+    /// Whether `emptyContents` fills the container there (`LiquidBlockContainer.placeLiquid`)
+    /// rather than pouring over the block. `water` is whether the fluid is water, the only one
+    /// vanilla waterlogging fills.
+    pub fn fills(&self, water: bool) -> bool {
+        self.answer.unwrap_or(self.liquid_container && water)
+    }
+}
+
 /// `Fluid.getBucket`: the filled bucket that holds `fluid`, flowing or not. None for the
 /// empty fluid, whose bucket is `Items.AIR`.
 pub fn fluid_bucket(fluid: FluidKind) -> Option<&'static str> {
@@ -333,17 +366,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     fn plan_pour(&mut self, pos: BlockPos, fluid: FluidKind, hit: bool, user: LiquidUser) -> Pour {
         let b = self.b;
         let state = self.state(pos);
-        // canBeReplaced(fluid): replaceable or not solid (portals refuse).
-        let may_replace = !b.instance_of(state, Class::EndPortal)
-            && !b.instance_of(state, Class::EndGateway)
-            && (b.is_replaceable(state) || !b.is_solid(state));
-        let liquid_container = self.is_liquid_container(state);
-        let answer = self.level.can_place_liquid(pos, state, fluid, user);
-        let container = answer.unwrap_or_else(|| {
-            liquid_container && self.can_place_liquid(state, fluid, user.creative)
-        });
-        // `canPlaceFluidInsideBlock`: air always takes the fluid.
-        if !(b.is_air(state) || (may_replace || container) && !hit) {
+        let trial = b.fluid_trial(self.level, pos, state, fluid, user);
+        if !trial.accepts(hit) {
             return Pour::Refused;
         }
         let planned = |change| {
@@ -360,7 +384,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             let pitch = 2.6 + (self.random().next_float() - self.random().next_float()) * 0.8;
             return planned(FluidChange::Hiss { pitch });
         }
-        if answer.unwrap_or(liquid_container && water) {
+        if trial.fills(water) {
             let source = FluidState::new(super::fluids::source_of(fluid), 8, false);
             let placed = self.plan_place_liquid(pos, state, source, user.creative);
             return planned(FluidChange::Fill(placed));
@@ -368,7 +392,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if !self.is_in_valid_bounds(pos) || !self.level.is_loaded(pos) {
             return Pour::Failed;
         }
-        let replaced = (may_replace && !b.liquid(state) && !b.is_air(state)).then_some(state);
+        let replaced = (trial.may_replace && !b.liquid(state) && !trial.air).then_some(state);
         // What breaking it leaves: its own fluid.
         let left = replaced.map_or(state, |state| b.legacy_block(b.fluid(state)));
         let source = FluidState::new(super::fluids::source_of(fluid), 8, false);
@@ -478,6 +502,36 @@ impl Behaviours {
     ) -> Option<BlockPos> {
         self.sim(level, ticks)
             .bucket_empty(pos, beside, content, sound, sneaking, user)
+    }
+    /// What `BucketItem.emptyContents` asks of `state` at `pos` before it writes: whether air
+    /// takes the fluid, whether the block is replaced by it (`BlockState.canBeReplaced(Fluid)`),
+    /// and whether it takes it as a liquid container (`LiquidBlockContainer.canPlaceLiquid`, the
+    /// part's answer first). `user` is the living user a part may read; a placement with none
+    /// passes the default. NeoForge's `FluidType.canBePlacedInLevel` is
+    /// [`FluidTrial::accepts`] without a hit result, which is the test `level_place_fluid` runs.
+    pub fn fluid_trial<L: LevelAccess + ?Sized>(
+        &self,
+        level: &L,
+        pos: BlockPos,
+        state: BlockStateId,
+        fluid: FluidKind,
+        user: LiquidUser,
+    ) -> FluidTrial {
+        // canBeReplaced(fluid): replaceable or not solid (portals refuse).
+        let may_replace = !self.instance_of(state, Class::EndPortal)
+            && !self.instance_of(state, Class::EndGateway)
+            && (self.is_replaceable(state) || !self.is_solid(state));
+        let liquid_container = self.is_liquid_container(state);
+        let answer = level.can_place_liquid(pos, state, fluid, user);
+        FluidTrial {
+            air: self.is_air(state),
+            may_replace,
+            liquid_container,
+            answer,
+            container: answer.unwrap_or_else(|| {
+                liquid_container && self.can_place_liquid(state, fluid, user.creative)
+            }),
+        }
     }
     /// `BucketItem.use` chooses the clicked container only when it can take the fluid.
     pub fn bucket_can_fill<L: LevelAccess + ?Sized>(

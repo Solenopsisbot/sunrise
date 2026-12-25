@@ -1345,8 +1345,9 @@ pub struct BlockEntityType {
 /// `IMenuTypeExtension.create`): its container's slot count, the
 /// `ContainerData` count its menu syncs, and its take-only slots
 /// (`FurnaceResultSlot.mayPlace`). The container slots come first, then the
-/// player's 36 if included, then the player's armour and off hand if
-/// included. A mod screen (`native_screen`) places them.
+/// opening player's declared `player_slots`, then the player's 36 if included,
+/// then the player's armour and off hand if included. A mod screen
+/// (`native_screen`) places them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MenuType {
@@ -1355,13 +1356,17 @@ pub struct MenuType {
     pub id: String,
     /// 0 to [`MAX_MENU_SLOTS`].
     pub slots: u16,
+    /// The opening player's own `Inventory` indices this menu shows as its own slots, in menu
+    /// order (default: empty). Each becomes a display-only slot over that index, backed by
+    /// `MenuSlotBacking::Player(n)`: 0..36 the inventory, 36..40 the armour from feet to head,
+    /// 40 the off hand. They come after the container slots and before `player_inventory`'s
+    /// group. Indices are 0..=40 and unique.
+    #[serde(default)]
+    pub player_slots: Vec<u16>,
     /// Append the 36 player inventory slots (default: true).
     #[serde(default = "yes")]
     pub player_inventory: bool,
-    /// Append the opening player's armour and off hand after the inventory slots
-    /// (default: false): four `ArmorSlot`s from head to feet over `Inventory` 39 to 36,
-    /// then the off hand (40), as `InventoryMenu` adds them. Needs `player_inventory`.
-    /// Only a block's menu shows them; a blockless open is refused.
+    /// Append the player's armour (head to feet, `Inventory` 39..36) and off hand (40) after the inventory (default: false; needs `player_inventory`).
     #[serde(default)]
     pub player_equipment: bool,
     /// Number of integer data slots synced by the menu (`ContainerData`), 0 by default.
@@ -1388,6 +1393,13 @@ pub struct MenuType {
     /// mod names the containers (`native_menu_links`).
     #[serde(default)]
     pub links: Option<MenuLinks>,
+    /// For a block's menu, which container slot each menu slot shows: entry `i` is container
+    /// slot `block_slots[i]` for menu slot `i`, and `null` leaves that menu slot to the mod,
+    /// which backs it with `MenuRef::back_slots`. When present it has exactly `slots` entries,
+    /// every named container slot is below 256, and none repeats. A menu that names none keeps
+    /// today's mapping, menu slot `i` = container slot `i`.
+    #[serde(default)]
+    pub block_slots: Vec<Option<u16>>,
 }
 
 /// a mod menu type's linked slots (`links`): `count` slots from `from` on,
@@ -1433,9 +1445,9 @@ impl MenuCrafting {
 }
 
 /// The most total item slots a mod menu type may carry (container backing slots plus
-/// the 36 appended player inventory slots when `player_inventory` is true and the 5
-/// equipment slots when `player_equipment` is): `32,768`,
-/// matching vanilla's signed 16-bit slot index range `0..=32,767` (`i16::MAX`).
+/// the declared `player_slots` and the 36 appended player inventory slots when
+/// `player_inventory` is true and the 5 equipment slots when `player_equipment` is):
+/// `32,768`, matching vanilla's signed 16-bit slot index range `0..=32,767` (`i16::MAX`).
 pub const MAX_MENU_SLOTS: u16 = (i16::MAX as u16) + 1;
 
 /// The most data slots carried over vanilla's signed 16-bit `ClientboundContainerSetDataPacket`
@@ -2334,6 +2346,8 @@ pub(crate) enum MenuTypeRefusal {
         total_slots: usize,
     },
     EquipmentWithoutInventory,
+    PlayerSlotOutOfRange(u16),
+    DuplicatePlayerSlot(u16),
     OwnedSlotsInvalidLimits,
     OwnedSlotsWithCrafting,
     ResultOutOfRange {
@@ -2362,6 +2376,13 @@ pub(crate) enum MenuTypeRefusal {
     },
     ResultsListLinkedSlot,
     LinksOverlapCrafting,
+    BlockSlotsLength {
+        len: usize,
+        slots: u16,
+    },
+    BlockSlotsConflict,
+    BlockSlotOutOfRange(u16),
+    DuplicateBlockSlot(u16),
 }
 
 impl std::fmt::Display for MenuTypeRefusal {
@@ -2375,6 +2396,15 @@ impl std::fmt::Display for MenuTypeRefusal {
             }
             Self::EquipmentWithoutInventory => {
                 write!(f, "player_equipment needs player_inventory")
+            }
+            Self::PlayerSlotOutOfRange(slot) => {
+                write!(
+                    f,
+                    "player_slots index {slot} is outside the player's 0..=40"
+                )
+            }
+            Self::DuplicatePlayerSlot(slot) => {
+                write!(f, "player_slots lists {slot} twice")
             }
             Self::OwnedSlotsInvalidLimits => {
                 write!(
@@ -2422,6 +2452,20 @@ impl std::fmt::Display for MenuTypeRefusal {
             ),
             Self::ResultsListLinkedSlot => write!(f, "results lists a linked slot"),
             Self::LinksOverlapCrafting => write!(f, "links overlap the crafting slots"),
+            Self::BlockSlotsLength { len, slots } => write!(
+                f,
+                "block_slots must give one entry per menu slot ({len} for {slots} slots)"
+            ),
+            Self::BlockSlotsConflict => write!(
+                f,
+                "block_slots cannot be combined with owned_slots, crafting or links"
+            ),
+            Self::BlockSlotOutOfRange(slot) => {
+                write!(f, "block slot {slot} must be below 256")
+            }
+            Self::DuplicateBlockSlot(slot) => {
+                write!(f, "block slot {slot} is named by two menu slots")
+            }
         }
     }
 }
@@ -2430,7 +2474,17 @@ pub(crate) fn validate_menu_type(file: &MenuType) -> Result<(), MenuTypeRefusal>
     if file.player_equipment && !file.player_inventory {
         return Err(MenuTypeRefusal::EquipmentWithoutInventory);
     }
+    let mut player_slots = BTreeSet::new();
+    for &slot in &file.player_slots {
+        if slot > 40 {
+            return Err(MenuTypeRefusal::PlayerSlotOutOfRange(slot));
+        }
+        if !player_slots.insert(slot) {
+            return Err(MenuTypeRefusal::DuplicatePlayerSlot(slot));
+        }
+    }
     let total_slots = usize::from(file.slots)
+        + file.player_slots.len()
         + if file.player_inventory { 36 } else { 0 }
         + if file.player_equipment { 5 } else { 0 };
     if total_slots > usize::from(MAX_MENU_SLOTS) {
@@ -2510,6 +2564,26 @@ pub(crate) fn validate_menu_type(file: &MenuType) -> Result<(), MenuTypeRefusal>
                 || (u32::from(c.grid)..end).any(|s| linked.contains(&s))
             {
                 return Err(MenuTypeRefusal::LinksOverlapCrafting);
+            }
+        }
+    }
+    if !file.block_slots.is_empty() {
+        if file.block_slots.len() != usize::from(file.slots) {
+            return Err(MenuTypeRefusal::BlockSlotsLength {
+                len: file.block_slots.len(),
+                slots: file.slots,
+            });
+        }
+        if file.owned_slots.is_some() || file.crafting.is_some() || file.links.is_some() {
+            return Err(MenuTypeRefusal::BlockSlotsConflict);
+        }
+        let mut seen = BTreeSet::new();
+        for slot in file.block_slots.iter().flatten() {
+            if *slot >= 256 {
+                return Err(MenuTypeRefusal::BlockSlotOutOfRange(*slot));
+            }
+            if !seen.insert(*slot) {
+                return Err(MenuTypeRefusal::DuplicateBlockSlot(*slot));
             }
         }
     }
@@ -3864,6 +3938,36 @@ capabilities = ["registries"]
     }
 
     #[test]
+    fn menu_types_name_each_menu_slots_container_position() {
+        let named: MenuType = serde_json::from_slice(br#"{"slots":3,"block_slots":[2,null,0]}"#)
+            .expect("block_slots parses");
+        assert_eq!(named.block_slots, [Some(2), None, Some(0)]);
+        assert_eq!(validate_menu_type(&named), Ok(()));
+
+        for (json, refusal) in [
+            (
+                br#"{"slots":2,"block_slots":[0]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotsLength { len: 1, slots: 2 },
+            ),
+            (
+                br#"{"slots":2,"block_slots":[0,1],"owned_slots":[64,64]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotsConflict,
+            ),
+            (
+                br#"{"slots":1,"block_slots":[256]}"#.as_slice(),
+                MenuTypeRefusal::BlockSlotOutOfRange(256),
+            ),
+            (
+                br#"{"slots":2,"block_slots":[0,0]}"#.as_slice(),
+                MenuTypeRefusal::DuplicateBlockSlot(0),
+            ),
+        ] {
+            let menu: MenuType = serde_json::from_slice(json).expect("the shape parses");
+            assert_eq!(validate_menu_type(&menu), Err(refusal));
+        }
+    }
+
+    #[test]
     fn menu_types_take_slots_data_slots_and_roles() {
         let files: &[(&str, &[u8])] = &[
             (
@@ -4042,6 +4146,21 @@ capabilities = ["registries"]
                 r#"{"slots": 32728, "player_equipment": true}"#,
                 &["32769"],
             ),
+            (
+                "player-slot-past",
+                r#"{"slots": 0, "player_inventory": false, "player_slots": [41]}"#,
+                &["player_slots index 41", "0..=40"],
+            ),
+            (
+                "player-slot-twice",
+                r#"{"slots": 0, "player_inventory": false, "player_slots": [40, 40]}"#,
+                &["player_slots lists 40 twice"],
+            ),
+            (
+                "player-slots-large",
+                r#"{"slots": 32768, "player_inventory": false, "player_slots": [0]}"#,
+                &["32769"],
+            ),
         ] {
             let files: &[(&str, &[u8])] = &[("data/ruby/sunrise/menu/a.json", file.as_bytes())];
             let error = smod(case, MANIFEST_TEXT, files).unwrap_err();
@@ -4071,6 +4190,34 @@ capabilities = ["registries"]
         assert_eq!(
             menus,
             [("ruby:bag", true, false), ("ruby:charger", true, true)]
+        );
+    }
+
+    /// `player_slots` is off unless declared, keeps its order, and accepts every player index
+    /// from 0 to 40.
+    #[test]
+    fn a_menu_type_declares_its_own_player_slots() {
+        let tweaker: [u16; 14] = [39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40];
+        let file = format!(
+            r#"{{"slots": 0, "player_inventory": false, "player_slots": {:?}}}"#,
+            tweaker
+        );
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/sunrise/menu/tweaker.json", file.as_bytes()),
+            ("data/ruby/sunrise/menu/empty.json", br#"{"slots": 1}"#),
+        ];
+        let content = smod("menu-player-slots", MANIFEST_TEXT, files).unwrap();
+        let menus: Vec<_> = content
+            .menu_types
+            .iter()
+            .map(|m| (m.id.as_str(), m.player_slots.clone(), m.player_inventory))
+            .collect();
+        assert_eq!(
+            menus,
+            [
+                ("ruby:empty", Vec::new(), true),
+                ("ruby:tweaker", tweaker.to_vec(), false),
+            ]
         );
     }
 

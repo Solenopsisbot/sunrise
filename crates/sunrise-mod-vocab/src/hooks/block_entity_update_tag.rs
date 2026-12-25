@@ -1,21 +1,16 @@
 //! The `block_entity_update_tag` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
 pub trait Hooks {
-    /// What clients get of the block entity at `pos` when its `id` is
-    /// yours (`BlockEntity.getUpdateTag`): set `tag` to it, read from
-    /// `entity` alone. Asked on the server whenever a chunk holding it is
-    /// sent and whenever its block changes, on the server thread; a client's copy of the block
-    /// entity (made by `block_entity` there) merges it into its `nbt`.
-    /// Leave it unset to send no tag of yours. A block change puts the one-shot fields of
-    /// `BlockEntityView::set_client_update_fields` over it, and sends them alone when it is unset.
+    /// `BlockEntity.getUpdateTag` (v3): receives `event.level` and the chunk-send read-only `&dyn Host` (level times, freeze state, `ConfigHost`, and load-owned keys); live-level reads refuse.
     #[hook(
-        target = "sunrise_gameplay_common::game::native_hooks::base::native_block_entity_update_tag",
-        receiver = "associated",
+        target = "sunrise_gameplay_common::game::native_hooks::block_entity_update_tag::NativeHookHost<'_>::native_block_entity_update_tag",
+        receiver = "read",
         dispatch = "flat",
         side = "server",
-        version = 2,
+        version = 3,
         contract = "replace",
         out = "tag",
+        host = "read",
         scope = "block_entity",
         key = "entity",
         neoforge = "none (vanilla BlockEntity.getUpdateTag; NeoForge adds no event or extension for it); IBlockEntityExtension.handleUpdateTag is the client half"
@@ -23,6 +18,7 @@ pub trait Hooks {
     fn block_entity_update_tag(
         pos: [i32; 3],
         entity: BlockEntityDataView<'_>,
+        level: LevelRef,
         tag: &mut Option<Compound>,
     );
 }

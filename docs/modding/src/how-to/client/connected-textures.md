@@ -151,8 +151,9 @@ with `LevelRef::connection_group(host, pos)`):
 - **Derived visual state.** Connection groups are never saved to disk. For block-entity-backed structures,
   republish them from `block_entity_on_load` when `HostSide::Server`. It runs after saved data is available and
   before the server sends the column, even in a dimension held only by `Loaded` views. For chunks without block
-  entities, queue the loaded chunk in `chunk_load` and publish on the next server tick (`chunk_load` receives a
-  read-only `&dyn Host`); a loaded-only view does not tick. Also republish whenever your multiblock forms, splits,
+  entities, queue the loaded chunk in `chunk_load` and publish on the next server tick. The hook hands a
+  `&mut dyn ServerHost` and the chunk's `ChunkRef`; a column change still waits for the tick after it. A
+  loaded-only view does not tick. Also republish whenever your multiblock forms, splits,
   or changes membership.
 - **Automatic lifetime.** Replacing a block with one that does not keep block entities (including through bulk
   `edit_blocks`), or attaching a fresh block entity at the same block state, ends the old group's lifetime.

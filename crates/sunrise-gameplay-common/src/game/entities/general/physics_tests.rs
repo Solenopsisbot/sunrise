@@ -45,11 +45,15 @@ fn tick(
     mounted: bool,
     scan: impl FnOnce(Aabb, Vec3, f64, &mut Vec3) -> Fluids,
 ) -> bool {
-    row.base_tick((at, velocity), bounds(), HEIGHT, (mounted, MIN_Y), scan)
+    row.base_tick((at, velocity), bounds(), EYE_HEIGHT, (mounted, MIN_Y), scan)
 }
 
 /// The row's type height; the engine passes the type's, which these plain rows have no catalog for.
 const HEIGHT: f64 = 0.6;
+
+/// The eye height the engine hands [`GeneralRow::base_tick`]: vanilla's
+/// `EntityDimensions.defaultEyeHeight` of a [`HEIGHT`]-high type, `height * 0.85F`.
+const EYE_HEIGHT: f32 = 0.6_f32 * 0.85_f32;
 
 /// The row's box at its position: 0.6 high, as [`HEIGHT`] says.
 fn bounds() -> Aabb {
@@ -216,6 +220,37 @@ fn the_eye_is_085_of_the_height_above_the_feet() {
         water_up_to(64.0 + 0.8 * HEIGHT)
     ));
     assert!(!row.under_water);
+}
+
+/// A type that declares its eye height puts its eye there, not at `0.85F` of the box:
+/// a 1.2-high balloon declaring 0.6 has its eye in water that covers half the box.
+#[test]
+fn a_declared_eye_height_is_where_the_eye_is() {
+    let seen = std::cell::Cell::new(0.0);
+    let mut row = row();
+    assert!(row.base_tick(
+        (START, &mut Vec3::default()),
+        bounds(),
+        0.6,
+        (false, MIN_Y),
+        |bounds, at, eye, pushed| {
+            seen.set(eye);
+            dry(bounds, at, eye, pushed)
+        }
+    ));
+    assert_eq!(seen.get(), 64.0 + f64::from(0.6_f32));
+    // Water up to 0.61 covers the eye; to 0.59 covers the body only.
+    for (surface, eye_in_water) in [(64.61, true), (64.59, false)] {
+        let mut row = self::row();
+        assert!(row.base_tick(
+            (START, &mut Vec3::default()),
+            bounds(),
+            0.6,
+            (false, MIN_Y),
+            water_up_to(surface)
+        ));
+        assert_eq!(row.fluids.eye_in_water, eye_in_water);
+    }
 }
 
 /// `Entity.baseTick`: lava halves the fall each tick, except on the first, where `isInLava` is

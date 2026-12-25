@@ -1,9 +1,26 @@
 //! `LivingEntity.isBlocking` for native mods through a `LivingRef`: a player or a mob holding up
 //! an item that blocks attacks, past the item's block delay.
-use super::held_items::block_delay_passed;
 use mod_api::{EquipmentSlot, Hand, LivingRef};
 
 pub trait NativeLivingBlockingGameExt1<'__sg>: crate::game::SideGame<'__sg> {
+    /// Calls `read` with the raised item's `blocks_attacks` component and hand once its block delay has passed.
+    fn with_blocking_item<R>(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        living: LivingRef,
+        read: impl FnOnce(&sunrise_items::items::BlocksAttacks, Hand) -> R,
+    ) -> Option<R> {
+        let ticks = self.side_living_use_ticks(lp, living)??;
+        let hand = self.side_living_used_item_hand(lp, living)?;
+        let slot = match hand {
+            Hand::Main => EquipmentSlot::MainHand,
+            Hand::Off => EquipmentSlot::OffHand,
+        };
+        let stack = self.living_equipment_stack(lp, living, slot)?;
+        let component = self.raised_blocking_component(lp, &stack.project(), ticks)?;
+        Some(read(&component, hand))
+    }
+
     /// `LivingEntity.isBlocking` (`getItemBlockingWith` is not null): the entity uses an item
     /// that blocks attacks, from either hand, and has used it for the component's block delay.
     /// False while it uses nothing or another item. None for armor stands, the dragon and a
@@ -13,22 +30,8 @@ pub trait NativeLivingBlockingGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         lp: &crate::game::Turn<Self::TurnSide>,
         living: LivingRef,
     ) -> Option<bool> {
-        let ticks = self.side_living_use_ticks(lp, living)?;
-        let blocking = ticks.is_some_and(|ticks| {
-            self.side_living_used_item_hand(lp, living)
-                .and_then(|hand| {
-                    let slot = match hand {
-                        Hand::Main => EquipmentSlot::MainHand,
-                        Hand::Off => EquipmentSlot::OffHand,
-                    };
-                    self.living_equipment_stack(lp, living, slot)
-                })
-                .is_some_and(|stack| {
-                    self.blocks_attacks(lp, &stack.project())
-                        .is_some_and(|component| block_delay_passed(&component, ticks))
-                })
-        });
-        Some(blocking)
+        self.side_living_use_ticks(lp, living)?;
+        Some(self.with_blocking_item(lp, living, |_, _| ()).is_some())
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> NativeLivingBlockingGameExt1<'__sg> for G {}

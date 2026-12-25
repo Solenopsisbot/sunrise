@@ -11,7 +11,7 @@ use super::{
     raids::RaidLevelState,
     sculk_server::{SculkLevelState, SculkState},
 };
-use mod_api::WorldEpoch;
+use mod_api::{LevelReadError, WorldEpoch};
 use std::rc::Rc;
 use std::{
     borrow::Cow,
@@ -2841,7 +2841,7 @@ impl crate::game::ServerGame<'_> {
             .session
             .root()
             .map_err(|_| "the world is closed")?;
-        let (streaming, save, locator, generator_type) = super::world_loading::make_streaming(
+        let (streaming, save, locator, active_generator) = super::world_loading::make_streaming(
             &self.common.res,
             &self.common.pack,
             &self.common.options,
@@ -2866,8 +2866,11 @@ impl crate::game::ServerGame<'_> {
             terrain.set_biome_keys(&self.biome_key_snapshot());
             terrain.set_worldgen_session(self.server.worldgen_publisher.id());
         }
-        let mut world =
-            sunrise_gameplay_common::game::authoritative_world_for_mods(&self.common.res, seed);
+        let mut world = sunrise_gameplay_common::game::authoritative_world_for_mods(
+            &self.common.res,
+            seed,
+            self.common.pack.assets.registry,
+        );
         world.attachments = save.load_attachments();
         world.shape = shape;
         let parameters = self.common.level_data.weather;
@@ -2877,7 +2880,7 @@ impl crate::game::ServerGame<'_> {
                 world.weather.thunder_level.1 = 1.0;
             }
         }
-        world.generator_type = Some(generator_type);
+        world.generator = Some(active_generator);
         world.fast_lava = self.common.dimension_type_of(dim).fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(self.common.dimension_type_of(dim)));
         world.golem_heads = Some(self.resolve_golem_heads());
@@ -4208,6 +4211,36 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// The level in place's own chunk unload pass, now: the ticket purge and unload/save sweep
+    /// `ServerChunkCache.tick` runs, through the level's chunk source and its one save path, and
+    /// nothing else of the tick. Reports the columns it dropped. Refused while the tick's own
+    /// pass runs, and while a `Host` transaction is open, whose tentative block entities the
+    /// sweep must not retire (`BlockEntities::defers_retirement`); the caller maps the refusal.
+    pub(in crate::game) fn unload_unneeded_chunks_now(
+        &mut self,
+        lp: &mut ServerTurn,
+    ) -> std::result::Result<u32, LevelReadError> {
+        if self.server.world_update_running || lp.common.lv.world.block_entities.defers_retirement()
+        {
+            return Err(LevelReadError::Unavailable);
+        }
+        lp.lv.streaming.purge_unknown_tickets();
+        lp.lv.streaming.force_unload_sweep();
+        match self.server_update_world_counted(lp, false) {
+            Ok((dropped, refusal)) => {
+                if let Some(error) = refusal {
+                    log::warn!("Sunrise: failed to save unloaded chunks or entities: {error}");
+                }
+                Ok(dropped)
+            }
+            Err(error) => {
+                // A save the sweep could not submit keeps its columns, as a tick's does.
+                log::warn!("Sunrise: failed to save unloaded chunks or entities: {error}");
+                Ok(0)
+            }
+        }
+    }
+
     /// Save and retire an explicitly unloaded runtime level, publishing its chunk and level unloads.
     pub fn close_parked_level(
         &mut self,
@@ -5158,8 +5191,13 @@ impl crate::game::ServerGame<'_> {
                 self.ask_level_chunk_light_emission(lp, Some(id), dimension, (x, z));
             }
         }
-        for (x, z, new) in loaded {
-            self.native_chunk_load(lp, id, [x, z], new);
+        // Chunk attachments address the installed level by position.
+        if !loaded.is_empty() && mod_api::__private::listened(mod_api::HookId::ChunkLoad) {
+            let _ = self.in_level_key(lp, key, |game, lp| {
+                for (x, z, new) in loaded {
+                    game.native_chunk_load(lp, mod_api::ChunkRef::new(level, [x, z]), new);
+                }
+            });
         }
     }
 }

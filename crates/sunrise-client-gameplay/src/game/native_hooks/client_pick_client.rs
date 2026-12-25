@@ -1,6 +1,7 @@
 //! The one stored pick, refreshed before tick inputs and frame extraction.
 use super::*;
 use mod_api::CrosshairTarget;
+use sunrise_gameplay_common::game::pick_entity_common::PickEntityCommonGameExt1 as _;
 use sunrise_gameplay_common::game::view_vector;
 use sunrise_gameplay_common::game::{Dim, commands_common::Target};
 use sunrise_sim::store::{column::SlotColumn, key::EntityKey};
@@ -213,9 +214,7 @@ impl crate::game::ClientGame<'_> {
         self.client.client_pick.entity_metadata = match result {
             Some(CrosshairTarget::Entity { entity, .. }) => (
                 !self.client.interactions.contains_key(&entity.id().wire())
-                    && sunrise_gameplay_common::game::pick_entity_common::has_pick_result(
-                        self.native_client_entity_target(lp, entity),
-                    ),
+                    && self.has_pick_result(lp, self.native_client_entity_target(lp, entity)),
                 lp.common
                     .lv
                     .bodies

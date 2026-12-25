@@ -216,6 +216,7 @@ impl crate::game::ClientGame<'_> {
             }
         } else if let Some(m) = mob {
             m.hurt_time = 10;
+            m.hurt_animation_time = 10;
             if &*m.kind.id == "minecraft:player" {
                 m.extra.hurt_dir = p.yaw;
             }

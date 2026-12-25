@@ -1464,7 +1464,7 @@ fn body_overlay(m: &Mob, alpha: f32) -> u32 {
 /// LivingEntityRenderState.hasRedOverlay: hurt or dying (not a creaking
 /// tearing down), and not a display copy (`extra.no_overlay`).
 pub fn red_overlay(m: &Mob) -> bool {
-    (m.hurt_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m)))
+    (m.hurt_animation_time > 0 || (m.death_time > 0 && !super::creaking::tearing_down(m)))
         && !m.extra.no_overlay
 }
 fn species_scale(m: &Mob, alpha: f32) -> glam::Mat4 {
@@ -4276,9 +4276,9 @@ mod tests {
     #[test]
     fn a_display_copy_draws_no_red_and_no_white_flash_and_keeps_the_state() {
         let mut hurt = Mob::new(crate::mobs::sensor_scan_tests::kind(), 0.0);
-        hurt.hurt_time = 5;
+        hurt.hurt_animation_time = 5;
         let mut dying = hurt.clone();
-        dying.hurt_time = 0;
+        dying.hurt_animation_time = 0;
         dying.death_time = 3;
         let mut kind = crate::mobs::sensor_scan_tests::kind();
         let creeper = std::sync::Arc::make_mut(&mut kind);
@@ -4313,8 +4313,11 @@ mod tests {
         );
         assert_eq!(body_overlay(&swelling_copy, 0.4), 0, "no white flash");
         assert_eq!(creeper_swelling(&swelling_copy, 0.4), 15.4 / 28.0);
-        assert_eq!((hurt_copy.hurt_time, dying_copy.death_time), (5, 3));
-        assert_eq!((hurt.hurt_time, dying.death_time), (5, 3));
+        assert_eq!(
+            (hurt_copy.hurt_animation_time, dying_copy.death_time),
+            (5, 3)
+        );
+        assert_eq!((hurt.hurt_animation_time, dying.death_time), (5, 3));
         assert_eq!([&hurt, &dying].map(red_overlay), [true, true]);
         assert_eq!(body_overlay(&swelling, 0.4), flash);
     }
@@ -4844,7 +4847,7 @@ mod tests {
         let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
         let mut mob = Mob::new(kind.clone(), 0.0);
         let mob_base = render_test_base(&mob);
-        mob.hurt_time = 5;
+        mob.hurt_animation_time = 5;
         let models = ClientMobModels::load(&root).unwrap();
         let client_data = ClientMobData::default();
         let data = ClientMobRender {

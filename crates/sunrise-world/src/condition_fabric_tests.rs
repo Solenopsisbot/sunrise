@@ -165,7 +165,10 @@ fn a_file_with_both_keys_needs_both() {
 /// omission and no registry diagnostic, unlike NeoForge's key.
 #[test]
 fn a_fabric_key_that_does_not_decode_loads_the_file() {
-    let load = LoadConditions::new([]).with_lookup([("test:flag", |_: &Value| Ok(false))]);
+    let load = LoadConditions::new([]).with_lookup([(
+        "test:flag",
+        |_: &Value, _: &dyn mod_api::LoadConditionContext| Ok(false),
+    )]);
     for broken in [
         json!({"condition": "fabric:not_a_condition"}),
         json!({"values": []}),
@@ -188,12 +191,15 @@ fn a_fabric_key_that_does_not_decode_loads_the_file() {
 /// without the `condition` key, as it reads a NeoForge one's without `type`.
 #[test]
 fn a_registered_handler_answers_a_fabric_condition() {
-    let load = LoadConditions::new([]).with_lookup([("testmod:flag", |args: &Value| {
-        assert!(args.get("condition").is_none() && args.get("type").is_none());
-        args["value"]
-            .as_bool()
-            .ok_or_else(|| "value must be a boolean".to_owned())
-    })]);
+    let load = LoadConditions::new([]).with_lookup([(
+        "testmod:flag",
+        |args: &Value, _: &dyn mod_api::LoadConditionContext| {
+            assert!(args.get("condition").is_none() && args.get("type").is_none());
+            args["value"]
+                .as_bool()
+                .ok_or_else(|| "value must be a boolean".to_owned())
+        },
+    )]);
     let flag = |value| fabric(json!({"condition": "testmod:flag", "value": value}));
     assert!(load.allows(&flag(json!(true))));
     assert!(!load.allows(&flag(json!(false))));

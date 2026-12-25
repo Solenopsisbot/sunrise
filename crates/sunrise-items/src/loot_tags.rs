@@ -16,6 +16,7 @@ impl sunrise_world::loot::LootTags for Items {
             "potion" => TagRegistry::Potion,
             "damage_type" => TagRegistry::DamageType,
             "world_clock" => TagRegistry::WorldClock,
+            "block_entity_type" => TagRegistry::BlockEntityType,
             _ => return None,
         };
         self.tag_members(registry, tag).map(<[_]>::to_vec)
@@ -106,6 +107,11 @@ mod tests {
                 "minecraft:pillager_outpost",
             ),
             (TagRegistry::Potion, "potion", "minecraft:water"),
+            (
+                TagRegistry::BlockEntityType,
+                "block_entity_type",
+                "minecraft:chest",
+            ),
             (TagRegistry::DamageType, "damage_type", "minecraft:arrow"),
             (
                 TagRegistry::WorldClock,

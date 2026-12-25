@@ -69,6 +69,9 @@ storage so a failed transfer can restore it.
 | `insert_at`, `extract_at` | Move up to the requested amount at one index using the current transaction. |
 | `insert`, `extract` | Let the handler choose the index; the default walks indices in order. |
 
+See `ResourceHandler` in the [generated API reference](../reference/api.md) for method signatures,
+integer widths and clamped read helpers.
+
 For the game's `ITEMS` handler, `amount` reads the resident stack's count without copying the stack or
 encoding its components; `resource` still returns an owned, count-free `ItemResource` with the item's
 components. A restricted level hook reads the same resident slot through

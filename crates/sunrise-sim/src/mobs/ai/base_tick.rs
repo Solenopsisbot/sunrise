@@ -122,11 +122,17 @@ pub(super) fn make_oxygen_bonus(m: &mut Mob, w: &MobWorld) {
     );
 }
 
-/// `base_tick` finished, or stopped at its air update for the owner to ask the mods (`living_breathe`) with a host.
+/// The base tick finished or paused for the owner to run a hook with a host.
 pub(super) enum BaseTick {
+    RunningEffects {
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+    },
     Done,
     Air(AirPause),
-    AfterDamage { next: BaseStage },
+    AfterDamage {
+        next: BaseStage,
+    },
 }
 
 pub(super) fn base_tick(
@@ -140,23 +146,28 @@ pub(super) fn base_tick(
     if m.first_tick {
         crate::mobs::villager::refresh_sleeping_position(m, base, w);
     }
-    // Entity.canSpawnSprintParticle / spawnSprintParticle (a dashing cat or ocelot): a server level drops the particle, but its spot is drawn from the mob's random first. `IronGolem.canSpawnSprintParticle`: moving, and a one in five draw, sprinting or not.
-    let spawn = if m.species() == Species::IronGolem {
-        let horizontal = base.velocity.x * base.velocity.x + base.velocity.z * base.velocity.z;
-        horizontal > f64::from(2.500_000_3e-7_f32) && m.random.next_int_bound(5).unwrap_or(1) == 0
-    } else {
-        synced.sprinting()
-            && !base.flags.contains(BaseFlags::IN_WATER)
-            && !base.flags.contains(BaseFlags::IN_LAVA)
-            && synced.alive()
-    };
-    if spawn {
+    if m.can_spawn_sprint_particle(base, synced.read()) {
         let at = m.block_on_legacy(base, w);
         let state = w.world.block(at[0], at[1], at[2]);
+        if w.mob_hooks
+            .is_some_and(|hooks| hooks.running_effects_listen(state))
+        {
+            return BaseTick::RunningEffects { pos: at, state };
+        }
         if w.facts.get(state).render_shape != crate::blocks::RenderShape::Invisible {
-            let _ = (m.random.next_double(), m.random.next_double());
+            consume_sprint_offsets(&mut m.random);
         }
     }
+    after_running_effects(m, base, synced, w, level, events)
+}
+pub(super) fn after_running_effects(
+    m: &mut Mob,
+    base: &mut EntityBase,
+    synced: &mut MobSyncedWork,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+) -> BaseTick {
     // Entity.baseTick: `wasInPowderSnow` keeps last tick's walk, and `isInPowderSnow` waits for this tick's walk to set it.
     m.was_in_powder_snow = m.in_powder_snow;
     m.in_powder_snow = false;

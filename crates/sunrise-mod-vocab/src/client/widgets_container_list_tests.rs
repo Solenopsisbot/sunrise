@@ -1,6 +1,6 @@
 use super::widget_test_support::{FakeHost, Recorder};
 use super::*;
-use crate::{DrawContext, GuiDrawError};
+use crate::{DrawContext, GuiDrawError, Text};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},

@@ -77,11 +77,11 @@ impl ServerGame<'_> {
         };
         let slot = row.type_slot;
         let bounds = row.bounds_at(at);
-        let (_, height) = general_type_catalog().dimensions(slot);
+        let eye_height = general_type_catalog().eye_height(slot);
         let alive = row.base_tick(
             (at, &mut velocity),
             bounds,
-            height,
+            eye_height,
             (mounted, min_y),
             |bounds, at, eye, velocity| {
                 sunrise_sim::entities::scan_entity_fluids(

@@ -21,7 +21,8 @@ pub trait Hooks {
     /// owner is disabled, execution is refused rather than handed to another mod.
     /// Clients get the command tree, not executors. An argument's kind is one
     /// of `word`, `string` (a word or a quoted phrase), `text`, `integer`, `integer(min,max)`,
-    /// `long`, `long(min,max)`, `number`, `boolean`, `player`, `item`, `block_pos`, `vec3` and `vec2`,
+    /// `long`, `long(min,max)`, `number`, `number(min,max)`, `float`, `float(min,max)`,
+    /// `boolean`, `player`, `item`, `block_pos`, `vec3` and `vec2`,
     /// or a command argument type a mod
     /// registered (`Registrar::register_command_argument`), named by its namespaced id.
     #[notes = r#"## Command argument kinds beyond the basics

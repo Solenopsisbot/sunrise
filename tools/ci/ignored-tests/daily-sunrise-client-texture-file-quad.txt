@@ -1,0 +1,2 @@
+# A quad drawn from a mod's own texture file names the file's handle (#7789); needs prepared resources.
+sunrise-client-gameplay game::client_side::native_block_entity_draw::tests::a_texture_file_quad_draws_the_file_at_its_handle lib daily resources

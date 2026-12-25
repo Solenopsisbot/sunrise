@@ -931,14 +931,11 @@ fn is_mob_effect_sprite(sprite: &str) -> bool {
             .is_some_and(|(_, path)| path.starts_with("mob_effect/"))
 }
 
-/// The per-draw blend of a GUI sprite: the inverting crosshair pipeline, else alpha, on each draw's own page.
+/// The per-draw blend of a GUI sprite: use each draw's own atlas page.
 pub(crate) fn gui_blend(
     blend: Blend,
-) -> fn(crate::ui::DrawRole, crate::ui::AtlasPage) -> crate::hud::Blend {
-    match blend {
-        Blend::Crosshair => crate::ui::invert_blend,
-        _ => crate::ui::alpha_blend,
-    }
+) -> impl Fn(crate::ui::DrawRole, crate::ui::AtlasPage) -> crate::hud::Blend {
+    move |_, page| page_blend(page, blend)
 }
 
 impl ResolvedGuiQuad {
@@ -999,23 +996,7 @@ impl ResolvedGuiQuad {
         r.u0 = u0;
         r.v0 = v0;
         self.paint(batch);
-        if let Some(page) = atlas_page {
-            use crate::hud::AtlasBlend;
-            let blend = match blend {
-                Blend::Textured => AtlasBlend::Alpha,
-                Blend::Vignette => AtlasBlend::Vignette,
-                Blend::Nausea => AtlasBlend::Additive,
-                Blend::Crosshair => AtlasBlend::Invert,
-            };
-            batch.blend_since(start, crate::hud::Blend::AtlasPage(page, blend));
-        } else {
-            match blend {
-                Blend::Textured => {}
-                Blend::Vignette => batch.blend_since(start, crate::hud::Blend::Vignette),
-                Blend::Nausea => batch.blend_since(start, crate::hud::Blend::Additive),
-                Blend::Crosshair => batch.invert_since(start),
-            }
-        }
+        batch.blend_since(start, page_blend(atlas_page, blend));
     }
 }
 
@@ -1037,6 +1018,77 @@ pub fn paint_fill_gradient(
         ((x, y, w, h), top, bottom)
     };
     batch.fill_gradient(atlas, rect, abgr(top), abgr(bottom));
+}
+
+/// Paint a float-rectangle fill in ARGB `color` through pipeline `blend`, so a bar multiplies
+/// (`Blend::DstColor`) into what is already drawn.
+pub fn paint_fill_blended(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    [x, y, w, h]: [f32; 4],
+    color: u32,
+    blend: Blend,
+) {
+    let start = batch.vertices.len();
+    batch.fill(atlas, x, y, w, h, abgr(color));
+    batch.blend_since(start, hud_blend(blend));
+}
+
+/// Paint GUI sprite `name`'s region `src` (`[x, y, w, h]` in the sprite's pixels) into `dst`
+/// (`[x, y, w, h]` in GUI pixels) with straight-alpha ARGB `colors` at its corners, in the order
+/// top left, top right, bottom right, bottom left, through pipeline `blend`. The shader
+/// interpolates the corners, so one quad ramps a sprite's colour across its area. `false` when
+/// the atlas has no such GUI sprite.
+pub fn paint_sprite_region(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    name: &str,
+    src: [f32; 4],
+    dst: [f32; 4],
+    colors: [u32; 4],
+    blend: Blend,
+) -> bool {
+    let Some(mut r) = atlas.gui_rect(name).copied() else {
+        return false;
+    };
+    let (du, dv) = ((r.u1 - r.u0) / r.w as f32, (r.v1 - r.v0) / r.h as f32);
+    r.u0 += src[0] * du;
+    r.v0 += src[1] * dv;
+    r.u1 = r.u0 + src[2] * du;
+    r.v1 = r.v0 + src[3] * dv;
+    let start = batch.vertices.len();
+    batch.rect_uv_colors(dst[0], dst[1], dst[2], dst[3], r, colors.map(abgr));
+    batch.blend_since(start, page_blend(atlas.gui_atlas_page(name), blend));
+    true
+}
+
+/// The batch blend for `blend` on the default atlas texture.
+fn hud_blend(blend: Blend) -> crate::hud::Blend {
+    match blend {
+        Blend::Textured => crate::hud::Blend::Alpha,
+        Blend::Vignette => crate::hud::Blend::Vignette,
+        Blend::Nausea => crate::hud::Blend::Additive,
+        Blend::Crosshair => crate::hud::Blend::Invert,
+        Blend::DstColor => crate::hud::Blend::DstColor,
+    }
+}
+
+/// The batch blend for `blend` on a separately stitched registered atlas page.
+fn atlas_blend(blend: Blend) -> crate::hud::AtlasBlend {
+    match blend {
+        Blend::Textured => crate::hud::AtlasBlend::Alpha,
+        Blend::Vignette => crate::hud::AtlasBlend::Vignette,
+        Blend::Nausea => crate::hud::AtlasBlend::Additive,
+        Blend::Crosshair => crate::hud::AtlasBlend::Invert,
+        Blend::DstColor => crate::hud::AtlasBlend::DstColor,
+    }
+}
+
+fn page_blend(page: crate::ui::AtlasPage, blend: Blend) -> crate::hud::Blend {
+    match page {
+        Some(page) => crate::hud::Blend::AtlasPage(page, atlas_blend(blend)),
+        None => hud_blend(blend),
+    }
 }
 
 /// Paint `PlayerFaceExtractor.extractRenderState` from `skin` at `dst = [x, y, w, h]`: the face,
@@ -1261,6 +1313,9 @@ mod gradient_tests;
 #[cfg(test)]
 #[path = "hud_layout_rotate_tests.rs"]
 mod rotate_tests;
+#[cfg(test)]
+#[path = "hud_layout_sprite_blend_tests.rs"]
+mod sprite_blend_tests;
 
 #[cfg(test)]
 mod identity_tests {

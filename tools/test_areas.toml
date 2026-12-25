@@ -76,6 +76,7 @@ lan = ["blast", "blast-*", "crystal_blast", "crystals", "fireball", "fishing-tnt
 name = "blocks"
 about = "block behaviour, redstone, pistons, fluids, block entities and their ticks"
 paths = [
+  "crates/sunrise-sim/src/block_transform.rs",
   "crates/sunrise-level/src/block_entities.rs",
   "crates/sunrise-world/src/level/*", "crates/sunrise-world/src/piston_*", "crates/sunrise-world/src/block_*",
   "crates/sunrise-world/src/dynamic_support.rs", "crates/sunrise-world/src/ground_support.rs",
@@ -83,6 +84,7 @@ paths = [
   "crates/sunrise-world/src/profile_codec.rs", "crates/sunrise-level/src/profile_lookup.rs", "crates/sunrise-client/examples/probe/skull_profile_fixture.rs", "mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaSkullProfileOracle.java",
 ]
 cargo = [
+  { package = "sunrise-sim", target = "lib", filter = "block_transform::" },
   { package = "sunrise-level", target = "lib", filter = "block_entities::tests::" },
   { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::block_edits::tests::" },
   { package = "sunrise-world", target = "lib", filter = "profile_codec::tests::" },
@@ -184,6 +186,7 @@ paths = [
   "crates/sunrise-gameplay-common/src/game/world/world_entry.rs", "crates/sunrise-world/src/chunk*",
 ]
 cargo = [
+  { package = "sunrise-level", target = "lib", filter = "world::tint_data::tests::" },
   { package = "sunrise-level", target = "lib", filter = "chunk_streamer" },
   { package = "sunrise-level", target = "lib", filter = "world::tests::biome_name_at_names_the_biome_the_zoom_picks" },
   { package = "sunrise-client-render", target = "lib", filter = "streaming" },
@@ -284,6 +287,8 @@ lan = ["sleep-reload", "leash_reload", "reopen_player"]
 name = "motion"
 about = "entity and player movement, collision, vehicles and riding, projectiles"
 paths = [
+  "crates/sunrise-sim/src/block_contact.rs",
+  "crates/sunrise-gameplay/src/game/entities/entity.rs",
   "crates/sunrise-sim/src/motion*", "crates/sunrise-sim/src/projectiles.rs", "crates/sunrise-sim/src/entities/arrows*",
   "crates/sunrise-world/src/entity_move.rs", "crates/sunrise-world/src/player_travel.rs",
   "crates/sunrise-world/src/*collision*", "crates/sunrise-world/src/movement_*", "crates/sunrise-world/src/living_motion.rs",
@@ -404,6 +409,7 @@ lan = [
 name = "containers"
 about = "menus, inventories, crafting, the recipe book, workstations"
 paths = [
+  "crates/sunrise-client/examples/probe/recipe_book_render_fixture.rs",
   "crates/sunrise-sim/src/menu.rs", "crates/sunrise-client/src/container_screen.rs", "crates/sunrise-client/src/creative.rs",
   "crates/sunrise-items/src/creative_catalog.rs",
   "crates/sunrise-sim/src/crafting.rs", "crates/sunrise-sim/src/crafting/*",
@@ -517,6 +523,26 @@ harnesses = ["wire_stream", "x11_mouse_look", "protocol_*", "item_wire", "stop_s
 name = "mod-api"
 about = "the native mod API: hooks, the Host, handles and parts"
 paths = [
+  "crates/sunrise-client/src/cut_layout/game/native_hooks/set_removed_tests.rs",
+  "crates/sunrise-gameplay-common/src/game/native_hooks/set_removed.rs",
+  "crates/sunrise-gameplay/src/game/native_hooks/set_removed_server.rs",
+  "crates/sunrise-gameplay/src/game/modding/native_living_shield.rs",
+  "crates/sunrise-client-gameplay/src/game/side_ops/modapi_hooks.rs",
+  "crates/sunrise-gameplay-common/src/game/side_ops/modapi_hooks.rs",
+  "crates/sunrise-gameplay/src/game/side_ops/modapi_hooks.rs",
+  "crates/sunrise-gameplay/src/game/native_hooks/is_valid_spawn.rs",
+  "crates/sunrise-client/src/cut_layout/game/modding/native_is_valid_spawn_tests.rs",
+  "crates/sunrise-client-gameplay/src/game/side_ops/modapi_client.rs",
+  "crates/sunrise-sim/src/collision_parts.rs",
+  "crates/sunrise-gameplay-common/src/projectile_world.rs",
+  "crates/sunrise-gameplay/src/game/native_hooks/exp_drop_tests.rs",
+  "crates/sunrise-sim/src/block_contact.rs",
+  "crates/sunrise-gameplay-common/src/game/native_hooks/fluid_entity_inside.rs",
+  "crates/sunrise-gameplay-common/src/game/modding/level_attachments.rs",
+  "crates/sunrise-client-gameplay/src/game/modding/native_block_tint_data.rs",
+  "crates/sunrise-gameplay-common/src/game/native_hooks/outline_shape.rs",
+  "crates/sunrise-gameplay-common/src/game/native_hooks/block_entity_update_tag*.rs",
+  "crates/sunrise-client/src/cut_layout/game/native_hooks/block_entity_update_tag_tests_server.rs",
   "crates/sunrise-mod-*", "crates/cargo-sunrise-mod/*", "crates/sunrise-native-build/*", "tools/fixtures/cross-line-proof/*",
   "crates/sunrise-client/src/cut_layout/game/modding/native_entity_refs/parked_entities_tests.rs",
   "crates/sunrise-client/src/cut_layout/game/modding/native_datapack_values_tests.rs",
@@ -534,6 +560,33 @@ paths = [
   "crates/sunrise-sim/src/mod_content*",
 ]
 cargo = [
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::mod_menu_decisions_tests::container_layout::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::remote_server::interaction_event_tests::" },
+  { package = "sunrise-sim", target = "lib", filter = "lan::hub::tests::ordered_inbox_tests::" },
+  { package = "sunrise-mod-runtime", target = "lib", filter = "attachments::tests::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "item::menu_attachment::tests::" },
+  { package = "sunrise-protocol", target = "lib", filter = "attachment_sync::tests::" },
+  { package = "sunrise-sim", target = "lib", filter = "lan::guest::tests::a_menu_openings_" },
+  { package = "sunrise-sim", target = "lib", filter = "lan::containers::tests::menu_close_and_replace_immediately_retire_attachments" },
+  { package = "sunrise-sim", target = "lib", filter = "lan::hub::tests::menu_attachment_sync_routes_only_to_the_viewing_player" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::remote::tests::menu_generation_tests::" },
+  { package = "sunrise-sim", target = "lib", filter = "collision_parts::" },
+  { package = "sunrise-world", target = "lib", filter = "block_collision::tests::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "world::inside_write::tests::" },
+  { package = "sunrise-sim", target = "lib", filter = "motion::tests::player_inside_lava_hurt_" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::server_side::native_hooks_server::entity_inside::sweep_tests::inside_view_lava_hurt_" },
+  { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::client_ambient::add_running_effects_tests::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "parts::attachment_types::tests::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "attachment_queries::tests::" },
+  { package = "sunrise-gameplay", target = "lib", filter = "game::server_side::mod_api_host_server::tests::" },
+  { package = "sunrise-client-gameplay", target = "lib", filter = "game::borrowed_attachment_tests::" },
+  { package = "sunrise-gameplay-common", target = "lib", filter = "game::level_attachments::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "parts::attachment_types::tests::level_handle_" },
+  { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::native_viewed_levels::tests::" },
+  { package = "sunrise-mod-vocab", target = "lib", filter = "item::storage::tests::" },
+  { package = "sunrise-client", target = "lib", filter = "cut_layout::game::published_shape_game_tests::" },
+  { package = "sunrise-world", target = "lib", filter = "living_hurt::tests::" },
+  { package = "sunrise-gameplay", target = "lib", filter = "dragon::tests::clearing_side_effects" },
   { package = "sunrise-client", target = "lib", filter = "cut_layout::game::client_side::gui_layer_tests::" },
   { package = "sunrise-client", target = "lib", filter = "game::client_side::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::client_side::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::block_particle_effects_tests::break_event_uses_the_destroyed_state_and_keeps_its_sound" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::block_particle_effects_tests::hit_effect_replaces_the_crumb_but_not_the_sound_or_level_random" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::book_screen::lifecycle_tests_shared::open_native_screen_set_data_accepts_full_signed_and_mod_data_ranges" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::customize_boss_event_progress::customize_boss_event_progress_tests::an_unconvertible_boss_bar_keeps_vanilla_draws_without_dispatch" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::a_client_mod_counts_and_clears_particles" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::a_model_callback_clear_discards_particle_geometry_already_extracted" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::particle_count_tests::late_gui_clear_prevents_same_frame_particle_geometry_without_a_tick" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_icon_tests::empty_slot_draws_icon_but_a_filled_slot_does_not" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_icon_tests::unknown_slot_icon_opens_screen_and_draws_missing_sprite" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_hooks::slot_tooltip_tests::filled_slot_tooltip_replaces_lines_but_keeps_item_image_and_visibility" },
   { package = "sunrise-client", target = "lib", filter = "game::native_" }, { package = "sunrise-client-gameplay", target = "lib", filter = "game::native_" }, { package = "sunrise-gameplay", target = "lib", filter = "game::native_" }, { package = "sunrise-gameplay-common", target = "lib", filter = "game::native_" },

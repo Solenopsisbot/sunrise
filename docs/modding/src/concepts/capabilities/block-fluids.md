@@ -115,6 +115,12 @@ fallback's fill sound and event also wait for that commit
 placement leaves the world unchanged, with no drop, sound or event, where NeoForge's may
 leave it changed.
 
+`level.fluid_placeable(host, pos, fluid)` answers what `place_fluid` would test before it
+wrote, without writing: `FluidType.canBePlacedInLevel`, the same predicate on both sides, so a
+machine that floods a spot can ask every candidate cell before it picks one. It asks the
+`can_place_liquid` part of the block there, so a container that takes one fluid answers for
+itself; see [block-state facts](../../how-to/world/block-state-facts.md#fluid-state-facts).
+
 ## Dispensing a fluid container
 
 `fluid_util::dispense_container(host, event)` is NeoForge's `DispenseFluidContainer`: a

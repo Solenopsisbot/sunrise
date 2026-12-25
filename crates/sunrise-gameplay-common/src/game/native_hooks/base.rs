@@ -489,6 +489,20 @@ pub trait GameHooks<'g>: crate::game::native_hooks::fire::FireHooks<'g> {
         );
     }
 
+    /// The supporting block's running effect, before the entity draws its offsets.
+    fn native_add_running_effects(
+        &mut self,
+        lp: &mut crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+        state: BlockStateId,
+        pos: BlockPos,
+        entity: EntityRef,
+        cancel: &mut bool,
+    ) {
+        crate::game::native_hooks::fire::FireHooks::fire_add_running_effects(
+            self, lp, level, state, pos, entity, cancel,
+        );
+    }
     /// Before an authoritative server level's tick pass. `dimension` is its ID.
     fn native_level_tick_pre(
         &mut self,
@@ -870,21 +884,6 @@ pub fn native_standalone_models(
     crate::game::native_hooks::fire::fire_standalone_models(context, registrations);
 }
 
-/// What clients get of the block entity at `pos` when its `id` is
-/// yours (`BlockEntity.getUpdateTag`): set `tag` to it, read from
-/// `entity` alone. Asked on the server whenever a chunk holding it is
-/// sent and whenever its block changes, on the server thread; a client's copy of the block
-/// entity (made by `native_block_entity` there) merges it into its `nbt`.
-/// Leave it unset to send no tag of yours. A block change puts the one-shot fields of
-/// `BlockEntityView::set_client_update_fields` over it, and sends them alone when it is unset.
-pub fn native_block_entity_update_tag(
-    pos: [i32; 3],
-    entity: mod_api::BlockEntityDataView<'_>,
-    tag: &mut Option<Compound>,
-) {
-    crate::game::native_hooks::fire::fire_block_entity_update_tag(pos, entity, tag);
-}
-
 /// A player pressed a mod menu's button (`clickMenuButton`), on the
 /// server. `subject` lends sequential access to the live resident block
 /// entity (when present) and the server `Host`; blockless menus lend no
@@ -1067,6 +1066,12 @@ pub trait BaseGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// `remove` change only the copy.
     fn attachments<'a>(at: &'a mut Self::At<'_>) -> &'a mut dyn AttachmentStore {
         crate::game::SideAt::attachment_store(at)
+    }
+    /// The host view lends its maps without a mutable turn.
+    fn attachments_read(
+        at: &impl mod_api::AttachmentStoreRead,
+    ) -> &dyn mod_api::AttachmentStoreRead {
+        at
     }
     /// Whether the player left mod `mod_id` on in Options > Mods. A mod
     /// turned off does nothing (check this first in each hook) until the

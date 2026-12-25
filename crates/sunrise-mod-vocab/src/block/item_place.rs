@@ -9,6 +9,7 @@
 //! it is, journaled: an abort puts it back, at every level of an item inside an item. A handler
 //! answering more than it was asked is a mod bug, named once, and the write aborts.
 use crate::HostTransaction;
+use crate::content::resource::transfer_amount;
 use crate::item::item_stack::{component_edits::edit_item_components, read_stack_view};
 use crate::{
     BundleItems, Capability, Direction, ENTITY_ITEMS, EquipmentSlot, Hand, Host, ITEMS,
@@ -519,25 +520,31 @@ impl ResourceHandler<ItemResource> for GameItemItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         Some(ItemResource::of(&self.slot(host, index)?))
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.slot(host, index).map_or(0, |stack| stack.count())
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(self.slot(host, index).map_or(0, |stack| stack.count()))
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> i64 {
         let Some(resource) = resource else {
             return if index < self.size(host) { 99 } else { 0 };
         };
-        self.0
-            .with_stack(host, |stack| stack.project())
-            .flatten()
-            .and_then(|held| {
-                Some(backend_of(host)?.item_container_capacity(&held, index, resource.as_stack()))
-            })
-            .unwrap_or(0)
+        i64::from(
+            self.0
+                .with_stack(host, |stack| stack.project())
+                .flatten()
+                .and_then(|held| {
+                    Some(backend_of(host)?.item_container_capacity(
+                        &held,
+                        index,
+                        resource.as_stack(),
+                    ))
+                })
+                .unwrap_or(0),
+        )
     }
     fn insert_at(
         &self,
@@ -668,6 +675,22 @@ impl ItemPlace {
             one |= matches!(place, Self::OneByOne(_));
             place = inner;
         }
+        // A menu slot backed by a mod's own place has no handler: unwrap it to the place it
+        // names, in this loop, so the read stays one `read_stack_view` call.
+        let resolved;
+        let place = if let Self::MenuSlot { menu, slot } = place
+            && let Some(MenuSlotBacking::Place(menu_place)) = menu.slot_backing(host, *slot)
+            && menu_place.handler(host, menu.player).is_none()
+        {
+            resolved = menu_place.item_place(menu.player);
+            if matches!(resolved, Self::MenuSlot { .. }) {
+                // A place that names itself can never resolve.
+                return None;
+            }
+            &resolved
+        } else {
+            place
+        };
         read_stack_view(
             |stack| {
                 read(if one {
@@ -703,7 +726,7 @@ impl ItemPlace {
                     _ => return backend_mut_of(host)?.game_stack(place, lend),
                 };
                 let resource = handler.resource(host, slot)?;
-                let count = NonZeroU32::new(handler.amount(host, slot))?;
+                let count = NonZeroU32::new(transfer_amount(handler.amount(host, slot)))?;
                 lend(ItemStackView::from_stack(resource.as_stack()).with_count(count));
                 Some(())
             },
@@ -1051,15 +1074,25 @@ impl ItemPlace {
                         let player = menu.player.body(host).ok_or(None)?.entity();
                         (player.capability(host, &ENTITY_ITEMS, ()), index)
                     }
-                    MenuSlotBacking::BlockEntity { level, pos, slot } => {
-                        (level.capability(host, &ITEMS, pos, None), slot)
-                    }
+                    // A block menu's slot falls to the game's own write below: the block
+                    // entity's container slot its read uses, never a mod's shadow `ITEMS`
+                    // handler.
                     MenuSlotBacking::Entity { entity, slot } => {
                         (entity.capability(host, &ENTITY_ITEMS, ()), slot)
                     }
                     MenuSlotBacking::Place(place) => {
-                        let (handler, index) = place.handler(host, menu.player).ok_or(None)?;
-                        (Some(handler), index)
+                        // The place itself owns the transfer: a handler's slot, or a mod's
+                        // provider entry, which has no handler.
+                        let moved = place
+                            .item_place(menu.player)
+                            .moved_at(host, tx, resource, amount, insert, false)
+                            .map_err(Some)?;
+                        if moved > 0 {
+                            backend_mut_of(host)
+                                .ok_or(None)?
+                                .notice_menu_place_write(self);
+                        }
+                        return Ok(moved);
                     }
                     MenuSlotBacking::CraftResult => return Ok(0),
                     _ => {

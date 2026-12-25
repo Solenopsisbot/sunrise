@@ -1,5 +1,5 @@
 use super::*;
-use sunrise_gameplay_common::game::spill_common::{BlockDropEntity, BlockDrops};
+use sunrise_gameplay_common::game::spill_common::{BlockDropEntity, BlockDropPolicy, BlockDrops};
 
 impl crate::game::ServerGame<'_> {
     pub fn entity_block_dropped(
@@ -25,7 +25,15 @@ impl crate::game::ServerGame<'_> {
             // with_level rebuilds GameLevel with both fields None on every call.
             level.drop_entity = breaker;
             level.drop_breaker_at = Some(pos);
-            level.block_dropped(pos, state, None, None, block_entity, drops, None)
+            level.block_dropped(
+                pos,
+                state,
+                None,
+                None,
+                block_entity,
+                drops,
+                BlockDropPolicy::default(),
+            )
         })
     }
     /// The block entity at `key` as a player's break finds it before the removal takes it out of
@@ -68,32 +76,12 @@ impl crate::game::ServerGame<'_> {
                 tool,
                 block_entity,
                 loot.0,
-                loot.1,
+                BlockDropPolicy {
+                    experience: loot.1,
+                    ..Default::default()
+                },
             )
         })
-    }
-    pub(crate) fn prepare_part_break_experience(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        pos: [i32; 3],
-        state: BlockStateId,
-        experience: &mut Option<u32>,
-    ) {
-        if !self.native_authoritative()
-            || !sunrise_gameplay_common::game::api_values::block_state::block_listens(
-                mod_api::HookId::ExpDrop,
-                state,
-            )
-        {
-            return;
-        }
-        let tool = self.common.held(&lp.common).cloned();
-        let breaker = Some(self.native_acting_id(lp));
-        *experience = self.with_level(lp, |_, level, _| {
-            let pos = BlockPos::new(pos[0], pos[1], pos[2]);
-            let block_entity = level.resident_block_entity(pos);
-            Some(level.block_break_experience(pos, state, breaker, tool.as_ref(), block_entity))
-        });
     }
 }
 

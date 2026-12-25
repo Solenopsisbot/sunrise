@@ -35,9 +35,31 @@ impl From<(Identifier, String)> for ConditionError {
     }
 }
 
+/// The owning load's condition evaluator, lent to a handler for one test
+/// (NeoForge's `ICondition.IContext`).
+///
+/// A handler whose arguments carry another condition object (`{"type": …}`) tests it
+/// here instead of decoding it itself, so the built-in conditions, every other mod's and
+/// its own answer exactly as they do in the file's own `neoforge:conditions` list. The
+/// evaluator belongs to the load that called the handler: it is read-only, sees the same
+/// enabled mods, registries and tags, and cannot reach another load's.
+pub trait LoadConditionContext {
+    /// Decode and test one condition object, as an entry of the file's own list is tested.
+    ///
+    /// The nested object names its type the same way (`type`, or `condition` under Fabric
+    /// API's key). An unknown or malformed nested type returns `ConditionError` and refuses
+    /// the owning file, as it does in the file's own list. A condition the load cannot
+    /// answer yet (a tag or registry it has not bound) answers `Ok(false)`, and the owning
+    /// file is omitted for that load exactly as if the condition were in its own list; a
+    /// handler cannot make a staged registry load wait for that registry. Nesting is
+    /// bounded, and past the bound the test returns `ConditionError`.
+    fn test(&self, condition: &serde_json::Value) -> Result<bool, ConditionError>;
+}
+
 /// A handler that reads the condition's JSON from a borrowed raw value.
 /// Arguments are the JSON object without the key that named it: `type` in a
 /// `neoforge:conditions` list, `condition` under Fabric API's `fabric:load_conditions`.
+/// A nested condition object in them is tested through [`LoadConditionContext`].
 /// Validate their shape and return `ConditionError` for invalid mod input, never
 /// panic while decoding it.
 /// A loader first selects the winning file and decodes its entire condition list,
@@ -53,9 +75,14 @@ impl From<(Identifier, String)> for ConditionError {
 pub trait LoadCondition: Send + Sync + 'static {
     /// Read and validate the raw JSON arguments when testing reaches this condition.
     /// Return `Ok(false)` when the condition does not hold: the winner is omitted, not
-    /// replaced by a lower pack. Return `Err` for invalid arguments. Testing stops as
+    /// replaced by a lower pack. Return `Err` for invalid arguments. Test a nested
+    /// condition object in the arguments through `conditions`. Testing stops as
     /// soon as the enclosing list, `and`, or `or` is decided.
-    fn test(&self, args: &serde_json::Value) -> Result<bool, ConditionError>;
+    fn test(
+        &self,
+        args: &serde_json::Value,
+        conditions: &dyn LoadConditionContext,
+    ) -> Result<bool, ConditionError>;
 }
 
 /// Startup-validated, frozen load condition handler held by an

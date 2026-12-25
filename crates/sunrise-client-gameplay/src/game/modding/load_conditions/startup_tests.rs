@@ -9,6 +9,7 @@ impl mod_api::Hooks for Registrant {
             fn test(
                 &self,
                 args: &mod_api::serde_json::Value,
+                _: &dyn mod_api::LoadConditionContext,
             ) -> Result<bool, mod_api::ConditionError> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(args["value"] == true)

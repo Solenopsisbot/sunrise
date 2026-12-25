@@ -1,0 +1,17 @@
+ids = [
+    "trait:FeaturesRegistrar",
+    "method:Registrar::register_int_provider_type",
+    "method:Registrar::register_height_provider_type",
+    "trait:IntProviderType",
+    "trait:IntProvider",
+    "trait:IntProviderDecodeContext",
+    "type:IntProviderRef",
+    "trait:HeightProviderType",
+    "trait:HeightProvider",
+    "trait:HeightProviderDecodeContext",
+    "type:HeightProviderRef",
+    "type:WorldGenerationContext",
+    "type:VerticalAnchor",
+]
+why = "Mods can register the vanilla INT_PROVIDER_TYPE and HEIGHT_PROVIDER_TYPE codecs. Data-pack integer and height providers decode through those registries, including nested vanilla or mod providers, and sample on world-generation workers with the supplied random source and world-generation context."
+migrate = "Nothing to migrate for mods that do not use these registrations. A mod that registers a provider implements the corresponding provider type and provider traits, registers it from Hooks::register with Registrar::register_int_provider_type or register_height_provider_type, and rebuilds against the current SDK."

@@ -212,6 +212,98 @@ mod tests {
         });
     }
 
+    /// `createPath` as a mod asks it (#7779): the engine's search answers
+    /// whether this mob could walk to a spot, and keeps nothing of the
+    /// question — no path, no searched target, no speed.
+    #[test]
+    #[ignore = "daily"]
+    fn can_path_to_answers_the_search_and_keeps_none_of_it() {
+        with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                for x in 0..16 {
+                    for z in 0..16 {
+                        lp.common.lv.world.set(x, 64, z, stone).unwrap();
+                    }
+                }
+                let kind = game
+                    .res
+                    .mob_types()
+                    .get("minecraft:zombie")
+                    .unwrap()
+                    .clone();
+                let zombie = Mob::new(kind, 0.0);
+                let key = admit_mob(game, lp, 99, zombie, Vec3::new(3.5, 65.0, 3.5));
+                let mut base = *lp.common.lv.store.base(key).unwrap();
+                base.flags
+                    .insert(sunrise_sim::store::base::BaseFlags::ON_GROUND);
+                game.commit_base(lp, key, &base);
+                let entity = game.entity(lp, 99).unwrap();
+                let mob = game.mob(lp, entity).unwrap();
+                let kept = |lp: &sunrise_gameplay::game::server_side::ServerTurn| {
+                    (
+                        mob_body(lp, 99).ai.nav.path.is_none(),
+                        mob_body(lp, 99).ai.nav.target_pos,
+                        mob_body(lp, 99).ai.nav.speed_modifier,
+                    )
+                };
+                let before = kept(lp);
+                assert_eq!(
+                    mob.can_path_to(&mut ServerAt { g: game, lp }, [8.5, 65.0, 3.5], 1),
+                    Some(true),
+                    "a spot on the same floor is walkable"
+                );
+                assert_eq!(kept(lp), before, "nothing of the probe is kept");
+
+                assert_eq!(
+                    mob.can_path_to(&mut ServerAt { g: game, lp }, [100.5, 65.0, 3.5], 1),
+                    Some(false),
+                    "a target in an unloaded column has no path"
+                );
+                // `GroundPathNavigation.canUpdatePath`: a ground mob off the
+                // ground, in no liquid and riding nothing makes no path.
+                base.flags
+                    .set(sunrise_sim::store::base::BaseFlags::ON_GROUND, false);
+                game.commit_base(lp, key, &base);
+                assert_eq!(
+                    mob.can_path_to(&mut ServerAt { g: game, lp }, [8.5, 65.0, 3.5], 1),
+                    Some(false)
+                );
+                base.flags
+                    .set(sunrise_sim::store::base::BaseFlags::ON_GROUND, true);
+                game.commit_base(lp, key, &base);
+
+                assert_eq!(
+                    mob.can_path_to(&mut ServerAt { g: game, lp }, [8.5, 65.0, 3.5], -1),
+                    None
+                );
+                assert_eq!(
+                    mob.can_path_to(&mut ServerAt { g: game, lp }, [f64::NAN, 65.0, 3.5], 1),
+                    None
+                );
+                let stale = MobRef::new(EntityRef::new(
+                    WorldEpoch::new(entity.epoch().get() + 1),
+                    EntityId::new(99).unwrap(),
+                    Incarnation::ENTITY,
+                ));
+                assert_eq!(
+                    stale.can_path_to(&mut ServerAt { g: game, lp }, [8.5, 65.0, 3.5], 1),
+                    None
+                );
+            });
+        });
+    }
+
     /// A refusal names its cause, so a mod tells an invalid number from a mob
     /// that is not there and from a path with nothing left to follow (#4443).
     #[test]

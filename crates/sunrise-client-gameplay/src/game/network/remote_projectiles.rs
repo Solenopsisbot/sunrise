@@ -1021,7 +1021,10 @@ impl crate::game::ClientGame<'_> {
                             &lp.common.lv,
                         );
                         let w = game.client_mob_world_base(lp, &[], &side, &actors);
-                        let world = super::creatures::ProjWorld {
+                        let world = |id: u32| super::creatures::ProjWorld {
+                            projectile: sunrise_world::entity_obstruction::EntityIdentity(
+                                u64::from(id),
+                            ),
                             w: &w,
                             targets: &targets,
                             border: Some(lp.common.lv.border.bounds()),
@@ -1034,7 +1037,7 @@ impl crate::game::ClientGame<'_> {
                                     p,
                                     &mut random,
                                     &arrow_scene,
-                                    &world,
+                                    &world(pose.id),
                                     arrow_events,
                                 );
                                 flights.push(flight);
@@ -1052,7 +1055,7 @@ impl crate::game::ClientGame<'_> {
                                     pose,
                                     t,
                                     &arrow_scene,
-                                    &world,
+                                    &world(pose.id),
                                     arrow_events,
                                 )
                             {
@@ -1239,6 +1242,9 @@ impl crate::game::ClientGame<'_> {
                 let targets = game.projectile_targets(lp);
                 let w = game.client_mob_world_base(lp, &[], &side, &actors);
                 let world = super::creatures::ProjWorld {
+                    projectile: sunrise_world::entity_obstruction::EntityIdentity(u64::from(
+                        pose.id,
+                    )),
                     w: &w,
                     targets: &targets,
                     border: Some(lp.common.lv.border.bounds()),
@@ -1271,6 +1277,9 @@ impl crate::game::ClientGame<'_> {
                 );
                 let w = game.client_mob_world_base(lp, &[], &side, &actors);
                 let world = super::creatures::ProjWorld {
+                    projectile: sunrise_world::entity_obstruction::EntityIdentity(u64::from(
+                        pose.id,
+                    )),
                     w: &w,
                     targets: &[],
                     border: Some(lp.common.lv.border.bounds()),

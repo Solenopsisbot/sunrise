@@ -1,11 +1,5 @@
-//! The typed inside-block effects and callbacks an `entity_inside` part queues.
-//!
-//! Vanilla's `Block.entityInside` runs mid-walk and queues its five
-//! `InsideBlockEffectType`s and the `runBefore`/`runAfter` callbacks around them
-//! (`InsideBlockEffectApplier.StepBasedCollector`). Callbacks run when the collector
-//! flushes (`apply_and_clear`), each lent an [`InsideEntityView`] over the swept entity
-//! and its live level, stopping as soon as the entity dies.
-use crate::{BlockState, DamageTypeKey, EffectKey, EntityRef};
+//! The typed inside-block effects and callbacks a sweep's parts queue, matching `Block.entityInside` and `FluidState.entityInside` (`InsideBlockEffectApplier.StepBasedCollector`). Callbacks flush in `apply_and_clear` over [`InsideEntityView`] until the entity dies.
+use crate::{BlockState, DamageTypeKey, EffectKey, EntityRef, FluidEntityInsideEvent};
 
 /// Exclusive loan of the swept entity and its live level, lent to queued `run_before`
 /// and `run_after` callbacks when `InsideBlockEffectApplier.StepBasedCollector.applyAndClear`
@@ -131,6 +125,11 @@ impl<'a> InsideEntityView<'a> {
             .hurt_with_source(damage_type, amount, direct, causing)
     }
 
+    /// `Entity.lavaHurt`: skips fire-immune entities, deals 4.0 `minecraft:lava` damage without igniting (pair with `event.apply(InsideEffect::LavaIgnite)`), and plays `minecraft:entity.generic.burn` with the entity's own random and sound source on a landed non-silent hit; returns whether the hurt landed.
+    pub fn lava_hurt(&mut self) -> bool {
+        self.access.lava_hurt()
+    }
+
     /// Replace the block at `pos` through `Level.setBlockAndUpdate`. Returns `false`
     /// for an unchanged state or a refused write.
     pub fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool {
@@ -171,6 +170,7 @@ pub trait InsideEntityAccess {
         direct: Option<EntityRef>,
         causing: Option<EntityRef>,
     ) -> bool;
+    fn lava_hurt(&mut self) -> bool;
     fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool;
     fn destroy_block(&mut self, pos: [i32; 3], drop: bool) -> bool;
     fn apply_effect(&mut self, effect: InsideEffect);
@@ -265,8 +265,25 @@ pub enum EntityWrite {
 }
 
 #[derive(Clone, Copy)]
-struct QueuedCallback {
+struct CallbackOrigin {
+    hook: crate::HookId,
+    hook_name: &'static str,
     owner: Option<&'static str>,
+}
+
+impl Default for CallbackOrigin {
+    fn default() -> Self {
+        Self {
+            hook: crate::HookId::EntityInside,
+            hook_name: "entity_inside",
+            owner: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct QueuedCallback {
+    origin: CallbackOrigin,
     storage: usize,
     slot: usize,
 }
@@ -274,12 +291,13 @@ struct QueuedCallback {
 impl QueuedCallback {
     fn invoke(self, call: impl FnOnce()) {
         let _mark = self
+            .origin
             .owner
-            .map(|id| crate::runtime::mark_mod(id, "entity_inside"));
+            .map(|id| crate::runtime::mark_mod(id, self.origin.hook_name));
         let _ = crate::runtime::invoke(
-            crate::HookId::EntityInside,
-            "entity_inside",
-            self.owner.unwrap_or("unknown"),
+            self.origin.hook,
+            self.origin.hook_name,
+            self.origin.owner.unwrap_or("unknown"),
             call,
         );
     }
@@ -344,7 +362,7 @@ struct SweepScratch {
 impl SweepScratch {
     fn queue<F: FnMut(&mut InsideEntityView<'_>) + 'static>(
         &mut self,
-        owner: Option<&'static str>,
+        origin: CallbackOrigin,
         callback: F,
     ) -> Action {
         let storage = *self
@@ -362,7 +380,7 @@ impl SweepScratch {
         let slot = slots.len();
         slots.push(Some(callback));
         Action::Callback(QueuedCallback {
-            owner,
+            origin,
             storage,
             slot,
         })
@@ -389,6 +407,37 @@ thread_local! {
     static SPARE_SWEEP: std::cell::RefCell<Option<Box<SweepScratch>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Queueing methods shared by sweep events that collect into [`InsideEffects`] so block and fluid parts share one ordered slot list.
+macro_rules! inside_effect_queue {
+    ($event:ident) => {
+        impl $event<'_> {
+            /// Queue one of the five inside-block effect types (`InsideBlockEffectApplier.apply`) to apply once per step in collector order.
+            pub fn apply(&mut self, effect: InsideEffect) {
+                self.effects.apply(effect);
+            }
+            /// Queue a callback that runs just before `effect` in flush order (`InsideBlockEffectApplier.runBefore`) with an [`InsideEntityView`].
+            pub fn run_before(
+                &mut self,
+                effect: InsideEffect,
+                callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
+            ) {
+                self.effects.run_before(effect, callback);
+            }
+            /// Queue a callback that runs just after `effect` in flush order (`InsideBlockEffectApplier.runAfter`) with an [`InsideEntityView`].
+            pub fn run_after(
+                &mut self,
+                effect: InsideEffect,
+                callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
+            ) {
+                self.effects.run_after(effect, callback);
+            }
+        }
+    };
+}
+pub(crate) use inside_effect_queue;
+
+inside_effect_queue!(FluidEntityInsideEvent);
+
 /// `InsideBlockEffectApplier.StepBasedCollector`: the effects and owned callbacks of one
 /// block sweep. The walk advances a step per block it reaches; a step's effects flush
 /// once each, in [`InsideEffect`] order, with the callbacks queued via `run_before`
@@ -398,7 +447,7 @@ thread_local! {
 // no wire: holds owned Rust callbacks queued for the current sweep's flush; not a serializable payload.
 // exhaustive: the collector's state is private to the crate; a part only calls its methods.
 pub struct InsideEffects {
-    owner: Option<&'static str>,
+    origin: CallbackOrigin,
     last_step: i32,
     in_step: [bool; 5],
     scratch: Option<Box<SweepScratch>>,
@@ -407,7 +456,7 @@ pub struct InsideEffects {
 impl Default for InsideEffects {
     fn default() -> Self {
         Self {
-            owner: None,
+            origin: CallbackOrigin::default(),
             last_step: -1,
             in_step: [false; 5],
             scratch: None,
@@ -443,11 +492,16 @@ impl InsideEffects {
             .get_or_insert_with(|| SPARE_SWEEP.with(|slot| slot.take()).unwrap_or_default())
     }
 
-    /// Checkpoint the current step. Only an answered listener keeps its effects and
-    /// captures; a listener with no writes never checks out scratch just to stage them.
+    /// Checkpoint the current step so only an answered listener keeps its effects and captures.
     // hidden: engine-internal per-listener collector checkpoint.
     #[doc(hidden)]
-    pub fn stage(&mut self, owner: &'static str, listen: impl FnOnce(&mut Self) -> bool) {
+    pub fn stage(
+        &mut self,
+        hook: crate::HookId,
+        hook_name: &'static str,
+        owner: &'static str,
+        listen: impl FnOnce(&mut Self) -> bool,
+    ) {
         let in_step = self.in_step;
         let (before, after) = self.scratch.as_ref().map_or(([0; 5], [0; 5]), |s| {
             (
@@ -455,9 +509,16 @@ impl InsideEffects {
                 std::array::from_fn(|i| s.after[i].len()),
             )
         });
-        let old_owner = self.owner.replace(owner);
+        let old_origin = std::mem::replace(
+            &mut self.origin,
+            CallbackOrigin {
+                hook,
+                hook_name,
+                owner: Some(owner),
+            },
+        );
         let accepted = listen(self);
-        self.owner = old_owner;
+        self.origin = old_origin;
         if accepted {
             return;
         }
@@ -496,9 +557,9 @@ impl InsideEffects {
         effect: InsideEffect,
         callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
     ) {
-        let owner = self.owner;
+        let origin = self.origin;
         let scratch = self.scratch();
-        let action = scratch.queue(owner, callback);
+        let action = scratch.queue(origin, callback);
         scratch.before[effect as usize].push(action);
     }
 
@@ -509,9 +570,9 @@ impl InsideEffects {
         effect: InsideEffect,
         callback: impl FnMut(&mut InsideEntityView<'_>) + 'static,
     ) {
-        let owner = self.owner;
+        let origin = self.origin;
         let scratch = self.scratch();
-        let action = scratch.queue(owner, callback);
+        let action = scratch.queue(origin, callback);
         scratch.after[effect as usize].push(action);
     }
 
@@ -578,11 +639,11 @@ impl InsideEffects {
                 Action::Builtin(builtin) => access.apply_builtin(builtin),
                 Action::Callback(queued) => {
                     if !queued
+                        .origin
                         .owner
-                        .is_some_and(|id| crate::runtime::poisoned(crate::HookId::EntityInside, id))
+                        .is_some_and(|id| crate::runtime::poisoned(queued.origin.hook, id))
                     {
-                        // The capture stays in its slot across a body unwind. Its separate
-                        // destruction cannot cause a second panic during that unwind.
+                        // Leave the capture in its slot across unwind so destruction cannot double-panic.
                         queued.invoke(|| {
                             scratch.captures[queued.storage]
                                 .call(queued.slot, &mut InsideEntityView::new(access))
@@ -697,6 +758,10 @@ mod tests {
             }
             true
         }
+        fn lava_hurt(&mut self) -> bool {
+            self.log.push("lava_hurt".to_owned());
+            true
+        }
         fn set_block(&mut self, pos: [i32; 3], state: BlockState) -> bool {
             if state.ordinal() == u16::MAX {
                 self.log.push("set_block:refused".to_owned());
@@ -712,7 +777,13 @@ mod tests {
             self.log.push(format!("builtin:{effect:?}"));
         }
         fn apply_builtin(&mut self, action: BuiltinInsideAction) {
-            self.log.push(format!("action:{action:?}"));
+            match action {
+                // The built-in lava slot runs the same method a mod's `view.lava_hurt()` does.
+                BuiltinInsideAction::LavaHurt => {
+                    self.lava_hurt();
+                }
+                other => self.log.push(format!("action:{other:?}")),
+            }
         }
     }
 
@@ -817,6 +888,25 @@ mod tests {
         assert!(effects.is_empty());
     }
 
+    /// `InsideEntityView::lava_hurt` and the built-in `LavaHurt` slot both invoke `lava_hurt` once in queued order.
+    #[test]
+    fn mod_and_builtin_lava_hurt_run_the_same_action_once_each() {
+        let mut effects = InsideEffects::default();
+        effects.advance_step(0);
+        effects.apply(InsideEffect::LavaIgnite);
+        effects.run_after(InsideEffect::LavaIgnite, |view| {
+            assert!(view.lava_hurt());
+        });
+        effects.run_after_builtin(InsideEffect::LavaIgnite, BuiltinInsideAction::LavaHurt);
+
+        let mut access = RecordingAccess::new();
+        effects.apply_and_clear(&mut access);
+        assert_eq!(
+            access.log,
+            vec!["builtin:LavaIgnite", "lava_hurt", "lava_hurt"]
+        );
+    }
+
     #[test]
     fn successive_builtin_only_sweeps_do_not_replay_old_actions() {
         let mut effects = InsideEffects::default();
@@ -865,37 +955,47 @@ mod tests {
                 effects.advance_step(0);
                 // Explicit owner from staging works without a crash instrumentation backend.
                 let depth = std::rc::Rc::new(std::cell::Cell::new(0));
-                effects.stage("mod-a", |staged_a| {
-                    staged_a.run_before(InsideEffect::Freeze, |view| {
-                        view.push([1.0, 0.0, 0.0]);
-                    });
-                    let observed_depth = depth.clone();
-                    staged_a.run_after(InsideEffect::Freeze, move |view| {
-                        observed_depth.set(crate::__private::hook_dispatch_depth());
-                        view.push([4.0, 0.0, 0.0]);
-                        panic!("mod-a callback boom");
-                    });
-                    staged_a.run_after(InsideEffect::FireIgnite, |view| {
-                        view.push([2.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "mod-a",
+                    |staged_a| {
+                        staged_a.run_before(InsideEffect::Freeze, |view| {
+                            view.push([1.0, 0.0, 0.0]);
+                        });
+                        let observed_depth = depth.clone();
+                        staged_a.run_after(InsideEffect::Freeze, move |view| {
+                            observed_depth.set(crate::__private::hook_dispatch_depth());
+                            view.push([4.0, 0.0, 0.0]);
+                            panic!("mod-a callback boom");
+                        });
+                        staged_a.run_after(InsideEffect::FireIgnite, |view| {
+                            view.push([2.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
 
-                effects.stage("mod-b", |staged_b| {
-                    staged_b.run_after(InsideEffect::FireIgnite, move |view| {
-                        assert!(!view.set_block([0, 64, 0], invalid));
-                        assert!(
-                            !view.set_block([0, 64, 0], invalid),
-                            "non-panic refusal returns false every time without latching"
-                        );
-                        assert!(
-                            view.set_block([0, 64, 0], valid),
-                            "subsequent valid call succeeds after refusals"
-                        );
-                        view.push([3.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "mod-b",
+                    |staged_b| {
+                        staged_b.run_after(InsideEffect::FireIgnite, move |view| {
+                            assert!(!view.set_block([0, 64, 0], invalid));
+                            assert!(
+                                !view.set_block([0, 64, 0], invalid),
+                                "non-panic refusal returns false every time without latching"
+                            );
+                            assert!(
+                                view.set_block([0, 64, 0], valid),
+                                "subsequent valid call succeeds after refusals"
+                            );
+                            view.push([3.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
                 effects.apply(InsideEffect::Freeze);
                 effects.apply(InsideEffect::FireIgnite);
 
@@ -958,17 +1058,22 @@ mod tests {
                 // Case 1: death-discard drops remaining queued callback whose capture panics on Drop.
                 let mut effects = InsideEffects::default();
                 effects.advance_step(0);
-                effects.stage("drop-death", |staged| {
-                    staged.run_before(InsideEffect::Freeze, |view| {
-                        view.hurt("minecraft:generic", 100.0);
-                    });
-                    let bomb = PanicOnDrop("death-drop boom");
-                    staged.run_after(InsideEffect::Freeze, move |view| {
-                        let _keep = &bomb;
-                        view.push([1.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "drop-death",
+                    |staged| {
+                        staged.run_before(InsideEffect::Freeze, |view| {
+                            view.hurt("minecraft:generic", 100.0);
+                        });
+                        let bomb = PanicOnDrop("death-drop boom");
+                        staged.run_after(InsideEffect::Freeze, move |view| {
+                            let _keep = &bomb;
+                            view.push([1.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
                 effects.run_after_builtin(
                     InsideEffect::FireIgnite,
                     BuiltinInsideAction::FireHurt(1.0),
@@ -983,13 +1088,18 @@ mod tests {
                 ));
 
                 // Case 2: rolling back a rejected listener contains panicking Drop.
-                effects.stage("drop-staged", |rejected| {
-                    let bomb = PanicOnDrop("rejected-stage boom");
-                    rejected.run_before(InsideEffect::Extinguish, move |_view| {
-                        let _keep = &bomb;
-                    });
-                    false
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "drop-staged",
+                    |rejected| {
+                        let bomb = PanicOnDrop("rejected-stage boom");
+                        rejected.run_before(InsideEffect::Extinguish, move |_view| {
+                            let _keep = &bomb;
+                        });
+                        false
+                    },
+                );
                 assert!(crate::runtime::poisoned(
                     crate::HookId::EntityInside,
                     "drop-staged"
@@ -1035,20 +1145,30 @@ mod tests {
             || {
                 let mut effects = InsideEffects::default();
                 effects.advance_step(0);
-                effects.stage("double-boom", |bad| {
-                    let bomb = PanicOnDrop("capture-drop boom");
-                    bad.run_before(InsideEffect::Freeze, move |_view| {
-                        let _keep = &bomb;
-                        panic!("body boom");
-                    });
-                    true
-                });
-                effects.stage("survivor", |good| {
-                    good.run_after(InsideEffect::Freeze, |view| {
-                        view.push([2.0, 0.0, 0.0]);
-                    });
-                    true
-                });
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "double-boom",
+                    |bad| {
+                        let bomb = PanicOnDrop("capture-drop boom");
+                        bad.run_before(InsideEffect::Freeze, move |_view| {
+                            let _keep = &bomb;
+                            panic!("body boom");
+                        });
+                        true
+                    },
+                );
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "survivor",
+                    |good| {
+                        good.run_after(InsideEffect::Freeze, |view| {
+                            view.push([2.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
 
                 let mut access = RecordingAccess::new();
                 effects.apply_and_clear(&mut access);
@@ -1102,6 +1222,102 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             Some(([0.0, 64.0, 0.0], [[-0.3, 64.0, -0.3], [0.3, 65.95, 0.3]]))
+        );
+    }
+
+    #[test]
+    fn panicking_fluid_callback_and_drop_quarantine_only_fluid_hook() {
+        struct PanicOnDrop(&'static str);
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("{}", self.0);
+            }
+        }
+        struct Quiet;
+        #[mod_api::__subscriptions]
+        impl crate::Hooks for Quiet {}
+        crate::testing::with_dispatch(
+            vec![
+                crate::ModEntry::new("dual-mod", Box::new(Quiet)),
+                crate::ModEntry::new("drop-fluid", Box::new(Quiet)),
+            ]
+            .into(),
+            || {
+                let mut effects = InsideEffects::default();
+                effects.advance_step(0);
+                // Stage a panicking fluid callback, a later fluid callback, and a healthy block callback for the same mod.
+                effects.stage(
+                    crate::HookId::FluidEntityInside,
+                    "fluid_entity_inside",
+                    "dual-mod",
+                    |staged| {
+                        staged.run_before(InsideEffect::Freeze, |_| {
+                            panic!("fluid callback boom");
+                        });
+                        staged.run_after(InsideEffect::Freeze, |view| {
+                            view.push([9.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
+                effects.stage(
+                    crate::HookId::EntityInside,
+                    "entity_inside",
+                    "dual-mod",
+                    |staged| {
+                        staged.run_after(InsideEffect::Freeze, |view| {
+                            view.push([5.0, 0.0, 0.0]);
+                        });
+                        true
+                    },
+                );
+                // Rejected fluid staging with a panicking capture destructor attributes strictly to `fluid_entity_inside`.
+                effects.stage(
+                    crate::HookId::FluidEntityInside,
+                    "fluid_entity_inside",
+                    "drop-fluid",
+                    |rejected| {
+                        let bomb = PanicOnDrop("fluid-drop boom");
+                        rejected.run_before(InsideEffect::Extinguish, move |_| {
+                            let _keep = &bomb;
+                        });
+                        false
+                    },
+                );
+
+                let mut access = RecordingAccess::new();
+                effects.apply_and_clear(&mut access);
+                assert_eq!(access.log, vec!["push:5"]);
+                assert!(crate::runtime::poisoned(
+                    crate::HookId::FluidEntityInside,
+                    "dual-mod"
+                ));
+                assert!(!crate::runtime::poisoned(
+                    crate::HookId::EntityInside,
+                    "dual-mod"
+                ));
+                assert!(crate::runtime::poisoned(
+                    crate::HookId::FluidEntityInside,
+                    "drop-fluid"
+                ));
+                assert!(!crate::runtime::poisoned(
+                    crate::HookId::EntityInside,
+                    "drop-fluid"
+                ));
+                assert_eq!(
+                    crate::__private::take_hook_panics(),
+                    [
+                        crate::__private::HookPanicReport {
+                            mod_id: "drop-fluid",
+                            hook: "fluid_entity_inside",
+                        },
+                        crate::__private::HookPanicReport {
+                            mod_id: "dual-mod",
+                            hook: "fluid_entity_inside",
+                        },
+                    ]
+                );
+            },
         );
     }
 }

@@ -65,6 +65,7 @@ pub(crate) mod tests {
             ambient: false,
             visible: true,
             show_icon: true,
+            hidden: None,
         })
     }
 
@@ -255,6 +256,69 @@ pub(crate) mod tests {
                 if let Some(m) = lp.common.lv.bodies.mobs.get(key) {
                     let held: Vec<_> = m.extra.effects.iter().map(|e| e.id).collect();
                     assert_eq!(held, ["minecraft:speed"]);
+                }
+            });
+        });
+    }
+
+    /// `tick_down_effect` takes ticks off an effect already running, which re-adding cannot
+    /// (`update` keeps the longer duration). The instance behind a stronger, shorter one counts
+    /// down with it, both reads carry it, and at zero it takes over with its own amplifier.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_takes_ticks_off_a_running_effect_and_the_one_behind_it_takes_over() {
+        use sunrise_sim::motion::PlayerMotion;
+        with_game(|game| {
+            game.with_turn(|game, lp| {
+                fixture_resident_column(&mut lp.common.lv.world, (0, 0));
+                let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+                admit_mob(game, lp, 31, Mob::new(kind, 0.0));
+                lp.common
+                    .pl
+                    .player
+                    .set_live(PlayerMotion::new(game.motion, Vec3::ZERO));
+                lp.common.pl.player.as_mut().unwrap().entity_id = 30;
+                sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(
+                    game, lp, 30, 7,
+                );
+                let key = mod_platform::__private::part_tests::effect_key("minecraft:speed");
+                for id in [31, 30] {
+                    let living = game.living(lp, game.entity(lp, id).unwrap()).unwrap();
+                    // Speed III for 5 s hides the 20 s of Speed I behind it.
+                    assert!(game.living_add_effect(lp, living, &effect("minecraft:speed", 400, 0)));
+                    assert!(game.living_add_effect(lp, living, &effect("minecraft:speed", 100, 2)));
+                    let read = game.living_effect(lp, living, key).unwrap();
+                    assert_eq!((read.duration, read.amplifier), (100, 2), "{id}");
+                    let hidden = read.hidden.expect("the instance behind the strong one");
+                    assert_eq!((hidden.duration, hidden.amplifier), (400, 0), "{id}");
+
+                    // Forty ticks off both: no re-add could shorten the visible one.
+                    assert!(game.living_tick_down_effect(lp, living, key, 40), "{id}");
+                    let read = game.living_effect(lp, living, key).unwrap();
+                    assert_eq!((read.duration, read.amplifier), (60, 2), "{id}");
+                    assert_eq!(read.hidden.unwrap().duration, 360, "{id}");
+
+                    // The strong one's last sixty use it up, and Speed I resumes with what is
+                    // left of its own 400 (360 counted down beside it).
+                    assert!(game.living_tick_down_effect(lp, living, key, 60), "{id}");
+                    let read = game.living_effect(lp, living, key).unwrap();
+                    assert_eq!((read.duration, read.amplifier), (300, 0), "{id}");
+                    assert_eq!(read.hidden, None, "{id}");
+
+                    // Zero ticks and an effect the entity has not change nothing.
+                    assert!(!game.living_tick_down_effect(lp, living, key, 0), "{id}");
+                    let slowness =
+                        mod_platform::__private::part_tests::effect_key("minecraft:slowness");
+                    assert!(
+                        !game.living_tick_down_effect(lp, living, slowness, 5),
+                        "{id}"
+                    );
+                    assert!(game.living_tick_down_effect(lp, living, key, 1), "{id}");
+                    assert_eq!(
+                        game.living_effect(lp, living, key).unwrap().duration,
+                        299,
+                        "{id}"
+                    );
                 }
             });
         });

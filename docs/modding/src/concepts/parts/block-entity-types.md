@@ -20,7 +20,9 @@ to reassign an existing vanilla block are refused at load. Refused native block,
 known-components input; the game does not fall back to vanilla content. An explicitly declared mod
 template block uses its declared type; undeclared template blocks retain their vanilla behavior. Adding mod blocks to vanilla types is not supported by this builder.
 The hooks about the entity (`block_entity_tick`, `block_entity_update_tag`, `pre_remove_side_effects`,
-`on_chunk_unloaded`, `menu_quick_move`) find it by that declared type; the others (`block_entity` and the block hooks) by block. The factory is a `BlockEntityPart` method, not a global `Hooks` method.
+`set_removed`, `on_chunk_unloaded`, `menu_quick_move`) find it by that declared type; the others
+(`block_entity` and the block hooks) by block. The factory is a `BlockEntityPart` method, not a global
+`Hooks` method.
 
 `r.block_entity_type_key("other:press")` looks up another mod's type, and
 `r.block_entity_type_key("minecraft:chest")` looks up a vanilla type. Both return the same opaque

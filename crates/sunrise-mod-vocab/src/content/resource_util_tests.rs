@@ -27,15 +27,17 @@ impl ResourceHandler<Chemical> for Tanks {
     fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<Chemical> {
         self.0.borrow().get(index)?.as_ref().map(|(c, _)| c.clone())
     }
-    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
-        self.0
-            .borrow()
-            .get(index)
-            .cloned()
-            .flatten()
-            .map_or(0, |(_, a)| a)
+    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            self.0
+                .borrow()
+                .get(index)
+                .cloned()
+                .flatten()
+                .map_or(0, |(_, a)| a),
+        )
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
         100
     }
     fn insert_at(
@@ -153,10 +155,10 @@ impl ResourceHandler<Chemical> for Chest {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
         0
     }
     fn backing(&self, _: &mut dyn ServerHost, index: usize) -> Option<crate::StorageSlot> {
@@ -291,8 +293,7 @@ fn the_comparator_counts_an_occupied_zero_capacity_index_as_zero_fill() {
     assert_eq!(comparator_signal(host, &tanks), 8);
 }
 
-/// A handler of `size` indices each holding `u32::MAX` of hydrogen in a capacity of 1: amounts
-/// and sizes past anything sane, which no query may panic on.
+/// A handler of `size` indices holding `i64::MAX` hydrogen in capacity 1 to guard against panics.
 struct Oversized(usize);
 
 impl ResourceHandler<Chemical> for Oversized {
@@ -302,10 +303,10 @@ impl ResourceHandler<Chemical> for Oversized {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
         Some(HYDROGEN)
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-        u32::MAX
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
+        i64::MAX
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
         1
     }
     fn insert_at(
@@ -356,11 +357,11 @@ impl<R> ResourceHandler<R> for Liar {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<R> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> u32 {
-        u32::MAX
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> i64 {
+        i64::MAX
     }
     fn insert_at(
         &self,
@@ -546,7 +547,7 @@ fn find_extractable_probes_the_whole_int_amount_and_rolls_back() {
         fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
             self.0.resource(host, index)
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
             self.0.amount(host, index)
         }
         fn capacity(
@@ -554,7 +555,7 @@ fn find_extractable_probes_the_whole_int_amount_and_rolls_back() {
             host: &mut dyn ServerHost,
             index: usize,
             item: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> i64 {
             self.0.capacity(host, index, item)
         }
         fn insert_at(
@@ -575,7 +576,7 @@ fn find_extractable_probes_the_whole_int_amount_and_rolls_back() {
             item: &ItemResource,
             amount: u32,
         ) -> Result<u32, TransactionError<Overanswered>> {
-            if amount != self.0.amount(host, index) {
+            if i64::from(amount) != self.0.amount(host, index) {
                 return Ok(0);
             }
             self.0.extract_at(host, tx, index, item, amount)
@@ -650,7 +651,7 @@ fn extractability_scan_sees_a_zero_answer_write_then_rolls_back_both_slots() {
         fn resource(&self, host: &mut dyn ServerHost, slot: usize) -> Option<ItemResource> {
             self.0.resource(host, slot)
         }
-        fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> u32 {
+        fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> i64 {
             self.0.amount(host, slot)
         }
         fn capacity(
@@ -658,7 +659,7 @@ fn extractability_scan_sees_a_zero_answer_write_then_rolls_back_both_slots() {
             host: &mut dyn ServerHost,
             slot: usize,
             r: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> i64 {
             self.0.capacity(host, slot, r)
         }
         fn insert_at(
@@ -823,7 +824,7 @@ fn a_caught_bulk_error_does_not_commit_earlier_moves_and_the_sink_sees_the_sourc
         fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
             self.sink.resource(host, index)
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
             self.sink.amount(host, index)
         }
         fn capacity(
@@ -831,7 +832,7 @@ fn a_caught_bulk_error_does_not_commit_earlier_moves_and_the_sink_sees_the_sourc
             host: &mut dyn ServerHost,
             index: usize,
             item: Option<&ItemResource>,
-        ) -> u32 {
+        ) -> i64 {
             self.sink.capacity(host, index, item)
         }
         fn insert_at(
@@ -950,11 +951,11 @@ fn maximum_batch_moves_without_splitting_a_quantized_handler() {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
             self.0.then_some(HYDROGEN)
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
-            if self.0 { u32::MAX } else { 0 }
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
+            if self.0 { i64::from(u32::MAX) } else { 0 }
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
-            u32::MAX
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
+            i64::from(u32::MAX)
         }
         fn insert_at(
             &self,
@@ -1020,10 +1021,10 @@ fn moves_probe_the_remaining_request_once_per_source_index() {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
             Some(HYDROGEN)
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
             3
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
             3
         }
         fn insert_at(
@@ -1217,6 +1218,84 @@ fn transfers_and_probes_report_a_refused_scope_on_every_attempt() {
     }
 }
 
+#[test]
+fn wide_resource_reads_preserve_64bit_totals_and_clamp_int_queries() {
+    struct WideTank {
+        held: i64,
+        capacity: i64,
+    }
+    impl ResourceHandler<Chemical> for WideTank {
+        fn size(&self, _: &mut dyn ServerHost) -> usize {
+            1
+        }
+        fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<Chemical> {
+            (index == 0 && self.held > 0).then_some(HYDROGEN)
+        }
+        fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
+            if index == 0 { self.held } else { 0 }
+        }
+        fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&Chemical>) -> i64 {
+            if index == 0 { self.capacity } else { 0 }
+        }
+        fn insert_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &Chemical,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(0)
+        }
+        fn extract_at(
+            &self,
+            _: &mut dyn ServerHost,
+            _: &TransactionContext,
+            _: usize,
+            _: &Chemical,
+            _: u32,
+        ) -> Result<u32, TransactionError<Overanswered>> {
+            Ok(0)
+        }
+    }
+
+    let mut fake = FakeHost::new();
+    let host: &mut dyn ServerHost = &mut fake;
+    let negative = WideTank {
+        held: i64::MIN,
+        capacity: -2,
+    };
+    assert_eq!(negative.amount(host, 0), i64::MIN);
+    assert_eq!(negative.amount_int(host, 0), i32::MIN);
+    assert_eq!(negative.capacity(host, 0, None), -2);
+    assert_eq!(negative.capacity_int(host, 0, None), -2);
+    assert!(!negative.is_valid(host, 0, &HYDROGEN));
+
+    let held = 5_000_000_000i64;
+    let capacity = 10_000_000_000i64;
+    let combined = CombinedResourceHandler::new(
+        host,
+        vec![
+            Box::new(WideTank { held, capacity }) as Box<dyn ResourceHandler<Chemical>>,
+            Box::new(InfiniteResourceHandler::new(HYDROGEN)),
+            Box::new(VoidingResourceHandler),
+        ],
+    );
+    let ranged = RangedResourceHandler::of(host, Box::new(combined), 0..3).unwrap();
+    assert_eq!(ranged.amount(host, 0), held);
+    assert_eq!(ranged.capacity(host, 0, Some(&HYDROGEN)), capacity);
+    assert_eq!(ranged.amount_int(host, 0), i32::MAX);
+    assert_eq!(ranged.capacity_int(host, 0, Some(&HYDROGEN)), i32::MAX);
+    assert_eq!(ranged.amount(host, 1), i64::MAX);
+    assert_eq!(ranged.capacity(host, 1, None), i64::MAX);
+    assert_eq!(ranged.amount_int(host, 1), i32::MAX);
+    assert_eq!(ranged.capacity_int(host, 2, None), i32::MAX);
+    assert_eq!(ranged.capacity(host, 2, None), i64::MAX);
+    assert!(!is_full(host, &ranged));
+    // Slot 0 is 0.5 full, slot 1 is 1.0 full, slot 2 is empty -> 1.5 / 3 = 0.5 -> floor(7.0) + 1 = 8.
+    assert_eq!(comparator_signal(host, &ranged), 8);
+}
+
 /// Places what it is given its own way: only its slot-less insert may run.
 struct PlacesItsOwnWay(Rc<RefCell<Vec<u32>>>);
 
@@ -1227,10 +1306,10 @@ impl ResourceHandler<Chemical> for PlacesItsOwnWay {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
         100
     }
     fn insert_at(
@@ -1301,10 +1380,10 @@ impl ResourceHandler<Chemical> for NotesTicks {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
         10
     }
     fn insert_at(

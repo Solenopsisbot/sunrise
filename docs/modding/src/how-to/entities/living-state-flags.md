@@ -29,6 +29,29 @@ beside the bed with the normal wake animation, teleport and pose sync; the usual
 occupying a bed or playing a wake animation. The next entity sync publishes the changed pose and bed to clients.
 Villagers use `start_sleeping`/`stop_sleeping`, not the raw player position setters.
 
+## What a raised item would stop
+
+`is_blocking` says whether an item is up; `resolve_blocked_damage(host, damage_type, damage,
+direct, from)` previews what `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage`
+would stop before the hit lands. It returns `None` when the hit skips the item (non-positive or
+non-finite `damage`, no raised item past its block delay, `damage_type` matched by `bypassed_by`,
+or `direct` resolving to a live same-level `AbstractArrow` with signed pierce level > 0). When the
+hit reaches the item, it returns `Some(BlockedHit { blocked, damage, shield_damage })`, even when
+reductions resolve to `0.0` (for example from behind or `from: None`, which uses vanilla's
+`(float) Math.PI` fallback angle): `damage` is `damage - blocked` against the supplied incoming
+damage, and `shield_damage` is the non-negative durability `hurtBlockingItem` would wear
+(`ItemDamageFunction::apply(blocked).max(0)` for players; `0` for non-player living entities).
+The read fires no `living_shield_block`, keeps durability unchanged, and hurts nobody.
+
+`hurt_blocking_item(host, blocked, shield_damage)` applies vanilla's player-only
+`BlocksAttacks.hurtBlockingItem`: the player's raised item counts a use (`ITEM_USED`, unless
+creative) and loses positive durability (`shield_damage` when `>= 0`; below `0`, recomputes
+`ItemDamageFunction::apply(blocked)`), clearing active use and breaking it on destruction; for
+non-player living entities it leaves equipment untouched and returns `false`. A mod whose own
+resource pays for the damage it delivers resolves the hit first, charges for what `damage` says it
+delivers, and calls this once when `resolve_blocked_damage` returned `Some`; a hit applied with
+`EntityRef::hurt` wears the item itself.
+
 ## Sprinting
 
 `EntityRef::is_sprinting` reads `Entity.isSprinting` and `EntityRef::set_sprinting(host, sprinting)` sets it
@@ -126,7 +149,10 @@ exact built-in key, not every identifier in the `minecraft` namespace. See [adva
 
 ## Active effects and attributes
 
-`living.visit_effects(host, &mut visit)` passes each `ActiveEffect` by value.
+`living.visit_effects(host, &mut visit)` passes each `ActiveEffect` by value, and
+`living.tick_down_effect(host, key, ticks)` takes time off one that is already
+running — a purification unit shortening what a machine left, say — promoting the
+instance the effect hides at zero instead of re-adding it.
 `living.visit_attributes(host, &mut visit)` lends attribute IDs in registry order, and
 `living.visit_attribute_modifiers(host, id, &mut visit)` lends an `AttributeModifierView`
 for each modifier in addition order. Return `ControlFlow::Break(())` to stop and copy a

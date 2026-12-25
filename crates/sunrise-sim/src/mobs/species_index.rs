@@ -6,7 +6,7 @@ use crate::store::{
 };
 use crate::turn_changes::RevisionStamp;
 
-pub const SPECIES_COUNT: usize = 90;
+pub const SPECIES_COUNT: usize = 91;
 
 /// A dense, gap-free number for each species; a new variant fails to compile until it gets one.
 pub const fn species_index(species: Species) -> usize {
@@ -101,6 +101,7 @@ pub const fn species_index(species: Species) -> usize {
         Species::ZombieNautilus => 87,
         Species::SulfurCube => 88,
         Species::Mannequin => 89,
+        Species::Pathfinder => 90,
     }
 }
 

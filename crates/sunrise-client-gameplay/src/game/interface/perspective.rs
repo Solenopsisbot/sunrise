@@ -260,6 +260,7 @@ impl crate::game::ClientGame<'_> {
                 behaviours: self.common.res.behaviours(),
                 tables: &tables,
                 registry: self.common.pack.assets.registry,
+                outline_parts: None,
             }),
             report_unloaded: false,
         };
@@ -743,6 +744,7 @@ impl crate::game::ClientGame<'_> {
             .current
             .is_some_and(|c| c.animation.kind == 2);
         m.hurt_time = hurt;
+        m.hurt_animation_time = hurt;
     }
 
     /// `AvatarRenderer.extractRenderState` → `getArmPose`, once per frame before the frame's

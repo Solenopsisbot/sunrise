@@ -624,6 +624,14 @@ slots with `menu.back_slots(host, places)`, one `MenuSlotPlace` per slot:
   no click, so the backpack can't go into itself.
 - `MenuSlotPlace::EntityItems { entity, slot }`: slot `slot` of `entity`'s `ENTITY_ITEMS` handler, as a mod's provider
   answers it.
+- `MenuSlotPlace::Mod { provider, key }`: the place its `PlaceProvider` keeps under `key`, the same place
+  [`ItemPlace::Mod`](https://github.com/sunrise-org/sunrise/blob/main/crates/sunrise-mod-vocab/src/block/item_place.rs)
+  reaches: a machine component's own window, an accessory slot. The provider's `insert` and `extract` decide what
+  the slot takes; the menu's own `menu_slot_rules` cap it.
+
+A block's menu can do the same for the slots its `block_slots` declaration leaves `null`; named slots are the
+container's own and are not backed. The places fill those slots in menu order, so a menu that names
+`[null, null, 0, 1, 2]` backs its first two slots with `places[0]` and `places[1]`.
 
 From then on `MenuRef::slot_backing` names the slot `MenuSlotBacking::Place(place)`. A pickup or shift-click on the
 menu, and an `ItemPlace::MenuSlot` write, go through that storage's own handler in one transaction, so an aborted
@@ -643,8 +651,9 @@ emptied: it never keeps the copy it showed, which stays in the storage it came f
 changes nothing and says why with a `MenuSlotBackRefusal`:
 
 - `NoPlayerOrWindow`: the player is not online here, or the `MenuRef` is stale or no longer the menu they have open.
-- `UnsupportedMenu`: the open menu is not a blockless mod menu, or it declares `owned_slots`.
-- `TooManyPlaces`: more places than the menu's container slots.
+- `UnsupportedMenu`: the open menu is neither a blockless mod menu nor a block menu whose
+  declaration names `block_slots`, or it declares `owned_slots`.
+- `TooManyPlaces`: more places than the menu's slots the declaration leaves to the mod.
 - `PlaceUnresolved { index }`: `places[index]` names no storage now.
 
 ```rust,ignore

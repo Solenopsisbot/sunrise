@@ -191,6 +191,12 @@ pub trait ReloadContext:
     fn biome_key_id(&self, _key: &crate::BiomeKey) -> Result<&str, crate::BiomeKeyError> {
         Err(crate::BiomeKeyError::Unavailable)
     }
+    /// Borrow the canonical damage type id for `key` from the installed damage-type registry.
+    /// Returns [`crate::DataMapError::Unavailable`] if no damage-type registry is installed,
+    /// or [`crate::DataMapError::InvalidKey`] if the key is unknown or not registered there.
+    fn damage_type_key_id(&self, _key: crate::DamageTypeKey) -> Result<&str, crate::DataMapError> {
+        Err(crate::DataMapError::Unavailable)
+    }
     /// Borrow the canonical villager profession id for `key` from the installed profession
     /// table. Returns [`crate::DataMapError::Unavailable`] if no profession table is installed,
     /// or [`crate::DataMapError::InvalidKey`] if the profession is not registered there.

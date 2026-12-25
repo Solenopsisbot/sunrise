@@ -1,0 +1,3 @@
+ids = ["type:ComponentType", "type:ComponentType.ignore_swap_animation", "handle:ComponentType::ignore_swap_animation"]
+why = "ComponentType can opt out of the held-item re-equip animation when only that component changes."
+migrate = "Rebuild against this SDK and chain ignore_swap_animation() when the component should not trigger a swap animation."

@@ -48,8 +48,10 @@ pub struct ParticleOptions {
     /// `SimpleParticleType` plus the provider `particles/<name>.json` names.
     /// API requests borrow the immutable load table; native file input can own its name.
     pub mod_particle: Option<std::borrow::Cow<'static, str>>,
-    /// A registered type's owned options and its `overrideLimiter` flag.
-    pub typed_particle: Option<(mod_api::__private::TypedParticleOptions, bool)>,
+    /// A registered provider's owned options.
+    pub typed_particle: Option<mod_api::__private::TypedParticleOptions>,
+    /// The requested type's admission flag, also when a different provider draws it.
+    pub override_limiter: bool,
     pub source: Option<Arc<str>>,
     pub polytone_seed: Option<Arc<Seed>>,
 }
@@ -104,6 +106,7 @@ impl ParticleOptions {
             vibration: None,
             mod_particle: None,
             typed_particle: None,
+            override_limiter: ty.override_limiter(),
             polytone_seed: None,
             source: None,
         }
@@ -121,7 +124,8 @@ impl ParticleOptions {
         let key = value.key();
         Some(Self {
             mod_particle: Some(mod_api::__private::particle_name(key)?.into()),
-            typed_particle: Some((value, mod_api::__private::particle_override_limiter(key)?)),
+            typed_particle: Some(value),
+            override_limiter: mod_api::__private::particle_override_limiter(key)?,
             ..Self::simple(ParticleType::Smoke)
         })
     }

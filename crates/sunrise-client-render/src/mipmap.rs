@@ -42,6 +42,27 @@ pub struct Settings {
     pub dither_cutouts: bool,
 }
 
+impl Settings {
+    /// The settings a texture's `.mcmeta` `texture` section gives: `mipmap_strategy` and
+    /// `alpha_cutoff_bias` (`TextureMetadataSection`, `MipmapStrategy`), the defaults for a
+    /// section or field it does not set, and for a value vanilla's codec refuses. The other
+    /// fields are the caller's: they describe the image, not the metadata.
+    pub fn from_texture_section(section: &serde_json::Value) -> Self {
+        Self {
+            strategy: section
+                .get("mipmap_strategy")
+                .and_then(serde_json::Value::as_str)
+                .and_then(Strategy::parse)
+                .unwrap_or_default(),
+            alpha_cutoff_bias: section
+                .get("alpha_cutoff_bias")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0) as f32,
+            ..Self::default()
+        }
+    }
+}
+
 /// The `ditherCutoutMips` setting, for textures loaded from now on.
 static DITHER_CUTOUTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

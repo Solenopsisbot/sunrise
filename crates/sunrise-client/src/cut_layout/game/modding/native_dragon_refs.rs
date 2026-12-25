@@ -667,6 +667,7 @@ mod tests {
             (dragon.id().get() + 1..=dragon.id().get() + 8).collect::<Vec<_>>()
         );
         assert_eq!(game.entity_is_multipart(lp, dragon), Some(true));
+        assert_eq!(game.entity_is_part(lp, dragon), Some(false));
         for (i, part) in parts.iter().enumerate() {
             let ([x, y, z], [width, height]) = part_fixture(i);
             // The handle `entity` gives is the one `parts` listed.
@@ -690,6 +691,7 @@ mod tests {
             assert_eq!(game.entity_delta_movement(lp, *part), Some([0.0; 3]));
             assert_eq!(game.entity_level(lp, *part), game.entity_level(lp, dragon));
             assert_eq!(game.entity_is_multipart(lp, *part), Some(false));
+            assert_eq!(game.entity_is_part(lp, *part), Some(true));
             assert_eq!(
                 collect_entity_visit(|visit| part.visit_parts(host, visit)),
                 Ok(Vec::new())
@@ -762,6 +764,7 @@ mod tests {
                 assert_eq!(game.entity_position(lp, stale), None);
                 assert_eq!(game.entity_bounding_box(lp, stale), None);
                 assert_eq!(game.entity_is_multipart(lp, stale), None);
+                assert_eq!(game.entity_is_part(lp, stale), None);
                 let stale_dragon = EntityRef::new(stale.epoch(), entity.id(), Incarnation::ENTITY);
                 assert_eq!(
                     collect_entity_visit(|visit| stale_dragon.visit_parts(

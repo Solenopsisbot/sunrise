@@ -3,8 +3,8 @@
 //! These use the mob in hand or the disjoint live loan; a snapshot does not
 //! carry these fields and must not be mistaken for a live entity.
 use super::super::{
-    native_entity_moves::facing, native_entity_sounds::hostile_species, native_entity_state::POSES,
-    native_entity_state_common::max_air,
+    native_entity_moves::facing, native_entity_sounds::mob_sound_source,
+    native_entity_state::POSES, native_entity_state_common::max_air,
 };
 use super::{GoalCx, Resolved};
 use mod_api::{EntityReadError, EntityRef, EntityTags, MobCategory};
@@ -83,16 +83,9 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_entity_classification(&self, entity: EntityRef) -> Option<MobCategory> {
-        Some(match self.entity_mob(entity)?.mob.category() {
-            "monster" => MobCategory::Monster,
-            "creature" => MobCategory::Creature,
-            "ambient" => MobCategory::Ambient,
-            "axolotls" => MobCategory::Axolotls,
-            "underground_water_creature" => MobCategory::UndergroundWaterCreature,
-            "water_creature" => MobCategory::WaterCreature,
-            "water_ambient" => MobCategory::WaterAmbient,
-            _ => MobCategory::Misc,
-        })
+        Some(MobCategory::from_name(
+            self.entity_mob(entity)?.mob.category(),
+        ))
     }
 
     pub(super) fn r_entity_permanently_invulnerable(&self, entity: EntityRef) -> Option<bool> {
@@ -269,14 +262,7 @@ impl GoalCx<'_, '_> {
         Some(self.r_entity_vehicle(entity).is_some())
     }
     pub(super) fn r_entity_sound_source(&self, entity: EntityRef) -> Option<mod_api::SoundSource> {
-        let mob = self.entity_mob(entity)?.mob;
-        let evil = mob.species() == sunrise_sim::mobs::Species::Rabbit
-            && mob.extra.variant == sunrise_sim::mobs::rabbit::EVIL;
-        Some(if evil || hostile_species(mob.species()) {
-            mod_api::SoundSource::Hostile
-        } else {
-            mod_api::SoundSource::Neutral
-        })
+        Some(mob_sound_source(self.entity_mob(entity)?.mob))
     }
 
     pub(super) fn r_entity_leash_holder(&self, entity: EntityRef) -> Option<mod_api::LeashHolder> {

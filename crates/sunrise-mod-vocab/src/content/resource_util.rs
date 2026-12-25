@@ -124,11 +124,11 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
         let (handler, at) = self.locate(index)?;
         handler.resource(host, at)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.locate(index)
             .map_or(0, |(handler, at)| handler.amount(host, at))
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.locate(index)
             .map_or(0, |(handler, at)| handler.capacity(host, at, resource))
     }
@@ -292,10 +292,10 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
 ///     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R> {
 ///         self.0.resource(host, index)
 ///     }
-///     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+///     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
 ///         self.0.amount(host, index)
 ///     }
-///     fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+///     fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
 ///         self.0.capacity(host, index, resource)
 ///     }
 ///     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &R) -> bool {
@@ -452,11 +452,11 @@ impl<R> ResourceHandler<R> for RangedResourceHandler<R> {
         let at = self.inner(index)?;
         self.handler.resource(host, at)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.inner(index)
             .map_or(0, |at| self.handler.amount(host, at))
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.inner(index)
             .map_or(0, |at| self.handler.capacity(host, at, resource))
     }
@@ -565,10 +565,10 @@ impl<R> ResourceHandler<R> for EmptyResourceHandler {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<R> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> i64 {
         0
     }
     fn insert_at(
@@ -620,12 +620,12 @@ impl<R: Clone + PartialEq> ResourceHandler<R> for InfiniteResourceHandler<R> {
     fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<R> {
         (index == 0).then(|| self.0.clone())
     }
-    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
-        if index == 0 { u32::MAX } else { 0 }
+    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
+        if index == 0 { i64::MAX } else { 0 }
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         if index == 0 && resource.is_none_or(|resource| *resource == self.0) {
-            u32::MAX
+            i64::MAX
         } else {
             0
         }
@@ -680,11 +680,11 @@ impl<R> ResourceHandler<R> for VoidingResourceHandler {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<R> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&R>) -> u32 {
-        if index == 0 { u32::MAX } else { 0 }
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&R>) -> i64 {
+        if index == 0 { i64::MAX } else { 0 }
     }
     fn insert_at(
         &self,

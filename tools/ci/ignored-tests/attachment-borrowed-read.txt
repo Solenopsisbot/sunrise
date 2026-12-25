@@ -1,0 +1,3 @@
+sunrise-client-gameplay game::borrowed_attachment_tests::disconnected_client_borrowed_read_refuses_missing_holder lib daily resources
+sunrise-gameplay game::server_side::mod_api_host_server::tests::borrowed_player_read_refuses_swapped_out_guest_during_nested_turn lib daily resources
+sunrise-gameplay game::server_side::mod_api_host_server::tests::borrowed_read_preserves_authoritative_holder_validation lib daily resources

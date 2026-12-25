@@ -85,6 +85,7 @@ impl crate::game::ServerGame<'_> {
             self.flush_lan_particles(lp);
             self.flush_native_sounds(lp);
         }
+        self.flush_retired_block_entities(lp);
     }
 
     pub(in crate::game) fn server_update_chunk_tickets(
@@ -417,6 +418,8 @@ impl crate::game::ServerGame<'_> {
         pos: [i32; 3],
         old: BlockStateId,
         particle: &str,
+        source: Option<sunrise_world::level::LevelEventPlayer>,
+        actor: Option<sunrise_sim::mobs::Who>,
     ) {
         let old = self.common.pack.assets.registry.state(old).cloned();
         let Some(old) = old else { return };
@@ -455,10 +458,10 @@ impl crate::game::ServerGame<'_> {
             lp,
             "minecraft:block_change",
             neighbour,
-            self.side_sculk_actor(),
+            actor,
             Some(state),
         );
-        self.transform_particle(lp, particle, neighbour);
+        self.transform_particle(lp, source, particle, neighbour);
     }
 
     /// `ServerLevel.destroyBlockProgress`: breaker `breaker`'s crack on `pos`

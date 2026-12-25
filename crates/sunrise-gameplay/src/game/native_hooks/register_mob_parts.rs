@@ -117,7 +117,7 @@ impl crate::game::ServerGame<'_> {
         let Some(id) = target.entity_id(lp) else {
             return;
         };
-        let Some((expected_gen, mob_id, goal_sel_gen, target_sel_gen)) =
+        let Some((expected_gen, mob_id, goal_sel_gen, target_sel_gen, species, navigation)) =
             target.get_mut(lp, self).and_then(|mob| {
                 let expected_gen = mob.staged_parts.pending_goals.take()?;
                 Some((
@@ -125,6 +125,8 @@ impl crate::game::ServerGame<'_> {
                     mob.kind.id.clone(),
                     mob.ai.goals.generation(),
                     mob.ai.targets.generation(),
+                    mob.species(),
+                    mob.ai.nav.kind,
                 ))
             })
         else {
@@ -146,18 +148,24 @@ impl crate::game::ServerGame<'_> {
             if !game.is_logical_server() {
                 return Err(());
             }
+            let Some(mut buffer) = staged.take() else {
+                return Ok(());
+            };
+            // Vanilla kinds are built by the game's own goal builder, before
+            // the mob is borrowed for its selectors.
+            buffer.build_vanilla(|spec| game.boxed_goal(species, navigation, spec));
             let Some(mob) = target.get_mut(lp, game) else {
+                buffer.discard();
                 return Ok(());
             };
             if mob.staged_parts.goal_generation != expected_gen
                 || mob.ai.goals.generation() != goal_sel_gen
                 || mob.ai.targets.generation() != target_sel_gen
             {
+                buffer.discard();
                 return Ok(());
             }
-            if let Some(buffer) = staged.take() {
-                buffer.apply_to(&mut mob.ai.goals, &mut mob.ai.targets);
-            }
+            buffer.apply_to(&mut mob.ai.goals, &mut mob.ai.targets);
             Ok::<(), ()>(())
         });
         if let Some(leftover) = staged {

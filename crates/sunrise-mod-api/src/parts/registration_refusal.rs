@@ -123,6 +123,7 @@ impl PartRegistrar {
             block_entity_ticker_selectors,
             entity_attributes,
             general_entity_types,
+            living_entity_types,
             world_fluids,
             fluid_interactions,
             entity_attribute_modifications,
@@ -143,6 +144,8 @@ impl PartRegistrar {
             pos_rule_test_types,
             feature_types,
             placement_modifier_types,
+            int_provider_types,
+            height_provider_types,
             loot_modifier_serializers,
             loot_function_types,
             loot_condition_types,
@@ -657,7 +660,11 @@ mod tests {
         }
         struct PanickingCondition(PanickingGuard);
         impl crate::LoadCondition for PanickingCondition {
-            fn test(&self, _: &serde_json::Value) -> Result<bool, crate::ConditionError> {
+            fn test(
+                &self,
+                _: &serde_json::Value,
+                _: &dyn crate::LoadConditionContext,
+            ) -> Result<bool, crate::ConditionError> {
                 let _ = &self.0;
                 Ok(true)
             }

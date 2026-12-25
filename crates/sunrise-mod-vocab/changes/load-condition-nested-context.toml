@@ -1,0 +1,20 @@
+ids = [
+    "method:LoadCondition::test",
+    "trait:LoadCondition",
+    "trait:LoadConditionContext",
+]
+why = """
+A load condition handler now receives the owning load's own evaluator with its arguments, so a
+handler whose JSON holds another condition object tests it through the same registry that tests
+the file's own `neoforge:conditions` list (NeoForge's `ICondition.test(IContext)`). The built-in
+conditions, every other mod's and the handler's own are reachable, with the load's enabled mods,
+registries and tags; an unknown nested type is the file's error, and a condition the load cannot
+answer omits the file rather than answering false or stale.
+"""
+migrate = """
+Rebuild against this SDK. `LoadCondition::test` takes the lent evaluator as its second argument:
+`fn test(&self, args: &serde_json::Value, conditions: &dyn LoadConditionContext)
+-> Result<bool, ConditionError>`. Handlers that ignored nesting keep their body and add
+`_: &dyn mod_api::LoadConditionContext`; one that tests a nested condition object calls
+`conditions.test(&args["condition"])` instead of decoding it itself.
+"""

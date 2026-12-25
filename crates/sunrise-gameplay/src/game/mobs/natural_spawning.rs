@@ -1267,6 +1267,23 @@ impl SpawnLevel for GameLevel<'_, '_> {
         }
     }
     #[inline]
+    fn spawnable_at(
+        &self,
+        entity: &str,
+        pos: [i32; 3],
+        state: BlockStateId,
+        declared: bool,
+    ) -> bool {
+        self.game.block_spawnable_at(
+            self.lp,
+            || Some(self.level_ref(self.lp)),
+            entity,
+            pos,
+            state,
+            declared,
+        )
+    }
+    #[inline]
     fn within_world_border(&self, x: i32, z: i32) -> bool {
         self.lp
             .common

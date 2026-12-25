@@ -1107,6 +1107,9 @@ impl crate::game::ClientGame<'_> {
         for (i, &key) in mob_keys.iter().enumerate() {
             // When Pre is subscribed, each entity takes its fluid step in its own turn after Pre.
             if round.pre() && fluids[i].is_some() && driven != Some(key) {
+                if let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
+                    m.extra.client_sprint_particle = false;
+                }
                 continue;
             }
             self.client_mob_fluid_step(
@@ -1440,6 +1443,9 @@ impl crate::game::ClientGame<'_> {
             }
             if m.hurt_time > 0 {
                 m.hurt_time -= 1;
+            }
+            if m.hurt_animation_time > 0 {
+                m.hurt_animation_time -= 1;
             }
             if m.extra.max_health_dirty {
                 m.extra.max_health_dirty = false;
@@ -2370,7 +2376,7 @@ mod mob_fluid_flags_tests;
 mod mob_block_contact_tests;
 
 #[cfg(all(test, feature = "client"))]
-mod previous_tests {
+pub(in crate::game::client_side) mod previous_tests {
     use crate::game::client_side::native_client_session::tests::logged_client;
     use crate::game::client_side::native_entity_refs::tests::with_client_game;
     use crate::game::{ClientGame, ClientTurn};
@@ -2382,7 +2388,7 @@ mod previous_tests {
     use sunrise_sim::store::key::EntityKey;
     use sunrise_sim::store::occupant::ClientOccupant;
 
-    pub(super) fn add_entity(
+    pub(in crate::game::client_side) fn add_entity(
         game: &mut ClientGame<'_>,
         lp: &mut ClientTurn,
         id: i32,
@@ -2434,7 +2440,11 @@ mod previous_tests {
             .expect("the spawned replica")
     }
 
-    pub(super) fn move_to(game: &mut ClientGame<'_>, key: EntityKey, at: Vec3) {
+    pub(in crate::game::client_side) fn move_to(
+        game: &mut ClientGame<'_>,
+        key: EntityKey,
+        at: Vec3,
+    ) {
         let mut edit = game.client.replica_store.edit();
         let _ = edit.set_position(ClientOccupant(key), at);
         edit.flush();

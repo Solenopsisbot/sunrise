@@ -250,6 +250,10 @@ pub trait MenusClientBackendMut {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait MenusBackendMut {
+    /// Side: server. Refresh the open menu's place mirrors after the root transaction
+    /// commits a transfer through one of its backed slots.
+    #[decline_unavailable]
+    fn notice_menu_place_write(&mut self, place: &ItemPlace);
     /// Side: server.
     /// How many of `stack` the live menu slot holds (`Slot.mayPlace`, then `Slot.getMaxStackSize`),
     /// probing the live [`ResourceHandler`] (`is_valid`, then `capacity_int` as in NeoForge's
@@ -307,11 +311,12 @@ pub trait MenusBackendMut {
         value: i32,
     ) -> Result<bool, MenuDataRefusal>;
     /// Side: server.
-    /// Replaces everything the open native menu `menu` shows with `items` (by slot, padded with
+    /// Replaces the display slots of an open native menu or mapped block menu with `items` (by menu slot, padded with
     /// empty ones, extra ones dropped, as [`PlayerRef::open_chest_menu`] takes them) and sends
     /// it at once as one `ClientboundContainerSetContentPacket`
     /// (`AbstractContainerMenu.sendAllDataToRemote`), without reopening the menu: the title,
-    /// the cursor and the screen stay. Writing slots through `ItemPlace::MenuSlot` sends each
+    /// the cursor and the screen stay. Block-container and bound place slots show the stacks
+    /// in their backing storage regardless of the supplied display items. Writing slots through `ItemPlace::MenuSlot` sends each
     /// changed slot with the next tick's sync instead; this is the whole-contents form, for a
     /// page turned or a list rebuilt. Each refusal sends nothing and changes nothing, and is
     /// named by [`MenuItemsRefusal`]: `Client`, `NoPlayer`, `NotOpen` (stale or not an open
@@ -324,9 +329,9 @@ pub trait MenusBackendMut {
         items: Vec<Option<ItemStack>>,
     ) -> Result<(), MenuItemsRefusal>;
     /// Side: server.
-    /// Backs the container slots of this blockless mod menu with storage that is not a block
-    /// entity (#3385; NeoForge's `StackCopySlot` and `ResourceHandlerSlot`): `places[n]` is what
-    /// slot `n` shows. From then on a click or shift-click on those slots, and an
+    /// Backs display slots in menu order with storage supplied by the mod (#3385; NeoForge's
+    /// `StackCopySlot` and `ResourceHandlerSlot`). In a blockless menu these start at slot zero.
+    /// In a block menu they are the slots declared `null` in `block_slots`. From then on a click or shift-click on those slots, and an
     /// `ItemPlace::MenuSlot` write, go through that storage's own handler, journalled; the client
     /// sees ordinary synced slots, mirrored after each click and each write through an
     /// `ItemPlace` of that storage, never each tick. Right after the open is the place to call
@@ -338,8 +343,8 @@ pub trait MenusBackendMut {
     /// locks the inventory slot holding that stack while the menu is open, so it can't go into
     /// itself. Backing again replaces the places; a slot no longer backed (an empty list, a
     /// shorter one) is emptied, never left holding the copy it showed. A [`MenuSlotBackRefusal`],
-    /// and nothing changes, for a stale menu or offline player, a menu that is not a blockless
-    /// mod menu, a menu that declares `owned_slots`, more places than its container slots, or a
+    /// and nothing changes, for a stale menu or offline player, a menu without display slots,
+    /// a menu that declares `owned_slots`, more places than its available display slots, or a
     /// place that doesn't resolve now.
     fn menu_back_slots(
         &mut self,

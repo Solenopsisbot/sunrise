@@ -1476,6 +1476,11 @@ fn stamp(
         serde_json::to_string(inventory)?,
     ];
     parts.push(exe);
+    // A code mod can change its declared rows without changing its package.
+    let living = mod_api::__private::living_entity_type_declarations();
+    if !living.is_empty() {
+        parts.push(format!("living entity types {living:?}"));
+    }
     // The root links into the base: where it really is, not how this folder reaches it.
     let base = real_base(base)?;
     parts.push(

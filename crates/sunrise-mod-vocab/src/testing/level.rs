@@ -1,6 +1,8 @@
 //! The level fake: blocks, block entities with the game's storages, and entities.
 use super::FAKE_EPOCH;
-use crate::{BlockEntityTypeKey, FluidKey, FluidStack, ItemStack, LevelRef, WorldEpoch};
+use crate::{
+    BlockEntityRef, BlockEntityTypeKey, FluidKey, FluidStack, ItemStack, LevelRef, WorldEpoch,
+};
 use std::collections::{BTreeMap, HashMap};
 
 // no wire: in-process testing harness state, not a mod boundary payload.
@@ -15,10 +17,22 @@ pub struct FakeLevel {
     block_entities: BTreeMap<[i32; 3], ResidentBlockEntity>,
     last_block_entity_generation: u64,
     pub(super) entities: BTreeMap<u32, FakeEntity>,
+    /// The level's game rules, by `minecraft:` id: vanilla's defaults
+    /// (`content::game_rules::VANILLA_GAME_RULES`), and what
+    /// [`LevelRef::set_game_rule`](crate::LevelRef::set_game_rule) wrote. Kept with the level, so an
+    /// aborted transaction puts a rule back.
+    pub game_rules: BTreeMap<&'static str, crate::GameRuleValue>,
     /// Bucket sounds and game events queued for the outermost commit
     /// ([`LevelRef::play_fluid_effects`](crate::LevelRef::play_fluid_effects)): kept with the
     /// level, so an abort drops them.
     pub(super) fluid_effects: Vec<QueuedFluidEffects>,
+    /// The capability generation of each position a provider invalidated
+    /// ([`LevelRef::invalidate_capabilities`](crate::LevelRef::invalidate_capabilities)), counted
+    /// from one; a position nothing invalidated reads as zero. Invalidation is immediate and survives an abort.
+    capability_generations: HashMap<[i32; 3], u64>,
+    /// Block updates queued for the outermost commit (`break progress`, `send_block_updated`,
+    /// `block_event` and the neighbour notices): kept with the level, so an abort drops them.
+    pub(super) block_updates: Vec<FakeBlockUpdate>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +69,13 @@ impl FakeLevel {
             block_entities: BTreeMap::new(),
             last_block_entity_generation: 0,
             entities: BTreeMap::new(),
+            game_rules: crate::content::game_rules::VANILLA_GAME_RULES
+                .iter()
+                .map(|rule| (rule.id, rule.default))
+                .collect(),
             fluid_effects: Vec::new(),
+            capability_generations: HashMap::new(),
+            block_updates: Vec::new(),
         }
     }
     /// The handle of this level.
@@ -101,6 +121,7 @@ impl FakeLevel {
         snapshot.last_block_entity_generation = snapshot
             .last_block_entity_generation
             .max(self.last_block_entity_generation);
+        snapshot.capability_generations = std::mem::take(&mut self.capability_generations);
         *self = snapshot;
     }
     /// Entity `id` of type `kind` (`minecraft:pig`) in this level, put there if missing; its
@@ -130,6 +151,29 @@ impl FakeLevel {
             .then(|| self.blocks.get(&pos))
             .flatten()
             .map(String::as_str)
+    }
+    /// Whether `pos` in `level` holds a block or a block entity: what the fake answers for a
+    /// position a chunk would be loaded for, as no chunk is drawn.
+    pub(super) fn loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool {
+        level == self.level
+            && (self.blocks.contains_key(&pos) || self.block_entities.contains_key(&pos))
+    }
+    /// The capability generation at `pos`: zero where nothing invalidated it, as the real
+    /// level counts from zero too. None where `pos` isn't loaded in `level`.
+    pub(super) fn capability_generation(&self, level: LevelRef, pos: [i32; 3]) -> Option<u64> {
+        self.loaded(level, pos)
+            .then(|| self.capability_generations.get(&pos).copied().unwrap_or(0))
+    }
+    /// Moves the capability generation at `pos` on; whether `pos` was loaded in `level`.
+    pub(super) fn invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        if !self.loaded(level, pos) {
+            return false;
+        }
+        let generation = self.capability_generations.entry(pos).or_insert(0);
+        *generation = generation
+            .checked_add(1)
+            .expect("fake capability generation exhausted");
+        true
     }
     /// The fluid source block at `pos` taken away: its fluid (never `minecraft:empty`, which has
     /// no world form).
@@ -170,6 +214,17 @@ impl FakeLevel {
     pub(super) fn standing(&self, level: LevelRef, pos: [i32; 3]) -> Option<&FakeBlockEntity> {
         self.standing_entry(level, pos).map(|(_, entity)| entity)
     }
+    /// The resident a handle names, while its generation still matches the one issued for it.
+    pub(super) fn standing_mut_handle(
+        &mut self,
+        entity: BlockEntityRef,
+    ) -> Option<&mut FakeBlockEntity> {
+        (entity.level == self.level)
+            .then(|| self.block_entities.get_mut(&entity.position))
+            .flatten()
+            .filter(|entry| entry.generation == entity.generation)
+            .map(|entry| &mut entry.entity)
+    }
     pub(super) fn standing_mut(
         &mut self,
         level: LevelRef,
@@ -183,6 +238,24 @@ impl FakeLevel {
     pub(super) fn entity_at(&self, id: u32) -> Option<&FakeEntity> {
         self.entities.get(&id)
     }
+    /// This level's rule table; `Stale` for a handle of another level.
+    pub(super) fn rules(
+        &self,
+        level: LevelRef,
+    ) -> Result<&BTreeMap<&'static str, crate::GameRuleValue>, crate::LevelReadError> {
+        (level == self.level)
+            .then_some(&self.game_rules)
+            .ok_or(crate::LevelReadError::Stale)
+    }
+    /// This level's rule table, to write; `Stale` for a handle of another level.
+    pub(super) fn rules_mut(
+        &mut self,
+        level: LevelRef,
+    ) -> Result<&mut BTreeMap<&'static str, crate::GameRuleValue>, crate::LevelReadError> {
+        (level == self.level)
+            .then_some(&mut self.game_rules)
+            .ok_or(crate::LevelReadError::Stale)
+    }
 }
 
 // no wire: in-process testing harness state, not a mod boundary payload.
@@ -192,6 +265,8 @@ impl FakeLevel {
 #[non_exhaustive]
 pub struct FakeBlockEntity {
     kind: Option<BlockEntityTypeKey>,
+    /// Its transient menu data slots, as its menu reads them. Empty at creation, as the game's is.
+    data: Vec<i32>,
     /// Its item slots (a chest's), if it has any.
     pub items: Option<FakeContainer>,
     /// Its fluid tanks.
@@ -216,9 +291,37 @@ impl FakeBlockEntity {
         self.items = Some(FakeContainer::new(slots));
         self
     }
+    /// Sizes its transient menu data to `values`, as a machine does at load.
+    pub fn with_data(&mut self, values: &[i32]) -> &mut Self {
+        self.data.clear();
+        self.data.extend_from_slice(values);
+        self
+    }
     /// Its mod type, none for a vanilla block entity.
     pub fn kind(&self) -> Option<&BlockEntityTypeKey> {
         self.kind.as_ref()
+    }
+    /// Its transient menu data slots.
+    pub fn data(&self) -> &[i32] {
+        &self.data
+    }
+    /// Sets one existing menu data slot: `false` for an absent index or the value it holds.
+    pub(super) fn set_data_slot(&mut self, slot: usize, value: i32) -> bool {
+        match self.data.get_mut(slot) {
+            Some(current) if *current != value => {
+                *current = value;
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Replaces its menu data, resizing it: `false` when it already holds `values`.
+    pub(super) fn set_data_slots(&mut self, values: Vec<i32>) -> bool {
+        if self.data == values {
+            return false;
+        }
+        self.data = values;
+        true
     }
 }
 
@@ -430,4 +533,64 @@ pub struct FakeGameEvent {
     pub at: [f64; 3],
     /// Its source and affected state.
     pub context: crate::GameEventContext,
+}
+
+// no wire: in-process testing harness state, not a mod boundary payload.
+/// A block update the test host was told about, in call order
+/// ([`FakeHost::block_updates`](super::FakeHost::block_updates)): the level received it and did
+/// nothing with it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum FakeBlockUpdate {
+    /// [`LevelRef::set_break_progress`](crate::LevelRef::set_break_progress).
+    BreakProgress {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The breaker the stage belongs to.
+        breaker: i32,
+        /// The block being broken.
+        pos: [i32; 3],
+        /// The stage, 0..9 for a crack and anything else to remove it.
+        progress: i32,
+    },
+    /// [`LevelRef::send_block_updated`](crate::LevelRef::send_block_updated).
+    BlockUpdated {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The block the clients were told about.
+        pos: [i32; 3],
+    },
+    /// [`LevelRef::block_event`](crate::LevelRef::block_event).
+    BlockEvent {
+        /// The level it was queued in.
+        level: LevelRef,
+        /// Where the block stands.
+        pos: [i32; 3],
+        /// The block the event is for.
+        block: crate::BlockKey,
+        /// The event's first number, as vanilla's `triggerEvent` receives it.
+        a: i32,
+        /// The event's second number.
+        b: i32,
+    },
+    /// [`LevelRef::update_neighbors`](crate::LevelRef::update_neighbors).
+    NeighborsUpdated {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The position whose neighbours were told.
+        pos: [i32; 3],
+        /// The state whose block changed.
+        source: crate::BlockState,
+        /// Which neighbours were told.
+        update: crate::NeighbourUpdate,
+    },
+    /// [`LevelRef::neighbor_changed`](crate::LevelRef::neighbor_changed).
+    NeighborChanged {
+        /// The level it was sent in.
+        level: LevelRef,
+        /// The block that heard its neighbour changed.
+        pos: [i32; 3],
+        /// The state whose block changed beside it.
+        source: crate::BlockState,
+    },
 }

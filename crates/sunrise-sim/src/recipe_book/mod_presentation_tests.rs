@@ -1,4 +1,5 @@
 use super::*;
+use crate::recipe_book::DisplayLoadError;
 use crate::recipe_book::{DisplayResources, ModBookIndex, RecipeBookCategory};
 use mod_api::item::recipe_book::RecipeBookTypeKey;
 struct Resources;
@@ -11,6 +12,22 @@ impl DisplayResources for Resources {
     }
     fn stack(&self, _: &mod_api::ItemStack) -> bool {
         true
+    }
+    fn icon(
+        &self,
+        stack: &mod_api::ItemStack,
+    ) -> Result<crate::items::ItemStack, DisplayLoadError> {
+        // The fixture declares its icons by token slot; draw the stack each one names.
+        let id = match mod_api::__private::parts_installation::item_key_slot(stack.item()) {
+            0 => "demo:icon",
+            1 => "demo:sauce",
+            2 => "demo:i0",
+            3 => "demo:i1",
+            4 => "demo:i2",
+            5 => "demo:i3",
+            _ => "demo:other",
+        };
+        Ok(crate::items::ItemStack::new(id, 1))
     }
     fn tag(&self, _: &str) -> bool {
         true
@@ -100,7 +117,7 @@ fn category(book: &str, id: &str, recipe: &str) -> RecipeBookCategory {
         book: key(book),
         target_menu: "demo:menu".into(),
         search_group: format!("{book}_search"),
-        icon: "demo:icon".into(),
+        icon: crate::recipe_book::test_icon(0),
         secondary_icon: None,
         recipe_type: "demo:type".into(),
         displays: vec![mod_api::RecipeBookDisplayEntry {
@@ -136,7 +153,7 @@ fn five_layouts_have_independent_expected_cells() {
 #[test]
 fn a_category_tab_carries_its_secondary_icon() {
     let mut two_icons = category("demo:first", "demo:a", "demo:one");
-    two_icons.secondary_icon = Some("demo:sauce".into());
+    two_icons.secondary_icon = Some(crate::recipe_book::test_icon(1));
     let plain = category("demo:first", "demo:b", "demo:two");
     let index = ModBookIndex::build(vec![two_icons, plain], &Resources).unwrap();
     let book = key("demo:first");
@@ -144,7 +161,13 @@ fn a_category_tab_carries_its_secondary_icon() {
     let view = panel
         .prepare(&Resolver)
         .presentation(None, "", false, 0, &Resolver);
-    let icons: Vec<_> = view.tabs.iter().map(|t| t.icons.clone()).collect();
+    let icon = |tab: &TabView| {
+        (
+            tab.icons.primary.item.to_string(),
+            tab.icons.secondary.as_ref().map(|s| s.item.to_string()),
+        )
+    };
+    let icons: Vec<_> = view.tabs.iter().map(icon).collect();
     assert_eq!(
         icons,
         [
@@ -355,7 +378,13 @@ fn empty_category(book: &str, id: &str, icon: &str) -> RecipeBookCategory {
         book: key(book),
         target_menu: "demo:menu".into(),
         search_group: format!("{book}_search"),
-        icon: icon.into(),
+        icon: crate::recipe_book::test_icon(match icon {
+            "demo:i0" => 2,
+            "demo:i1" => 3,
+            "demo:i2" => 4,
+            "demo:i3" => 5,
+            _ => panic!("unexpected icon"),
+        }),
         secondary_icon: None,
         recipe_type: "demo:type".into(),
         displays: Vec::new(),
@@ -404,7 +433,10 @@ fn empty_categories_are_omitted_while_search_tab_always_stays() {
         .presentation(None, "", false, 0, &Resolver);
     assert_eq!(view.tab_ids, ["demo:book_search"]);
     assert_eq!(view.tabs.len(), 1);
-    assert_eq!(view.tabs[0].icons, ("minecraft:compass".into(), None));
+    assert_eq!(
+        view.tabs[0].icons,
+        TabIcon::single(ItemStack::new("minecraft:compass", 1))
+    );
     assert!(view.tabs[0].selected);
     assert!(view.recipes.is_empty());
 
@@ -443,8 +475,11 @@ fn empty_categories_are_omitted_while_search_tab_always_stays() {
             .map(|t| (t.icons.clone(), t.selected))
             .collect::<Vec<_>>(),
         [
-            (("minecraft:compass".into(), None), true),
-            (("demo:i2".into(), None), false),
+            (
+                TabIcon::single(ItemStack::new("minecraft:compass", 1)),
+                true
+            ),
+            (TabIcon::single(ItemStack::new("demo:i2", 1)), false),
         ]
     );
     assert_eq!(view.recipes.len(), 1);

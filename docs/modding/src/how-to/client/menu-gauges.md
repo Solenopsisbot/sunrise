@@ -76,3 +76,9 @@ Shortening both rectangles reveals part of the image without squeezing it.
 For the flame, shift **both** top edges by the height you cut off so the
 bottom stays in place. The example skips empty gauges; draw a track or
 unlit background first if you want it visible when the value is zero.
+
+To repeat a sprite across a gauge instead of cropping one copy, `DrawContext::tiled_sprite` takes
+the destination and the tile as `[width, height]`, and `DrawContext::sprite_size` answers the
+sprite's own size to tile it at its own pixels. A panel drawn at a panel origin can translate
+once with `DrawContext::translated` instead of adding that origin to every coordinate; see
+[An element's own frame](screens.md#an-elements-own-frame).

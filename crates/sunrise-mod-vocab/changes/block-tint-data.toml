@@ -1,0 +1,6 @@
+ids = [
+    "method:BlockAndTintGetter::block_tint_data",
+    "method:prelude::ClientRenderClientHost::set_block_tint_data",
+    "type:BlockTintDataError",
+]
+why = "#6579: Native client mods attach per-position u32 tint values to a block position through the live client Host (`set_block_tint_data`) and read them inside `BlockTintSource` and `SectionGeometry` callbacks via `BlockAndTintGetter::block_tint_data`, supporting block-entity-driven colours (dyed chests, tinted glass, painted pipes) on chunk meshing workers without block-entity access. Setting a different slice remeshes the section and adjacent 1-block border sections; an empty slice clears it; `NotLoaded` (outside loaded columns/height) and `Unavailable` (restricted hosts such as `entity_entering_section`) leave the cell unchanged. Data is client-only, preserved across a resident column resend at unchanged cells, and cleared when the block state at `pos` changes, the column unloads, or the player's level changes."

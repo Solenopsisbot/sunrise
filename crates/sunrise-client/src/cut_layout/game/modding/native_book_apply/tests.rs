@@ -74,6 +74,7 @@ fn open_mod_menu_named(
         id: menu_id,
         owner: "review",
         slots: 3,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -128,6 +129,7 @@ fn open_mod_menu_named(
             drag: None,
             sent_data: vec![],
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
 
             mod_type: Some(kind),
@@ -771,7 +773,9 @@ impl mod_api::Hooks for BackedRouterMod {
         event.categories.push(mod_api::RecipeBookCategory {
             id: "review:cat".into(),
             recipe_type: "review:furnace".into(),
-            icon: "minecraft:furnace".into(),
+            icon: mod_api::ItemStack::of(
+                mod_api::__private::item_key("minecraft:furnace").expect("furnace is registered"),
+            ),
             secondary_icon: None,
             target_menu: "review:menu".into(),
             book: self.book.lock().unwrap().clone().unwrap(),
@@ -1176,7 +1180,10 @@ impl mod_api::Hooks for TabOrderMod {
             event.categories.push(mod_api::RecipeBookCategory {
                 id: id.into(),
                 recipe_type: "review:furnace".into(),
-                icon: "minecraft:furnace".into(),
+                icon: mod_api::ItemStack::of(
+                    mod_api::__private::item_key("minecraft:furnace")
+                        .expect("furnace is registered"),
+                ),
                 secondary_icon: None,
                 target_menu: "review:menu".into(),
                 book: self.0.lock().unwrap().clone().unwrap(),
@@ -1293,7 +1300,9 @@ impl mod_api::Hooks for RouterMod {
         event.categories.push(mod_api::RecipeBookCategory {
             id: "review:cat".into(),
             recipe_type: "review:furnace".into(),
-            icon: "minecraft:furnace".into(),
+            icon: mod_api::ItemStack::of(
+                mod_api::__private::item_key("minecraft:furnace").expect("furnace is registered"),
+            ),
             secondary_icon: None,
             target_menu: "review:menu".into(),
             book: self.0.lock().unwrap().clone().unwrap(),

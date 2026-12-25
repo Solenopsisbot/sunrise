@@ -681,7 +681,7 @@ impl ServerGame<'_> {
             .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
         // A first-load callback can run before the block entity pass has built its tables.
-        self.ensure_block_entity_tables(lp);
+        self.ensure_ticking_states(lp);
         // Only a ticker on the shared list can be stopped or started (not a shulker box's lid).
         let state = lp.common.lv.world.block(key.0, key.1, key.2);
         if !lp.common.lv.world.block_entities.ticks_at(key, state.0) {
@@ -754,6 +754,8 @@ impl ServerGame<'_> {
                 .remove(&[effects.pos.0, effects.pos.1, effects.pos.2]);
         }
         let at = BlockPos::new(effects.pos.0, effects.pos.1, effects.pos.2);
+        // BlockEntity.setRemoved: notify subscribed mod parts before template removal effects.
+        self.flush_retired_block_entities(lp);
         // (iii) BlockEntity.setRemoved subclass effects: JukeboxBlockEntity stops its
         // song, BeaconBlockEntity plays its deactivation sound.
         if effects.jukebox {
@@ -2341,9 +2343,9 @@ mod tests {
                         Default::default(),
                     ))),
                 );
-                // The block entity pass has not run: no table is built yet.
+                // The block entity pass has not run: only the ticking states are missing.
                 assert!(!lp.common.lv.world.block_entities.has_states());
-                // The first-load callback stops the ticker, which must build every machine table.
+                // The first-load callback stops the ticker, which builds the ticking states.
                 game.fire_pending_block_entity_loads(lp);
                 assert!(lp.common.lv.world.block_entities.has_states());
                 assert!(lp.common.lv.world.block_entities.has_mod_energy_table());

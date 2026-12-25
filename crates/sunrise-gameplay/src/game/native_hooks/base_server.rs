@@ -167,52 +167,6 @@ impl crate::game::ServerGame<'_> {
     ) {
         self.fire_block_damage_abort(lp, player, name, pos);
     }
-    /// Block `block`'s registered item slots (`WorldlyContainer`), read from
-    /// its per-block declaration when the ticking table is built.
-    /// Registration already checks the saved slot count. The table builder leaves
-    /// out slot references past that count.
-    /// Its menu must be one of the supported menus:
-    /// `containers::MOD_MENUS` or a content mod's menu type
-    /// (`data/<id>/sunrise/menu/`) with as many
-    /// slots, opens when the block is used (its template must open a menu, as
-    /// a chest or a furnace does); another is left out. A mod menu type shows
-    /// on Sunrise clients through the mod's registered screen factory.
-    pub(in crate::game) fn native_block_entity_container(
-        &self,
-        block: &str,
-        container: &mut Option<ModContainer>,
-    ) {
-        *container = mod_api::__private::parts_installation::block_container(block).cloned();
-    }
-    /// Block `block`'s registered energy buffer (`Capabilities.Energy.BLOCK`):
-    /// its capacity, the most one insert and one extract moves, and the faces
-    /// a fill may come through and a drain may leave by.
-    /// Read from its per-block declaration when the ticking
-    /// table is built; a capacity under 1 leaves the buffer out, and the
-    /// limits are clamped to 0..=capacity. The amount is kept in the entity's
-    /// saved compound, as the int `energy`, and the energy helpers below read
-    /// and write it.
-    pub(in crate::game) fn native_block_entity_energy(
-        &self,
-        block: &str,
-        energy: &mut Option<ModEnergyBuffer>,
-    ) {
-        *energy = mod_api::__private::parts_installation::block_energy(block);
-    }
-    /// Block `block`'s registered fluid tanks: each tank's capacity in
-    /// millibuckets, the tanks each face reaches, and the tanks a fill may
-    /// reach and a drain may take. Read from its per-block declaration when the
-    /// ticking table is built; at most 16 tanks, capacities clamped to
-    /// 1..=1 000 000, and tank numbers past the count are left out. The tanks'
-    /// contents are kept in the entity's saved compound, under `fluids`, and
-    /// the fluid helpers below read and write them.
-    pub(in crate::game) fn native_block_entity_fluids(
-        &self,
-        block: &str,
-        fluids: &mut Option<ModFluidTanks>,
-    ) {
-        *fluids = mod_api::__private::parts_installation::block_fluids(block);
-    }
     /// A sculk sensor or shrieker received a vibration for `event` at `pos`.
     /// Set `cancel` to suppress its response. Server-side.
     pub(in crate::game) fn native_block_receive_game(
@@ -240,10 +194,7 @@ impl crate::game::ServerGame<'_> {
         canceled: &mut bool,
         exp_to_drop: &mut Option<u32>,
     ) {
-        self.prepare_part_break_experience(lp, pos, state, exp_to_drop);
-        let initial = *exp_to_drop;
         self.fire_break_block(lp, pos, state, canceled, exp_to_drop);
-        *exp_to_drop = exp_to_drop.or(initial);
     }
     /// A brewing stand at `pos` consumed `fuel` and gained brewing fuel. Server-side.
     pub(crate) fn native_brewing_fuel(
@@ -292,25 +243,23 @@ impl crate::game::ServerGame<'_> {
     ) {
         self.fire_campfire_start(lp, pos, item);
     }
-    /// Chunk `chunk` (`[x, z]`, in chunks) of `dimension` came into the world
-    /// (NeoForge's `ChunkEvent.Load`): `new` when it was just generated, false
-    /// when read from the save. A flat world's chunk that leaves before it's
-    /// first lit isn't saved, so it's generated, and new, again; one generated
-    /// as the players left is new when it next comes, unless the server
-    /// restarts first, or the level closes for being empty, which drops its
-    /// memory of what never saved. Its blocks and block entities are there,
-    /// but its saved entities join afterwards and its light may not be ready:
-    /// change the world from a later tick. The chunks around the spawn come
-    /// before `WorldOpenReady`. Not told of a chunk a client receives.
-    /// Server-side.
+    /// Chunk `chunk` of its level came into the world (NeoForge's
+    /// `ChunkEvent.Load`): `new` when it was just generated, false when read
+    /// from the save. A flat world's chunk that leaves before it's first lit
+    /// isn't saved, so it's generated, and new, again; one generated as the
+    /// players left is new when it next comes, unless the server restarts
+    /// first, or the level closes for being empty, which drops its memory of
+    /// what never saved. Its blocks and block entities are there, but its
+    /// saved entities join afterwards and its light may not be ready: change
+    /// the world from a later tick. The chunks around the spawn come before
+    /// `WorldOpenReady`. Not told of a chunk a client receives. Server-side.
     pub(in crate::game) fn native_chunk_load(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        dimension: &str,
-        chunk: [i32; 2],
+        chunk: mod_api::ChunkRef,
         new: bool,
     ) {
-        self.fire_chunk_load(lp, dimension, chunk, new);
+        self.fire_chunk_load(lp, chunk, new);
     }
     /// A compostable item is about to be added to the composter at `pos` by a player or hopper; set `cancel` to refuse.
     pub(crate) fn native_compost_item(

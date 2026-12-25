@@ -156,6 +156,14 @@ pub trait PresentationSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     #[inline(always)]
+    fn side_outline_query(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        dimension: &str,
+    ) -> mod_api::CollisionQuery {
+        <Self::State as SideOps>::side_outline_query(lp, self, dimension)
+    }
+    #[inline(always)]
     fn side_close_container(&mut self, lp: &mut crate::game::Turn<Self::TurnSide>) {
         <Self::State as SideOps>::side_close_container(lp, self)
     }
@@ -218,5 +226,10 @@ pub trait SideOps: Sized + crate::game::HasTurn {
         lp: &crate::game::Turn<Self::TurnSide>,
         game: &Self::Game<'_>,
     ) -> EntityContextKind;
+    fn side_outline_query(
+        lp: &crate::game::Turn<Self::TurnSide>,
+        game: &Self::Game<'_>,
+        dimension: &str,
+    ) -> mod_api::CollisionQuery;
     fn side_close_container(lp: &mut crate::game::Turn<Self::TurnSide>, game: &mut Self::Game<'_>);
 }

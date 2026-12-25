@@ -37,6 +37,12 @@ pub mod slot_layout;
 pub use custom_books::{BookFlags, CustomBooks};
 pub use mod_index::{DisplayLoadError, DisplayResources, ModBookIndex, ModBookPanel};
 
+/// A fixture tab icon: an opaque registered-item token for tests whose fake registry never resolves item names.
+#[cfg(test)]
+pub(crate) fn test_icon(slot: u32) -> mod_api::ItemStack {
+    mod_api::ItemStack::of(mod_api::__private::parts_installation::item_key(slot))
+}
+
 /// `RecipeBookType`: the menus with a recipe book and their own settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BookType {
@@ -169,7 +175,26 @@ pub enum Tab {
 }
 impl Tab {
     /// The tab's icon items (`TabInfo`).
-    pub fn icons(self) -> (&'static str, Option<&'static str>) {
+    pub fn icons(self) -> mod_presentation::TabIcon {
+        use std::sync::OnceLock;
+        static CACHE: [OnceLock<mod_presentation::TabIcon>; 11] = [const { OnceLock::new() }; 11];
+        let index = match self {
+            Self::Search => 0,
+            Self::Category(c) => 1 + c as usize,
+        };
+        CACHE[index]
+            .get_or_init(|| {
+                let (primary, secondary) = self.icon_ids();
+                mod_presentation::TabIcon::new(
+                    ItemStack::new(primary, 1),
+                    secondary.map(|id| ItemStack::new(id, 1)),
+                )
+            })
+            .clone()
+    }
+
+    /// The ids vanilla's `RecipeBookCategories` names for the tab.
+    fn icon_ids(self) -> (&'static str, Option<&'static str>) {
         use Category::*;
         match self {
             Self::Search => ("minecraft:compass", None),
@@ -1681,6 +1706,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn crafting_tabs_draw_their_own_icons_in_book_order() {
+        let tabs: Vec<_> = BookType::Crafting
+            .tabs()
+            .into_iter()
+            .map(Tab::icons)
+            .collect();
+        let icons: Vec<_> = tabs
+            .iter()
+            .map(|tab| {
+                (
+                    tab.primary.item.as_ref(),
+                    tab.secondary.as_ref().map(|stack| stack.item.as_ref()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            icons,
+            [
+                ("minecraft:compass", None),
+                ("minecraft:iron_axe", Some("minecraft:golden_sword")),
+                ("minecraft:bricks", None),
+                ("minecraft:lava_bucket", Some("minecraft:apple")),
+                ("minecraft:redstone", None),
+            ]
+        );
+    }
 
     fn content_recipe_root(test: &str, recipe: &str) -> std::path::PathBuf {
         let root =

@@ -119,6 +119,21 @@ impl ServerGame<'_> {
         }
         Ok(())
     }
+    /// `ChunkAccess.setUnsaved(true)`: the chunk is saved even with nothing written in it.
+    pub(in crate::game) fn chunk_mark_unsaved(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        chunk: mod_api::ChunkRef,
+    ) -> Result<(), mod_api::ChunkRefusal> {
+        let level = chunk.level();
+        let [x, z] = chunk.pos();
+        let (world, _, _) = self.resolve_chunk_level_mut(lp, level)?;
+        if !world.chunks.contains_key(&(x, z)) {
+            return Err(mod_api::ChunkRefusal::NotLoaded);
+        }
+        world.modified.insert((x, z));
+        Ok(())
+    }
 }
 
 #[inline(always)]

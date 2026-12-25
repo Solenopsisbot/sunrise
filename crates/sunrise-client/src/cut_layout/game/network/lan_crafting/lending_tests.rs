@@ -100,6 +100,7 @@ fn setup(
         id: "test:lending",
         owner: "test",
         slots: 37,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -182,6 +183,7 @@ fn setup(
         drag: None,
         sent_data: vec![],
         reported_unsent_data_len: None,
+        attachments: None,
         blockless_data: Vec::new(),
 
         mod_type: Some(t),
@@ -477,6 +479,7 @@ fn menu_links_keep_past_sixty_four_and_preserve_order_without_duplicates_or_self
                     id: "test:lending",
                     owner: "test",
                     slots: 80,
+                    player_slots: Vec::new(),
                     player_inventory: true,
                     player_equipment: false,
                     data_slots: 0,

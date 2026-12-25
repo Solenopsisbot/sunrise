@@ -15,6 +15,13 @@ belongs to the farther block. Reading that cell never loads a chunk.
 These correspond to NeoForge's `IBlockExtension.onNeighborChange` and
 `getWeakChanges`. With no parts, vanilla's comparator rules are unchanged.
 
+A block entity that changed its own state tells its neighbours without writing a
+block with `LevelRef::notify_tile_change`: one call runs the walk for the six
+neighbours, the same notice and `neighbor_changed` per neighbour, then the
+weak-changes forwarding through a conductor. Call it once per change, not once per
+neighbour. It writes nothing and reaches no client: `set_changed` is the save mark
+and the comparators, and `send_block_updated` is the client half.
+
 ## Extending block entity validity
 
 Use `Hooks::block_entity_type_add_blocks` after retaining block and type keys from
@@ -32,6 +39,19 @@ with `template: "minecraft:vault"` and added to `minecraft:vault` creates and sa
 vanilla vault entity. Adding another valid type does not replace that factory. Sign
 templates retain their existing membership defaults. Validity is frozen with the
 canonical type table and participates in the multiplayer content identity.
+
+## Reading which types accept a block
+
+`host.block_entity_types_of(block)` reads that validity table backwards: every registered
+type whose valid-block set holds the block (`BlockEntityType.isValid` over
+`BuiltInRegistries.BLOCK_ENTITY_TYPE`), in registry order and with the additions above
+included, empty for a block no type accepts. The table freezes at startup, so an answer holds
+for the session: keep it instead of asking per tick, as each call allocates the list.
+
+`host.tags().block_entity_type_tags(kind)` is `Holder.tags()` of one type: the names of the
+bound `block_entity_type` tags that hold it, or `None` when this side has no such table. Pair
+the two to ask whether any type valid for a block is in a tag, without creating a block entity.
+Both are session-stable reads and both allocate, so keep the answers out of per-tick hooks.
 
 ## Dropped items during block-entity ticks
 

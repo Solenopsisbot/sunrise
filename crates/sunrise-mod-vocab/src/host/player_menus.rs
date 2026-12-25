@@ -83,6 +83,8 @@ pub trait PlayerMenusBackendMut {
     /// with the live [`MenuRef`] can change the stored values with [`MenuRef::set_data_slot`]. Pass
     /// `opening_hand` for an item opener regardless of slot backing, or `None` for another opener.
     /// The server remembers that hand's stack for `menu_still_valid`. A type declaring
+    /// `player_inventory` shows the player's 36 slots, and one declaring `player_equipment` the
+    /// armour and off hand after them, exactly as its block's menu does. A type declaring
     /// `owned_slots` uses ordinary clicks and accepts writes through `ItemPlace::MenuSlot`; it may
     /// declare take-only `results` but not a `crafting` grid. The old menu closes on the server as
     /// a close does (its
@@ -92,8 +94,7 @@ pub trait PlayerMenusBackendMut {
     /// the client keeps its screen and mouse until the new screen replaces it. Returns
     /// `Ok(Some(MenuRef))` for the opened menu, or `Ok(None)` when a mod cancelled the open or a
     /// registered exclusion is out of range. Errors: `NotModMenu`, `OwnedSlotsWithCrafting`,
-    /// `PlayerEquipmentWithoutBlock` (a type declaring `player_equipment` opens only from its
-    /// block), `ClickInProgress` (an active speculative quick move or trade action cannot open a new screen),
+    /// `ClickInProgress` (an active speculative quick move or trade action cannot open a new screen),
     /// `PlayerUnavailable` (including a client that does not support the blockless layout, a
     /// disconnect in progress or a turn unavailable for the veto), `TooLarge`,
     /// `DataCountMismatch`, `Title` or `TitleNotEncodable`. A cancelled or refused open

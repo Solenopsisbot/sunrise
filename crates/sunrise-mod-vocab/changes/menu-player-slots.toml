@@ -1,0 +1,3 @@
+ids = ["type:MenuScreenOpen.declared_player_slots"]
+why = "Menu screens expose their declared display-only player slots in the slot layout."
+migrate = "Rebuild against this SDK and account for declared_player_slots when laying out and addressing menu slots."

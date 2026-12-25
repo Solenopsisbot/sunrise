@@ -261,6 +261,18 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         ))
     }
 
+    /// Whether the entity is one hitbox of a multipart body (`entity instanceof PartEntity`).
+    fn entity_is_part(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        entity: EntityRef,
+    ) -> Option<bool> {
+        Some(matches!(
+            self.native_entity_read_target(lp, entity)?,
+            Target::DragonPart(_)
+        ))
+    }
+
     /// `Entity.getPickResult` of the entity, on the side that holds it.
     fn entity_pick_result(
         &self,
@@ -502,6 +514,8 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .ok_or(ClipError::StaleLevel)?;
         match context {
             CollisionContext::Empty => self.clip_in_world(
+                lp,
+                level,
                 world,
                 (from, to),
                 (blocks, fluids),
@@ -510,7 +524,15 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             ),
             CollisionContext::Entity(entity) => self
                 .with_clip_entity(lp, entity, |shape_context, subject| {
-                    self.clip_in_world(world, (from, to), (blocks, fluids), shape_context, subject)
+                    self.clip_in_world(
+                        lp,
+                        level,
+                        world,
+                        (from, to),
+                        (blocks, fluids),
+                        shape_context,
+                        subject,
+                    )
                 })
                 .ok_or(ClipError::StaleLevel)?,
             _ => Err(ClipError::StaleLevel),
@@ -669,8 +691,11 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     }
 
     /// The ray itself, over `world` with `context` and the colliding entity's `subject`.
+    #[allow(clippy::too_many_arguments)]
     fn clip_in_world(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
         world: &sunrise_level::world::World,
         (from, to): ([f64; 3], [f64; 3]),
         (blocks, fluids): (ClipBlock, ClipFluid),
@@ -681,6 +706,8 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         use sunrise_sim::motion::clip_world_with_fluids;
         use sunrise_world::world_ray::{RayBlockMode, RayError, RayFluidMode};
         let tables = crate::game::native_block_tables::BlockTables::of(self.common());
+        let outline_level =
+            crate::game::native_level_signals::ReadLevel::new(lp, self, level, world);
         let rays = ColliderRays {
             scene: SceneCollisions {
                 world,
@@ -693,6 +720,7 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 behaviours: self.res.behaviours(),
                 tables: &tables,
                 registry: self.pack.assets.registry,
+                outline_parts: Some((&outline_level, level.dimension_id())),
             }),
             report_unloaded: true,
         };
@@ -769,6 +797,20 @@ pub trait NativeEntityRefsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         visit: &mut dyn FnMut(EntityRef) -> core::ops::ControlFlow<()>,
     ) -> Result<core::ops::ControlFlow<()>, mod_api::LevelReadError> {
         self.side_level_visit_entities_in(lp, level, min, max, visit)
+    }
+
+    /// The level's entity with network id `id` (`Level.getEntity(int)`), from the side's own id
+    /// index. Read [`LevelRef::entity_by_network_id`]'s doc for the contract.
+    fn level_entity_by_network_id(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+        id: u32,
+    ) -> Option<EntityRef> {
+        if crate::game::Side::held_out(self.side_state()).contains(&id) {
+            return None;
+        }
+        self.side_level_entity_by_network_id(lp, level, id)
     }
 
     /// Where `entity` is resident now (`EntityPartState` / `EntityResidency`).

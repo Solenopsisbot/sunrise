@@ -455,6 +455,8 @@ pub mod native_living_flags;
 pub mod native_living_position;
 #[path = "modding/native_living_refs.rs"]
 pub mod native_living_refs;
+#[path = "modding/native_living_shield.rs"]
+pub(in crate::game) mod native_living_shield;
 #[path = "modding/native_living_writes.rs"]
 pub(in crate::game) mod native_living_writes;
 #[path = "modding/native_menu_places.rs"]
@@ -1134,6 +1136,9 @@ pub struct ServerState {
     /// Nether portals: the player's, items' and mobs' (game/blocks/nether_portal.rs).
     pub portals: nether_portal::Portals,
     pub(in crate::game::server_side) hold_server: bool,
+    /// This level's chunk update is running: its hooks must not start another
+    /// (`ServerGame::unload_unneeded_chunks_now`).
+    pub(in crate::game::server_side) world_update_running: bool,
     pub(in crate::game::server_side) collider_histories: native_colliders::Histories,
     /// This world is open to the network (game/lan.rs).
     pub lan: Option<lan::LanHost>,
@@ -1312,6 +1317,8 @@ pub struct ServerState {
     pub(in crate::game) detached_generators: native_detached_generation::DetachedGenerators,
     /// Scheduled end of the server tick (`MinecraftServer.haveTime`).
     pub server_tick_deadline: Option<Instant>,
+    /// Cached chunk-send host config for `block_entity_update_tag`.
+    pub(in crate::game) mod_send_config: Option<api_values_server::SendConfigCache>,
     /// The block a guest is acting on (game/network/lan_actions/interaction.rs).
     pub forced_hit: Option<Hit>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
@@ -1770,6 +1777,7 @@ impl ServerState {
             cat,
             portals,
             hold_server: false,
+            world_update_running: false,
             collider_histories,
             lan: None,
             serving: None,
@@ -1850,6 +1858,7 @@ impl ServerState {
             saved_chunk_readers,
             detached_generators,
             server_tick_deadline: None,
+            mod_send_config: None,
             forced_hit: None,
             guest_use: None,
             use_failed: false,
@@ -2235,7 +2244,7 @@ impl<'a> ServerGame<'a> {
                 ),
             )
         })?;
-        let world = sunrise_gameplay_common::game::authoritative_world_for_mods(res, 0);
+        let world = sunrise_gameplay_common::game::authoritative_world_for_mods(res, 0, registry);
         let now = Instant::now();
         // Until a world is opened the streamer is idle.
         let mut streaming = sunrise_level::chunk_streamer::ChunkStreamer::new(

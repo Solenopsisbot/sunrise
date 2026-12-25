@@ -508,6 +508,13 @@ impl crate::game::ServerGame<'_> {
         let Some(drops) = self.lan_hub_click(lp, conn, p) else {
             return false;
         };
+        // The ordinary click engine moved a block menu's mod-backed slots in the mirror; put
+        // those stacks back through their places.
+        if slots.is_some_and(|slots| slots != Slots::Native)
+            && let Some(before) = &before
+        {
+            self.flush_menu_places(lp, conn, p.container, before);
+        }
         let Some(host) = self.server.lan.as_ref() else {
             return false;
         };
@@ -639,7 +646,7 @@ impl crate::game::ServerGame<'_> {
                         && usize::try_from(click.slot).is_ok_and(|slot| slot < menu.slot_count())
                 })
                 .and_then(|menu| {
-                    if menu.mod_type.is_some() && menu.player_slots() == 0 {
+                    if menu.mod_type.is_some() && menu.inventory_slots() == 0 {
                         Some(ClickReply::Inventory)
                     } else if click.button == OFFHAND_BUTTON
                         && (menu.mod_type.is_some() || menu.slots == Slots::Native)
@@ -1261,8 +1268,8 @@ impl crate::game::ServerGame<'_> {
                 let key = self.server.lan.as_ref().unwrap().hub.guests[gi].player;
                 let mut players =
                     ServerPlayers::new(&mut self.server.players, &mut lp.common.pl, &mut lp.pl);
-                if let Some(body) = players.body_parts(key) {
-                    body.presence.sneaking = p.secondary;
+                if let Some(mut body) = players.body_parts(key) {
+                    body.set_sneaking(p.secondary);
                 }
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 let _ = self.guest_interact(lp, conn, gi, p.id, hand, p.location);

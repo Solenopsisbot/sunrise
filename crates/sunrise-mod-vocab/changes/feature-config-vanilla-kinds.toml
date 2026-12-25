@@ -1,0 +1,3 @@
+ids = ["type:DatapackFieldKind", "type:DatapackFieldKind.BlockState", "type:DatapackFieldKind.RuleTest", "type:RuleTestValue", "method:FeatureContext::int_provider", "method:FeatureContext::rule_test"]
+why = "Feature configs support the vanilla BlockState and RuleTest value kinds and evaluate them through FeatureContext."
+migrate = "Rebuild against this SDK. Declare the new field kinds and evaluate their handles through FeatureContext."

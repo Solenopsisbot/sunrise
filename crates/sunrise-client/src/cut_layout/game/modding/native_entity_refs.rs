@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "native_entity_refs/level_network_id_tests.rs"]
+pub(crate) mod level_network_id_tests;
+#[cfg(test)]
 #[path = "native_entity_refs/level_uuid_tests.rs"]
 pub(crate) mod level_uuid_tests;
 #[cfg(test)]
@@ -5139,6 +5142,658 @@ pub(crate) mod tests {
         );
     }
 
+    /// #7781: named transformer preview/apply, unknown/no-rule/mismatched-slot/creative/debug-world refusal.
+    #[test]
+    #[ignore = "daily"]
+    fn a_named_transformer_runs_a_pass_the_stack_does_not_carry() {
+        use mod_api::{BlockHit, Hand, TransformError};
+        use sunrise_items::items::ItemStack;
+        use sunrise_level::chunk::Chunk;
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(|game, lp| {
+                game.server.players.forged_actor().name = Some("Paxel".into());
+
+                lp.common
+                    .pl
+                    .player
+                    .set_live(sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        sunrise_core::geometry::Vec3::new(2.5, 64.0, 3.5),
+                    ));
+                bind_local_player(game, lp, 20, 123);
+                game.start_audio_capture();
+
+                let player = game.player(lp, 123).unwrap();
+                let shovel_engine = ItemStack::new("minecraft:iron_shovel", 1);
+                *game.common.held_mut(&mut lp.common) = Some(shovel_engine.clone());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+                let log = [2, 64, 2];
+                let stone_pos = [3, 64, 2];
+                let oak_log = game.block_state_id("minecraft:oak_log").unwrap();
+                let stripped = game.block_state_id("minecraft:stripped_oak_log").unwrap();
+                let stone = game.block_state_id("minecraft:stone").unwrap();
+                let stripped_api = stripped.try_into_api().unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .set(log[0], log[1], log[2], oak_log)
+                    .unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .set(stone_pos[0], stone_pos[1], stone_pos[2], stone)
+                    .unwrap();
+                let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
+                let hit = BlockHit::new([2.5, 65.0, 2.5], [0, 1, 0], false);
+                let stack = shovel_engine.clone().try_into_api().unwrap();
+
+                let preview = level
+                    .block_transform_preview_with(
+                        &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .expect("the axe transformer is registered")
+                    .expect("an axe strips a log");
+                assert_eq!(preview.state, stripped_api);
+                assert_eq!(preview.durability, 1);
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), oak_log);
+                assert!(game.server.pending_sounds.is_empty());
+
+                // Mismatched live hand stack is refused before any side effect.
+                let wrong_stack = ItemStack::new("minecraft:diamond_shovel", 1)
+                    .try_into_api()
+                    .unwrap();
+                assert_eq!(
+                    level.block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp
+                        },
+                        player,
+                        Hand::Main,
+                        &wrong_stack,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    ),
+                    Err(TransformError::Unavailable)
+                );
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), oak_log);
+                assert_eq!(game.common.held(&lp.common).unwrap().damage, 0);
+                assert!(game.server.pending_sounds.is_empty());
+
+                // No-rule target returns Ok(None) with no wear, sound, or stat.
+                assert_eq!(
+                    level.block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp
+                        },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        stone_pos,
+                        BlockHit::new([3.5, 65.0, 2.5], [0, 1, 0], false),
+                        "minecraft:axe",
+                    ),
+                    Ok(None)
+                );
+                assert_eq!(game.common.held(&lp.common).unwrap().damage, 0);
+                assert_eq!(lp.common.pl.stats.get("used", "minecraft:iron_shovel"), 0);
+                assert!(game.server.pending_sounds.is_empty());
+
+                // Debug world refuses block write before any side effect.
+                game.server.world_debug = true;
+                assert_eq!(
+                    level.block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp
+                        },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:axe"
+                    ),
+                    Ok(None)
+                );
+                game.server.world_debug = false;
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), oak_log);
+                assert_eq!(game.common.held(&lp.common).unwrap().damage, 0);
+                assert_eq!(lp.common.pl.stats.get("used", "minecraft:iron_shovel"), 0);
+                assert!(game.server.pending_sounds.is_empty());
+
+                // Normal apply strips the log, wears the live stack, records actual durability, plays sound, and awards stat.
+                let outcome = level
+                    .block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp,
+                        },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .expect("the axe transformer is registered")
+                    .expect("an axe strips a log");
+                assert_eq!(outcome.state, stripped_api);
+                assert_eq!(outcome.durability, 1);
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+                assert_eq!(game.common.held(&lp.common).unwrap().damage, 1);
+                assert_eq!(lp.common.pl.stats.get("used", "minecraft:iron_shovel"), 1);
+                assert_eq!(game.server.pending_sounds.len(), 1);
+                game.server.pending_sounds.clear();
+
+                // Creative mode applies the transform with actual durability 0 and leaves the stack unworn.
+                lp.common
+                    .lv
+                    .world
+                    .set(log[0], log[1], log[2], oak_log)
+                    .unwrap();
+                *game.common.held_mut(&mut lp.common) = Some(shovel_engine.clone());
+                lp.common.pl.creative = true;
+                let creative_outcome = level
+                    .block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp,
+                        },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                lp.common.pl.creative = false;
+                assert_eq!(creative_outcome.durability, 0);
+                assert_eq!(game.common.held(&lp.common).unwrap().damage, 0);
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+
+                // Unknown transformer id is refused by name and changes nothing.
+                assert_eq!(
+                    level.block_transform_preview_with(
+                        &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:pickaxe",
+                    ),
+                    Err(TransformError::UnknownTransformer)
+                );
+                assert_eq!(
+                    level.block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp
+                        },
+                        player,
+                        Hand::Main,
+                        &stack,
+                        log,
+                        hit,
+                        "minecraft:pickaxe",
+                    ),
+                    Err(TransformError::UnknownTransformer)
+                );
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+
+                // A rooted-dirt hoe pass draws two position and two velocity offsets before returning, but an abort publishes no item and restores the stream.
+                use sunrise_core::random::RandomSource as _;
+                use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+                let rooted = game.block_state_id("minecraft:rooted_dirt").unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .set(log[0], log[1], log[2], rooted)
+                    .unwrap();
+                let before = lp.common.lv.world.random.get().state();
+                let mut vanilla = lp.common.lv.world.random.get().clone();
+                for _ in 0..4 {
+                    vanilla.next_double();
+                }
+                let count = lp.common.lv.bodies.items.iter().len();
+                let aborted: Result<(), ()> = game.storage_transaction(lp, |game, lp, _| {
+                    let result = level
+                        .block_transform_with(
+                            &mut sunrise_gameplay::game::server_side::ServerAt {
+                                g: game,
+                                lp: &mut *lp,
+                            },
+                            player,
+                            Hand::Main,
+                            &stack,
+                            log,
+                            hit,
+                            "minecraft:hoe",
+                        )
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(result.loot.as_deref(), Some("minecraft:till/rooted_dirt"));
+                    assert_eq!(lp.common.lv.world.random.get().state(), vanilla.state());
+                    assert_eq!(lp.common.lv.bodies.items.iter().len(), count);
+                    Err(())
+                });
+                assert!(aborted.is_err());
+                assert_eq!(lp.common.lv.world.random.get().state(), before);
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), rooted);
+                assert_eq!(lp.common.lv.bodies.items.iter().len(), count);
+            });
+        });
+    }
+
+    /// #7781: two-player attribution, guest/main/offhand isolation, vanilla main-hand blocking intent, guest sound delivery, and transaction commit/abort rollback.
+    #[test]
+    #[ignore = "daily"]
+    fn named_block_transformer_scopes_player_hand_blocking_and_transactions() {
+        use mod_api::{BlockHit, Hand};
+        use serde_json::json;
+        use std::sync::Arc;
+        use sunrise_gameplay::game::native_guest_turn_tests;
+        use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
+        use sunrise_items::items::ItemStack;
+        use sunrise_level::chunk::Chunk;
+        use sunrise_sim::block_transform::Transformers;
+        fn run(
+            game: &mut sunrise_gameplay::game::ServerGame<'_>,
+            lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+        ) {
+            native_guest_turn_tests::open_fixture_hub(game, lp);
+            native_guest_turn_tests::add_fixture_guests(game);
+            native_guest_turn_tests::admit_fixture_guests(game, lp, &[12]);
+            lp.common
+                .pl
+                .player
+                .set_live(sunrise_sim::motion::PlayerMotion::new(
+                    game.motion,
+                    sunrise_core::geometry::Vec3::new(2.5, 64.0, 3.5),
+                ));
+            bind_local_player(game, lp, 20, 123);
+            game.start_audio_capture();
+            let level = game.level(lp, lp.common.lv.dim().id()).unwrap();
+            let guest = game.player(lp, 12).unwrap();
+            let key = game.server.lan.as_ref().unwrap().hub.guests[0].player;
+            lp.common
+                .lv
+                .world
+                .chunks
+                .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+            let log = [2, 64, 2];
+            let oak_log = game.block_state_id("minecraft:oak_log").unwrap();
+            let stripped = game.block_state_id("minecraft:stripped_oak_log").unwrap();
+            let hit = BlockHit::new([2.5, 65.0, 2.5], [0, 1, 0], false);
+            let shovel = ItemStack::new("minecraft:iron_shovel", 1);
+            let shovel_api = shovel.clone().try_into_api().unwrap();
+
+            // Host holds a shield in offhand and an iron shovel in main hand; guest 12 has no shield.
+            lp.common
+                .lv
+                .world
+                .set(log[0], log[1], log[2], oak_log)
+                .unwrap();
+            *game.common.held_mut(&mut lp.common) = Some(shovel.clone());
+            lp.common.pl.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            {
+                let g = &mut game.server.players.get_mut(key).unwrap().common;
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = None;
+            }
+
+            // Guest preview & apply must read guest.offhand (empty), not host's shield, and charge/attribute only guest 12.
+            assert!(
+                level
+                    .block_transform_preview_with(
+                        &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            let outcome = level
+                .block_transform_with(
+                    &mut sunrise_gameplay::game::server_side::ServerAt {
+                        g: game,
+                        lp: &mut *lp,
+                    },
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(outcome.durability, 1);
+            assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+            assert_eq!(
+                game.common.held(&lp.common).unwrap().damage,
+                0,
+                "host hand stays untouched"
+            );
+            assert_eq!(lp.common.pl.stats.get("used", "minecraft:iron_shovel"), 0);
+            assert_eq!(
+                game.server.players.get(key).unwrap().common.inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1,
+                "guest main hand takes wear"
+            );
+            assert_eq!(
+                game.as_player(lp, 12, |_, lp| lp
+                    .common
+                    .pl
+                    .stats
+                    .get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                1
+            );
+            // Server-side named transform sound reaches all players (not excluded via guest_player_sounds).
+            assert!(lp.pl.out.player_sounds.is_empty());
+            assert_eq!(game.server.pending_sounds.len(), 1);
+            game.server.pending_sounds.clear();
+
+            // Guest's own shield suppresses Hand::Main when not sneaking, but NEVER suppresses Hand::Off.
+            lp.common
+                .lv
+                .world
+                .set(log[0], log[1], log[2], oak_log)
+                .unwrap();
+            lp.common.pl.offhand = None;
+            {
+                let g = &mut game.server.players.get_mut(key).unwrap().common;
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            }
+            assert_eq!(
+                level.block_transform_preview_with(
+                    &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                ),
+                Ok(None)
+            );
+            assert_eq!(
+                level.block_transform_with(
+                    &mut sunrise_gameplay::game::server_side::ServerAt {
+                        g: game,
+                        lp: &mut *lp
+                    },
+                    guest,
+                    Hand::Main,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                ),
+                Ok(None)
+            );
+            assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), oak_log);
+
+            // Offhand apply wears ONLY guest's offhand and leaves main hand untouched.
+            {
+                let g = &mut game.server.players.get_mut(key).unwrap().common;
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = Some(shovel.clone());
+            }
+            let offhand_out = level
+                .block_transform_with(
+                    &mut sunrise_gameplay::game::server_side::ServerAt {
+                        g: game,
+                        lp: &mut *lp,
+                    },
+                    guest,
+                    Hand::Off,
+                    &shovel_api,
+                    log,
+                    hit,
+                    "minecraft:axe",
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(offhand_out.durability, 1);
+            assert_eq!(
+                game.server.players.get(key).unwrap().common.inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                0,
+                "guest main hand stays unworn on offhand apply"
+            );
+            assert_eq!(
+                game.server
+                    .players
+                    .get(key)
+                    .unwrap()
+                    .common
+                    .offhand
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1,
+                "guest offhand takes wear"
+            );
+            game.server.pending_sounds.clear();
+
+            // Stackable consume_on_use on Hand::Off shrinks ONLY offhand and reports durability 0.
+            let world_tables = game.server.world_tables.0.take();
+            let prev_transformers = game.common.res.transformers();
+            let wand_rules = json!([{
+                "block_state_provider": {
+                    "type": "minecraft:rule_based",
+                    "rules": [{
+                        "if_true": { "type": "minecraft:matching_blocks", "blocks": "minecraft:stone" },
+                        "then": { "id": "minecraft:cobblestone" }
+                    }]
+                },
+                "sound": "minecraft:item.axe.strip",
+                "update_from_neighbors": false,
+                "consume_on_use": true,
+                "item_damage_per_use": 0
+            }]);
+            let wand_transformers =
+                Transformers::build([("test:wand", &wand_rules)], game.pack.assets.registry)
+                    .unwrap();
+            game.common
+                .res
+                .set_transformers(Arc::new(wand_transformers));
+            let stone = game.block_state_id("minecraft:stone").unwrap();
+            let cobble = game.block_state_id("minecraft:cobblestone").unwrap();
+            lp.common
+                .lv
+                .world
+                .set(log[0], log[1], log[2], stone)
+                .unwrap();
+            let sticks = ItemStack::new("minecraft:stick", 4);
+            let sticks_api = sticks.clone().try_into_api().unwrap();
+            {
+                let g = &mut game.server.players.get_mut(key).unwrap().common;
+                g.inventory[0] = Some(sticks.clone());
+                g.offhand = Some(sticks.clone());
+            }
+            let consume_out = level
+                .block_transform_with(
+                    &mut sunrise_gameplay::game::server_side::ServerAt {
+                        g: game,
+                        lp: &mut *lp,
+                    },
+                    guest,
+                    Hand::Off,
+                    &sticks_api,
+                    log,
+                    hit,
+                    "test:wand",
+                )
+                .unwrap()
+                .unwrap();
+            game.common.res.set_transformers(prev_transformers);
+            game.server.world_tables.0 = world_tables;
+            assert_eq!(consume_out.durability, 0);
+            assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), cobble);
+            assert_eq!(
+                game.server.players.get(key).unwrap().common.inventory[0]
+                    .as_ref()
+                    .map(|s| s.count),
+                Some(4),
+                "main hand sticks stay untouched"
+            );
+            assert_eq!(
+                game.server
+                    .players
+                    .get(key)
+                    .unwrap()
+                    .common
+                    .offhand
+                    .as_ref()
+                    .map(|s| s.count),
+                Some(3),
+                "offhand sticks shrink by 1"
+            );
+            game.server.pending_sounds.clear();
+
+            // Transaction abort rolls back block, hand wear, and discards deferred sound/stat effects.
+            lp.common
+                .lv
+                .world
+                .set(log[0], log[1], log[2], oak_log)
+                .unwrap();
+            {
+                let g = &mut game.server.players.get_mut(key).unwrap().common;
+                g.inventory[0] = Some(shovel.clone());
+                g.offhand = None;
+            }
+            let used_before = game
+                .as_player(lp, 12, |_, lp| {
+                    lp.common.pl.stats.get("used", "minecraft:iron_shovel")
+                })
+                .unwrap();
+            let aborted: Result<(), ()> = game.storage_transaction(lp, |game, lp, _| {
+                let out = level
+                    .block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp,
+                        },
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(out.durability, 1);
+                assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+                assert_eq!(
+                    game.server.players.get(key).unwrap().common.inventory[0]
+                        .as_ref()
+                        .unwrap()
+                        .damage,
+                    1
+                );
+                assert!(
+                    game.server.pending_sounds.is_empty(),
+                    "sound must defer until root commit"
+                );
+                Err(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), oak_log);
+            assert_eq!(
+                game.server.players.get(key).unwrap().common.inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                0,
+                "guest hand wear rolls back on abort"
+            );
+            assert!(game.server.pending_sounds.is_empty());
+            assert_eq!(
+                game.as_player(lp, 12, |_, lp| lp
+                    .common
+                    .pl
+                    .stats
+                    .get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                used_before,
+                "used stat must not fire on abort"
+            );
+
+            // Transaction commit publishes block, hand wear, deferred sound, and deferred stat at root commit.
+            let committed: Result<(), ()> = game.storage_transaction(lp, |game, lp, _| {
+                let out = level
+                    .block_transform_with(
+                        &mut sunrise_gameplay::game::server_side::ServerAt {
+                            g: game,
+                            lp: &mut *lp,
+                        },
+                        guest,
+                        Hand::Main,
+                        &shovel_api,
+                        log,
+                        hit,
+                        "minecraft:axe",
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(out.durability, 1);
+                assert!(game.server.pending_sounds.is_empty());
+                Ok(())
+            });
+            assert!(committed.is_ok());
+            assert_eq!(lp.common.lv.world.block(log[0], log[1], log[2]), stripped);
+            assert_eq!(
+                game.server.players.get(key).unwrap().common.inventory[0]
+                    .as_ref()
+                    .unwrap()
+                    .damage,
+                1
+            );
+            assert_eq!(game.server.pending_sounds.len(), 1);
+            assert_eq!(
+                game.as_player(lp, 12, |_, lp| lp
+                    .common
+                    .pl
+                    .stats
+                    .get("used", "minecraft:iron_shovel"))
+                    .unwrap(),
+                used_before + 1
+            );
+        }
+        with_game_at(crate::prepared_test_root::prepared_root(&[]), |game| {
+            game.with_turn(run)
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn level_clip_fluid_modes_shapes_and_solid_on_tie() {
@@ -6299,6 +6954,177 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 game.level_drop_resources(lp, level, [0, 64, 0], None, None, true),
+                None
+            );
+        });
+    }
+    /// `LevelRef::collect_block_drops` (#7684) returns what `drop_resources` would spawn, as the
+    /// stacks and the experience: a stone gives its cobblestone and no experience, a sculk block
+    /// its one experience, the level random ends where `drop_resources` leaves it, nothing is
+    /// spawned or awarded, `doTileDrops` false empties it, and `ignore_do_tile_drops` answers as
+    /// if the rule were on.
+    #[test]
+    #[ignore = "daily"]
+    fn collect_block_drops_keeps_the_drops_and_experience() {
+        use crate::game::load_resources;
+        use crate::settings::Settings;
+        use mod_api::{Authority, BlockUpdateFlags};
+        use std::{sync::Arc, time::Instant};
+        use sunrise_core::random::{LegacyRandom, LevelRandom, RandomSource};
+        use sunrise_gameplay_common::game::{Options, Progress};
+        use sunrise_level::chunk::Chunk;
+
+        let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+        let settings = Settings::default();
+        let loaded = load_resources(
+            sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            Instant::now(),
+            false,
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.clone();
+        options.execution_role =
+            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer;
+        options.dedicated = Some(Vec::new());
+        let mut game = sunrise_gameplay::game::ServerGame::new(
+            &loaded.resources,
+            loaded.pack,
+            options,
+            settings.sim_settings(),
+            None,
+            crate::game::profile_resolver,
+        )
+        .unwrap();
+        game.with_turn(|game, lp| {
+            lp.common
+                .lv
+                .world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.native_lifecycle
+                .begin_open(Some(Authority::IntegratedServer));
+
+            let level = game.level(lp, "minecraft:overworld").unwrap();
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            let sculk = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:sculk")
+                .unwrap();
+            let air = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:air")
+                .unwrap();
+            let flags = BlockUpdateFlags::NEIGHBORS;
+
+            assert_eq!(
+                game.level_set_block(lp, level, [0, 64, 0], stone, flags),
+                Ok(true)
+            );
+            // Vanilla: stone drops one cobblestone and samples no experience.
+            let (kept, experience) = game
+                .level_collect_block_drops(lp, level, [0, 64, 0], None, None, false)
+                .unwrap();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].item.as_ref(), "minecraft:cobblestone");
+            assert_eq!(kept[0].count, 1);
+            assert_eq!(experience, 0);
+            assert!(
+                lp.common.lv.bodies.items.iter().next().is_none(),
+                "collected, not spawned"
+            );
+            assert!(
+                lp.common.lv.bodies.orbs.iter().next().is_none(),
+                "no orb drawn or awarded"
+            );
+            assert_eq!(lp.common.lv.world.block(0, 64, 0), stone, "the block stays");
+
+            // One roll: the same stacks and the same level random where `drop_resources` leaves it.
+            *lp.common.lv.world.random.get_mut() = LevelRandom::for_level(LegacyRandom::new(7));
+            let spawned = game
+                .level_drop_resources(lp, level, [0, 64, 0], None, None, false)
+                .unwrap();
+            let after_spawn = lp.common.lv.world.random.get_mut().next_int();
+            assert!(spawned.is_empty());
+            assert_eq!(lp.common.lv.bodies.items.iter().len(), 1);
+            lp.common.lv.bodies.items = Default::default();
+            *lp.common.lv.world.random.get_mut() = LevelRandom::for_level(LegacyRandom::new(7));
+            let (rolled, _) = game
+                .level_collect_block_drops(lp, level, [0, 64, 0], None, None, false)
+                .unwrap();
+            assert_eq!(lp.common.lv.world.random.get_mut().next_int(), after_spawn);
+            assert_eq!(rolled.len(), 1);
+            lp.common.lv.bodies.items = Default::default();
+
+            // Vanilla: sculk samples exactly one experience, which a collect keeps instead of
+            // awarding it at the block.
+            assert_eq!(
+                game.level_set_block(lp, level, [0, 64, 0], sculk, flags),
+                Ok(true)
+            );
+            let (kept, experience) = game
+                .level_collect_block_drops(lp, level, [0, 64, 0], None, None, false)
+                .unwrap();
+            assert_eq!(
+                kept.iter()
+                    .map(|stack| stack.item.as_ref())
+                    .collect::<Vec<_>>(),
+                ["minecraft:sculk"]
+            );
+            assert_eq!(experience, 1);
+            assert!(lp.common.lv.bodies.orbs.iter().next().is_none());
+
+            // `doTileDrops` false empties both, and ignoring the rule answers as if it were on.
+            assert!(game.ui.rules.set(
+                "block_drops",
+                sunrise_game_data::gamerules::Value::Bool(false)
+            ));
+            assert_eq!(
+                game.level_collect_block_drops(lp, level, [0, 64, 0], None, None, false)
+                    .map(|(items, experience)| (items.len(), experience)),
+                Some((0, 0))
+            );
+            let (kept, experience) = game
+                .level_collect_block_drops(lp, level, [0, 64, 0], None, None, true)
+                .unwrap();
+            assert_eq!(
+                kept.iter()
+                    .map(|stack| stack.item.as_ref())
+                    .collect::<Vec<_>>(),
+                ["minecraft:sculk"]
+            );
+            assert_eq!(experience, 1);
+            assert!(
+                lp.common.lv.bodies.items.iter().next().is_none()
+                    && lp.common.lv.bodies.orbs.iter().next().is_none()
+            );
+            assert!(game.ui.rules.set(
+                "block_drops",
+                sunrise_game_data::gamerules::Value::Bool(true)
+            ));
+
+            assert_eq!(
+                game.level_set_block(lp, level, [0, 64, 0], air, flags),
+                Ok(true)
+            );
+            assert_eq!(
+                game.level_collect_block_drops(lp, level, [0, 64, 0], None, None, true),
                 None
             );
         });

@@ -1,8 +1,8 @@
 #![cfg(test)]
 #[cfg(all(test, feature = "client"))]
 mod tests {
-    use mod_api::BlockExtraModelsError;
     use mod_api::prelude::ClientRenderClientHost;
+    use mod_api::{BlockExtraModelsError, BlockTintDataError};
 
     /// The live Host refuses an unloaded position and only accepts registered standalone models.
     #[test]
@@ -33,6 +33,14 @@ mod tests {
                     Err(BlockExtraModelsError::NotLoaded),
                 );
 
+                assert_eq!(
+                    ClientRenderClientHost::set_block_tint_data(
+                        &mut sunrise_client_gameplay::game::client_side::ClientAt { g: game, lp },
+                        [0, 9999, 0],
+                        &[]
+                    ),
+                    Err(BlockTintDataError::NotLoaded)
+                );
                 let render = &game.client.client_pack.render;
                 let generation = render.generation;
                 let state = game
@@ -66,6 +74,20 @@ mod tests {
                     &[held],
                 )
                 .unwrap();
+                ClientRenderClientHost::set_block_tint_data(
+                    &mut sunrise_client_gameplay::game::client_side::ClientAt { g: game, lp },
+                    [0, 64, 0],
+                    &[0x12_3456],
+                )
+                .unwrap();
+                assert_eq!(lp.common.lv.world.tint_data(0, 64, 0), [0x12_3456]);
+                ClientRenderClientHost::set_block_tint_data(
+                    &mut sunrise_client_gameplay::game::client_side::ClientAt { g: game, lp },
+                    [0, 64, 0],
+                    &[],
+                )
+                .unwrap();
+                assert!(lp.common.lv.world.tint_data(0, 64, 0).is_empty());
                 let stale = mod_api::__private::built::model_ref(generation + 1, slot);
                 for (bad, reason) in [
                     (model, mod_api::ModelError::UnknownModel),

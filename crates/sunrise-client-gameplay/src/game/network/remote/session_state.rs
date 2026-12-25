@@ -519,25 +519,76 @@ pub(in crate::game) const BACKLOG_LIMIT: Duration = Duration::from_millis(50);
 /// How long a tick about to run waits for one chunk column still decoding;
 /// past it the column, and what came after it, wait for the next frame.
 pub(in crate::game) const TICK_DECODE_WAIT: Duration = Duration::from_millis(250);
-#[derive(Default)]
+
 pub struct ClientMenu {
     pub(in crate::game) current: Option<(i32, String)>,
     pub generation: u64,
     pub(in crate::game) opening: Option<u64>,
+    /// The current opening's mod attachments (`Holder::Menu`), dropped when it ends.
+    pub(in crate::game) attachments: sunrise_mod_runtime::attachments::Attachments,
+}
+
+impl Default for ClientMenu {
+    fn default() -> Self {
+        Self {
+            current: None,
+            generation: sunrise_sim::lan::guest::next_menu_generation(),
+            opening: None,
+            attachments: Default::default(),
+        }
+    }
 }
 
 impl ClientMenu {
     pub fn set(&mut self, current: Option<(i32, String)>) {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("menu generation exhausted");
+        self.generation = sunrise_sim::lan::guest::next_menu_generation();
         self.current = current;
         self.opening = None;
+        self.attachments = Default::default();
+    }
+
+    pub fn set_opening(&mut self, opening: Option<u64>) {
+        self.opening = opening;
     }
 
     pub fn as_ref(&self) -> Option<&(i32, String)> {
         self.current.as_ref()
+    }
+
+    /// Borrow the attachment map of the active menu opening `window`/`opening`, or None if stale.
+    pub fn attachments(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        let current = self.current.as_ref().map_or(0, |entry| entry.0);
+        (self.generation == opening && current == window).then_some(&mut self.attachments)
+    }
+
+    /// Apply negotiated menu attachments only to the matching server opening.
+    pub fn apply_attachment_sync(
+        &mut self,
+        revision: u8,
+        window: i32,
+        opening: u64,
+        replace: bool,
+        changes: Vec<sunrise_mod_runtime::attachments::AttachmentSync>,
+    ) -> bool {
+        let matches = revision >= sunrise_protocol::menu_extra::ATTACHMENT_REVISION
+            && window != 0
+            && self.opening == Some(opening)
+            && self.current.as_ref().is_some_and(|(w, _)| *w == window);
+        if !matches {
+            return false;
+        }
+        if replace {
+            self.attachments
+                .replace_contents(sunrise_mod_runtime::attachments::Attachments::default());
+        }
+        for change in changes {
+            self.attachments.apply_sync(change);
+        }
+        true
     }
 }
 

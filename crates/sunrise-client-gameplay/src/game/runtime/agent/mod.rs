@@ -867,7 +867,7 @@ impl crate::game::ClientGame<'_> {
             else {
                 continue;
             };
-            let mut v = json!({ "id": base.id.get(), "kind": "mob", "health": synced.health(), "baby": m.is_baby(), "hurt_time": m.hurt_time });
+            let mut v = json!({ "id": base.id.get(), "kind": "mob", "health": synced.health(), "baby": m.is_baby(), "hurt_time": m.hurt_animation_time });
             // VillagerData as this game knows it: on a client, what the
             // server's synched data says.
             if matches!(m.species(), Species::Villager | Species::ZombieVillager) {

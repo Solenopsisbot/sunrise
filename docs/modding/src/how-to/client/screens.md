@@ -275,10 +275,13 @@ assert_eq!(host.screen_slot(MENU, 3), Some([62.0, 18.0]));
 
 `menu` is the menu type whose screen is open, so a call made for another screen refuses. Any mod can
 read, move, activate, or hide slots of the open screen for `menu`. `slot` ranges over
-`0..(container_len + player_slots)`, where `container_len` is `MenuScreenLayout::slots.len()` and
-`player_slots` is what the menu declared (`MenuScreenOpen::player_slots`, 0 for a menu with no player
-inventory). `0..container_len` indexes `MenuScreenLayout::slots` (including slots declared `None` at open, which
-start inactive and can be activated later with `Some([x, y])`). The menu's player slots follow in menu order, the
+`0..(container_len + declared + player_slots)`, where `container_len` is `MenuScreenLayout::slots.len()`,
+`declared` is `MenuScreenOpen::declared_player_slots` and `player_slots` is what the menu declared
+(`MenuScreenOpen::player_slots`, 0 for a menu with no player inventory). `0..container_len` indexes
+`MenuScreenLayout::slots` (including slots declared `None` at open, which
+start inactive and can be activated later with `Some([x, y])`). The menu type's declared player slots
+(`player_slots`) follow, in their declared order; each starts on the `inventory_x`/`inventory_y` grid, and a screen
+moves them where its layout wants them. Then the menu's player slots follow in menu order, the
 main inventory's three rows and then the hotbar, as the menu appends them
 (`AbstractContainerMenu.addStandardInventorySlots`); each starts at its place on the `inventory_x`/`inventory_y`
 grid. A menu type declaring `player_equipment` has 5 more after them: the armour column from head to feet,
@@ -316,7 +319,7 @@ Each refusal changes nothing and is named by `ScreenSlotRefusal`:
 | Refusal | When |
 |---|---|
 | `NoScreen` | No mod screen is shown, or the shown one belongs to another menu type |
-| `NoSuchSlot` | `slot` is past the menu's slots: `container_len + player_slots`, plus 5 for `player_equipment` (a menu with no player inventory has no player slots) |
+| `NoSuchSlot` | `slot` is past the menu's slots: `container_len + declared + player_slots`, plus 5 for `player_equipment` (a menu with no player inventory has no player slots) |
 | `BadPosition` | An `x` or `y` that is NaN or infinite |
 | `Unavailable` | No game backend: screens are the client's |
 
@@ -475,8 +478,8 @@ mounted text fields support:
 
 Implement [`ScreenWidget`] for controls beyond vanilla buttons and text fields and mount them with
 `event.widgets.add_widget(Box::new(...))`. Implement `bounds(&self) -> [f32; 4]` and override only
-the callbacks you need (`visible`, `active`, `tab_order_group`, `render`, `mouse_moved`,
-`mouse_clicked`, `mouse_released`, `mouse_dragged`, `mouse_scrolled`, `key_pressed`,
+the callbacks you need (`visible`, `active`, `tab_order_group`, `render`, `tick`, `removed`,
+`mouse_moved`, `mouse_clicked`, `mouse_released`, `mouse_dragged`, `mouse_scrolled`, `key_pressed`,
 `key_released`, `char_typed`, `captures_input`, `should_take_focus_after_interaction`,
 `set_focused`). Every input callback defaults to `false` (unhandled). A pointer press goes only
 to the first hit child; if that child declines it, focus stays where it was. Return `true` from
@@ -484,6 +487,14 @@ to the first hit child; if that child declines it, focus stays where it was. Ret
 widget consumes typing so screen hotkeys yield to it and IME stays enabled. A panic inside a
 mounted widget callback disables that mod's widget callbacks for the session and reports an error
 naming the mod without breaking other widgets or the screen.
+
+`tick` and `removed` are the widget's two screen moments, vanilla's `Screen.tick` and
+`Screen.removed`. `tick` runs once per client tick while the widget is mounted and visible,
+whether or not the screen draws, so a timer, a sync or a request belongs there and not in `render`.
+`removed` runs when the widget's screen is going for good — the player closed it, a mod replaced
+it, or the game left the world — after `Hooks::screen_closing` for the same close and before the
+widget is disposed, with its siblings still alive: close a popup and tell the server no window is
+open there.
 
 ### Sliders and scrolling panels
 
@@ -512,7 +523,11 @@ ellipsis does not fit), `DrawContext::wrap_text` splits styled text into lines a
 `DrawContext::text_width_styled` measures a styled line, `DrawContext::sprite_inscribed` fits a
 sprite at its aspect ratio, `DrawContext::sprite_whole` draws a whole sprite at its
 `gui.scaling` (stretch, tile or nine-slice), `DrawContext::sprite_region` stretches a raw texture
-region, and `DrawContext::draw_menu_background_with_piping` draws the list background with vanilla's
+region, `DrawContext::fill_blended` and `DrawContext::sprite_region_blended` draw through a chosen
+render pipeline (`Blend::DstColor` multiplies onto what is beneath, so a bar darkens the gauge it
+covers), `DrawContext::sprite_region_gradient` ramps a sprite's colour between a colour at its top
+(or left) edge and one at its bottom (or right) edge, and
+`DrawContext::draw_menu_background_with_piping` draws the list background with vanilla's
 header and footer separators immediately above and below the panel.
 
 [`Slider`] and [`ScrollPanel`] own in-process callbacks (the change/content functions), so neither
@@ -764,6 +779,39 @@ Left room is measured from the open recipe book's left edge, including its selec
 A negative or non-finite final answer counts as zero. Zero and absent listeners preserve the original layout. A finite request too large to fit also preserves it. The hook runs for the inventory, containers and custom menus, but not Creative, Merchant or Beacon screens, or a narrow screen where the recipe book covers the menu.
 
 The answer is queried at most once per frame and screen and reused by every layout consumer that frame. A recursive layout query during dispatch sees zero, avoiding recursive dispatch. The next frame queries again. A geometry-changing answer rebuilds the layout that frame; unchanged geometry reuses the existing build, even if the numerical answer changed without affecting the resulting layout.
+
+## An element's own frame
+
+`DrawContext::translated(by, &mut |element| { ... })` moves what the callback draws by `[dx, dy]`
+GUI pixels, like `PoseStack.pushPose`, `translate` and `popPose` around it. A screen that lays a
+tree of elements out from a panel origin translates once and draws each element at its own
+coordinates; nested calls compose, so a row inside a panel translates relative to the panel.
+The frame is closed on return or unwind, and a `by` that is not finite refuses: the callback is
+not called.
+
+```rust,ignore
+fn render_gui_post(&self, _: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+    let [ox, oy] = self.panel;
+    event.draw.translated([ox, oy], &mut |panel| {
+        panel.fill([0.0, 0.0, 176.0, 166.0], 0x8000_0000);
+        panel.text(self.title, [8.0, 6.0], 0xFFFF_FFFF, false);
+    });
+}
+```
+
+- **Under a clip.** A clip opened inside a moved frame takes its rectangle in that frame and moves
+  with the pose; one opened before the frame keeps its rectangle in window pixels.
+- **Hit tests.** `DrawContext::contains_point(at)` is `GuiGraphics.containsPointInScissor`: whether
+  `at` is inside the clip in force, so a row scrolled out of a list does not hover. It is true
+  with no clip open, and false for a coordinate that is not finite. `at` is in the same pixels the
+  context draws with, so inside a translated frame subtract that frame's origin from the cursor.
+- **Sprites.** `DrawContext::sprite_size(name)` answers a sprite's width and height in its own
+  pixels (`TextureAtlasSprite.contents()`), so a gauge tiles or slices a sprite without hardcoding
+  its size. `DrawContext::tiled_sprite` takes its tile as `[width, height]`: two tiles of one
+  sprite may be different shapes, and `[n, n]` is a square tile.
+- **Direction.** `DrawContext::is_right_to_left()` is `Font.isBidirectional`, the active language's
+  direction, for laying a row of pieces out from the right; `TooltipFont::is_right_to_left` is the
+  same answer for a tooltip component.
 
 ## Clipping what a screen draws
 

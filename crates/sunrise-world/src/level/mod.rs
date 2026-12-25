@@ -174,8 +174,8 @@ mod tests;
 
 pub use bonemeal::{BonemealCheck, TemplateSettings};
 pub use buckets::{
-    BucketContent, Douse, Drain, FluidChange, FluidWrite, LiquidUser, PlacedLiquid, fluid_bucket,
-    fluid_empty_sound, fluid_pickup_sound,
+    BucketContent, Douse, Drain, FluidChange, FluidTrial, FluidWrite, LiquidUser, PlacedLiquid,
+    fluid_bucket, fluid_empty_sound, fluid_pickup_sound,
 };
 pub use data::{BlockData, ItemBinding, ItemKind, Named, Props, PushReaction, StateFacts, Tags};
 pub use falling::Landing;
@@ -1577,6 +1577,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn biome_name(&self, _pos: BlockPos) -> Option<&str> {
         None
     }
+    /// Active chunk generator's biome-generation override (`ChunkGenerator.getBiomeGenerationSettings`).
+    fn generator_biome_settings(&self) -> Option<&crate::worldgen::live::GeneratorBiomeSettings> {
+        None
+    }
     /// World seed (`WorldGenLevel.getSeed`) for seed-derived feature noise.
     fn world_seed(&self) -> i64 {
         0
@@ -1904,6 +1908,23 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).drop_resources(state, pos);
     }
+    /// The state whose resources dropping at `pos` drops
+    /// (`Block.dropResources`): `state`, or, for a moving piston, the block it
+    /// carries. `None` when a moving piston's carried block is gone, and when
+    /// the `doTileDrops` rule stops them unless `ignore_do_tile_drops`.
+    /// [`drop_resources`](Self::drop_resources) drops the resources of the
+    /// state this answers with.
+    pub fn dropped_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+        ignore_do_tile_drops: bool,
+    ) -> Option<BlockStateId> {
+        self.sim(level, ticks)
+            .dropped_state(state, pos, ignore_do_tile_drops)
+    }
     /// A player breaking a block (`playerWillDestroy` + `Level.destroyBlock`
     /// without drops; the caller handles the player's loot/tool). Double
     /// blocks (doors, tall plants, beds) remove their other half as vanilla.
@@ -2180,6 +2201,17 @@ impl Behaviours {
         block: BlockId,
     ) {
         self.sim(level, ticks).neighbor_changed_at(pos, block);
+    }
+    /// The tile-only notification a block entity's change runs
+    /// ([`Sim::notify_tile_change`]): the six neighbours' `onNeighborChange` and
+    /// `neighborChanged`, then the weak-changes forwarding through a redstone conductor.
+    pub fn notify_tile_change<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) {
+        self.sim(level, ticks).notify_tile_change(pos);
     }
     /// `Level.scheduleTick(pos, block, delay)` for the block at `pos`.
     pub fn schedule_tick<L: LevelAccess + ?Sized>(

@@ -260,6 +260,22 @@ pub trait LivingBackend {
     /// [`crate::ClientItemUseBehavior`] does not make the player block. On a client, the local
     /// player's only. None for armor stands and the dragon, and for a stale handle.
     fn living_is_blocking(&self, living: LivingRef) -> Option<bool>;
+    /// Side: server.
+    /// Preview `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` for a hit of `damage` of `damage_type` from `from` before it lands, without firing `living_shield_block`, wearing durability, or hurting the entity.
+    ///
+    /// Returns `None` when the hit skips the blocking item (non-positive or non-finite `damage`, no item with `blocks_attacks` raised past its block delay, `damage_type` matched by `bypassed_by`, or `direct` resolving to a live same-level `AbstractArrow` with signed pierce level > 0), for a stale handle, or on a client.
+    /// Returns `Some(BlockedHit)` whenever the hit reaches the raised item and would invoke `hurtBlockingItem`, even when reductions resolve to `0.0` (e.g. a hit from behind or `from: None`, which uses vanilla's `(float) Math.PI` fallback angle).
+    /// `BlockedHit::damage` is `damage - blocked` against the supplied `damage` (before difficulty scaling, armor, enchantments, or effects), and `BlockedHit::shield_damage` is the non-negative durability `BlocksAttacks.hurtBlockingItem` would wear (`ItemDamageFunction::apply(blocked).max(0)` for players; `0` for non-player living entities).
+    /// A caller that pays for the damage it actually delivers charges for `damage` and then calls [`LivingRef::hurt_blocking_item`](crate::LivingRef::hurt_blocking_item).
+    #[forward_api_output]
+    fn living_resolve_blocked_damage(
+        &self,
+        living: LivingRef,
+        damage_type: &str,
+        damage: f32,
+        direct: Option<EntityRef>,
+        from: Option<[f64; 3]>,
+    ) -> Option<BlockedHit>;
     /// Side: both.
     /// `LivingEntity.getDimensions(Pose)`: the box the living entity has in
     /// `pose` — its width, height and eye height, `minecraft:scale`
@@ -375,6 +391,20 @@ pub trait LivingBackendMut {
     /// stand, the dragon, a wither, a stale handle or a client, or when the active
     /// instance did not change, as in vanilla's `addEffect`.
     fn living_add_effect(&mut self, living: LivingRef, effect: &ActiveEffect) -> bool;
+    /// Side: server.
+    /// `MobEffectInstance.tickDownDuration` `ticks` times: the effect's
+    /// remaining time comes off without its own tick, so nothing it does each
+    /// tick happens and `mob_effect_added` stays quiet. At zero the instance
+    /// behind it takes over, as `LivingEntity.tickEffects` promotes it
+    /// (`MobEffectInstance.setDetailsFrom`): its amplifier's attribute
+    /// modifiers apply where the expiry's do, and a player's client hears the
+    /// new duration and amplifier with vanilla's effect update
+    /// (`ClientboundUpdateMobEffectPacket`) in the tick's own sync. Further
+    /// ticks count the promoted instance down. False when the entity has the
+    /// effect not, when `ticks` is zero, before effect resolution, or for an
+    /// armor stand, the dragon, a stale handle or a client.
+    fn living_tick_down_effect(&mut self, living: LivingRef, effect: EffectKey, ticks: u32)
+    -> bool;
     /// Side: server.
     /// `LivingEntity.removeEffect(effect)` the way its running out goes
     /// (`LivingEntity.tickEffects` drops it): what the effect gave the
@@ -566,6 +596,17 @@ pub trait LivingBackendMut {
         slot: EquipmentSlot,
         amount: i32,
     ) -> Option<ItemStack>;
+    /// Side: server.
+    /// `BlocksAttacks.hurtBlockingItem` for a player's raised blocking item: awards `ITEM_USED` (unless creative) and applies positive durability wear (`shield_damage` when `>= 0`; below `0`, recomputes vanilla's `ItemDamageFunction` of `blocked`; values `<= 0` wear no durability and never repair), clearing active use and breaking equipment on destruction.
+    ///
+    /// Deals no damage, plays no sound, and disables nothing.
+    /// Matching vanilla 26.3 (`user instanceof Player`), returns `false` without modifying equipment for non-player living entities, when no blocking item is raised past its block delay, for a stale handle, inside a transaction, or on a client.
+    fn living_hurt_blocking_item(
+        &mut self,
+        living: LivingRef,
+        blocked: f32,
+        shield_damage: i32,
+    ) -> bool;
     /// Side: server.
     /// Wears the armor in `slots` from a hit of `damage`, the amount before
     /// armor absorbed any, of `damage_type` (an exact registered id), as

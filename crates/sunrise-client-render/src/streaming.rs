@@ -1173,17 +1173,25 @@ mod tests {
             streaming.insert_remote(&mut world, resend(stone));
             world.set_extra_models(x, y, z, &[first]).unwrap();
             world.set_extra_models(x + 1, y, z, &[second]).unwrap();
-            for (state, expected) in [(stone, &[first][..]), (0, &[][..])] {
+            world.set_tint_data(x, y, z, &[0x11_2233]).unwrap();
+            world.set_tint_data(x + 1, y, z, &[0x44_5566]).unwrap();
+            for (state, expected_models, expected_tint) in [
+                (stone, &[first][..], &[0x11_2233][..]),
+                (0, &[][..], &[][..]),
+            ] {
                 if !lit {
                     streaming.chunks.mark_unlit_for_test((2, -3));
                 }
                 streaming.replace_remote(&mut world, resend(state));
-                assert_eq!(world.extra_models(x, y, z), expected, "lit={lit}");
+                assert_eq!(world.extra_models(x, y, z), expected_models, "lit={lit}");
                 assert_eq!(world.extra_models(x + 1, y, z), [second], "lit={lit}");
+                assert_eq!(world.tint_data(x, y, z), expected_tint, "lit={lit}");
+                assert_eq!(world.tint_data(x + 1, y, z), [0x44_5566], "lit={lit}");
             }
             world.unload_chunk((2, -3));
             streaming.replace_remote(&mut world, resend(stone));
             assert!(world.extra_models(x + 1, y, z).is_empty());
+            assert!(world.tint_data(x + 1, y, z).is_empty());
         }
     }
 }

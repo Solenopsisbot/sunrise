@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use {
+    mod_vocab::__private::{MAX_MINECART_SPEED, VANILLA_GAME_RULES, VanillaGameRule},
+    mod_vocab::GameRuleValue,
     sunrise_core::{
         nbt,
         nbt::{Limits, NamedTag, Tag},
@@ -41,130 +43,29 @@ impl Rule {
         self.name == id || (!id.contains(':') && self.name.strip_prefix("minecraft:") == Some(id))
     }
 }
-struct VanillaRule {
-    name: &'static str,
-    category: &'static str,
-    default: Value,
-    min: i32,
-    max: i32,
+impl From<GameRuleValue> for Value {
+    fn from(value: GameRuleValue) -> Self {
+        match value {
+            GameRuleValue::Bool(value) => Self::Bool(value),
+            GameRuleValue::Int(value) => Self::Int(value),
+            // The engine's rule set is the mod vocabulary's two kinds.
+            _ => unreachable!("game rule values are bool or int"),
+        }
+    }
 }
-impl From<&VanillaRule> for Rule {
-    fn from(rule: &VanillaRule) -> Self {
+impl From<&VanillaGameRule> for Rule {
+    fn from(rule: &VanillaGameRule) -> Self {
         Self {
-            name: format!("minecraft:{}", rule.name),
-            category: format!("minecraft:{}", rule.category),
-            default: rule.default,
+            name: rule.id.to_owned(),
+            category: rule.category.to_owned(),
+            default: rule.default.into(),
             min: rule.min,
             max: rule.max,
         }
     }
 }
-const fn b(name: &'static str, category: &'static str, default: bool) -> VanillaRule {
-    VanillaRule {
-        name,
-        category,
-        default: Value::Bool(default),
-        min: 0,
-        max: 0,
-    }
-}
-const fn i(
-    name: &'static str,
-    category: &'static str,
-    default: i32,
-    min: i32,
-    max: i32,
-) -> VanillaRule {
-    VanillaRule {
-        name,
-        category,
-        default: Value::Int(default),
-        min,
-        max,
-    }
-}
-/// Every rule available without experimental features, in registration order.
-const RULES: &[VanillaRule] = &[
-    b("advance_time", "updates", true),
-    b("advance_weather", "updates", true),
-    b("allow_entering_nether_using_portals", "misc", true),
-    b("block_drops", "drops", true),
-    b("block_explosion_drop_decay", "drops", true),
-    b("command_blocks_work", "misc", true),
-    b("command_block_output", "chat", true),
-    b("drowning_damage", "player", true),
-    b("elytra_movement_check", "player", true),
-    b("ender_pearls_vanish_on_death", "player", true),
-    b("entity_drops", "drops", true),
-    b("fall_damage", "player", true),
-    b("fire_damage", "player", true),
-    i(
-        "fire_spread_radius_around_player",
-        "updates",
-        128,
-        -1,
-        i32::MAX,
-    ),
-    b("forgive_dead_players", "mobs", true),
-    b("freeze_damage", "player", true),
-    b("global_sound_events", "misc", true),
-    b("immediate_respawn", "player", false),
-    b("keep_inventory", "player", false),
-    b("lava_source_conversion", "updates", false),
-    b("limited_crafting", "player", false),
-    b("locator_bar", "player", true),
-    b("log_admin_commands", "chat", true),
-    i("max_block_modifications", "misc", 32768, 1, i32::MAX),
-    i("max_command_forks", "misc", 65536, 0, i32::MAX),
-    i("max_command_sequence_length", "misc", 65536, 0, i32::MAX),
-    i("max_entity_cramming", "mobs", 24, 0, i32::MAX),
-    i("max_snow_accumulation_height", "updates", 1, 0, 8),
-    b("mob_drops", "drops", true),
-    b("mob_explosion_drop_decay", "drops", true),
-    b("mob_griefing", "mobs", true),
-    b("natural_health_regeneration", "player", true),
-    b("player_movement_check", "player", true),
-    i(
-        "players_nether_portal_creative_delay",
-        "player",
-        0,
-        0,
-        i32::MAX,
-    ),
-    i(
-        "players_nether_portal_default_delay",
-        "player",
-        80,
-        0,
-        i32::MAX,
-    ),
-    i("players_sleeping_percentage", "player", 100, 0, i32::MAX),
-    b("projectiles_can_break_blocks", "drops", true),
-    b("pvp", "player", true),
-    b("raids", "mobs", true),
-    i("random_tick_speed", "updates", 3, 0, i32::MAX),
-    b("reduced_debug_info", "misc", false),
-    i("respawn_radius", "player", 10, 0, i32::MAX),
-    b("send_command_feedback", "chat", true),
-    b("show_advancement_messages", "chat", true),
-    b("show_death_messages", "chat", true),
-    b("spawner_blocks_work", "misc", true),
-    b("spawn_mobs", "spawning", true),
-    b("spawn_monsters", "spawning", true),
-    b("spawn_patrols", "spawning", true),
-    b("spawn_phantoms", "spawning", true),
-    b("spawn_wandering_traders", "spawning", true),
-    b("spawn_wardens", "spawning", true),
-    b("spectators_generate_chunks", "player", true),
-    b("spread_vines", "updates", true),
-    b("tnt_explodes", "misc", true),
-    b("tnt_explosion_drop_decay", "drops", false),
-    b("universal_anger", "mobs", false),
-    b("water_source_conversion", "updates", true),
-];
-/// GameRules.MAX_MINECART_SPEED (26.3), available with minecart improvements.
-const MAX_MINECART_SPEED: VanillaRule = i("max_minecart_speed", "misc", 8, 1, 1000);
-pub const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
+/// The feature that makes the minecart rules available.
+pub use mod_vocab::__private::MINECART_IMPROVEMENTS;
 
 /// Immutable, ordered rule definitions shared by game-rule consumers.
 #[derive(Debug, PartialEq)]
@@ -191,7 +92,7 @@ impl Default for RuleRegistry {
 impl RuleRegistry {
     /// Create a fresh vanilla-backed registry for a session.
     pub fn vanilla() -> Self {
-        let rules: Vec<_> = RULES
+        let rules: Vec<_> = VANILLA_GAME_RULES
             .iter()
             .chain(std::iter::once(&MAX_MINECART_SPEED))
             .map(Rule::from)
@@ -273,7 +174,7 @@ impl RuleRegistry {
         self.rules
             .iter()
             .enumerate()
-            .filter(move |(index, _)| minecart_improvements || *index != RULES.len())
+            .filter(move |(index, _)| minecart_improvements || *index != VANILLA_GAME_RULES.len())
     }
     pub fn available_rules(&self, minecart_improvements: bool) -> impl Iterator<Item = &Rule> {
         self.available_rule_slots(minecart_improvements)
@@ -296,19 +197,39 @@ pub struct RuleIndex(usize);
 
 const fn vanilla_index(name: &str) -> RuleIndex {
     let mut i = 0;
-    while i < RULES.len() {
-        let a = RULES[i].name.as_bytes();
-        let b = name.as_bytes();
-        let mut n = 0;
-        while n < a.len() && n < b.len() && a[n] == b[n] {
-            n += 1;
-        }
-        if n == a.len() && n == b.len() {
+    while i < VANILLA_GAME_RULES.len() {
+        if matches_bare_rule(VANILLA_GAME_RULES[i].id, name) {
             return RuleIndex(i);
         }
         i += 1;
     }
     panic!("unknown vanilla rule")
+}
+
+/// Whether the namespaced `id` (`minecraft:keep_inventory`) is the rule `name` names
+/// (`keep_inventory`), as `vanilla_index` is called with the bare names.
+const fn matches_bare_rule(id: &str, name: &str) -> bool {
+    let id = id.as_bytes();
+    let namespace = b"minecraft:";
+    let name = name.as_bytes();
+    if id.len() != namespace.len() + name.len() {
+        return false;
+    }
+    let mut n = 0;
+    while n < namespace.len() {
+        if id[n] != namespace[n] {
+            return false;
+        }
+        n += 1;
+    }
+    let mut m = 0;
+    while m < name.len() {
+        if id[namespace.len() + m] != name[m] {
+            return false;
+        }
+        m += 1;
+    }
+    true
 }
 
 /// Resolved vanilla rules used by the simulation.
@@ -370,7 +291,7 @@ pub mod vanilla {
     /// The `send_command_feedback` rule.
     pub const SEND_COMMAND_FEEDBACK: RuleIndex = vanilla_index("send_command_feedback");
     /// The feature-gated `max_minecart_speed` rule.
-    pub const MAX_MINECART_SPEED: RuleIndex = RuleIndex(super::RULES.len());
+    pub const MAX_MINECART_SPEED: RuleIndex = RuleIndex(super::VANILLA_GAME_RULES.len());
     /// The `reduced_debug_info` rule.
     pub const REDUCED_DEBUG_INFO: RuleIndex = vanilla_index("reduced_debug_info");
     /// The `show_advancement_messages` rule.
@@ -521,7 +442,8 @@ impl GameRules {
             .iter()
             .enumerate()
             .find_map(|(index, rule)| {
-                ((rule.matches(name)) && (index != RULES.len() || self.minecart_improvements))
+                ((rule.matches(name))
+                    && (index != VANILLA_GAME_RULES.len() || self.minecart_improvements))
                     .then_some(index)
             })?;
         Some(self.values[index])
@@ -563,7 +485,7 @@ impl GameRules {
     /// Set a rule; false if the name or value type is wrong.
     pub fn set(&mut self, name: &str, value: Value) -> bool {
         let Some((index, r)) = self.registry.rules.iter().enumerate().find(|(index, r)| {
-            (*index != RULES.len() || self.minecart_improvements) && (r.matches(name))
+            (*index != VANILLA_GAME_RULES.len() || self.minecart_improvements) && (r.matches(name))
         }) else {
             return false;
         };
@@ -584,7 +506,7 @@ impl GameRules {
             .rules
             .iter()
             .enumerate()
-            .filter(|(index, _)| *index != RULES.len() || self.minecart_improvements)
+            .filter(|(index, _)| *index != VANILLA_GAME_RULES.len() || self.minecart_improvements)
             .map(|(index, r)| {
                 let v = match self.values[index] {
                     Value::Bool(b) => i32::from(b),
@@ -602,7 +524,9 @@ impl GameRules {
                 .rules
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| *index != RULES.len() || self.minecart_improvements)
+                .filter(|(index, _)| {
+                    *index != VANILLA_GAME_RULES.len() || self.minecart_improvements
+                })
                 .map(|(index, r)| {
                     let v = self.values[index];
                     let tag = match v {

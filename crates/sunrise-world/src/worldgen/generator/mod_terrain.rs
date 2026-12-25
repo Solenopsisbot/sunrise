@@ -460,9 +460,10 @@ mod tests {
     /// A mod feature that puts a chest and its block entity at its origin.
     struct ChestFeature;
     impl crate::worldgen::mod_features::ModFeatureType for ChestFeature {
-        fn prepare_config(
+        fn prepare_config<'a>(
             &self,
             _: &Value,
+            _: Option<&'a crate::worldgen::block_feature::FeatureBlockBindings<'a>>,
         ) -> Result<crate::worldgen::mod_features::ModFeatureConfig, String> {
             Ok(Arc::new(()))
         }
@@ -649,9 +650,10 @@ mod tests {
         desert: mod_api::BiomeKey,
     }
     impl crate::worldgen::mod_features::ModFeatureType for BiomeMarker {
-        fn prepare_config(
+        fn prepare_config<'a>(
             &self,
             _: &Value,
+            _: Option<&'a crate::worldgen::block_feature::FeatureBlockBindings<'a>>,
         ) -> Result<crate::worldgen::mod_features::ModFeatureConfig, String> {
             Ok(Arc::new(()))
         }

@@ -289,6 +289,15 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
         keys.id(view)
     }
 
+    fn damage_type_key_id(
+        &self,
+        key: mod_api::DamageTypeKey,
+    ) -> std::result::Result<&str, mod_api::DataMapError> {
+        self.side_damage_type_id(mod_api::__private::parts_installation::damage_type_name(
+            key,
+        ))
+    }
+
     fn profession_key_id(
         &self,
         key: &mod_api::ProfessionKey,
@@ -614,6 +623,31 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
             let _pop = PopBlockQuery;
             Some(ask())
         })
+    }
+
+    /// `Entity.getOnPosLegacy` beneath a runner on either side.
+    fn sprint_particle_pos(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        position: sunrise_core::geometry::Vec3,
+        support: Option<[i32; 3]>,
+    ) -> [i32; 3] {
+        let below = (position.y - f64::from(0.2f32)).floor() as i32;
+        let tall = |game: &Self, s: [i32; 3]| {
+            let name = game.block_name(lp, s);
+            [
+                "minecraft:fences",
+                "minecraft:walls",
+                "minecraft:fence_gates",
+            ]
+            .iter()
+            .any(|tag| game.named_block_in_tag(tag, &name))
+        };
+        match support {
+            Some(s) if tall(self, s) => s,
+            Some(s) => [s[0], below, s[2]],
+            None => [position.x.floor() as i32, below, position.z.floor() as i32],
+        }
     }
 
     fn block_name(&self, lp: &crate::game::Turn<Self::TurnSide>, p: [i32; 3]) -> Arc<str> {

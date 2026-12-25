@@ -34,6 +34,12 @@ holder dirty without running the persistence codec; persistence encoding runs wh
 saved or copied, not inside `set` or a mod transaction. The same ID cannot be decoded as two
 different Rust types.
 
+`get`, `get_existing` and `has` need a mutable host. A host you only hold borrowed
+(`&dyn Host`) reads through `read`: it lends the existing value, decodes a saved or synced one
+into the installation's shared read cache, and never inserts a default, so a mod's own read-only
+API can answer from an attachment (a disconnected client returns `MissingHolder`, matching
+mutable reads).
+
 ```rust,ignore
 use mod_api::{AttachmentKey, Holder};
 
@@ -41,6 +47,15 @@ use mod_api::{AttachmentKey, Holder};
 let chunk = Holder::Chunk([0, 0]);
 let next = counter.get_existing(host, chunk, |value| value.copied())?.unwrap_or_default() + 1;
 counter.set(host, chunk, next)?;
+
+// From a method that only has the host borrowed, and stores nothing:
+fn stored(host: &dyn mod_api::Host, counter: &AttachmentKey<u32>, chunk: Holder) -> u32 {
+    counter
+        .read(host, chunk, |value| value.copied())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
 ```
 
 A missing server holder does not create storage. Distinguish a missing or temporarily busy
@@ -49,10 +64,20 @@ holder from one whose family does not support attachments at all. See `Attachmen
 
 ## Holders and persistence
 
-A `Holder` addresses a level, chunk, block entity, non-player entity ID or player UUID in the
-relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder`, which carries
-the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
-loaded chunks and block entities. Read-only level hosts cannot access attachments.
+A `Holder` addresses a level, chunk, block entity, non-player entity ID, player UUID or menu
+opening in the relevant storage scope (server or client). A menu opening is `MenuRef::holder`: its
+value lives while that opening is open and is dropped immediately when it closes, is replaced, or
+its player leaves, changes level or reconnects. Menu openings are never saved. Keys with
+`.sync(codec)` reach only the viewing player on a nonzero window when both peers negotiated
+attachment sync and menu revision 4 or later. The inventory menu (window zero) stays local. To retain a
+world-scoped identity, use `AttachmentHolder`, which carries the typed handle; it does not keep the
+object loaded. Mutable level hosts can reach their level, loaded chunks and block entities.
+Read-only level hosts cannot access attachments.
+
+A `LevelRef` also reaches its own level map from another level (`level.get_attachment`,
+`has_attachment`, `get_existing_attachment`, `set_attachment`, `remove_attachment`,
+`sync_attachment`); see `LevelRef` in the [generated API reference](../reference/api.md) for side
+rules, transactions, and refusal behavior.
 
 Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,
 &CodecContext) -> Result<Option<Compound>, AttachmentError>` runs on the owning server thread when
@@ -100,8 +125,10 @@ current value when they start tracking its holder. A sync codec that panics is d
 session, and the mod is reported in the log and in a local error toast.
 
 Recipients are the clients that track the entity or chunk, the player and their trackers for
-player data, or everyone in the level for level data. The connection must negotiate attachment
-sync; vanilla clients get no attachment data. A client reads its local copy through the host.
+player data, everyone in the level for level data, or only the viewing player for an open menu
+opening (ignored by the client if the opening has already closed or been replaced). The connection
+must negotiate attachment sync; vanilla clients get no attachment data. A client reads its local
+copy through the host.
 Client writes affect only that copy, not the server; tracked copies go away with their holders.
 Restricted level hosts do not expose client attachment copies. The default takes no holder,
 and there is no custom copy handler, per-recipient predicate or partial update. For send limits,

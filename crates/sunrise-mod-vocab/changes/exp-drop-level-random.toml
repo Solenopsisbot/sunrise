@@ -1,0 +1,7 @@
+ids = [
+    "hook:exp_drop",
+    "type:ExpDropEvent",
+    "type:ExpDropEvent.random",
+]
+why = "exp_drop version 3 (NeoForge `IBlockExtension.getExpDrop` / `BlockState.getExpDrop`) lends the block's part the level's own random (`Level.getRandom`) at the accepted drop phase where vanilla samples the block's experience, as animate_tick does on the client. `ExpDropEvent::random` (`&mut dyn RandomSource`) is the level's live stream, not a fork: a part that samples a range, `event.random.next_int_between_inclusive(3, 7)` for `Mth.nextInt(level.getRandom(), 3, 7)`, keeps Java's odds and leaves every later draw of the break where a vanilla game puts it. On player, level and mob breaks, item positions draw before the hook and the tool's `minecraft:block_experience` enchantments draw after it, in vanilla's order; canceled, creative, or non-harvesting player breaks do not invoke the hook or advance the level random. The read-only level host is unchanged, and `LevelRef::with_random` is still not opened to this hook. Tick-time effect: one borrowed reference per block break, and the stream is copied only where a part answers the block."
+migrate = "Rebuild against hook:exp_drop version 3. A part that returned a fixed value or drew from a stream of its own can draw from event.random instead; a part that does not sample is unchanged."

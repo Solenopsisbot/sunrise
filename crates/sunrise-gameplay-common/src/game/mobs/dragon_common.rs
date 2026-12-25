@@ -508,6 +508,10 @@ pub struct Dragon {
     pub yaw_accel: f32,
     pub health: f32,
     pub hurt_time: i32,
+    /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
+    pub hurt_animation_time: i32,
+    /// Enabled damage-event hits waiting for the LAN flush, in hit order.
+    pub pending_damage_events: Vec<(&'static str, Option<i32>, Option<i32>)>,
     /// `LivingEntity.damageCooldownTime` and `lastHurt`: within the window
     /// only damage above the last hit lands, and only the excess.
     pub invulnerable: i32,
@@ -670,6 +674,8 @@ impl Dragon {
             yaw_accel: 0.0,
             health: MAX_HEALTH,
             hurt_time: 0,
+            hurt_animation_time: 0,
+            pending_damage_events: Vec::new(),
             invulnerable: 0,
             last_hurt: 0.0,
             last_hurt_mob: None,

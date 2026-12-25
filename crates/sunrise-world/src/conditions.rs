@@ -5,6 +5,7 @@
 //! goes to the owning loader, while a Fabric key that does not decode is logged and the file
 //! loads, as Fabric's `ResourceConditionsImpl.applyResourceConditions` does.
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -236,11 +237,16 @@ impl LoadConditions {
             .is_none_or(|pools| self.filter_list_id(pools, "loot_table", id, |_, _| {}))
     }
 
-    /// Attach the engine's immutable registration table to this candidate load.
+    /// Attach the engine's immutable registration table to this candidate load. A handler
+    /// receives the load's own evaluator, so it tests a nested condition object through the
+    /// same table and context as the file's own list.
     pub fn with_lookup<S, F>(mut self, handlers: impl IntoIterator<Item = (S, F)>) -> Self
     where
         S: Into<String>,
-        F: Fn(&Value) -> Result<bool, String> + Send + Sync + 'static,
+        F: Fn(&Value, &dyn mod_api::LoadConditionContext) -> Result<bool, String>
+            + Send
+            + Sync
+            + 'static,
     {
         let handlers: Handlers = handlers
             .into_iter()
@@ -424,12 +430,12 @@ impl ConditionError {
 }
 
 type Verdict = Result<bool, ConditionError>;
-type CachedVerdict = Arc<std::sync::OnceLock<Verdict>>;
+type CachedVerdict = Arc<std::sync::OnceLock<(Verdict, Option<u64>)>>;
 
 #[derive(Debug, Default)]
 struct CandidateDiagnostics {
-    cache: BTreeMap<(String, String, u64), CachedVerdict>, // LOOKUP
-    errors: BTreeSet<String>,                              // LOOKUP
+    cache: BTreeMap<(String, String, Option<u64>), CachedVerdict>, // LOOKUP
+    errors: BTreeSet<String>,                                      // LOOKUP
     /// Fabric keys that did not decode and were logged, once per candidate load.
     logged: BTreeSet<String>, // LOOKUP
 }
@@ -541,8 +547,10 @@ fn qualified(id: &str) -> String {
 }
 
 // Pass the raw node without copying; the registration adapter removes `type`
-// before passing the remaining fields to the mod.
-type ConditionHandler = dyn Fn(&Value) -> Result<bool, String> + Send + Sync;
+// before passing the remaining fields to the mod, and lends the load's own evaluator
+// for a nested condition object in them.
+type ConditionHandler =
+    dyn Fn(&Value, &dyn mod_api::LoadConditionContext) -> Result<bool, String> + Send + Sync;
 type Handlers = BTreeMap<String, Box<ConditionHandler>>;
 struct LookupState {
     inventories: std::sync::Mutex<BTreeMap<Vec<String>, Diagnostics>>, // LOOKUP
@@ -595,7 +603,12 @@ pub enum ConditionProgress<'a> {
 pub struct ConditionEvaluation<'program, 'load> {
     load: &'load LoadConditions,
     frames: Vec<EvaluationFrame<'program, 'load>>,
-    missing_context: Option<&'static str>,
+    /// Set by the first operand this load cannot answer; the program then reports it
+    /// instead of its boolean result. Shared with the evaluator lent to a handler.
+    missing_context: Cell<Option<&'static str>>,
+    /// Set when a custom handler asks the lent evaluator to test a nested condition.
+    nested_context_used: Cell<bool>,
+    depth: u8,
 }
 
 enum EvaluationFrame<'program, 'load> {
@@ -611,14 +624,14 @@ impl<'program, 'load> ConditionEvaluation<'program, 'load> {
         view: &LoadConditions,
         pending: impl Fn(&str) -> bool,
     ) -> Result<ConditionProgress<'program>, String> {
-        self.advance_context(&view.context, pending)
+        self.advance_context(&view.context, &pending)
             .map_err(|error| error.message().to_owned())
     }
 
     fn advance_context(
         &mut self,
         context: &Context,
-        pending: impl Fn(&str) -> bool,
+        pending: &dyn Fn(&str) -> bool,
     ) -> Result<ConditionProgress<'program>, ConditionError> {
         loop {
             let mut result = match self.frames.last_mut() {
@@ -650,7 +663,14 @@ impl<'program, 'load> ConditionEvaluation<'program, 'load> {
                     {
                         return Ok(ConditionProgress::NeedsRegistry(registry));
                     }
-                    node => node.test_operand(self.load, context, &mut self.missing_context)?,
+                    node => node.test_operand(
+                        self.load,
+                        context,
+                        &self.missing_context,
+                        &self.nested_context_used,
+                        self.depth,
+                        pending,
+                    )?,
                 },
                 _ => unreachable!("a running condition has a list or operand"),
             };
@@ -665,6 +685,7 @@ impl<'program, 'load> ConditionEvaluation<'program, 'load> {
                     _ => {
                         return self
                             .missing_context
+                            .take()
                             .map_or(Ok(ConditionProgress::Complete(result)), |reason| {
                                 Err(ConditionError::MissingContext(reason))
                             });
@@ -682,7 +703,9 @@ impl<'load> DecodedFileConditions<'load> {
         ConditionEvaluation {
             load: self.load,
             frames: vec![EvaluationFrame::List(true, self.nodes.iter())],
-            missing_context: None,
+            missing_context: Cell::new(None),
+            nested_context_used: Cell::new(false),
+            depth: 0,
         }
     }
 
@@ -690,12 +713,22 @@ impl<'load> DecodedFileConditions<'load> {
         if self.payload.is_none() && self.fabric.is_none() {
             return Ok(true);
         }
-        let evaluate = || match self.evaluation().advance_context(context, |_| false)? {
-            ConditionProgress::Complete(allowed) => Ok(allowed),
-            ConditionProgress::NeedsRegistry(_) => unreachable!("no pending registries"),
+        let evaluate = || {
+            let mut evaluation = self.evaluation();
+            let verdict = match evaluation.advance_context(context, &|_| false) {
+                Ok(ConditionProgress::Complete(allowed)) => Ok(allowed),
+                Ok(ConditionProgress::NeedsRegistry(_)) => {
+                    unreachable!("no pending registries")
+                }
+                Err(error) => Err(error),
+            };
+            (
+                verdict,
+                evaluation.nested_context_used.get().then(|| context.key()),
+            )
         };
         if !self.load.has_registered() {
-            return evaluate();
+            return evaluate().0;
         }
         let path = path();
         let path = if path.starts_with("data/") {
@@ -713,23 +746,29 @@ impl<'load> DecodedFileConditions<'load> {
         // Context-free answers are shared across candidate views. Cache the
         // result, not its loader's recovery policy.
         let reads_context = self.nodes.iter().any(Condition::reads_context);
-        let cell = state
-            .lock()
-            .unwrap()
-            .cache
-            .entry((
-                path.to_owned(),
-                // Both payloads, so a file's answer is cached per the pair it carries.
-                format!(
-                    "{}\n{}",
-                    self.payload.map(Value::to_string).unwrap_or_default(),
-                    self.fabric.map(Value::to_string).unwrap_or_default()
-                ),
-                if reads_context { context.key() } else { 0 },
-            ))
-            .or_default()
-            .clone();
-        cell.get_or_init(evaluate).clone()
+        let payload = format!(
+            "{}\n{}",
+            self.payload.map(Value::to_string).unwrap_or_default(),
+            self.fabric.map(Value::to_string).unwrap_or_default()
+        );
+        // A custom handler can reveal a context read only during evaluation. Keep
+        // its first answer with the context that produced it, then partition other
+        // views on demand. Never hold the diagnostics lock while calling a mod.
+        let mut partition = reads_context.then(|| context.key());
+        loop {
+            let cell = state
+                .lock()
+                .unwrap()
+                .cache
+                .entry((path.to_owned(), payload.clone(), partition))
+                .or_default()
+                .clone();
+            let (verdict, nested) = cell.get_or_init(evaluate);
+            if partition.is_some() || nested.is_none() || *nested == Some(context.key()) {
+                return verdict.clone();
+            }
+            partition = Some(context.key());
+        }
     }
 }
 
@@ -812,6 +851,21 @@ struct DecodeErrors<'a> {
     invalid: BTreeSet<String>,  // LOOKUP
 }
 
+impl DecodeErrors<'_> {
+    /// The one error naming every unknown ID and malformed node collected.
+    fn finish(self) -> Option<ConditionError> {
+        let mut invalid = self.invalid;
+        if !self.unknown.is_empty() {
+            invalid.insert(format!(
+                "unknown load conditions [{}]",
+                self.unknown.into_iter().collect::<Vec<_>>().join(", ") // ORDER-FREE: sorted keys
+            ));
+        }
+        (!invalid.is_empty())
+            .then(|| ConditionError::Invalid(invalid.into_iter().collect::<Vec<_>>().join("; "))) // ORDER-FREE: sorted keys
+    }
+}
+
 impl<'a> Condition<'a> {
     fn decode_list(
         payload: &'a Value,
@@ -826,18 +880,22 @@ impl<'a> Condition<'a> {
             .iter()
             .filter_map(|node| Self::decode(node, handlers, &mut errors))
             .collect();
-        if !errors.unknown.is_empty() {
-            errors.invalid.insert(format!(
-                "unknown load conditions [{}]",
-                errors.unknown.into_iter().collect::<Vec<_>>().join(", ") // ORDER-FREE: sorted keys
-            ));
+        match errors.finish() {
+            Some(error) => Err(error),
+            None => Ok(conditions),
         }
-        if !errors.invalid.is_empty() {
-            return Err(ConditionError::Invalid(
-                errors.invalid.into_iter().collect::<Vec<_>>().join("; "), // ORDER-FREE: sorted keys
-            ));
+    }
+
+    /// Decode one condition object for a handler's nested test, with the list decoder's
+    /// own reporting: an unknown or malformed node, including a child of `not`, `and` or
+    /// `or`, is an error even when a sibling would decide the result.
+    fn decode_one(node: &'a Value, handlers: Option<&'a Handlers>) -> Result<Self, ConditionError> {
+        let mut errors = DecodeErrors::default();
+        let condition = Self::decode(node, handlers, &mut errors);
+        if let Some(error) = errors.finish() {
+            return Err(error);
         }
-        Ok(conditions)
+        condition.ok_or_else(|| ConditionError::Invalid("load condition: missing type".into()))
     }
 
     fn decode(
@@ -1098,10 +1156,15 @@ impl<'a> Condition<'a> {
         &self,
         load: &LoadConditions,
         context: &Context,
-        missing_context: &mut Option<&'static str>,
+        missing_context: &Cell<Option<&'static str>>,
+        nested_context_used: &Cell<bool>,
+        depth: u8,
+        pending: &dyn Fn(&str) -> bool,
     ) -> Verdict {
-        let mut unavailable = |reason| {
-            missing_context.get_or_insert(reason);
+        let unavailable = |reason| {
+            if missing_context.get().is_none() {
+                missing_context.set(Some(reason));
+            }
             Ok(false)
         };
         Ok(match self {
@@ -1138,9 +1201,84 @@ impl<'a> Condition<'a> {
                 // The arguments are the node without the key that named the condition.
                 let mut args = node.as_object().cloned().unwrap_or_default();
                 args.remove(*key);
-                handler(&Value::Object(args)).map_err(ConditionError::Invalid)?
+                let lent = LentContext {
+                    load,
+                    context,
+                    missing_context,
+                    nested_context_used,
+                    depth,
+                    pending,
+                };
+                handler(&Value::Object(args), &lent).map_err(ConditionError::Invalid)?
             }
         })
+    }
+}
+
+/// Why a handler's nested test cannot answer: it reads a registry this staged load has
+/// not bound, and a handler cannot make the load wait for it.
+const NESTED_REGISTRY_PENDING: &str =
+    "a nested load condition reads a registry this load has not bound yet";
+
+/// The load's own evaluator, lent to one handler for the nested conditions in its
+/// arguments ([`mod_api::LoadConditionContext`]): the same handler table and the same
+/// context that test the file's own list.
+struct LentContext<'a> {
+    load: &'a LoadConditions,
+    context: &'a Context,
+    missing_context: &'a Cell<Option<&'static str>>,
+    nested_context_used: &'a Cell<bool>,
+    depth: u8,
+    pending: &'a dyn Fn(&str) -> bool,
+}
+
+impl mod_api::LoadConditionContext for LentContext<'_> {
+    fn test(&self, condition: &Value) -> Result<bool, mod_api::ConditionError> {
+        // A mod may synthesize a fresh condition on each call, so the JSON
+        // parser's nesting limit cannot bound the callback stack.
+        const MAX_NESTING: u8 = 16;
+        if self.depth >= MAX_NESTING {
+            return Err(mod_api::ConditionError::new(
+                "load condition nesting limit exceeded",
+            ));
+        }
+        self.nested_context_used.set(true);
+        let handlers = self
+            .load
+            .registered
+            .as_ref()
+            .map(|lookup| &lookup.0.handlers);
+        let node = if condition.get("type").is_none() && condition.get("condition").is_some() {
+            Condition::decode_fabric(condition, handlers).map_err(ConditionError::Invalid)
+        } else {
+            Condition::decode_one(condition, handlers)
+        }
+        .map_err(|error| mod_api::ConditionError::new(error.message()))?;
+        let mut evaluation = ConditionEvaluation {
+            load: self.load,
+            frames: vec![EvaluationFrame::Operand(&node)],
+            missing_context: Cell::new(None),
+            nested_context_used: Cell::new(false),
+            depth: self.depth + 1,
+        };
+        let progress = evaluation.advance_context(self.context, self.pending);
+        // A load that cannot answer the nested condition omits the enclosing file, as it
+        // does for the same condition in the file's own list.
+        if let Some(reason) = evaluation.missing_context.take() {
+            self.missing_context.set(Some(reason));
+        }
+        match progress {
+            Ok(ConditionProgress::Complete(answer)) => Ok(answer),
+            Ok(ConditionProgress::NeedsRegistry(_)) => {
+                self.missing_context.set(Some(NESTED_REGISTRY_PENDING));
+                Ok(false)
+            }
+            Err(ConditionError::MissingContext(reason)) => {
+                self.missing_context.set(Some(reason));
+                Ok(false)
+            }
+            Err(ConditionError::Invalid(message)) => Err(mod_api::ConditionError::new(message)),
+        }
     }
 }
 
@@ -1371,7 +1509,10 @@ mod tests {
     #[test]
     fn a_retained_candidate_does_not_reuse_an_answer_across_tag_views() {
         let tin = file(json!({"type": "neoforge:tag_empty", "tag": "c:ingots/tin"}));
-        let candidate = LoadConditions::new([]).with_lookup([("test:flag", |_: &Value| Ok(true))]);
+        let candidate = LoadConditions::new([]).with_lookup([(
+            "test:flag",
+            |_: &Value, _: &dyn mod_api::LoadConditionContext| Ok(true),
+        )]);
         let empty = candidate.with_tags([("minecraft:item", Vec::<(&str, bool)>::new())]);
         let with_tin = candidate.with_tags([("minecraft:item", vec![("c:ingots/tin", true)])]);
         assert!(empty.allows_file(&tin, "data/a/recipe/b.json"));
@@ -1380,9 +1521,10 @@ mod tests {
 
     #[test]
     fn malformed_builtin_operands_are_errors_before_testing() {
-        let conditions = LoadConditions::new([]).with_lookup([("test:unexpected", |_: &Value| {
-            panic!("tested before decode")
-        })]);
+        let conditions = LoadConditions::new([]).with_lookup([(
+            "test:unexpected",
+            |_: &Value, _: &dyn mod_api::LoadConditionContext| panic!("tested before decode"),
+        )]);
         for malformed in [
             json!({"type": "neoforge:feature_flags_enabled"}),
             json!({"type": "neoforge:feature_flags_enabled", "flags": null}),
@@ -1421,8 +1563,10 @@ mod tests {
 
     #[test]
     fn decided_branches_skip_handlers_and_unavailable_context() {
-        let conditions = LoadConditions::new([])
-            .with_lookup([("test:fail", |_: &Value| Err("handler was reached".into()))]);
+        let conditions = LoadConditions::new([]).with_lookup([(
+            "test:fail",
+            |_: &Value, _: &dyn mod_api::LoadConditionContext| Err("handler was reached".into()),
+        )]);
         let never = json!({"type":"neoforge:never"});
         let always = json!({"type":"neoforge:always"});
         let fail = json!({"type":"test:fail"});

@@ -859,6 +859,7 @@ fn live_slot_queries_read_live_siblings_limits_acting_armor_and_stale_handles() 
         id: "minecraft:generic_9x1",
         owner: "test",
         slots: 9,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -1105,6 +1106,7 @@ fn mod_menu_slot_queries_and_clicks_use_the_same_live_pickup_rule() {
         id: "minecraft:generic_9x1",
         owner: "test",
         slots: 9,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -1178,6 +1180,7 @@ fn cached_machine_menu_unhides_linked_slot_when_storage_binds() {
         id: "minecraft:generic_9x1",
         owner: "test",
         slots: 9,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -1355,6 +1358,7 @@ fn quick_move_routes_bound_linked_and_craft_result_slots() {
         id: "minecraft:generic_9x1",
         owner: "test",
         slots: 9,
+        player_slots: Vec::new(),
         player_inventory: true,
         player_equipment: false,
         data_slots: 0,
@@ -1504,3 +1508,90 @@ use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
 #[cfg(test)]
 use sunrise_gameplay_common::game::native_server::NativeServerGameExt1 as _;
+
+#[cfg(test)]
+#[test]
+#[ignore = "daily"]
+fn machine_click_writes_the_mapped_container_slot() {
+    use crate::game::native_guest_turn_tests::with_guests_at;
+    use sunrise_core::prepared_test_support::{SERVER_INPUTS, WORLDGEN_INPUTS};
+    use sunrise_level::containers::{ModMenuType, with_mod_menu_block_slots};
+    use sunrise_protocol::packets::play::ContainerClick;
+
+    const MAP: &[Option<usize>] = &[Some(1), Some(2), Some(0)];
+    static MENU: ModMenuType = ModMenuType {
+        id: "minecraft:generic_9x1",
+        owner: "test",
+        slots: MAP.len(),
+        data_slots: 0,
+        player_slots: Vec::new(),
+        player_inventory: true,
+        player_equipment: false,
+        owned_slots: None,
+        results: Vec::new(),
+        inputs: Vec::new(),
+        crafting: None,
+        links: None,
+    };
+    let root = crate::prepared_test_root::prepared_root(&[
+        WORLDGEN_INPUTS,
+        SERVER_INPUTS,
+        &["movement-properties.nbt"],
+    ]);
+    with_guests_at(root, |game| {
+        game.with_turn(|game, lp| {
+            with_mod_menu_block_slots([(MENU.id, MAP)], || {
+                let stack = |name, count| Some(ItemStack::new(name, count));
+                let other = stack("minecraft:dirt", 1);
+                open_live_rules_fixture(
+                    game,
+                    lp,
+                    &MENU,
+                    vec![other.clone(), None, stack("minecraft:stone", 4)],
+                );
+                let hub = &mut game.server.lan.as_mut().unwrap().hub;
+                let guest = hub.guest(12).unwrap();
+                let key = guest.player;
+                let window = guest.menu.as_ref().unwrap().window;
+                *game
+                    .server
+                    .players
+                    .get_mut(key)
+                    .unwrap()
+                    .parts()
+                    .items
+                    .carried = stack("minecraft:stone", 3);
+                let click = ContainerClick {
+                    container: window,
+                    state: 0,
+                    slot: 1,
+                    button: 0,
+                    input: 0,
+                    changed: Vec::new(),
+                    carried: None,
+                };
+                assert_eq!(game.lan_machine_click(lp, 12, &click), Some(true));
+                assert_eq!(
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .get(&(1, 64, 1))
+                        .unwrap()
+                        .slots(),
+                    [other, None, stack("minecraft:stone", 7)]
+                );
+                assert!(
+                    game.server
+                        .players
+                        .get(key)
+                        .unwrap()
+                        .view()
+                        .items
+                        .carried
+                        .is_none()
+                );
+            })
+        })
+    });
+}

@@ -165,6 +165,29 @@ impl Ai {
     }
 }
 impl Mob {
+    /// `Entity.canSpawnSprintParticle` on both sides, including the rabbit and iron golem overrides.
+    pub fn can_spawn_sprint_particle(
+        &mut self,
+        base: &EntityBase,
+        synced: MobSyncedRef<'_>,
+    ) -> bool {
+        match self.species() {
+            Species::Rabbit => false,
+            Species::IronGolem => {
+                base.velocity.horizontal_distance_squared() > f64::from(2.500_000_3e-7_f32)
+                    && self.random.next_int_bound(5).expect("positive bound") == 0
+            }
+            _ => {
+                synced.sprinting()
+                    && !base.flags.contains(BaseFlags::IN_WATER)
+                    && !self.extra.spectator
+                    && synced.pose() != crate::store::base::EntityPose::Crouching
+                    && (self.first_tick || !base.flags.contains(BaseFlags::IN_LAVA))
+                    && synced.alive()
+            }
+        }
+    }
+
     /// `LivingEntity.getCurrentSwingDuration`: 6 ticks unless a swing set its own.
     pub fn swing_duration(&self) -> i32 {
         if self.ai.swing_duration > 0 {
@@ -744,6 +767,11 @@ pub struct InsidePause {
 /// A point where the tick needs the owning game before it can continue.
 #[derive(Debug)]
 pub enum Pause {
+    RunningEffects {
+        pos: [i32; 3],
+        state: sunrise_world::registry::BlockStateId,
+        known_speed: Vec3,
+    },
     Consumption {
         decision: super::fox::Consumption,
     },
@@ -1060,6 +1088,24 @@ fn settle_hostless(
     start: Option<OldLiving>,
 ) -> TickProgress {
     match pause {
+        Pause::RunningEffects {
+            state, known_speed, ..
+        } => {
+            if w.facts.get(state).render_shape != crate::blocks::RenderShape::Invisible {
+                consume_sprint_offsets(&mut m.random);
+            }
+            resume_after_running_effects(
+                m,
+                base,
+                synced,
+                w,
+                level,
+                events,
+                known_speed,
+                None,
+                start,
+            )
+        }
         Pause::Stab { .. } => resume_after_stab_at(m, base, synced, w, level, events, None, start),
         Pause::Consumption { decision } => {
             super::fox::apply_consumption(&decision, w, m, base, synced, events);
@@ -1205,6 +1251,39 @@ fn tick_until_pause(
     )
 }
 
+/// The server discards sprint dust after evaluating both offsets on the runner's stream.
+pub fn consume_sprint_offsets(random: &mut impl RandomSource) {
+    random.next_double();
+    random.next_double();
+}
+pub(super) fn resume_after_running_effects(
+    m: &mut Mob,
+    base: &mut EntityBase,
+    synced: &mut MobSyncedWork,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    events: &mut Vec<MobEvent>,
+    known_speed: Vec3,
+    movement: Option<&mut Option<MobMovement>>,
+    start: Option<OldLiving>,
+) -> TickProgress {
+    if base.is_removed() || synced.pending_removal().is_some() {
+        return TickProgress::Complete(false);
+    }
+    let progress = base_tick::after_running_effects(m, base, synced, w, level, events);
+    finish_base_progress(
+        m,
+        base,
+        synced,
+        w,
+        level,
+        events,
+        progress,
+        known_speed,
+        movement,
+        start,
+    )
+}
 fn finish_base_progress(
     m: &mut Mob,
     base: &mut EntityBase,
@@ -1218,6 +1297,11 @@ fn finish_base_progress(
     start: Option<OldLiving>,
 ) -> TickProgress {
     match progress {
+        BaseTick::RunningEffects { pos, state } => TickProgress::Paused(Pause::RunningEffects {
+            pos,
+            state,
+            known_speed,
+        }),
         BaseTick::Done => after_base_tick(
             m,
             base,

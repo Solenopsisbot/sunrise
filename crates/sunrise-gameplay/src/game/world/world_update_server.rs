@@ -13,14 +13,39 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         wait: bool,
     ) -> Result<()> {
+        let (_, refusal) = self.server_update_world_counted(lp, wait)?;
+        if let Some(error) = refusal {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// A rejected entity snapshot holds its column, but other columns can still leave.
+    pub(in crate::game) fn server_update_world_counted(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        wait: bool,
+    ) -> Result<(u32, Option<std::io::Error>)> {
+        // Listeners must not start a second sweep while this plan is being committed.
+        let running = std::mem::replace(&mut self.server.world_update_running, true);
+        let dropped = self.server_update_world_pass(lp, wait);
+        self.server.world_update_running = running;
+        dropped
+    }
+
+    fn server_update_world_pass(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        wait: bool,
+    ) -> Result<(u32, Option<std::io::Error>)> {
         let dim = lp.common.lv.dim();
         self.ask_edited_light_emission(lp, dim);
         sunrise_level::spans::time("tick_pregen", || self.tick_pregen(lp));
         if self.defer_chunk_disk_save() {
             return if wait {
-                self.admit_level_save(lp)
+                self.admit_level_save(lp).map(|_| (0, None))
             } else {
-                Ok(())
+                Ok((0, None))
             };
         }
         self.prune_disabled_async_chunk_requests(lp);
@@ -150,10 +175,11 @@ impl crate::game::ServerGame<'_> {
                 .retain(|p, _| !unloaded_columns.contains(&(p.0 >> 4, p.2 >> 4)));
         }
         sunrise_level::spans::time("sync_tick_chunks", || self.sync_tick_chunks(lp));
-        match saved? {
-            (_, _, Some(refusal)) => Err(refusal.into()),
-            _ => Ok(()),
-        }
+        let (_, _, refusal) = saved?;
+        Ok((
+            u32::try_from(unloaded_columns.len()).unwrap_or(u32::MAX),
+            refusal,
+        ))
     }
 
     /// K11.O candidates for this level's entity chunk snapshots after ownership suppression, with refused chunks removed from `chunks`; none for an unbound folder, and an error when ownership cannot be read, so no unfiltered snapshot publishes.

@@ -9,6 +9,14 @@ pub fn declared_fluid_interactions() -> &'static [crate::__private::RegisteredFl
     installed().map_or(&[], |installed| &installed.fluid_interactions)
 }
 
+/// Whether this fluid has a FluidPart subscribing to `hook`.
+pub fn fluid_listens(hook: HookId, fluid: &str) -> bool {
+    has_scoped_hook(hook)
+        && parts(hook, "fluid routing")
+            .for_hook(hook)
+            .is_some_and(|table| !table.fluid(|| Some(fluid)).is_empty())
+}
+
 impl HookParts {
     pub(crate) fn fluid<'k>(
         &self,

@@ -9,15 +9,16 @@ use sunrise_command::{
 };
 
 /// The argument kinds a native usage may name, each with a [`parser`]; `resource:<registry>`,
-/// the bounded `integer(min,max)` and `long(min,max)` ([`bounded_parser`]) and `mod_id` come on
-/// top.
-pub(in crate::game) const KINDS: [&str; 23] = [
+/// the bounded `integer(min,max)`, `long(min,max)`, `number(min,max)` and `float(min,max)`
+/// ([`bounded_parser`]) and `mod_id` come on top.
+pub(in crate::game) const KINDS: [&str; 24] = [
     "word",
     "string",
     "text",
     "integer",
     "long",
     "number",
+    "float",
     "boolean",
     "player",
     "game_profile",
@@ -153,6 +154,14 @@ pub fn parser(kind: &str) -> Option<(&'static str, Value, ArgType)> {
                 max: f64::MAX,
             },
         ),
+        "float" => (
+            "brigadier:float",
+            Value::Null,
+            ArgType::Float {
+                min: f32::MIN,
+                max: f32::MAX,
+            },
+        ),
         "boolean" => ("brigadier:bool", Value::Null, ArgType::Bool),
         "game_profile" => ("minecraft:game_profile", Value::Null, ArgType::GameProfile),
         "entity" | "entities" | "player" | "players" => {
@@ -208,52 +217,141 @@ pub fn parser(kind: &str) -> Option<(&'static str, Value, ArgType)> {
     })
 }
 
-/// The parser and properties of a bounded number kind, `integer(min,max)` or `long(min,max)`,
-/// where either bound may be left empty (`integer(0,)`): Brigadier's
-/// `IntegerArgumentType.integer(min, max)` and `LongArgumentType.longArg(min, max)`. `None` for
-/// any other kind; the reason for one that names `integer(` or `long(` but does not parse.
-pub fn bounded_parser(kind: &str) -> Option<Result<(&'static str, Value), String>> {
-    let (name, bounds) = kind.strip_suffix(')')?.split_once('(')?;
-    let integer = match name {
-        "integer" => true,
-        "long" => false,
-        _ => return None,
-    };
-    Some(declared_bounds(kind, integer, bounds))
+/// A bounded number kind: Brigadier's `IntegerArgumentType`, `LongArgumentType`,
+/// `DoubleArgumentType` (named `number`) and `FloatArgumentType`.
+#[derive(Clone, Copy)]
+enum Bounded {
+    Integer,
+    Long,
+    Double,
+    Float,
 }
 
-/// The `min,max` of a bounded number kind, each an `i32` for `integer` and an `i64` for `long`.
+impl Bounded {
+    /// The kind a bounded usage names before its `(min,max)`.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "integer" => Self::Integer,
+            "long" => Self::Long,
+            "number" => Self::Double,
+            "float" => Self::Float,
+            _ => return None,
+        })
+    }
+
+    /// The Brigadier parser the kind goes to clients as.
+    fn parser(self) -> &'static str {
+        match self {
+            Self::Integer => "brigadier:integer",
+            Self::Long => "brigadier:long",
+            Self::Double => "brigadier:double",
+            Self::Float => "brigadier:float",
+        }
+    }
+}
+
+/// The parser and properties of a bounded number kind, `integer(min,max)`, `long(min,max)`,
+/// `number(min,max)` or `float(min,max)`, where either bound may be left empty
+/// (`number(0,)`): Brigadier's `IntegerArgumentType.integer(min, max)`,
+/// `LongArgumentType.longArg(min, max)`, `DoubleArgumentType.doubleArg(min, max)` and
+/// `FloatArgumentType.floatArg(min, max)`. `None` for any other kind; the reason for one that
+/// names a bounded kind but does not parse.
+pub fn bounded_parser(kind: &str) -> Option<Result<(&'static str, Value), String>> {
+    let (name, bounds) = kind.strip_suffix(')')?.split_once('(')?;
+    let bounded = Bounded::named(name)?;
+    Some(declared_bounds(kind, bounded, bounds))
+}
+
+/// The `min,max` of a bounded number kind, each read as its kind's own number.
 fn declared_bounds(
     kind: &str,
-    integer: bool,
+    bounded: Bounded,
     bounds: &str,
 ) -> Result<(&'static str, Value), String> {
-    let bound = |text: &str| -> Result<Option<i64>, String> {
-        if text.is_empty() {
-            return Ok(None);
-        }
-        let value = match integer {
-            true => text.parse::<i32>().map(i64::from),
-            false => text.parse::<i64>(),
-        };
-        value
-            .map(Some)
-            .map_err(|_| format!("`{kind}`: `{text}` is not a bound of that kind"))
-    };
     let (min, max) = bounds
         .split_once(',')
         .ok_or_else(|| format!("`{kind}` is not `(min,max)` bounds"))?;
-    let (min, max) = (bound(min)?, bound(max)?);
-    if let (Some(min), Some(max)) = (min, max)
+    let properties = match bounded {
+        Bounded::Integer => {
+            let integer = |text: &str| read_bound(kind, text, |text| text.parse::<i32>().ok());
+            let (min, max) = ordered(kind, integer(min)?, integer(max)?)?;
+            number_properties(true, min.map(i64::from), max.map(i64::from))
+        }
+        Bounded::Long => {
+            let long = |text: &str| read_bound(kind, text, |text| text.parse::<i64>().ok());
+            let (min, max) = ordered(kind, long(min)?, long(max)?)?;
+            number_properties(false, min, max)
+        }
+        Bounded::Double => {
+            let double = |text: &str| {
+                read_bound(kind, text, |text| {
+                    text.parse::<f64>().ok().filter(|value| value.is_finite())
+                })
+            };
+            let (min, max) = ordered(kind, double(min)?, double(max)?)?;
+            real_properties(-f64::MAX, f64::MAX, min, max)
+        }
+        Bounded::Float => {
+            let float = |text: &str| {
+                read_bound(kind, text, |text| {
+                    text.parse::<f32>().ok().filter(|value| value.is_finite())
+                })
+            };
+            let (min, max) = ordered(kind, float(min)?, float(max)?)?;
+            real_properties(
+                -f64::from(f32::MAX),
+                f64::from(f32::MAX),
+                min.map(f64::from),
+                max.map(f64::from),
+            )
+        }
+    };
+    Ok((bounded.parser(), properties))
+}
+
+/// One textual bound, `None` when it is left empty.
+fn read_bound<T>(
+    kind: &str,
+    text: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
+    match text.is_empty() {
+        true => Ok(None),
+        false => parse(text)
+            .map(Some)
+            .ok_or_else(|| format!("`{kind}`: `{text}` is not a bound of that kind")),
+    }
+}
+
+/// A maximum below the minimum is refused, whatever the kind's number.
+fn ordered<T: PartialOrd>(
+    kind: &str,
+    min: Option<T>,
+    max: Option<T>,
+) -> Result<(Option<T>, Option<T>), String> {
+    if let (Some(min), Some(max)) = (&min, &max)
         && max < min
     {
         return Err(format!("`{kind}`: the maximum is below the minimum"));
     }
-    let parser = match integer {
-        true => "brigadier:integer",
-        false => "brigadier:long",
-    };
-    Ok((parser, number_properties(integer, min, max)))
+    Ok((min, max))
+}
+
+/// `DoubleArgumentInfo` / `FloatArgumentInfo`'s properties: a bound is written only when it is
+/// not the type's own extreme (`min != -Double.MAX_VALUE`, `max != Double.MAX_VALUE`), so
+/// `number(,)` is the bare `number`.
+fn real_properties(low: f64, high: f64, min: Option<f64>, max: Option<f64>) -> Value {
+    let mut properties = serde_json::Map::new();
+    if let Some(min) = min.filter(|&min| min != low) {
+        properties.insert("min".into(), min.into());
+    }
+    if let Some(max) = max.filter(|&max| max != high) {
+        properties.insert("max".into(), max.into());
+    }
+    match properties.is_empty() {
+        true => Value::Null,
+        false => Value::Object(properties),
+    }
 }
 
 /// `IntegerArgumentInfo` / `LongArgumentInfo`'s properties: a bound is written only when it is not
@@ -312,6 +410,30 @@ fn long_bounds(node: &Value) -> (i64, i64) {
     (
         properties["min"].as_i64().unwrap_or(i64::MIN),
         properties["max"].as_i64().unwrap_or(i64::MAX),
+    )
+}
+
+/// A validated `brigadier:double` node's bounds, `double`'s extremes where its properties leave
+/// one out.
+fn double_bounds(node: &Value) -> (f64, f64) {
+    let properties = &node["properties"];
+    (
+        properties["min"].as_f64().unwrap_or(f64::MIN),
+        properties["max"].as_f64().unwrap_or(f64::MAX),
+    )
+}
+
+/// A validated `brigadier:float` node's bounds, `float`'s extremes where its properties leave one
+/// out.
+fn float_bounds(node: &Value) -> (f32, f32) {
+    let properties = &node["properties"];
+    (
+        properties["min"]
+            .as_f64()
+            .map_or(f32::MIN, |min| min as f32),
+        properties["max"]
+            .as_f64()
+            .map_or(f32::MAX, |max| max as f32),
     )
 }
 
@@ -486,6 +608,14 @@ pub fn argument_type(node: &Value, arguments: &CommandArguments) -> ArgType {
         let (min, max) = long_bounds(node);
         return ArgType::Long { min, max };
     }
+    if node["parser"] == "brigadier:double" {
+        let (min, max) = double_bounds(node);
+        return ArgType::Double { min, max };
+    }
+    if node["parser"] == "brigadier:float" {
+        let (min, max) = float_bounds(node);
+        return ArgType::Float { min, max };
+    }
     KINDS
         .into_iter()
         .filter_map(parser)
@@ -506,6 +636,57 @@ mod tests {
         assert_eq!(properties, Value::Null, "the parser takes no properties");
         assert!(matches!(ty, ArgType::Identifier), "{ty:?}");
         assert!(KINDS.contains(&"id"));
+    }
+
+    #[test]
+    fn bounded_doubles_and_floats_carry_brigadier_bounds() {
+        let (id, properties) = bounded_parser("number(4.9e-324,10000)")
+            .expect("a bounded kind")
+            .expect("valid bounds");
+        assert_eq!(id, "brigadier:double");
+        assert_eq!(properties, json!({"min": 4.9e-324, "max": 10000.0}));
+        assert_eq!(
+            bounded_parser("number(0,)").unwrap().unwrap(),
+            ("brigadier:double", json!({"min": 0.0}))
+        );
+        assert_eq!(
+            bounded_parser("number(,)").unwrap().unwrap(),
+            ("brigadier:double", Value::Null),
+            "both extremes are left out, as DoubleArgumentInfo does"
+        );
+        assert_eq!(
+            bounded_parser("float(0,2)").unwrap().unwrap(),
+            ("brigadier:float", json!({"min": 0.0, "max": 2.0}))
+        );
+        assert_eq!(
+            bounded_parser(&format!("float({},)", f32::MIN))
+                .unwrap()
+                .unwrap(),
+            ("brigadier:float", Value::Null)
+        );
+        assert!(bounded_parser("number").is_none());
+        let (id, kind_properties, ty) = parser("float").expect("the float kind has a parser");
+        assert_eq!((id, kind_properties), ("brigadier:float", Value::Null));
+        match ty {
+            ArgType::Float { min, max } => assert_eq!((min, max), (f32::MIN, f32::MAX)),
+            other => panic!("float is {other:?}"),
+        }
+        let refusal = |kind: &str| bounded_parser(kind).expect("a bounded kind").unwrap_err();
+        assert!(refusal("number(10,1)").contains("maximum is below the minimum"));
+        assert!(refusal("number(a,)").contains("`a` is not a bound of that kind"));
+        assert!(
+            refusal("number(NaN,1)").contains("`NaN` is not a bound of that kind"),
+            "the tree holds bounds as JSON numbers"
+        );
+        assert!(
+            refusal("number(0,inf)").contains("`inf` is not a bound of that kind"),
+            "the tree holds bounds as JSON numbers"
+        );
+        assert!(
+            refusal("float(0,1e300)").contains("`1e300` is not a bound of that kind"),
+            "a float bound beyond f32 must not become an infinity"
+        );
+        assert!(refusal("float(2)").contains("is not `(min,max)` bounds"));
     }
 
     #[test]

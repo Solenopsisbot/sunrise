@@ -66,7 +66,7 @@ pub trait Notes {
 
 - A block's own item-use behaviour on both sides: attach a `BlockPart` and implement
   `use_item_on(host: HostSide, event) -> Option<InteractionResult>`. `event.state` keys the per-state
-  table; `event.click` carries the level, position, hit, hand, stack and player. `Some` replaces
+  table; `event.click` carries the level, position, hit, hand, stack, player and whether they sneak. `Some` replaces
   the template's `Block.useItemOn`: `Success` predicts a client swing, `SuccessServer` and `Consume`
   consume without a client swing, `Pass`/`Fail` let the item try its `useOn`, and `TryWithEmptyHand`
   tries the block's `useWithoutItem` on the main hand only. `None` leaves the template in charge.
@@ -77,7 +77,7 @@ pub trait Notes {
   `UseItemOnBlockEvent`. `event.phase` is `UsePhase::Block` just before the block's item method/Part,
   or `ItemAfterBlock` just before the item's `use_on` method/Part. It fires only after that phase's
   sneak, `use_block`/`use_item`, cooldown and other eligibility gates select it. `event.click`
-  (`BlockClick`) supplies the dimension, hit, hand, stack and player. Return `Flow::Cancel` to
+  (`BlockClick`) supplies the dimension, hit, hand, stack, player and whether they sneak. Return `Flow::Cancel` to
   skip that phase's Part and template, using `*event.cancellation_result` as the phase's result
   (default `TryWithEmptyHand`); a main-hand block-phase TRY can still run the empty method.
   `UsePhase::ItemBeforeBlock` fires first, before the item's `on_item_use_first` Part and before
@@ -364,7 +364,13 @@ pub trait Notes {
   blocks can share a type. Server and client use its declared identity; `block_entity` supplies only initial data.
   `block_entity_update_tag` gives what clients get of one (`BlockEntity.getUpdateTag`, read from the block entity
   alone): it is asked when a chunk holding it is sent and when its block changes, and the client merges it into the
-  copy's `nbt`. A saved chunk sent past the view distance asks it on its own thread. Read its borrowed `entity.nbt()`
+  copy's `nbt`. Its `event.level` is the handle of the level the block entity is in, and the hook's read-only host is
+  the chunk-send boundary's: `level.game_time(host)`, `level.day_time(host)`,
+  `host.tick_rate_is_frozen()`, `host.on(...)`, `host.config_dir()`, and the load-owned item, block, effect and fluid
+  keys and their canonical ids answer (so `stack.to_nbt(host)` encodes an item into the tag), while reads that need
+  the level's live host refuse. The pass state is refreshed before every send and broadcast pass, and each level is
+  encoded in its own pass, so a parked dimension's entities ask with that dimension's handle, not the owner's. Read
+  its borrowed `entity.nbt()`
   or project individual slots with `entity.copy_item_slot(slot)`; a refused stack does not suppress the tag callback. Keep it to what clients show (a machine running, its facing, a tank's level), not a menu's progress:
   menus have their own data slots. `block_entity_data_received` notices merged client data with a `Chunk` or `UpdatePacket` source; empty chunk tags and absent packet tags are silent, while empty packet compounds notify. Related `IBlockEntityExtension.onDataPacket` and `handleUpdateTag` perform loading, not this post-merge notice; they are not counterparts.
 

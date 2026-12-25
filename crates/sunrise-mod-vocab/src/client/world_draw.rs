@@ -1,4 +1,5 @@
-//! Untextured, unlit geometry submitted for one world view.
+//! Unlit geometry submitted for one world view: plain-coloured and atlas-textured quads, lines
+//! and labels.
 
 /// Whether world geometry is hidden by nearer world surfaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +59,47 @@ impl WorldQuad {
     pub fn new(corners: [[f64; 3]; 4], color: u32, depth: WorldDepth) -> Self {
         Self {
             corners,
+            color,
+            depth,
+        }
+    }
+}
+
+/// A two-sided, unlit quad showing an atlas sprite, with a texture coordinate per corner.
+/// Corners run top left, bottom left, bottom right, top right as seen from the front; alpha
+/// blends without writing depth.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+// no wire: local world sprite quad submission.
+pub struct WorldSpriteQuad {
+    /// Four world-space corners in blocks, before camera subtraction.
+    pub corners: [[f64; 3]; 4],
+    /// Each corner's texture coordinate in `sprite`'s own square, one per corner in the order
+    /// of `corners`: 0 to 1 is the sprite once, and past that the atlas's texels continue past
+    /// the sprite.
+    pub uv: [[f32; 2]; 4],
+    /// The sprite's name in the game's atlas, as
+    /// [`BlockEntityDrawContext::quad`](crate::BlockEntityDrawContext::quad) takes it:
+    /// `block/stone`, `mymod:block/casing`.
+    pub sprite: String,
+    /// Packed 0xAARRGGBB color, including alpha.
+    pub color: u32,
+    /// Occlusion behavior.
+    pub depth: WorldDepth,
+}
+impl WorldSpriteQuad {
+    /// Describe a sprite quad; the draw context validates it when submitting the batch.
+    pub fn new(
+        sprite: impl Into<String>,
+        corners: [[f64; 3]; 4],
+        uv: [[f32; 2]; 4],
+        color: u32,
+        depth: WorldDepth,
+    ) -> Self {
+        Self {
+            corners,
+            uv,
+            sprite: sprite.into(),
             color,
             depth,
         }
@@ -648,6 +690,7 @@ mod tests {
         let _ = <WorldDepth as Local<_>>::assert_local;
         let _ = <WorldLine as Local<_>>::assert_local;
         let _ = <WorldQuad as Local<_>>::assert_local;
+        let _ = <WorldSpriteQuad as Local<_>>::assert_local;
         let _ = <NameTagOptions as Local<_>>::assert_local;
     }
 

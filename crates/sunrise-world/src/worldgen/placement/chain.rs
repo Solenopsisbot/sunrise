@@ -171,7 +171,19 @@ impl FeaturePlacer {
         origin: [i32; 3],
         feature: impl FnMut(&mut C, &mut R, [i32; 3]) -> Result<bool, E>,
     ) -> Result<bool, FeaturePlacementError<E>> {
-        self.place_control(modifiers, context, random, origin, None, feature)
+        self.place_with_top(modifiers, context, random, origin, None, feature)
+    }
+    /// [`Self::place_with_context`] with optional `top` feature for `minecraft:biome` (`None`: missing top feature).
+    pub fn place_with_top<C: PlacementContext, R: RandomSource, E>(
+        &mut self,
+        modifiers: &[PlacementModifier],
+        context: &mut C,
+        random: &mut R,
+        origin: [i32; 3],
+        top: Option<FeatureIdentity>,
+        feature: impl FnMut(&mut C, &mut R, [i32; 3]) -> Result<bool, E>,
+    ) -> Result<bool, FeaturePlacementError<E>> {
+        self.place_control(modifiers, context, random, origin, top, feature)
     }
     /// Set the root placed feature only for this invocation's modifier queries.
     /// Nested feature callbacks receive the original world, so their own plain
@@ -185,7 +197,7 @@ impl FeaturePlacer {
         top_feature: FeatureIdentity,
         feature: impl FnMut(&mut C, &mut R, [i32; 3]) -> Result<bool, E>,
     ) -> Result<bool, FeaturePlacementError<E>> {
-        self.place_control(
+        self.place_with_top(
             modifiers,
             context,
             random,

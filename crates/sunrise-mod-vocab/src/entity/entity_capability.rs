@@ -1,6 +1,7 @@
 //! Entity capabilities (arismoko/horizon#41 §7): what a mod registers for an entity type to
 //! answer a capability, such as [`ENTITY_ITEMS`], beside the game's own (NeoForge's
 //! `Capabilities.Item.ENTITY`). A player's inventory is the game's own answer for a player.
+use crate::content::resource::transfer_amount;
 use crate::{
     Capability, ComponentId, Direction, EnergyHandler, EntityRef, EquipmentSlot, FluidResource,
     Host, ItemPlace, ItemResource, Overanswered, PREVENT_ARMOR_CHANGE, ResourceHandler, ServerHost,
@@ -157,18 +158,20 @@ impl ResourceHandler<ItemResource> for ContainerItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         self.place(host, index)?.resource(host)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.place(host, index)
-            .map_or(0, |place| place.amount(host))
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            self.place(host, index)
+                .map_or(0, |place| place.amount(host)),
+        )
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> i64 {
         match self.place(host, index) {
-            Some(_) => resource.map_or(u32::MAX, |item| max_stack(host, item)),
+            Some(_) => resource.map_or(i64::MAX, |item| i64::from(max_stack(host, item))),
             None => 0,
         }
     }
@@ -250,16 +253,18 @@ impl ResourceHandler<ItemResource> for LivingEquipment {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         self.place(host, index)?.resource(host)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.place(host, index)
-            .map_or(0, |place| place.amount(host))
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            self.place(host, index)
+                .map_or(0, |place| place.amount(host)),
+        )
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> i64 {
         let Some(slot) = self.slot(host, index) else {
             return 0;
         };
@@ -274,8 +279,8 @@ impl ResourceHandler<ItemResource> for LivingEquipment {
             {
                 0
             }
-            Some(_) => resource.map_or(1, |item| max_stack(host, item).min(1)),
-            None => resource.map_or(u32::MAX, |item| max_stack(host, item)),
+            Some(_) => resource.map_or(1, |item| i64::from(max_stack(host, item).min(1))),
+            None => resource.map_or(i64::MAX, |item| i64::from(max_stack(host, item))),
         }
     }
     fn insert_at(
@@ -292,7 +297,7 @@ impl ResourceHandler<ItemResource> for LivingEquipment {
         let Some(place) = self.place(host, index) else {
             return Ok(0);
         };
-        let limit = self.capacity(host, index, Some(resource));
+        let limit = transfer_amount(self.capacity(host, index, Some(resource)));
         fill(host, tx, &place, resource, amount, limit)
     }
     fn extract_at(
@@ -409,16 +414,18 @@ impl ResourceHandler<ItemResource> for PlayerItems {
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         self.place(host, index)?.resource(host)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        self.place(host, index)
-            .map_or(0, |place| place.amount(host))
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            self.place(host, index)
+                .map_or(0, |place| place.amount(host)),
+        )
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
+    ) -> i64 {
         match index
             .checked_sub(MAIN)
             .and_then(|armour| ARMOUR.get(armour))
@@ -429,9 +436,9 @@ impl ResourceHandler<ItemResource> for PlayerItems {
                 0
             }
             // `ArmorSlot.getMaxStackSize`.
-            Some(_) => resource.map_or(1, |item| max_stack(host, item).min(1)),
+            Some(_) => resource.map_or(1, |item| i64::from(max_stack(host, item).min(1))),
             _ if index > OFF_HAND => 0,
-            _ => resource.map_or(u32::MAX, |item| max_stack(host, item)),
+            _ => resource.map_or(i64::MAX, |item| i64::from(max_stack(host, item))),
         }
     }
     fn insert_at(
@@ -448,7 +455,7 @@ impl ResourceHandler<ItemResource> for PlayerItems {
         let Some(place) = self.place(host, index) else {
             return Ok(0);
         };
-        let limit = self.capacity(host, index, Some(resource));
+        let limit = transfer_amount(self.capacity(host, index, Some(resource)));
         fill(host, tx, &place, resource, amount, limit)
     }
     fn extract_at(

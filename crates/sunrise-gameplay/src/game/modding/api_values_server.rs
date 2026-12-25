@@ -123,10 +123,34 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
+/// Cached send-boundary config so steady-state send passes refresh with zero allocations.
+pub(in crate::game) struct SendConfigCache {
+    config: sunrise_sim::lan::chunks::ModSendConfig,
+    settings_raw: sunrise_gameplay_common::game::native_hooks::mod_settings::SharedSettings,
+    wanted_disabled: Vec<String>,
+    code_switches: Option<std::sync::Arc<sunrise_gameplay_common::game::mods::CodeSwitches>>,
+    required_builtins: Vec<String>,
+    restart_bound_hosts: Vec<String>,
+}
+
+fn set_matches_slice(set: &std::collections::BTreeSet<String>, cached: &[String]) -> bool {
+    set.len() == cached.len() && set.iter().zip(cached.iter()).all(|(a, b)| a == b)
+}
+
+fn opt_arc_eq<T>(a: &Option<std::sync::Arc<T>>, b: &Option<std::sync::Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl crate::game::ServerGame<'_> {
+    /// Dispatch `block_entity_update_tag` (`BlockEntity.getUpdateTag`) with a stack `ChunkSendHost`.
     pub(in crate::game::server_side) fn api_block_entity_update_tag(
         pos: [i32; 3],
         entity: &sunrise_level::containers::ModBlockEntity,
+        boundary: sunrise_sim::lan::chunks::ModSendBoundary<'_>,
         tag: &mut Option<sunrise_core::nbt::Compound>,
     ) {
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityUpdateTag) {
@@ -134,11 +158,134 @@ impl crate::game::ServerGame<'_> {
         }
         let data =
             sunrise_gameplay_common::game::native_hooks::ResidentReadBlockEntity::stored(entity);
-        sunrise_gameplay_common::game::native_hooks::native_block_entity_update_tag(
-            pos,
-            mod_api::BlockEntityDataView::new(&data),
-            tag,
+        let host = sunrise_gameplay_common::game::native_hooks::ChunkSendHost::from_send_boundary(
+            boundary,
         );
+        sunrise_gameplay_common::game::native_hooks::NativeHookHost { host: &host }
+            .native_block_entity_update_tag(
+                pos,
+                mod_api::BlockEntityDataView::new(&data),
+                boundary.pass.level,
+                tag,
+            );
+    }
+
+    /// Plain `Copy` pass state for `block_entity_update_tag` in the active turn, or `None` if unsubscribed.
+    pub(in crate::game) fn encoder_send_level(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+    ) -> Option<sunrise_sim::lan::chunks::ModSendLevel> {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityUpdateTag) {
+            return None;
+        }
+        let epoch = self.common.native_lifecycle.epoch()?;
+        let level = self.level_ref(epoch, lp.common.lv.dim().key());
+        Some(sunrise_sim::lan::chunks::ModSendLevel {
+            level,
+            game_time: self.common.level_data.game_time,
+            day_time: self.common.day_time(&lp.common.lv),
+            tick_frozen: self.common.clock.frozen(),
+            server_tick_deadline: self.server.server_tick_deadline,
+        })
+    }
+
+    /// Refresh the cached read-only host config only when config, settings, or mod switches changed.
+    fn refresh_send_config_cache(&mut self) {
+        let wanted = &self.server.settings.mods.disabled;
+        let mods = &self.common.mods;
+        let dist = sunrise_level::runtime_env::runtime_environment::try_get().map_or_else(
+            || {
+                if self.common.options.execution_role
+                    == sunrise_gameplay_common::execution_role::ExecutionRole::DedicatedServer
+                {
+                    mod_api::Dist::DedicatedServer
+                } else {
+                    mod_api::Dist::Client
+                }
+            },
+            |env| env.dist(),
+        );
+        if let Some(cache) = self.server.mod_send_config.as_mut() {
+            cache.config.dist = dist;
+            if !std::sync::Arc::ptr_eq(&cache.config.config_dir, &self.common.config_root) {
+                cache.config.config_dir = self.common.config_root.clone();
+            }
+            if !std::sync::Arc::ptr_eq(&cache.settings_raw, &self.common.native_settings) {
+                cache.settings_raw = self.common.native_settings.clone();
+                cache.config.settings = Some(std::sync::Arc::new(
+                    sunrise_gameplay_common::game::native_hooks::SendSettingsLookup(
+                        self.common.native_settings.clone(),
+                    ),
+                ));
+            }
+            let switches_same = set_matches_slice(wanted, &cache.wanted_disabled)
+                && opt_arc_eq(&mods.code_switches, &cache.code_switches)
+                && set_matches_slice(&mods.required_builtins, &cache.required_builtins)
+                && set_matches_slice(&mods.restart_bound_hosts, &cache.restart_bound_hosts);
+            if !switches_same {
+                let (effective, _) = mods.reconcile_code_switches(wanted);
+                cache.config.disabled_mods =
+                    effective.into_iter().map(String::into_boxed_str).collect();
+                cache.wanted_disabled = wanted.iter().cloned().collect();
+                cache.code_switches = mods.code_switches.clone();
+                cache.required_builtins = mods.required_builtins.iter().cloned().collect();
+                cache.restart_bound_hosts = mods.restart_bound_hosts.iter().cloned().collect();
+            }
+            return;
+        }
+        let (effective, _) = mods.reconcile_code_switches(wanted);
+        let settings: std::sync::Arc<dyn sunrise_sim::lan::chunks::ModSettingLookup> =
+            std::sync::Arc::new(
+                sunrise_gameplay_common::game::native_hooks::SendSettingsLookup(
+                    self.common.native_settings.clone(),
+                ),
+            );
+        self.server.mod_send_config = Some(SendConfigCache {
+            config: sunrise_sim::lan::chunks::ModSendConfig {
+                dist,
+                config_dir: self.common.config_root.clone(),
+                disabled_mods: effective.into_iter().map(String::into_boxed_str).collect(),
+                settings: Some(settings),
+            },
+            settings_raw: self.common.native_settings.clone(),
+            wanted_disabled: wanted.iter().cloned().collect(),
+            code_switches: mods.code_switches.clone(),
+            required_builtins: mods.required_builtins.iter().cloned().collect(),
+            restart_bound_hosts: mods.restart_bound_hosts.iter().cloned().collect(),
+        });
+    }
+
+    /// Refresh a detached/borrowed encoder's send level and shared host config before encoding.
+    pub(in crate::game) fn sync_chunk_encoder_send_level(
+        &mut self,
+        lp: &crate::game::server_side::ServerTurn,
+        encoder: &mut sunrise_sim::lan::chunks::ChunkEncoder,
+    ) {
+        let Some(send) = self.encoder_send_level(lp) else {
+            return;
+        };
+        self.refresh_send_config_cache();
+        encoder.set_send_level(send);
+        if let Some(cache) = self.server.mod_send_config.as_ref() {
+            encoder.sync_send_config(&cache.config);
+        }
+    }
+
+    /// Refresh the LAN encoder's send level and shared host config before a send pass.
+    pub fn sync_encoder_send_level(&mut self, lp: &crate::game::server_side::ServerTurn) {
+        if self.server.lan.is_none() {
+            return;
+        }
+        let Some(send) = self.encoder_send_level(lp) else {
+            return;
+        };
+        self.refresh_send_config_cache();
+        if let Some(host) = self.server.lan.as_mut() {
+            host.hub.encoder.set_send_level(send);
+            if let Some(cache) = self.server.mod_send_config.as_ref() {
+                host.hub.encoder.sync_send_config(&cache.config);
+            }
+        }
     }
 }
 

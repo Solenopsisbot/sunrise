@@ -9,7 +9,9 @@ pub trait Hooks {
     /// each reduction so far (armor, enchantments, mob effects). Change its
     /// `new_damage` to change what is inflicted before absorption, not what `lastHurt` remembers
     /// for the cooldown. Set its post-attack invulnerability ticks to change the cooldown itself,
-    /// or use `add_reduction_modifier` for subsequent stages (such as `Reduction::Absorption`).
+    /// call `set_should_cause_side_effects` to toggle fresh-hit side effects (blocking effects or
+    /// hurt-animation broadcast, `markHurt`, knockback, and hurt/death sounds), or use
+    /// `add_reduction_modifier` for subsequent stages (such as `Reduction::Absorption`).
     /// The setters refuse negative damage, NaN damage and negative ticks without changing the hit.
     /// Pre fires for players, mobs and the ender dragon; a wolf whose armor takes the hit and
     /// armor stands do not fire it. The host is the hit's (`HitHost`): its blocks, random and own

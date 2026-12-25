@@ -35,11 +35,10 @@ use sunrise_protocol::{
 use sunrise_world::component_value::consume_effects::Admitted;
 use sunrise_world::native_load_context::LoopContext;
 
-/// Unique across reconnects and server instances in this process, even when
-/// the protocol's container id wraps back to the same number.
 static NEXT_MENU_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-fn menu_generation() -> u64 {
+/// Allocate an opening identity unique across server and client menus, reconnects and reused window ids in this process.
+pub fn next_menu_generation() -> u64 {
     let mut generation = NEXT_MENU_GENERATION.load(Ordering::Relaxed);
     loop {
         let next = generation
@@ -447,6 +446,8 @@ pub struct Guest {
     pub next_window: i32,
     /// Identity of the current menu, distinct even when a window id is reused.
     pub menu_generation: u64,
+    /// Window zero has no container record. Its data ends when another window opens.
+    pub(super) inventory_attachments: Option<Box<sunrise_mod_runtime::attachments::Attachments>>,
     /// An unfinished drag in the inventory menu.
     pub drag: Option<(u8, Vec<usize>)>,
     /// `ServerPlayer.postEffectsDirty`.
@@ -567,10 +568,53 @@ impl Guest {
         self.next_window
     }
 
+    /// Read the attachment map of the active menu opening `window`/`opening`, never leaking a prior opening's map.
+    pub fn menu_attachments(
+        &self,
+        window: i32,
+        opening: u64,
+    ) -> Result<
+        Option<&sunrise_mod_runtime::attachments::Attachments>,
+        sunrise_mod_runtime::attachments::AttachmentError,
+    > {
+        if !self.current_opening(window, opening) {
+            return Err(sunrise_mod_runtime::attachments::AttachmentError::MissingHolder);
+        }
+        Ok(match &self.menu {
+            Some(menu) => menu.attachments.as_deref(),
+            None => self.inventory_attachments.as_deref(),
+        })
+    }
+    fn current_opening(&self, window: i32, opening: u64) -> bool {
+        self.menu_generation == opening
+            && match &self.menu {
+                Some(menu) => menu.window == window,
+                None => window == 0 && self.open_carried_sent.is_none(),
+            }
+    }
+    /// Materialize the map only on the matching opening.
+    pub fn menu_attachments_mut(
+        &mut self,
+        window: i32,
+        opening: u64,
+    ) -> Option<&mut sunrise_mod_runtime::attachments::Attachments> {
+        if !self.current_opening(window, opening) {
+            return None;
+        }
+        let slot = match &mut self.menu {
+            Some(menu) => &mut menu.attachments,
+            None => &mut self.inventory_attachments,
+        };
+        Some(slot.get_or_insert_with(Default::default))
+    }
+    pub(super) fn renew_menu_generation(&mut self) {
+        self.menu_generation = next_menu_generation();
+        self.inventory_attachments = None;
+    }
     /// Allocate the next protocol window and a non-reusable menu identity.
     pub fn next_menu_window(&mut self, player: &mut PlayerParts<'_>) -> i32 {
         self.next_container_counter();
-        self.menu_generation = menu_generation();
+        self.renew_menu_generation();
         *player.inactive_inventory_carried = player.items.carried.take();
         self.open_carried_sent = Some((self.next_window, None));
         self.next_window
@@ -586,6 +630,7 @@ impl Guest {
         let native = self.native_menu.clone();
         let window = self.next_window;
         let generation = self.menu_generation;
+        let inventory_attachments = self.inventory_attachments.clone();
         let inactive = player.inactive_inventory_carried.clone();
         let sent = self.open_carried_sent.clone();
         move |guest, parts| {
@@ -593,6 +638,7 @@ impl Guest {
             guest.native_menu = native;
             guest.next_window = window;
             guest.menu_generation = generation;
+            guest.inventory_attachments = inventory_attachments;
             *parts.inactive_inventory_carried = inactive;
             guest.open_carried_sent = sent;
         }
@@ -891,7 +937,8 @@ impl Guest {
             dimension: "minecraft:overworld".into(),
             menu: None,
             next_window: 0,
-            menu_generation: menu_generation(),
+            menu_generation: next_menu_generation(),
+            inventory_attachments: None,
             drag: None,
             post_effects_dirty: true,
             advancements_sent: false,
@@ -1225,6 +1272,14 @@ impl Guest {
             self.menu_sent[slot] = player.menu_slot(slot);
         }
     }
+    /// The same for a mod menu type's declared `player_slots`: each `Inventory` index as the
+    /// inventory menu numbers it.
+    pub fn declared_player_slots_told(&mut self, player: PlayerPartsRef<'_>, indices: &[usize]) {
+        for &index in indices {
+            let slot = super::menu::inventory_menu_slot(index);
+            self.menu_sent[slot] = player.menu_slot(slot);
+        }
+    }
     /// `ServerPlayer.drop(boolean)`: `setRemoteSlot` on the selected hotbar
     /// slot of the open menu (the inventory menu without one) records what the
     /// dropping client already predicted, so the next broadcast sends the slot
@@ -1239,9 +1294,9 @@ impl Guest {
             .cloned()
             .flatten();
         if let Some(m) = self.menu.as_mut()
-            && m.player_slots() != 0
+            && m.inventory_slots() != 0
         {
-            let at = m.size + 27 + player.selected;
+            let at = m.size + m.declared_player_slots() + 27 + player.selected;
             if m.sent.len() <= at {
                 m.sent.resize(at + 1, None);
             }
@@ -1369,6 +1424,92 @@ mod tests {
             10,
         );
         (guest, slab)
+    }
+
+    #[test]
+    fn a_menu_openings_attachments_are_its_own_and_go_when_it_ends() {
+        use mod_api::Holder;
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        let (mut guest, mut slab) = guest_at([0.5, 64.0, 0.5]);
+        let inventory = guest.menu_generation;
+        let holder = Holder::Menu {
+            window: 0,
+            opening: inventory,
+        };
+        PAGE.set(guest.menu_attachments_mut(0, inventory).unwrap(), holder, 5)
+            .unwrap();
+        assert_eq!(
+            PAGE.get(guest.menu_attachments_mut(0, inventory).unwrap(), holder),
+            Ok(5)
+        );
+
+        // Another window of the opening, and another player, read nothing of it.
+        assert!(guest.menu_attachments_mut(4, inventory).is_none());
+        let (mut other, _) = guest_at([0.5, 64.0, 0.5]);
+        other.menu_generation = inventory;
+        assert_eq!(
+            PAGE.get_existing(other.menu_attachments_mut(0, inventory).unwrap(), holder),
+            Ok(None)
+        );
+
+        // A new inventory opening starts empty.
+        guest.renew_menu_generation();
+        let replaced = guest.menu_generation;
+        assert!(guest.menu_attachments(0, replaced).unwrap().is_none());
+        assert_eq!(
+            guest.menu_attachments(0, inventory).unwrap_err(),
+            sunrise_mod_runtime::attachments::AttachmentError::MissingHolder
+        );
+        assert_eq!(
+            PAGE.get_existing(
+                guest.menu_attachments_mut(0, replaced).unwrap(),
+                Holder::Menu {
+                    window: 0,
+                    opening: replaced,
+                }
+            ),
+            Ok(None)
+        );
+        assert!(guest.menu_attachments_mut(0, inventory).is_none());
+
+        // Transactional replacement rollback restores the previous opening's attachments.
+        PAGE.set(
+            guest.menu_attachments_mut(0, replaced).unwrap(),
+            Holder::Menu {
+                window: 0,
+                opening: replaced,
+            },
+            9,
+        )
+        .unwrap();
+        let restore = guest.menu_before_replacement(slab.view(guest.player).unwrap());
+        let mut player = slab.parts(guest.player).unwrap();
+        let _ = guest.next_menu_window(&mut player);
+        assert!(guest.inventory_attachments.is_none());
+        restore(&mut guest, &mut player);
+        assert_eq!(
+            PAGE.get_existing(
+                guest.menu_attachments_mut(0, replaced).unwrap(),
+                Holder::Menu {
+                    window: 0,
+                    opening: replaced,
+                }
+            ),
+            Ok(Some(9))
+        );
+
+        // Opening a new menu window immediately retires the prior opening's map.
+        let _ = guest.next_menu_window(&mut player);
+        assert!(guest.inventory_attachments.is_none());
+        assert!(guest.menu_attachments_mut(0, replaced).is_none());
     }
 
     #[test]

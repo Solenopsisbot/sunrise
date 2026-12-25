@@ -764,7 +764,8 @@ published shape, is read without a call. It reverses the rule above for those bl
 
 `event.query` is a `CollisionQuery`, vanilla's `EntityCollisionContext` as it was when the query
 was made: `entity()` (the entity's id, `None` for the empty, position and cache contexts),
-`kind()`, `is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
+`kind()` (an item, a projectile, a player, another living entity or anything else),
+`is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
 `is_above(shape, pos, default)`, `is_holding_item(item)` and `can_stand_on_fluid(above, fluid)`;
 and `dimension()`, the dimension id of the level the query is in (the `level` vanilla's
 `getCollisionShape` gets), `None` only for a query a mod built by hand.
@@ -780,9 +781,9 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
 - **Every query.** A part is asked for every query that meets an opted-in state, as vanilla asks
   `getCollisionShape` for every block of every sweep. A step-up retry or a second sweep asks
   again, and a change to the mod's own state inside a tick is seen by the next query.
-- **Not the selection shape.** The outline a player targets is the declared shape or the one the
-  block entity publishes; this part is never asked for it, so a block can be solid and
-  unselectable, or passable and selectable.
+- **Separate collision and selection shapes.** `collision_shape` is never asked for the selection
+  outline, the interaction shape or the camera clip; `outline_shape` (below) answers selection
+  outlines independently, so a block can be solid and unselectable, or passable and selectable.
 - **No re-entry.** The query holds the entity's state from before the move, and a collision query
   made inside the callback gets the empty-context answer, never a nested call.
 - **No `Host`.** A move holds the level's collision data and cannot lend a `Host`, as for
@@ -803,6 +804,33 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
   returns an error to its caller without changing the answer.
 - **Cost.** Nothing for a block without such a part. An opted-in block costs one call per
   query that meets it.
+
+A block part can likewise answer a per-query selection outline shape, as vanilla's
+`BlockBehaviour.getShape(state, level, pos, context)` does: `BlockPart::outline_shape(level,
+event)` takes a scoped read-only `LevelSide` host for the queried level (`LevelSide::Server` or
+`LevelSide::Client`), the same `CollisionQuery` (carrying `entity()`, `kind()`,
+`is_holding_item(item)`, `is_descending()`, `is_above(...)`, `can_stand_on_fluid(...)`, and
+`dimension()`), and `shape: &mut Option<VoxelShape>`.
+
+- **Ordering and fallback.** `*event.shape = Some(shape)` replaces the block's selection outline
+  for this query; `None` keeps the block-entity-published, class-keyed (`outline_context_shapes`)
+  or declared outline.
+- **Scoped read host.** `level` reads live block states, fluids, light, tags, and resident block
+  entities on the side making the query without loading chunks. Keep the answer pure and consistent
+  between client and server.
+- **Who asks.** Selection ray traces on both client and server (`clip_ray`, client view raycast),
+  the drawn block highlight outline, `LevelRef::clip` with `ClipBlock::Outline`, and
+  `LevelRef::visit_block_shape` with `BlockShapeKind::Outline` (empty context). Cancelling the
+  highlight draw stays on `block_highlight`; `outline_shape` answers what is targeted and outlined,
+  not the draw pass.
+- **Unchanged channels.** Interaction shapes (`interaction_shapes`) and camera-clip / visual shapes
+  (`ClipBlock::Visual`, `BlockShapeKind::Visual`) keep their existing rules and never ask
+  `outline_shape`. Entity collision sweeps never ask `outline_shape` (those ask `collision_shape`).
+- **No re-entry and faults.** An outline query made inside the callback gets the empty-context
+  answer, never a nested call. A Part that panics loses only that invocation's answer without being
+  disabled; earlier answers stand and later Parts still run.
+- **Cost.** Nothing for a block without a subscribing part. An opted-in block costs one call per
+  selection or outline query, never per entity movement sweep.
 
 #### Items
 
@@ -1367,6 +1395,9 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
     `selector`, `nbt`, `object`). It is the API's own `Text`, so nothing about it is load-bound and no client
     re-decodes it: a snapshot carries the component, and a component the codec refuses fails the entry as
     `DatapackDecodeError::InvalidVanillaValue` at its field's path.
+  `BlockState` and `RuleTest` (vanilla's `BlockState.CODEC` and `RuleTest.CODEC`) are a [configured
+  feature](world/feature-types.md)'s kinds: its config decodes them against the feature catalog's block
+  bindings, so a registry entry that declares one is refused at load.
 
 A dispatch over a variant registry is how a serializer another mod writes joins one. The library mod declares the
 registry and publishes the key and the type, the declaring mod names the key, and any mod registers a variant with
@@ -1570,6 +1601,23 @@ allocate a block's saved item slots.
 { "slots": 9, "data_slots": 2, "results": [7, 8], "inputs": [0, 1] }
 ```
 
+A block's menu can also name, for each menu slot, which slot of the block's container it shows:
+an optional `block_slots` array with one entry per menu slot, each a container slot index or
+`null` for a slot the mod backs itself. It lets the menu's `slots` differ from the container's,
+as a machine menu that shows a component's two slots before its own three does:
+
+```json
+{ "slots": 5, "block_slots": [null, null, 0, 1, 2] }
+```
+
+Every named container slot must exist in the container the block declares, and none may repeat.
+The menu keeps its `slots` count; the engine saves the container's own slots as `Items`, so the
+file's named slots stay the Java list's. A menu slot left `null` is the mod's: `MenuRef::back_slots`
+fills those slots in menu order with `MenuSlotPlace` values (`HeldItem`, `EntityItems` or a
+`PlaceProvider`'s `Mod` place) after the menu opens, and those slots are written through that
+storage, not the block entity. Without `block_slots`, a block's menu must have the container's
+own slot count, and every menu slot is that container slot.
+
 A status or control screen that has no item slots at all can omit the player inventory group too:
 
 ```json
@@ -1587,12 +1635,24 @@ only what equips there and one at a time, armour with Curse of Binding stays on 
 plays the equip sound. A shift-click from the inventory tries the container first, then puts an equippable
 stack on, as `InventoryMenu` does: to its empty armour slot, else to an empty off hand; one from the armour or
 off hand goes to the inventory. The screen places them with `armor_x`/`armor_y` and `offhand_x`/`offhand_y`
-([screens](client/screens.md)). Only a block's menu shows them: `player.open_mod_menu` refuses such a type
-with `PlayerEquipmentWithoutBlock`.
+([screens](client/screens.md)). They show on a block's menu and on `player.open_mod_menu`'s blockless
+open alike; a blockless menu moves nothing until its slots are backed, as its other slots do.
 
 ```json
 { "slots": 4, "player_equipment": true }
 ```
+A menu whose own slots *are* the opening player's, as Mekanism's module tweaker has, declares `player_slots`: an
+ordered list of the player's `Inventory` indices (0..36 the inventory, 36..40 the armour from feet to head, 40 the
+off hand). Each entry becomes a menu slot over that index, after the container slots and before `player_inventory`'s
+group. The slot is display-only (`Slot.mayPickup` and `mayPlace` false): a click selects it, and nothing is taken or
+placed. `slots` may be 0, and a menu that shows only these sets `"player_inventory": false`; `player_inventory` and
+`player_equipment` stay the movable whole-group shortcuts. Indices must be 0..=40 and unique; a bad list is refused at
+load. The screen places them with the rest of the menu's slots ([screens](client/screens.md)).
+
+```json
+{ "slots": 0, "player_inventory": false, "player_slots": [39, 38, 37, 36, 0, 1, 2, 3, 4, 5, 6, 7, 8, 40] }
+```
+
 The `data_slots` count is separate from `slots`. Larger declarations can be stored on the server,
 but each sync packet retains its index range: 0 through 32,767 for a block-backed menu and
 0 through 65,535 for the negotiated blockless payload.
@@ -1610,8 +1670,9 @@ use `[]`) to leave ordinary slots as `Storage`. The role does not change which i
 a slot accepts or how clicks and item transfers work.
 
 It is the menu type `<id>:<name>`, with its network id after vanilla's. A mod block's container opens it when its
-`menu` names it with as many slots ([native mods](native-mods.md), `r.block_container(&block, container)`). The menu holds
-its slots, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
+`menu` names it with as many slots, or with `block_slots` naming where each container slot sits ([native mods](native-mods.md),
+`r.block_container(&block, container)`). The menu holds
+its slots, then the opening player's declared `player_slots`, then the player's 36 if `player_inventory` is on, then their armour and off hand if `player_equipment` is. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 block entity container's faces and insertion rules, not the menu's `inputs` list. A block-backed menu syncs the block entity's
 `data` (16-bit on the network, as vanilla's). A [blockless menu](world/machine-menu-data.md#blockless-status-menus)
@@ -1781,6 +1842,24 @@ Spawn modifiers also apply to those biomes: `add_spawns` appends `spawners` (one
 (`energy_budget` and `charge`) for its `entity_types`, and `remove_spawn_costs` removes them. Entity type selectors
 accept an id, `#tag`, list of ids, or NeoForge's `any`, `or`, `and` or `not`.
 
+`sunrise:add_spawns_from` derives spawners from the biome's own table instead of listing them: each spawner in the
+biome's `monster` category whose type is `parent` (an entity type id or a `#tag`) gets a copy for `child`, appended
+after it, with the weight multiplied by `weight_percentage` and the group size by `size_percentage`, each rounded up
+as Mekanism's baby spawns do (`Mth.ceil`). It reads the category as the additions before it, a data pack's or
+another mod's included, left it, so a mod that changes what a biome spawns is followed without listing the biome.
+A creature-only parent has nothing in `monster` to copy:
+
+```json
+{
+  "type": "sunrise:add_spawns_from",
+  "biomes": "#minecraft:is_overworld",
+  "parent": "minecraft:creeper",
+  "child": "mymod:baby_creeper",
+  "weight_percentage": 0.2,
+  "size_percentage": 0.5
+}
+```
+
 Carver modifiers edit the biome's `carvers`: `add_carvers` appends `carvers` (an id or a list of ids) that it lacks, and
 `remove_carvers` takes them out. They read the root's `worldgen/carvers.json` for the ids that exist, so a carver a
 data pack adds is not known to them, and carver tags are not read. NeoForge's docs call these legacy carvers: noise
@@ -1877,14 +1956,16 @@ load. Climate sets apply only to `biomes`, not `features`.
 ```
 
 A code mod declares the same modifiers without a file: `Registrar::declare_biome_modifier(path, modifier)` takes a
-`BiomeModifier` (its `biomes`, and an operation: `AddFeatures`, `RemoveFeatures`, `AddSpawns`, `RemoveSpawns`,
+`BiomeModifier` (its `biomes`, and an operation: `AddFeatures`, `RemoveFeatures`, `AddSpawns`, `AddSpawnsFrom`,
+`RemoveSpawns`,
 `AddSpawnCosts`, `RemoveSpawnCosts`, `AddCarvers`, `RemoveCarvers` or `ModifyBiome`, whose `Option` fields are the
 values above). `BiomeModifier::json` renders it as the file above, so a declared modifier and
 a shipped one are applied by the same code, in the same order (additions first, then removals, then modifications, mods in dispatch
 order, declarations in registration order). A bare path uses the declaring mod's namespace, while an explicit valid
 `namespace:path` keeps its namespace. A malformed id, a repeated id, an empty list, a name that is not namespaced, an
 unknown generation step, a spawner of weight 0 or with its smallest group above its largest, a spawn cost that is not
-finite, a climate number that is not finite, a colour above 0xFFFFFF and a temperature modifier other than `none` or
+finite, a climate number that is not finite, a spawn percentage that is not finite or negative, a colour above 0xFFFFFF
+and a temperature modifier other than `none` or
 `frozen` refuse the mods at startup, naming the mod.
 Declared modifiers apply when the world loads, through the same content loader as file modifiers, to both the
 generator and the game's biome table, including when no data pack is enabled.

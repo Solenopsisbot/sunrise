@@ -1,0 +1,3 @@
+ids = ["method:GeneralTypesRegistrar::declare_general_entity", "type:GeneralEntityTypeDeclaration"]
+why = "A general entity type can declare its eye height (EntityType.Builder.eyeHeight) and the item a middle-click picks (Entity.getPickResult). A type that declares no eye height keeps vanilla's EntityDimensions.defaultEyeHeight, height * 0.85F exactly; a type that names no pick item picks nothing, as a plain Entity does. The registration signature and the declaration's wire layout change."
+migrate = "Pass eye_height right after height (Some(0.6), or None for vanilla's fraction) and pick_item right after pickable (Some(\"mymod:balloon\"), or None) in declare_general_entity, and set eye_height and pick_item on a GeneralEntityTypeDeclaration literal."

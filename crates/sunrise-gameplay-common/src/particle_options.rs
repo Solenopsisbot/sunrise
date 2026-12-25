@@ -221,7 +221,7 @@ mod tests {
             ("strength".into(), Tag::Int(231)),
         ]);
         let options = custom_particle_options(&Tag::Compound(fields.clone())).unwrap();
-        let (typed, _) = options.typed_particle.unwrap();
+        let typed = options.typed_particle.unwrap();
         assert_eq!(
             mod_api::__private::encode_particle_map(&typed).unwrap(),
             fields

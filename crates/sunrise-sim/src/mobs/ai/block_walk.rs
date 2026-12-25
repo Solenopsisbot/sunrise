@@ -447,6 +447,22 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
         hurt
     }
 
+    /// `Entity.lavaHurt`: skips fire-immune mobs, deals 4.0 `minecraft:lava` damage, and pushes the burn sound with its own random on a landed non-silent hit.
+    fn lava_hurt(&mut self) -> bool {
+        if self.m.fire_immune() || !self.hurt_with_source("minecraft:lava", 4.0, None, None) {
+            return false;
+        }
+        if !self.synced.silent() {
+            self.events.push(MobEvent::Sound(
+                "entity.generic.burn",
+                self.base.position().components(),
+                0.4,
+                2.0 + self.m.random.next_float() * 0.4,
+            ));
+        }
+        true
+    }
+
     fn set_block(&mut self, _pos: [i32; 3], _state: mod_api::BlockState) -> bool {
         false
     }
@@ -500,17 +516,7 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
                 self.hurt_with_source("minecraft:in_fire", damage, None, None);
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if !self.m.fire_immune()
-                    && self.hurt_with_source("minecraft:lava", 4.0, None, None)
-                    && !self.synced.silent()
-                {
-                    self.events.push(MobEvent::Sound(
-                        "entity.generic.burn",
-                        self.base.position().components(),
-                        0.4,
-                        2.0 + self.m.random.next_float() * 0.4,
-                    ));
-                }
+                self.lava_hurt();
             }
         }
     }
@@ -560,13 +566,21 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         from: Vec3,
         to: Vec3,
     ) -> bool {
-        crate::entities::swept_fluid_contact(
-            self.w.world,
-            self.w.fluid_tables,
-            at,
-            self.bounds_at(from),
-            to.subtract(from),
-        )
+        let kind = self.w.fluid_tables.fluid(self.block(at)).kind();
+        let listens = match kind.declared_mod_fluid() {
+            Some(fluid) => crate::block_contact::HOOKS
+                .get()
+                .is_some_and(|hooks| (hooks.fluid_inside_listens)(fluid)),
+            None => kind != sunrise_world::fluid::FluidKind::Empty,
+        };
+        listens
+            && crate::entities::swept_fluid_contact(
+                self.w.world,
+                self.w.fluid_tables,
+                at,
+                self.bounds_at(from),
+                to.subtract(from),
+            )
     }
     fn fluid_inside(
         &mut self,
@@ -574,10 +588,26 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         _: i32,
         effects: &mut mod_api::InsideEffects,
     ) -> Result<(), ()> {
-        crate::block_contact::queue_fluid_effects(
-            effects,
-            self.w.fluid_tables.fluid(self.block(at)).kind(),
-        );
+        let kind = self.w.fluid_tables.fluid(self.block(at)).kind();
+        // Dispatch mod fluid parts where vanilla runs `FluidState.entityInside`, in the cell's shared collector.
+        if let Some(fluid) = kind.declared_mod_fluid()
+            && let Some(hooks) = crate::block_contact::HOOKS.get()
+            && (hooks.fluid_inside_listens)(fluid)
+            && let Some(dimension) = crate::block_contact::current_level()
+        {
+            (hooks.fluid_inside_fire)(
+                crate::block_contact::StepLevel::Server(self.level),
+                dimension,
+                crate::block_contact::FluidInside {
+                    entity: self.base.id.get() as i32,
+                    kind: &self.m.kind.id,
+                    fluid,
+                    position: at,
+                },
+                effects,
+            );
+        }
+        crate::block_contact::queue_fluid_effects(effects, kind);
         Ok(())
     }
     fn entity_inside(

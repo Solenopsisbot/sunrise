@@ -653,6 +653,39 @@ pub fn resume_after_register_behaviors(
     )
 }
 
+/// Resume after the supporting block answered the running effect with the current navigation owner.
+pub fn resume_after_running_effects(
+    mobs: &mut impl MobRows,
+    key: EntityKey,
+    w: &MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    known_speed: sunrise_core::geometry::Vec3,
+    events: &mut Vec<super::MobEvent>,
+    movement: &mut Option<super::ai::MobMovement>,
+) -> super::ai::TickProgress {
+    tick_with(
+        mobs,
+        key,
+        w,
+        level,
+        events,
+        |m, base, synced, w, level, events| {
+            let progress = super::ai::resume_after_running_effects(
+                m,
+                base,
+                synced,
+                w,
+                level,
+                events,
+                known_speed,
+                Some(movement),
+                None,
+            );
+            settle(m, base, synced.read(), w, progress)
+        },
+    )
+}
+
 /// Resume after equipment detection with the current navigation owner.
 pub fn resume_after_equipment(
     mobs: &mut impl MobRows,

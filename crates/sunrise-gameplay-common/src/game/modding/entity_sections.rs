@@ -248,6 +248,10 @@ impl mod_api::prelude::KeysHost for LiveSectionHost {
         None
     }
 
+    fn block_entity_types_of(&self, _: mod_api::BlockKey) -> Vec<mod_api::BlockEntityTypeKey> {
+        Vec::new()
+    }
+
     fn block_keys(&self) -> Vec<mod_api::BlockKey> {
         Vec::new()
     }
@@ -715,6 +719,7 @@ use crate::game::native_hooks::entity_entering_section::GameHooks as _;
 mod tests {
     use super::LiveSectionHost;
     use mod_api::prelude::ClientRenderClientHost;
+    use mod_api::{BlockTintDataError, ClientHost};
 
     #[test]
     fn live_section_host_fluid_look_returns_none_without_panicking() {
@@ -722,5 +727,15 @@ mod tests {
         let stack =
             mod_api::FluidStack::new(mod_api::__private::parts_installation::fluid_key(0), 1000);
         assert_eq!(host.fluid_look(&stack), None);
+    }
+
+    #[test]
+    fn live_section_host_refuses_set_block_tint_data_with_unavailable() {
+        let mut live = LiveSectionHost::new(None, true);
+        let host: &mut dyn ClientHost = &mut live;
+        assert_eq!(
+            host.set_block_tint_data([0, 64, 0], &[0x12_3456]),
+            Err(BlockTintDataError::Unavailable)
+        );
     }
 }

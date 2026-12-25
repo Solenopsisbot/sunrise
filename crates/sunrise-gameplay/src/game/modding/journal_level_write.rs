@@ -212,27 +212,8 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
         let [x, y, z] = pos;
         let mut collected = Vec::new();
         if self.at.g.level_rules().block_drops {
-            self.at.g.journal_block_loot_random(&mut *self.at.lp);
-            // First access to container loot can fill the inventory and consume its loot table.
+            self.journal_drop_inputs(pos);
             let key = (x, y, z);
-            if self.at.lp.common.lv.world.block_entities.contains_key(&key)
-                && self
-                    .at
-                    .lp
-                    .common
-                    .lv
-                    .world
-                    .chunks
-                    .get(&(x >> 4, z >> 4))
-                    .and_then(|chunk| chunk.saved.as_ref())
-                    .is_some_and(|saved| saved.pending_loot.contains_key(&key))
-            {
-                self.at.g.journal_attachments(
-                    &mut *self.at.lp,
-                    sunrise_mod_runtime::attachments::Holder::BlockEntity(pos),
-                );
-            }
-            self.at.g.ensure_stateful_entity_table(&mut *self.at.lp);
             let at = sunrise_core::position::BlockPos::new(x, y, z);
             let (kept, items, orbs) =
                 self.at
@@ -259,6 +240,64 @@ impl<'g, 'a> JournalLevelWrite<'g, 'a> {
             }
         }
         collected
+    }
+
+    fn journal_drop_inputs(&mut self, pos: [i32; 3]) {
+        let [x, y, z] = pos;
+        self.at.g.journal_block_loot_random(&mut *self.at.lp);
+        // First access to container loot can fill the inventory and consume its loot table.
+        let key = (x, y, z);
+        if self.at.lp.common.lv.world.block_entities.contains_key(&key)
+            && self
+                .at
+                .lp
+                .common
+                .lv
+                .world
+                .chunks
+                .get(&(x >> 4, z >> 4))
+                .and_then(|chunk| chunk.saved.as_ref())
+                .is_some_and(|saved| saved.pending_loot.contains_key(&key))
+        {
+            self.at.g.journal_attachments(
+                &mut *self.at.lp,
+                sunrise_mod_runtime::attachments::Holder::BlockEntity(pos),
+            );
+        }
+        self.at.g.ensure_stateful_entity_table(&mut *self.at.lp);
+    }
+
+    /// `Block.dropResources` of `old` at `pos` inside the transaction, rolled and kept instead of
+    /// popped: the stacks and the experience, with `doTileDrops` answered as if it were on when
+    /// `ignore_do_tile_drops`. The random draws and any container loot it consumes are journalled,
+    /// so an abort restores them; nothing spawns at commit.
+    pub(in crate::game::server_side) fn collect_block_drops(
+        &mut self,
+        pos: [i32; 3],
+        old: BlockStateId,
+        tool: Option<&sunrise_items::items::ItemStack>,
+        breaker: Option<mod_api::EntityRef>,
+        ignore_do_tile_drops: bool,
+    ) -> (Vec<sunrise_items::items::ItemStack>, u32) {
+        let [x, y, z] = pos;
+        if !ignore_do_tile_drops && !self.at.g.level_rules().block_drops {
+            return (Vec::new(), 0);
+        }
+        self.journal_drop_inputs(pos);
+        let key = (x, y, z);
+        let at = sunrise_core::position::BlockPos::new(x, y, z);
+        self.at
+            .g
+            .with_level_access(self.at.lp, false, |b, level, ticks| {
+                level.drop_tool = Some((key, tool.cloned()));
+                level.drop_entity = breaker;
+                level.drop_breaker_at = breaker.map(|_| at);
+                let Some(state) = b.dropped_state(level, ticks, at, old, ignore_do_tile_drops)
+                else {
+                    return (Vec::new(), 0);
+                };
+                level.collect_drop_resources(at, state, ignore_do_tile_drops)
+            })
     }
 
     fn queue_teleport(
@@ -633,6 +672,7 @@ impl LevelWriteHost for JournalLevelWrite<'_, '_> {
             &options,
             state,
             |id| registry.state(id).is_some(),
+            GameItems::items(&*self.at.g),
             std::slice::from_ref(&at),
             spread,
             speed,

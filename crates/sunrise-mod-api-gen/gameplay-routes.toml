@@ -265,6 +265,12 @@ kind = "shared_trait"
 lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
 
+[host.client."EntityIdentityBackend::entity_is_part"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."EntityIdentityBackend::entity_kind"]
 borrow = "shared"
 kind = "shared_trait"
@@ -617,6 +623,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.client."KeysBackend::damage_type_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.client."KeysBackend::effect_category"]
 borrow = "shared"
 kind = "common"
@@ -668,6 +679,11 @@ kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
 
 [host.client."KeysHost::block_key"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.client."KeysHost::block_entity_types_of"]
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
@@ -855,6 +871,12 @@ kind = "shared_trait"
 lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
 
+[host.client."LevelEntitiesBackend::level_entity_by_network_id"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.client."LevelEntitiesBackend::level_ray_trace_nearest_entity"]
 borrow = "shared"
 kind = "shared_trait"
@@ -886,6 +908,12 @@ lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
 
 [host.client."LevelFluidsBackend::level_fluid_height_for_camera"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
+
+[host.client."LevelFluidsBackend::level_fluid_placeable"]
 borrow = "shared"
 kind = "shared_trait"
 lp = "shared"
@@ -1178,6 +1206,12 @@ owner = "::sunrise_gameplay_common::game::CommonGame"
 
 [host.client."ModStateHost::attachments"]
 borrow = "mutable"
+by_view = true
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
+
+[host.client."ModStateHost::attachments_read"]
+borrow = "shared"
 by_view = true
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
@@ -1570,7 +1604,12 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
-[host.server."ConfigServerHost::tick_rate_is_frozen"]
+[host.client."ConfigHost::tick_rate_is_frozen"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.server."ConfigHost::tick_rate_is_frozen"]
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
@@ -1651,6 +1690,12 @@ lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_entity_state_common::NativeEntityStateCommonGameExt1<'_>"
 
 [host.server."EntityIdentityBackend::entity_is_multipart"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
+[host.server."EntityIdentityBackend::entity_is_part"]
 borrow = "shared"
 kind = "shared_trait"
 lp = "shared"
@@ -2002,6 +2047,11 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
+[host.server."KeysBackend::damage_type_key_id"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
+
 [host.server."KeysBackend::effect_category"]
 borrow = "shared"
 kind = "common"
@@ -2053,6 +2103,11 @@ kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::tables::WorldTablesExt<'_>"
 
 [host.server."KeysHost::block_key"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.server."KeysHost::block_entity_types_of"]
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
@@ -2245,6 +2300,12 @@ kind = "shared_trait"
 lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_level_refs_common::NativeLevelRefsCommonGameExt1<'_>"
 
+[host.server."LevelEntitiesBackend::level_entity_by_network_id"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1<'_>"
+
 [host.server."LevelEntitiesBackend::level_ray_trace_nearest_entity"]
 borrow = "shared"
 kind = "shared_trait"
@@ -2276,6 +2337,12 @@ lp = "shared"
 owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
 
 [host.server."LevelFluidsBackend::level_fluid_height_for_camera"]
+borrow = "shared"
+kind = "shared_trait"
+lp = "shared"
+owner = "::sunrise_gameplay_common::game::native_world_read_common::NativeWorldReadGameExt1<'_>"
+
+[host.server."LevelFluidsBackend::level_fluid_placeable"]
 borrow = "shared"
 kind = "shared_trait"
 lp = "shared"
@@ -2557,6 +2624,12 @@ owner = "::sunrise_gameplay_common::game::CommonGame"
 
 [host.server."ModStateHost::attachments"]
 borrow = "mutable"
+by_view = true
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
+
+[host.server."ModStateHost::attachments_read"]
+borrow = "shared"
 by_view = true
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
@@ -3558,6 +3631,7 @@ client = [
     "ClientRenderClientHost::refresh_block_model_properties",
     "ClientRenderClientHost::refresh_render_visibility",
     "ClientRenderClientHost::set_block_extra_models",
+    "ClientRenderClientHost::set_block_tint_data",
     "ClientRenderClientHost::set_blocks_dirty",
     "ClientRenderClientHost::set_section_dirty",
     "ClientViewClientHost::camera",
@@ -3619,6 +3693,7 @@ client = [
     "MenusClientBackendMut::menu_click_button",
     "MenusClientBackendMut::menu_close",
     "MenusClientBackendMut::menu_select_trade",
+    "ModStateClientBackendMut::level_attachments",
     "NetworkClientHost::chat_line",
     "NetworkClientHost::chat_line_tagged",
     "NetworkClientHost::open_chat",
@@ -3828,6 +3903,7 @@ server = [
     "EntityPhysicsBackendMut::entity_set_no_physics",
     "EntityPhysicsBackendMut::entity_sync_velocity",
     "EntityPositionBackend::entity_body_yaw",
+    "EntityPositionBackend::entity_can_change_level",
     "EntityPositionBackend::entity_direction",
     "EntityPositionBackend::entity_distance_to_sqr",
     "EntityPositionBackend::entity_head_yaw",
@@ -3924,14 +4000,18 @@ server = [
     "LevelBlockUpdatesBackendMut::level_block_event",
     "LevelBlockUpdatesBackendMut::level_invalidate_capabilities",
     "LevelBlockUpdatesBackendMut::level_neighbor_changed",
+    "LevelBlockUpdatesBackendMut::level_notify_tile_change",
     "LevelBlockUpdatesBackendMut::level_register_capability_listener",
     "LevelBlockUpdatesBackendMut::level_send_block_updated",
     "LevelBlockUpdatesBackendMut::level_set_break_progress",
     "LevelBlockUpdatesBackendMut::level_update_neighbors",
     "LevelBlocksBackend::level_block_transform",
+    "LevelBlocksBackend::level_block_transform_preview_with",
     "LevelBlocksBackendMut::level_block_drops",
+    "LevelBlocksBackendMut::level_block_transform_with",
     "LevelBlocksBackendMut::level_bone_meal",
     "LevelBlocksBackendMut::level_brush_block",
+    "LevelBlocksBackendMut::level_collect_block_drops",
     "LevelBlocksBackendMut::level_destroy_block",
     "LevelBlocksBackendMut::level_dispense_default",
     "LevelBlocksBackendMut::level_dispense_with_remainder",
@@ -3956,6 +4036,7 @@ server = [
     "LevelChunksBackend::level_saved_chunk_reader",
     "LevelChunksBackend::level_visit_columns",
     "LevelChunksBackend::level_visit_surface_heights",
+    "LevelChunksBackendMut::chunk_mark_unsaved",
     "LevelChunksBackendMut::chunk_request_cancel",
     "LevelChunksBackendMut::chunk_resend",
     "LevelChunksBackendMut::level_drain_chunk_requests",
@@ -4095,6 +4176,7 @@ server = [
     "LivingBackend::living_last_hurt_mob",
     "LivingBackend::living_owner",
     "LivingBackend::living_player",
+    "LivingBackend::living_resolve_blocked_damage",
     "LivingBackend::living_weapon_item",
     "LivingBackendMut::living_add_attribute_modifier",
     "LivingBackendMut::living_add_effect",
@@ -4105,6 +4187,7 @@ server = [
     "LivingBackendMut::living_heal",
     "LivingBackendMut::living_hurt_and_break",
     "LivingBackendMut::living_hurt_armor",
+    "LivingBackendMut::living_hurt_blocking_item",
     "LivingBackendMut::living_knockback",
     "LivingBackendMut::living_random_teleport",
     "LivingBackendMut::living_release_using_item",
@@ -4134,6 +4217,7 @@ server = [
     "LivingBackendMut::living_stop_gliding",
     "LivingBackendMut::living_stop_sleeping",
     "LivingBackendMut::living_swing",
+    "LivingBackendMut::living_tick_down_effect",
     "MenusBackend::menu_container_id",
     "MenusBackend::menu_opening",
     "MenusBackend::menu_slot_backing",
@@ -4148,6 +4232,7 @@ server = [
     "MenusBackendMut::menu_probe_slot_holds",
     "MenusBackendMut::menu_set_data_slot",
     "MenusBackendMut::menu_set_items",
+    "MenusBackendMut::notice_menu_place_write",
     "MerchantsBackend::merchant_level",
     "MerchantsBackend::merchant_offers",
     "MerchantsBackend::merchant_profession",
@@ -4218,6 +4303,7 @@ server = [
     "MobsBackendMut::initialize_pending_child",
     "MobsBackendMut::mob_add_goal",
     "MobsBackendMut::mob_add_target_goal",
+    "MobsBackendMut::mob_can_path_to",
     "MobsBackendMut::mob_clear_restriction",
     "MobsBackendMut::mob_do_hurt_target",
     "MobsBackendMut::mob_jump",
@@ -4249,6 +4335,7 @@ server = [
     "MobsBackendMut::mob_shoot_crossbow",
     "MobsBackendMut::mob_stop",
     "MobsServerHost::dragon",
+    "ModStateBackendMut::level_attachments",
     "PlayerCooldownsBackend::player_item_cooldown_percent",
     "PlayerCooldownsBackend::player_item_cooldowns",
     "PlayerCooldownsBackendMut::player_remove_item_cooldown",

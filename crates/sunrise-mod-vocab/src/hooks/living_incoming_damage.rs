@@ -19,7 +19,8 @@ pub trait Hooks {
     /// carry it, and mods there read the source entity's main hand themselves.
     /// `container` is a live mutable borrow of the hit's damage container before any
     /// reduction; engine sequencing and normalization remain game-owned. Change its
-    /// `new_damage`, the invulnerability ticks a fresh hit leaves (vanilla's 20), or
+    /// `new_damage`, the invulnerability ticks a fresh hit leaves (vanilla's 20),
+    /// whether fresh-hit side effects run (`set_should_cause_side_effects`), or
     /// install an owned reduction modifier closure with `add_reduction_modifier` (run in
     /// registration order when that reduction stage executes, receiving a read-only view
     /// of the live container and the preceding reduction value). Set `canceled` and nothing

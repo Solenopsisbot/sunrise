@@ -45,6 +45,77 @@ fn owner_is(owner: Option<&EntityOwner>, uuid: [i32; 4]) -> bool {
     owner.is_some_and(|o| o.uuid() == ints_uuid(uuid))
 }
 
+/// A teleporter asks the engine whether an entity may enter a level before it moves it
+/// (`Entity.canChangeDimensions`), and gets the answer the move then gives: an item crosses,
+/// a hanging entity and a leash knot do not.
+#[test]
+#[ignore = "daily"]
+fn a_teleporter_asks_whether_an_entity_can_change_level() {
+    use mod_api::{EntityRef, LevelRef, WorldEpoch};
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.summon_with_nbt(
+                lp,
+                "minecraft:item",
+                [0.5, 80.0, 0.5],
+                r#"{Item:{id:"minecraft:diamond",count:1}}"#,
+            )
+            .unwrap();
+            game.summon_with_nbt(lp, "minecraft:item_frame", [4.5, 200.5, 4.5], "{Facing:3b}")
+                .unwrap();
+            game.summon_with_nbt(lp, "minecraft:leash_knot", [2.5, 80.0, 0.5], "{}")
+                .unwrap();
+            let item = game
+                .entity(lp, first_id(lp, &lp.common.lv.bodies.items).unwrap())
+                .unwrap();
+            let frame = game
+                .entity(lp, first_id(lp, &lp.common.lv.bodies.item_frames).unwrap())
+                .unwrap();
+            let knot = game
+                .entity(lp, first_id(lp, &lp.common.lv.bodies.knots).unwrap())
+                .unwrap();
+            // A level of this world is a handle once it has been opened, entered or not.
+            game.set_root_dim(lp, Dim::Nether).unwrap();
+            game.set_root_dim(lp, Dim::Overworld).unwrap();
+            let nether = game.level(lp, "minecraft:the_nether").unwrap();
+            let overworld = game.level(lp, "minecraft:overworld").unwrap();
+            assert_eq!(game.entity_can_change_level(lp, item, nether), Some(true));
+            assert_eq!(game.entity_can_change_level(lp, frame, nether), Some(false));
+            assert_eq!(game.entity_can_change_level(lp, knot, nether), Some(false));
+            // Its own level is no change to refuse.
+            assert_eq!(
+                game.entity_can_change_level(lp, item, overworld),
+                Some(true)
+            );
+            // A handle of an earlier open names nothing, an entity and a level alike.
+            let next = WorldEpoch::new(item.epoch().get() + 1);
+            let stale_item = EntityRef::new(next, item.id(), mod_api::Incarnation::ENTITY);
+            assert_eq!(game.entity_can_change_level(lp, stale_item, nether), None);
+            let stale_nether = LevelRef::new(next, nether.dimension());
+            assert_eq!(game.entity_can_change_level(lp, item, stale_nether), None);
+            // Asking moved nothing, and the move keeps the answer.
+            assert_eq!(lp.common.lv.dim(), Dim::Overworld);
+            assert_eq!(lp.common.lv.bodies.items.len(), 1);
+            assert!(game.entity_teleport_to_level(
+                lp,
+                item,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                None
+            ));
+            assert!(!game.entity_teleport_to_level(
+                lp,
+                frame,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                None
+            ));
+            game.drain_raised_transfers(lp);
+        })
+    });
+}
+
 /// A mod's `teleport_to_level` into another level carries an item and an arrow there as
 /// vanilla's `Entity.teleportCrossDimension` does: recreated with their stack, thrower, owner
 /// and motion (`Relative.DELTA`), gone from the source, and the old handle refused as a
@@ -446,3 +517,251 @@ pub(crate) fn run_portal_arrival_effects_explicit_tnt_teleports_protect_portals(
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+/// Armor stands and falling blocks sent to another level with a rotation keep that
+/// rotation on arrival (pitch clamped to -90..90), matching `/tp` over the same kinds.
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_armor_stand_and_falling_block_with_rotation_to_another_level() {
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.summon_with_nbt(lp, "minecraft:armor_stand", [0.5, 80.0, 0.5], "{}")
+                .unwrap();
+            game.summon_with_nbt(
+                lp,
+                "minecraft:falling_block",
+                [2.5, 80.0, 0.5],
+                r#"{BlockState:{Name:"minecraft:sand"},Time:1}"#,
+            )
+            .unwrap();
+            let stand = game
+                .entity(lp, first_id(lp, &lp.common.lv.bodies.armor_stands).unwrap())
+                .unwrap();
+            let falling = game
+                .entity(lp, first_id(lp, &lp.common.lv.bodies.falling).unwrap())
+                .unwrap();
+            assert!(!game.entity_teleport_to_level(
+                lp,
+                stand,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                Some([f32::NAN, 0.0])
+            ));
+            assert!(game.entity_teleport_to_level(
+                lp,
+                stand,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                Some([135.0, 25.0]),
+            ));
+            assert!(game.entity_teleport_to_level(
+                lp,
+                falling,
+                "minecraft:the_nether",
+                [5.5, 72.0, -2.5],
+                Some([-45.0, 120.0]),
+            ));
+            game.drain_raised_transfers(lp);
+            assert!(lp.common.lv.bodies.armor_stands.is_empty());
+            assert!(lp.common.lv.bodies.falling.is_empty());
+
+            // `/tp` across levels still places an armor stand with its requested rotation.
+            game.summon_with_nbt(lp, "minecraft:armor_stand", [6.5, 80.0, 0.5], "{}")
+                .unwrap();
+            assert!(game.run_command(
+                lp,
+                concat!(
+                    "execute in minecraft:the_nether run tp ",
+                    "@e[type=minecraft:armor_stand] 9.5 70 -2.5 60 -15"
+                )
+            ));
+            game.drain_raised_transfers(lp);
+            assert!(lp.common.lv.bodies.armor_stands.is_empty());
+
+            game.set_root_dim(lp, Dim::Nether).unwrap();
+            assert_eq!(lp.common.lv.bodies.armor_stands.len(), 2);
+            for (at, angles) in [
+                (Vec3::new(3.5, 70.0, -2.5), [135.0, 25.0]),
+                (Vec3::new(9.5, 70.0, -2.5), [60.0, -15.0]),
+            ] {
+                let stand = lp
+                    .common
+                    .lv
+                    .bodies
+                    .armor_stands
+                    .iter()
+                    .map(|(key, _)| lp.common.lv.store.base(key).unwrap())
+                    .find(|base| base.position() == at)
+                    .unwrap();
+                assert_eq!([stand.yaw, stand.pitch], angles);
+            }
+            assert_eq!(lp.common.lv.bodies.falling.len(), 1);
+            let (_, fb, base) = first(lp, &lp.common.lv.bodies.falling);
+            assert_eq!(base.position(), Vec3::new(5.5, 72.0, -2.5));
+            assert_eq!(fb.rotation, [-45.0, 90.0]);
+        })
+    });
+}
+
+/// An ender pearl and a wind charge in flight cross dimensions via `entity_teleport_to_level`
+/// (with their motion, owner and requested rotation), while Nether portals keep excluding them.
+#[test]
+#[ignore = "daily"]
+fn a_mod_sends_an_ender_pearl_and_wind_charge_to_another_level_while_portals_exclude_them() {
+    use sunrise_core::position::BlockPos;
+    use sunrise_sim::projectiles::ProjectileKind;
+
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.summon_with_nbt(
+                lp,
+                "minecraft:ender_pearl",
+                [0.5, 80.0, 0.5],
+                "{Owner:[I;5,6,7,8],Motion:[0.2d,0.3d,-0.1d]}",
+            )
+            .unwrap();
+            game.summon_with_nbt(
+                lp,
+                "minecraft:wind_charge",
+                [2.5, 80.0, 0.5],
+                "{Motion:[0.4d,0.0d,0.2d]}",
+            )
+            .unwrap();
+            let projectile_id = |kind| {
+                lp.common
+                    .lv
+                    .bodies
+                    .projectiles
+                    .iter()
+                    .find(|(_, p)| std::mem::discriminant(&p.kind) == std::mem::discriminant(&kind))
+                    .map(|(key, _)| id_at(lp, key))
+                    .unwrap()
+            };
+            let pearl_id = projectile_id(ProjectileKind::EnderPearl);
+            let wind_id = projectile_id(ProjectileKind::WindCharge);
+            // Portal travel still excludes both kinds.
+            game.send_through_portal(lp, pearl_id, BlockPos::new(0, 80, 0));
+            game.send_through_portal(lp, wind_id, BlockPos::new(2, 80, 0));
+            assert!(game.server.portals.pending.is_empty());
+            assert_eq!(lp.common.lv.bodies.projectiles.len(), 2);
+
+            let pearl = game.entity(lp, pearl_id).unwrap();
+            let wind = game.entity(lp, wind_id).unwrap();
+            assert!(game.entity_teleport_to_level(
+                lp,
+                pearl,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                Some([90.0, -15.0]),
+            ));
+            assert!(game.entity_teleport_to_level(
+                lp,
+                wind,
+                "minecraft:the_nether",
+                [4.5, 71.0, -2.5],
+                Some([180.0, 10.0]),
+            ));
+            game.drain_raised_transfers(lp);
+            assert!(lp.common.lv.bodies.projectiles.is_empty());
+
+            game.set_root_dim(lp, Dim::Nether).unwrap();
+            for (pearl, at, velocity, angles) in [
+                (
+                    true,
+                    Vec3::new(3.5, 70.0, -2.5),
+                    Vec3::new(0.2, 0.3, -0.1),
+                    [90.0, -15.0],
+                ),
+                (
+                    false,
+                    Vec3::new(4.5, 71.0, -2.5),
+                    Vec3::new(0.4, 0.0, 0.2),
+                    [180.0, 10.0],
+                ),
+            ] {
+                let (key, p) = lp
+                    .common
+                    .lv
+                    .bodies
+                    .projectiles
+                    .iter()
+                    .find(|(_, p)| {
+                        if pearl {
+                            matches!(p.kind, ProjectileKind::EnderPearl)
+                        } else {
+                            matches!(p.kind, ProjectileKind::WindCharge)
+                        }
+                    })
+                    .unwrap();
+                let base = lp.common.lv.store.base(key).unwrap();
+                if pearl {
+                    assert!(owner_is(p.owner_ref.as_ref(), [5, 6, 7, 8]));
+                }
+                assert_eq!(base.position(), at);
+                assert_eq!(base.velocity, velocity);
+                assert_eq!([p.yaw, p.pitch], angles);
+            }
+        })
+    });
+}
+
+/// A kind with no save codec (such as a cast fishing hook) is still refused cross-level.
+#[test]
+#[ignore = "daily"]
+fn a_mod_refuses_cross_level_teleport_for_a_kind_with_no_save_codec() {
+    use sunrise_gameplay_common::game::fishing_common::Hook;
+
+    with_resident_game(|game| {
+        game.with_turn(|game, lp| {
+            game.native_lifecycle.world_open_ready().unwrap();
+            let id = game.take_entity_id();
+            use sunrise_gameplay::game::server_side::entity_io::admit_loaded_body;
+            use sunrise_gameplay_common::game::fishing_common::bounds;
+            use sunrise_sim::store::{
+                base::DEFAULT_MAX_AIR, cold::ColdBase, entity_store::FamilyBody,
+            };
+            let from = Vec3::new(0.5, 80.0, 0.5);
+            let base = EntityBase::new(
+                mod_api::EntityId::new(id).unwrap(),
+                mod_api::__private::entity_types::FISHING_BOBBER,
+                [1, 2, 3, 4],
+                from,
+                DEFAULT_MAX_AIR,
+            );
+            admit_loaded_body(
+                game,
+                lp,
+                base,
+                ColdBase::new(),
+                bounds(from),
+                FamilyBody::for_kind(base.kind),
+                &[],
+                true,
+                |bodies, key| {
+                    bodies.hooks.insert(key, Hook::remote(from));
+                },
+            )
+            .unwrap();
+            let hook = game.entity(lp, id).unwrap();
+            assert!(!game.entity_teleport_to_level(
+                lp,
+                hook,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                None,
+            ));
+            assert!(!game.entity_teleport_to_level(
+                lp,
+                hook,
+                "minecraft:the_nether",
+                [3.5, 70.0, -2.5],
+                Some([45.0, 0.0]),
+            ));
+            assert_eq!(first_id(lp, &lp.common.lv.bodies.hooks), Some(id));
+        })
+    });
+}

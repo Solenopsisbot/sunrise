@@ -367,7 +367,7 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
                 if frame != 0 {
                     quad.rotation = [0.0, 0.0, 2.0, 0.0];
                 }
-                quad.half_size = if frame == 0 { 0.5 } else { 2.0 };
+                quad.half_extent = if frame == 0 { [0.5; 2] } else { [2.0, 2.0] };
                 quad.frame = u32::from(frame != 0);
                 quad.uv = [0.25, 0.0, 0.75, 0.5];
                 quad.color = 0xc9_12_45_67;
@@ -423,6 +423,122 @@ fn provider_extracts_independent_lit_opaque_quads_in_order() {
 }
 
 #[test]
+fn square_quad_matches_vanilla_single_quad_vertex_order() {
+    let mut vertices = Vec::new();
+    let rotation = glam::Quat::from_xyzw(0.13, -0.27, 0.41, 0.83);
+    assert!(write_particle_quad::<true, true>(
+        &mut vertices,
+        FVec3::new(1.25, -2.5, 3.75),
+        rotation,
+        [0.37; 2],
+        [0.0, 0.0, 1.0, 1.0],
+        0,
+        0,
+        0,
+    ));
+
+    // SingleQuadParticle.renderVertex transforms each unit corner, multiplies the transformed
+    // vector by the size, then adds the camera-relative centre. These are the independently
+    // calculated f32 results of that vanilla 26.3 formula, including its operation order.
+    let expected = [
+        [
+            f32::from_bits(0x3fdc_ce41),
+            f32::from_bits(0xc01f_28df),
+            f32::from_bits(0x407e_0413),
+        ],
+        [
+            f32::from_bits(0x3f91_b1a7),
+            f32::from_bits(0xc002_4eb6),
+            f32::from_bits(0x407d_bc5e),
+        ],
+        [
+            f32::from_bits(0x3f46_637e),
+            f32::from_bits(0xc020_d721),
+            f32::from_bits(0x4061_fbed),
+        ],
+        [
+            f32::from_bits(0x3fae_4e59),
+            f32::from_bits(0xc03d_b14a),
+            f32::from_bits(0x4062_43a2),
+        ],
+    ];
+    assert_eq!(vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_quad_keeps_its_two_half_extents_when_it_is_turned() {
+    use mod_api::{ParticleBlend, ParticleExtractView, ParticleQuad, QuadParticleRenderState};
+    let mut engine = engine();
+    let provider = Arc::new(Extract(
+        |_: &dyn ParticleView,
+         _: &ParticleExtractView,
+         output: &mut dyn QuadParticleRenderState| {
+            for (center, rotation) in [
+                ([0.0, 0.0, -5.0], [0.0, 0.0, 0.0, 1.0]),
+                (
+                    [4.0, 0.0, -8.0],
+                    glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_4).to_array(),
+                ),
+            ] {
+                let mut quad = ParticleQuad::default();
+                quad.layer = ParticleBlend::Opaque;
+                quad.center = center;
+                quad.rotation = rotation;
+                quad.half_extent = [2.0, 0.5];
+                output.add(quad);
+            }
+        },
+    ));
+    let mut particle = provided(&mut engine, provider);
+    particle.position = [14.0, 20.0, 25.0];
+    particle.previous = [14.0, 20.0, 25.0];
+    engine.particles.push(particle);
+    let camera = DVec3::new(10.0, 20.0, 30.0);
+    let cull = ParticleCullView::new(camera, [180.0, 0.0], [512, 512], 70.0, 70.0, 128.0);
+    let mut quads = ParticleQuads::default();
+    engine.render_world(
+        camera,
+        Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+        0.5,
+        Some((&cull, &mut quads)),
+        None,
+        &|_| 0,
+        &mut Vec::new(),
+    );
+    let vertices = quads.opaque;
+    assert_eq!(vertices.len(), 8);
+    // The unturned quad's corners, in submission order.
+    assert_eq!(
+        vertices[0..4].iter().map(|v| v.pos).collect::<Vec<_>>(),
+        [
+            [2.0, -0.5, -5.0],
+            [2.0, 0.5, -5.0],
+            [-2.0, 0.5, -5.0],
+            [-2.0, -0.5, -5.0]
+        ]
+    );
+    // A quarter turn about Z only moves the two half lengths; it never squashes one of them into
+    // the other, so both quads are 4 blocks along their own X and 1 block along their own Y.
+    for offset in [0, 4] {
+        let (v0, v1, v3) = (
+            &vertices[offset],
+            &vertices[offset + 1],
+            &vertices[offset + 3],
+        );
+        let along_x = FVec3::from(v3.pos) - FVec3::from(v0.pos);
+        let along_y = FVec3::from(v1.pos) - FVec3::from(v0.pos);
+        assert!(
+            (along_x.length() - 4.0).abs() < 1e-5 && (along_y.length() - 1.0).abs() < 1e-5,
+            "{offset}: {along_x:?} by {along_y:?}"
+        );
+        assert!(
+            along_x.dot(along_y).abs() < 1e-5,
+            "{offset}: the half extents must stay perpendicular"
+        );
+    }
+}
+
+#[test]
 fn provider_extracts_live_points_in_the_wider_cull_view_with_both_settings() {
     use crate::gfx::{Frustum, JoinedFrusta, world_projection};
     use mod_api::{ParticleExtractView, ParticleQuad, QuadParticleRenderState};
@@ -438,7 +554,7 @@ fn provider_extracts_live_points_in_the_wider_cull_view_with_both_settings() {
             out.add_default();
             let mut quad = ParticleQuad::default();
             quad.center = [0.0, 0.0, -10.0];
-            quad.half_size = 0.5;
+            quad.half_extent = [0.5; 2];
             out.add(quad);
         }
     }));
@@ -505,7 +621,7 @@ fn a_failed_extract_keeps_the_next_providers_quad_and_scene_draw_is_stock() {
          output: &mut dyn QuadParticleRenderState| {
             let mut quad = ParticleQuad::default();
             quad.center = [0.0, 0.0, 10.0];
-            quad.half_size = 1.0;
+            quad.half_extent = [1.0; 2];
             output.add(quad);
         },
     ));
@@ -548,7 +664,7 @@ fn bad_provider_quads_do_not_append_or_remove_neighboring_vertices() {
                 let mut quad = ParticleQuad::default();
                 quad.layer = ParticleBlend::Opaque;
                 quad.center = [x, 0.0, 0.0];
-                quad.half_size = 1.0;
+                quad.half_extent = [1.0; 2];
                 quad.frame = frame;
                 output.add(quad);
             }
@@ -1260,7 +1376,9 @@ fn a_type_resolves_to_its_provider_at_load_and_other_types_stay_declarative() {
         ("mymod:particle/one".into(), rect),
         ("mymod:particle/two".into(), rect),
     ]);
-    let mut e = ParticleEngine::with_factories(&[], HashMap::from([(ty.key(), factory)]));
+    let mut registry = mod_api::ParticleProviderRegistry::default();
+    mod_api::ParticleProviders::add_sprite_set(&mut registry, ty.key(), factory);
+    let mut e = ParticleEngine::with_factories(&[], &registry.into_providers());
     e.reload(&root, &atlas, &HashSet::new());
     let scene = Scene::new();
     let level = scene.level();
@@ -1392,4 +1510,162 @@ fn the_block_state_table_is_not_asked_while_no_provider_particle_is_ready() {
     e.clear();
     e.tick(&level);
     assert_eq!(ASKED.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn item_fragment_preserves_custom_key_through_admission_and_polytone_matching() {
+    use std::sync::atomic::AtomicBool;
+    use sunrise_assets::resource_source::{Resource, ResourceSource};
+
+    static OBSERVED: Mutex<Vec<(Option<mod_api::ParticleKey>, Option<String>, bool)>> =
+        Mutex::new(Vec::new());
+    static CANCEL: AtomicBool = AtomicBool::new(false);
+
+    fn particle_add_probe(
+        options: &ParticleOptions,
+        _: &mut [f64; 3],
+        _: &mut [f64; 3],
+        override_limiter: bool,
+        _: bool,
+    ) -> bool {
+        OBSERVED.lock().unwrap().push((
+            options.typed_particle.as_ref().map(|v| v.key()),
+            options.mod_particle.as_deref().map(str::to_owned),
+            override_limiter,
+        ));
+        !CANCEL.load(Ordering::Relaxed)
+    }
+
+    struct Register(Arc<std::sync::OnceLock<mod_api::ParticleType<mod_api::ItemStack>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Register {
+        fn register(
+            &self,
+            registrar: &mut dyn mod_api::Registrar,
+            _: &mod_api::RegistrationContext,
+        ) {
+            let ty = registrar.register_particle_type::<mod_api::ItemStack>(
+                "crumb",
+                true,
+                mod_api::ParticleMapCodec::new(
+                    |_, _| Err("unused".into()),
+                    |_, _| Err("unused".into()),
+                ),
+                mod_api::ParticleStreamCodec::item_stack(),
+            );
+            let _ = self.0.set(ty);
+        }
+    }
+
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let entries = [mod_api::ModEntry::new(
+        "mymod",
+        Box::new(Register(slot.clone())),
+    )];
+    mod_platform::__private::part_tests::install_parts_fixture(&entries).unwrap();
+    mod_api::__private::resolve_items(["minecraft:apple"]).unwrap();
+    mod_api::__private::resolve_particles(["minecraft:item", "mymod:crumb"], |id| match id {
+        "mymod:crumb" => Some(mod_api::__private::ParticleKind::Custom),
+        _ => Some(mod_api::__private::ParticleKind::Vanilla(
+            crate::particles::ParticleType::Item as u32,
+        )),
+    })
+    .unwrap();
+    let ty = *slot.get().unwrap();
+    let mut registry = mod_api::ParticleProviderRegistry::default();
+    (&mut registry as &mut dyn mod_api::ParticleProviders).register_special_item(ty);
+
+    let pack = ResourceSource::indexed(
+        [
+            (
+                "assets/minecraft/polytone/particle_modifiers/item.json".into(),
+                Resource::bytes(br#"{"red":"0.25"}"#.to_vec()),
+            ),
+            (
+                "assets/mymod/polytone/particle_modifiers/crumb.json".into(),
+                Resource::bytes(br#"{"life":"77"}"#.to_vec()),
+            ),
+        ]
+        .into(),
+    );
+    let blocks: &'static BlockRegistry = Box::leak(Box::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![Tag::String("minecraft:air".into())]),
+            ),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    ));
+    let polytone = Arc::new(crate::particles::polytone::Registry::read(
+        &pack,
+        Default::default(),
+        blocks,
+    ));
+
+    let mut e = ParticleEngine::with_factories(&[], &registry.into_providers());
+    e.set_polytone(Some(polytone));
+    e.set_mod_hooks(crate::mod_hooks::ModHooks {
+        particle_add: Some(particle_add_probe),
+    });
+    let scene = Scene::new();
+    let level = scene.level();
+    let stack = mod_api::ItemStack::of(mod_api::__private::item_key("minecraft:apple").unwrap());
+    let typed = ty.options(stack).typed().unwrap().clone();
+    let mut options = ParticleOptions::typed(typed).unwrap();
+    options.item = Some(vec!["item/apple".into()]);
+    options.source = Some("minecraft:apple".into());
+
+    OBSERVED.lock().unwrap().clear();
+    CANCEL.store(false, Ordering::Relaxed);
+    assert!(e.add_with(Some(&level), &options, [1.0; 3], [0.0; 3], false, false));
+    e.tick(&level);
+    assert_eq!(
+        *OBSERVED.lock().unwrap(),
+        [(Some(ty.key()), Some("mymod:crumb".into()), true)]
+    );
+    let spawned = e.live().next().expect("admitted crumb spawned");
+    assert_eq!(spawned.ty, crate::particles::ParticleType::Item);
+    assert_eq!(spawned.rgba[0], 1.0);
+    assert_eq!(spawned.lifetime, 77);
+
+    // Packet delivery preserves both typed_particle and override_limiter through handle_level_particles.
+    let mut packet = sunrise_protocol::packets::play::LevelParticles {
+        particle: sunrise_protocol::entity_data::Particle { id: 0, data: None },
+        override_limiter: false,
+        always_show: false,
+        pos: [1.0; 3],
+        dist: [0.0; 3],
+        max_speed: [0.0; 3],
+        count: 1,
+        randomization: 0,
+    };
+    let mut random = sunrise_core::random::LegacyRandom::new(7);
+    OBSERVED.lock().unwrap().clear();
+    CANCEL.store(true, Ordering::Relaxed);
+    e.handle_level_particles(&mut random, Some(&level), &packet, &options);
+    e.tick(&level);
+    assert_eq!(
+        *OBSERVED.lock().unwrap(),
+        [(Some(ty.key()), Some("mymod:crumb".into()), true)]
+    );
+    assert_eq!(
+        e.len(),
+        1,
+        "cancelled packet spawn must not create a second crumb"
+    );
+
+    // Verify created_requests retains typed_particle and override_limiter across packet spawns.
+    CANCEL.store(false, Ordering::Relaxed);
+    e.created_requests = Some(Vec::new());
+    packet.count = 2;
+    e.handle_level_particles(&mut random, Some(&level), &packet, &options);
+    let created = e.created_requests.take().unwrap();
+    assert_eq!(created.len(), 2);
+    for (req, _, _) in created {
+        assert_eq!(req.typed_particle, options.typed_particle);
+        assert_eq!(req.override_limiter, options.override_limiter);
+    }
 }

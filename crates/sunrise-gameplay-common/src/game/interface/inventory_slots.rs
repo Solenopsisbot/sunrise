@@ -19,6 +19,16 @@ pub fn container_slot_index(slot: usize) -> Option<usize> {
     }
 }
 
+/// The internal game slot of the player's `Inventory` index: 0..36 the hotbar and main
+/// inventory, 36..40 the armour from feet to head (`500..504`), 40 the off hand (`504`).
+pub fn player_slot_id(index: usize) -> usize {
+    match index {
+        0..36 => index,
+        36..40 => 500 + 39 - index,
+        _ => 504,
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static SLOT_POSITIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 

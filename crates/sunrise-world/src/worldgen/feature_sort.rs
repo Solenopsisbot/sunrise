@@ -6,6 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FeatureIdentity(pub u32);
 
+/// Marks `feature` in a biome's feature bitset (one bit per feature identity).
+pub(crate) fn set_feature_bit(bits: &mut Vec<u64>, feature: FeatureIdentity) {
+    let word = feature.0 as usize / 64;
+    if bits.len() <= word {
+        bits.resize(word + 1, 0);
+    }
+    bits[word] |= 1 << (feature.0 % 64);
+}
+
+/// Whether the biome's feature bitset marks `feature`.
+pub(crate) fn has_feature_bit(bits: &[u64], feature: FeatureIdentity) -> bool {
+    bits.get(feature.0 as usize / 64)
+        .is_some_and(|word| word >> (feature.0 % 64) & 1 != 0)
+}
+
 #[derive(Clone, Debug)]
 pub struct StepFeatureData {
     features: Vec<FeatureIdentity>,

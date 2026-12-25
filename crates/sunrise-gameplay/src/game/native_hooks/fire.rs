@@ -1,10 +1,10 @@
 use mod_api::game::{PhantomSpawnResult, SleepProblem};
 use mod_api::{
     ActiveEffect, BlockEntityRef, BlockFace, ChunkRef, ClockAdjustment, EffectKey,
-    EnchantmentEffects, EntityRef, ExperienceOrbRef, ExplosionStart, GameMode, GameTests,
-    Identifier, ItemEntityRef, ItemFished, LevelRef, LifecycleContext, LivingRef, LootDrops,
-    ModBlockEntity, PathComputationType, PermissionLevel, Placement, PlayerRef, ServerTickPhase,
-    TriState,
+    EnchantmentEffects, EntityRef, EntityTypeKey, ExperienceOrbRef, ExplosionStart, GameMode,
+    GameTests, Identifier, ItemEntityRef, ItemFished, LevelRef, LifecycleContext, LivingRef,
+    LootDrops, ModBlockEntity, PathComputationType, PermissionLevel, Placement, PlayerRef,
+    ServerTickPhase, TriState,
 };
 use sunrise_core::{
     dimension::Dimension as LevelDimension, geometry::Direction, nbt::Tag, position::BlockPos,

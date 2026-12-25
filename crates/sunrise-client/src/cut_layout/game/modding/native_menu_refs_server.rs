@@ -692,4 +692,187 @@ pub(crate) mod tests {
             });
         });
     }
+
+    #[cfg(feature = "client")]
+    #[test]
+    #[ignore = "daily"]
+    fn an_openings_attachment_lives_only_while_the_opening_does() {
+        use mod_api::__private::game::Fields as _;
+        use mod_api::{AttachmentError, Holder};
+        use sunrise_gameplay::game::server_side::ServerAt;
+        use sunrise_mod_runtime::attachments::AttachmentType;
+        static PAGE: AttachmentType<u32> = AttachmentType {
+            namespace: "test",
+            name: "menu_page",
+            default: || 0,
+            codec: None,
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        with_game(|game| {
+            game.with_turn(|game, lp| {
+                let config = HubConfig {
+                    default_game_mode: 0,
+                    guest_commands: false,
+                    force_game_mode: false,
+                    hardcore: false,
+                    view_distance: 4,
+                    simulation_distance: 4,
+                    allow_flight: true,
+                    seed: 0,
+                    max_players: 10,
+                    integrated: true,
+                    levels: game.server.level_shapes.clone(),
+                    level_seeds: game.server.levels.0.runtime.seeds(),
+                };
+                let mut net = NetConfig::lan(0, "test".into(), 10);
+                net.listen = false;
+                game.lan_host(
+                    lp,
+                    LanSettings {
+                        port: 0,
+                        guest_commands: false,
+                        force_game_mode: false,
+                    },
+                    net,
+                    config,
+                )
+                .unwrap();
+                let key = player_key(game, 1, 123);
+                let mut g = guest();
+                g.player = key;
+                let server = &mut game.server;
+                server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .guests
+                    .push(g, &mut server.players);
+                let player = game.player(lp, 123).unwrap();
+
+                let title = sunrise_core::nbt::Tag::String("test".into());
+
+                let inventory = game.player_container_menu(lp, player).unwrap();
+                PAGE.set(&mut ServerAt { g: game, lp }, inventory.holder(), 4)
+                    .unwrap();
+                assert_eq!(
+                    PAGE.get(&mut ServerAt { g: game, lp }, inventory.holder()),
+                    Ok(4)
+                );
+
+                let host = game.server.lan.as_mut().unwrap();
+                let window = host
+                    .hub
+                    .open_native_menu(1, 1, title.clone(), vec![None], &mut game.server.players)
+                    .unwrap();
+                let first = game.player_container_menu(lp, player).unwrap();
+                assert_eq!(
+                    first.holder(),
+                    Holder::Menu {
+                        window,
+                        opening: first.fields().generation,
+                    }
+                );
+                // Immutable reads immediately after opening never leak the prior opening's values.
+                assert_eq!(
+                    PAGE.has(&mut ServerAt { g: game, lp }, first.holder()),
+                    Ok(false)
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, first.holder()),
+                    Ok(None)
+                );
+                assert_eq!(
+                    PAGE.get(&mut ServerAt { g: game, lp }, first.holder()),
+                    Ok(0)
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, inventory.holder()),
+                    Err(AttachmentError::MissingHolder)
+                );
+                PAGE.set(&mut ServerAt { g: game, lp }, first.holder(), 7)
+                    .unwrap();
+
+                // Aborting an edit restores the same opening without closing it.
+                use mod_api::HostTransaction as _;
+                let host: &mut dyn mod_api::ServerHost = &mut ServerAt { g: game, lp };
+                let result = host.transaction(|tx, _| {
+                    PAGE.set(tx.attachments(), first.holder(), 8).unwrap();
+                    assert_eq!(
+                        PAGE.get_existing(tx.attachments(), first.holder()),
+                        Ok(Some(8))
+                    );
+                    Err::<(), _>(())
+                });
+                assert!(result.is_err());
+                assert_eq!(
+                    PAGE.get_existing(host.attachments(), first.holder()),
+                    Ok(Some(7))
+                );
+
+                // Reusing the same protocol window id starts a new empty opening.
+                let host = game.server.lan.as_mut().unwrap();
+                for _ in 0..100 {
+                    host.hub
+                        .open_native_menu(1, 1, title.clone(), vec![None], &mut game.server.players)
+                        .unwrap();
+                }
+                let wrapped = game.player_container_menu(lp, player).unwrap();
+                assert_eq!(wrapped.fields().window, window);
+                assert_ne!(wrapped.holder(), first.holder());
+                assert_eq!(
+                    PAGE.has(&mut ServerAt { g: game, lp }, wrapped.holder()),
+                    Ok(false)
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, wrapped.holder()),
+                    Ok(None)
+                );
+                assert_eq!(
+                    PAGE.get(&mut ServerAt { g: game, lp }, wrapped.holder()),
+                    Ok(0)
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, first.holder()),
+                    Err(AttachmentError::MissingHolder)
+                );
+                PAGE.set(&mut ServerAt { g: game, lp }, wrapped.holder(), 13)
+                    .unwrap();
+
+                // Normal close retires the map immediately without any pruner pass.
+                let host = game.server.lan.as_mut().unwrap();
+                assert!(
+                    host.hub
+                        .remove_container_menu(1, window, &mut game.server.players)
+                        .is_some()
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, wrapped.holder()),
+                    Ok(Some(13))
+                );
+                game.server
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .finish_close_container(1, wrapped.fields().generation);
+                let host = game.server.lan.as_ref().unwrap();
+                assert!(host.hub.guests[0].menu.is_none());
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, wrapped.holder()),
+                    Err(AttachmentError::MissingHolder)
+                );
+                let after_close = game.player_container_menu(lp, player).unwrap();
+                assert_eq!(
+                    PAGE.has(&mut ServerAt { g: game, lp }, after_close.holder()),
+                    Ok(false)
+                );
+                assert_eq!(
+                    PAGE.get_existing(&mut ServerAt { g: game, lp }, after_close.holder()),
+                    Ok(None)
+                );
+            });
+        });
+    }
 }

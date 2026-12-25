@@ -40,6 +40,8 @@ pub(crate) struct Installed {
     pub(crate) attributes: Vec<super::attributes::AttributeDeclaration>,
     pub(crate) attribute_widenings: Vec<super::attributes::AttributeBoundsWidening>,
     pub(crate) general_entity_types: Vec<crate::parts::entity_types::GeneralEntityTypeDeclaration>,
+    pub(crate) living_entity_types:
+        Vec<crate::parts::living_entity_types::LivingEntityTypeDeclaration>,
     pub(crate) spawn_placements: Vec<SpawnPlacementDeclaration>,
     pub(crate) entity_part_states: Vec<crate::entity::part_state::EntityPartStateDeclaration>,
     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
@@ -79,6 +81,8 @@ pub(crate) struct Installed {
     pub(crate) feature_types: Vec<crate::world::feature_type::FeatureTypeInfo>,
     pub(crate) placement_modifier_types:
         Vec<crate::world::placement_modifier::PlacementModifierTypeInfo>,
+    pub(crate) int_provider_types: Vec<crate::world::providers::IntProviderTypeInfo>,
+    pub(crate) height_provider_types: Vec<crate::world::providers::HeightProviderTypeInfo>,
     pub(crate) loot_modifier_serializers:
         Vec<crate::parts::loot_modifiers::LootModifierSerializerInfo>,
     pub(crate) loot_function_types: Vec<crate::parts::loot_types::LootFunctionTypeInfo>,

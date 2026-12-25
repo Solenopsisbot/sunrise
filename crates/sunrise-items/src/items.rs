@@ -58,7 +58,9 @@ pub fn fire_starter_pitch(fire_charge: bool, random: &mut impl RandomSource) -> 
 
 #[derive(Clone, Debug)]
 pub struct ToolRule {
-    pub blocks: Vec<String>,
+    /// The rule's `blocks` as the vanilla holder-set decoder canonicalised it:
+    /// an id, a `#tag`, or a direct list.
+    pub blocks: Value,
     pub speed: Option<f32>,
     pub correct: Option<bool>,
 }
@@ -866,7 +868,7 @@ pub struct Items {
     /// place, first occurrence kept), the order `TagSlotDisplay` resolves.
     pub item_tag_order: HashMap<String, Vec<String>>,
     pub(crate) item_tag_names: Option<ItemTagNames>,
-    tags_loaded: [bool; 11],
+    tags_loaded: [bool; TagRegistry::BlockEntityType as usize + 1],
     /// Block tags in the same order.
     pub block_tag_order: HashMap<String, Vec<String>>,
     /// Fluid tags in the same order.
@@ -885,6 +887,8 @@ pub struct Items {
     pub damage_type_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// World clock tags in `TagLoader` order (`world_clock`).
     pub world_clock_tag_order: Arc<HashMap<String, Vec<String>>>,
+    /// Block entity type tags in `TagLoader` order (`block_entity_type`).
+    pub block_entity_type_tag_order: Arc<HashMap<String, Vec<String>>>,
     pub entity_type_tags: Arc<EntityTypeTags>,
     /// The bound `game_event` tags (`GameEventTags`), which the vibration listeners read.
     pub game_event_tags: Arc<HashMap<String, HashSet<String>>>,
@@ -899,6 +903,45 @@ pub struct Items {
     /// station menus share this copy.
     pub enchantments: Arc<crate::enchant::Enchantments>,
 }
+/// The block registry as the shared holder-set predicate asks it: one written id
+/// and whether a tag names the block asked about.
+struct BlockLookup<'a>(&'a Items);
+impl sunrise_world::holder_set::HolderLookup for BlockLookup<'_> {
+    type Id = String;
+    fn what(&self) -> &str {
+        "block"
+    }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:block")
+    }
+    fn entry(&self, id: &str) -> std::result::Result<Vec<String>, String> {
+        if self
+            .0
+            .component_registry
+            .ids("minecraft:block")
+            .iter()
+            .any(|entry| entry == id)
+        {
+            Ok(vec![id.to_owned()])
+        } else {
+            Err(format!("unknown block {id}"))
+        }
+    }
+    fn tag(&self, tag: &str) -> std::result::Result<Vec<String>, String> {
+        self.0
+            .block_tags
+            .get(tag)
+            .map(|members| members.iter().cloned().collect())
+            .ok_or_else(|| format!("Missing tag: '{tag}' in 'minecraft:block'"))
+    }
+    fn tag_has(&self, tag: &str, id: &str) -> Option<std::result::Result<bool, String>> {
+        Some(Ok(self.0.block_in_tag(tag, id)))
+    }
+    fn all(&self) -> std::result::Result<Vec<String>, String> {
+        Ok(self.0.component_registry.ids("minecraft:block").to_vec())
+    }
+}
+
 /// Rows of the catalog's own registries for its first loot bind; the server rebinds with live rows.
 struct CatalogSources {
     rows: [FxHashMap<String, u32>; 4], // LOOKUP
@@ -1026,6 +1069,7 @@ impl Default for Items {
             potion_tag_order: Default::default(),
             damage_type_tag_order: Default::default(),
             world_clock_tag_order: Default::default(),
+            block_entity_type_tag_order: Default::default(),
             entity_type_tags: Default::default(),
             game_event_tags: Default::default(),
             loot_generation: sunrise_world::loot::default_generation(),
@@ -1111,6 +1155,7 @@ impl Items {
             potion_tag_order: Arc::clone(&self.potion_tag_order),
             damage_type_tag_order: Arc::clone(&self.damage_type_tag_order),
             world_clock_tag_order: Arc::clone(&self.world_clock_tag_order),
+            block_entity_type_tag_order: Arc::clone(&self.block_entity_type_tag_order),
             entity_type_tags: Arc::clone(&self.entity_type_tags),
             game_event_tags: Arc::clone(&self.game_event_tags),
             loot_generation: Arc::clone(&self.loot_generation),
@@ -1383,6 +1428,7 @@ pub enum TagRegistry {
     Potion,
     DamageType,
     WorldClock,
+    BlockEntityType,
 }
 /// An entity type id or `#tag` as the set of entity type ids it names.
 fn entity_spec(tags: &HashMap<String, HashSet<String>>, spec: &str) -> HashSet<String> {
@@ -1672,19 +1718,24 @@ impl Items {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|r| ToolRule {
-                    blocks: match &r["blocks"] {
-                        Value::String(s) => vec![s.clone()],
-                        Value::Array(a) => a
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect(),
-                        _ => vec![],
-                    },
-                    speed: r["speed"].as_f64().map(|v| v as f32),
-                    correct: r["correct_for_drops"].as_bool(),
+                .map(|r| {
+                    let blocks = sunrise_world::holder_set::normalize(
+                        &r["blocks"],
+                        &sunrise_world::holder_set::HolderSetKinds::installed(),
+                    )
+                    .map_err(|error| -> Box<dyn std::error::Error> {
+                        format!(
+                            "item {name}: minecraft:tool rule blocks cannot be decoded: {error}"
+                        )
+                        .into()
+                    })?;
+                    Ok(ToolRule {
+                        blocks,
+                        speed: r["speed"].as_f64().map(|v| v as f32),
+                        correct: r["correct_for_drops"].as_bool(),
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
             let modifier = |kind: &str| -> f32 {
                 c["minecraft:attribute_modifiers"]
                     .as_array()
@@ -1936,6 +1987,11 @@ impl Items {
                 "worldgen/biome",
                 "minecraft:worldgen/biome",
             ),
+            (
+                TagRegistry::BlockEntityType,
+                "block_entity_type",
+                "minecraft:block_entity_type",
+            ),
         ] {
             let exported = self.component_registry.ids(reg_key);
             let fallback = builtin.get(kind);
@@ -2158,6 +2214,11 @@ impl Items {
                 &mut self.world_clock_tag_order,
                 &previous.world_clock_tag_order,
             ),
+            (
+                TagRegistry::BlockEntityType,
+                &mut self.block_entity_type_tag_order,
+                &previous.block_entity_type_tag_order,
+            ),
         ] {
             if slot.is_empty() && previous.tags_loaded(registry) {
                 *slot = Arc::clone(prev);
@@ -2234,6 +2295,10 @@ impl Items {
                 self.world_clock_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
+            TagRegistry::BlockEntityType => {
+                self.block_entity_type_tag_order = Arc::new(tags);
+                self.tags_loaded[registry as usize] = true;
+            }
         }
     }
     /// Whether `block` is in the block tag `tag` (`minecraft:fire`, no `#`).
@@ -2271,6 +2336,7 @@ impl Items {
             TagRegistry::Potion => &self.potion_tag_order,
             TagRegistry::DamageType => &self.damage_type_tag_order,
             TagRegistry::WorldClock => &self.world_clock_tag_order,
+            TagRegistry::BlockEntityType => &self.block_entity_type_tag_order,
         }
     }
     /// Whether an item belongs to a loaded item tag.
@@ -2284,12 +2350,7 @@ impl Items {
         };
         self.item_tags.get(tag).is_some_and(|s| s.contains(item))
     }
-    fn block_matches(&self, spec: &str, block: &str) -> bool {
-        match spec.strip_prefix('#') {
-            Some(tag) => self.block_in_tag(tag, block),
-            None => spec == block,
-        }
-    }
+
     /// `Item.canDestroyBlock`: a tool may forbid block destruction with instabuild.
     pub fn can_destroy_block(&self, held: Option<&ItemStack>, creative: bool) -> bool {
         if !creative {
@@ -2339,7 +2400,7 @@ impl Items {
         };
         for rule in &info.tool {
             if let Some(speed) = rule.speed
-                && rule.blocks.iter().any(|b| self.block_matches(b, block))
+                && self.tool_rule_matches(&rule.blocks, block)
             {
                 return speed;
             }
@@ -2372,12 +2433,18 @@ impl Items {
         };
         for rule in &info.tool {
             if let Some(correct) = rule.correct
-                && rule.blocks.iter().any(|b| self.block_matches(b, block))
+                && self.tool_rule_matches(&rule.blocks, block)
             {
                 return correct;
             }
         }
         false
+    }
+    /// `HolderSet.contains`: all sets here were decoded during item loading.
+    fn tool_rule_matches(&self, blocks: &Value, block: &str) -> bool {
+        let matches: std::result::Result<bool, String> =
+            sunrise_world::holder_set::contains(blocks, &BlockLookup(self), block);
+        matches.expect("decoded tool rule must remain a valid holder set")
     }
     fn stack_tool_rule<'a>(
         &self,
@@ -2391,26 +2458,14 @@ impl Items {
         };
         rules.iter().find_map(|rule| {
             let value = rule.get(field)?;
-            let matches = |value: &Tag| match value {
-                Tag::String(spec) => spec.to_string().is_ok_and(|s| {
-                    let tag = s.starts_with('#');
-                    let id = s.strip_prefix('#').unwrap_or(&s);
-                    sunrise_world::datafix::identifier(id).is_some_and(|(namespace, path)| {
-                        let id = format!("{namespace}:{path}");
-                        if tag {
-                            self.block_in_tag(&id, block)
-                        } else {
-                            id == block
-                        }
-                    })
-                }),
-                _ => false,
-            };
-            match rule.get("blocks")? {
-                Tag::List(blocks) if blocks.iter().any(matches) => Some(value),
-                spec if matches(spec) => Some(value),
-                _ => None,
-            }
+            let json = sunrise_core::json_nbt::tag_to_json(rule.get("blocks")?)
+                .expect("NBT tool rule must convert to JSON");
+            let set = sunrise_world::holder_set::normalize(
+                &json,
+                &sunrise_world::holder_set::HolderSetKinds::installed(),
+            )
+            .expect("decoded stack tool rule must remain a valid holder set");
+            self.tool_rule_matches(&set, block).then_some(value)
         })
     }
     /// The stack's TOOL component, including its default mining wear.
@@ -3747,6 +3802,66 @@ mod tests {
         assert_eq!(items.mining_speed(Some(&stick), "minecraft:stone"), 1.0);
         assert!(!items.correct_for_drops(Some(&stick), "minecraft:stone"));
         assert_eq!(items.mining_damage(&stick), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vanilla_tool_rules_use_vanilla_holder_set_forms() {
+        let root = std::env::temp_dir().join(format!("sunrise-tool-rule-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+        fs::write(
+            root.join("items.json"),
+            r##"{"minecraft:stick":{},
+                "mekanism:mekatool":{"minecraft:tool":{"rules":[
+                    {"blocks":"#mekanism:incorrect_for_meka_tool","speed":1.0,"correct_for_drops":false},
+                    {"blocks":["minecraft:dirt"],"correct_for_drops":true}],
+                    "default_mining_speed":4.0,"damage_per_block":1}},
+                "minecraft:invalid_tool":{"minecraft:tool":{"rules":[
+                    {"blocks":{"type":"neoforge:any"},"correct_for_drops":true}]}}}"##,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        assert!(Items::catalog(&root, &PackOverlay::NONE, &defaults).is_err());
+        fs::write(
+            root.join("items.json"),
+            r##"{"minecraft:stick":{},
+                "mekanism:mekatool":{"minecraft:tool":{"rules":[
+                    {"blocks":"#mekanism:incorrect_for_meka_tool","speed":1.0,"correct_for_drops":false},
+                    {"blocks":["minecraft:dirt"],"correct_for_drops":true}],
+                    "default_mining_speed":4.0,"damage_per_block":1}}}"##,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let mut items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
+        items.set_tags(
+            TagRegistry::Block,
+            HashMap::from([(
+                "mekanism:incorrect_for_meka_tool".to_owned(),
+                vec!["minecraft:stone".to_owned()],
+            )]),
+        );
+        // The deny rule first wins for its own block. The direct list covers dirt.
+        let tool = ItemStack::new("mekanism:mekatool", 1);
+        assert_eq!(items.mining_speed(Some(&tool), "minecraft:stone"), 1.0);
+        assert!(!items.correct_for_drops(Some(&tool), "minecraft:stone"));
+        assert_eq!(items.mining_speed(Some(&tool), "minecraft:dirt"), 4.0);
+        assert!(items.correct_for_drops(Some(&tool), "minecraft:dirt"));
+        assert!(!items.correct_for_drops(Some(&tool), "test:registered_later"));
+        // A stack's own component reads the same set and survives saving.
+        let mut stack = ItemStack::new("minecraft:stick", 1);
+        let tool_component = crate::item_data::command_components(
+            r#"[tool={rules:[{blocks:["minecraft:dirt"],correct_for_drops:true}]}]"#,
+        )
+        .unwrap();
+        (stack.damage, stack.extra) = crate::item_data::decode_components(Some(&tool_component));
+        assert!(items.correct_for_drops(Some(&stack), "minecraft:dirt"));
+        let saved = crate::item_nbt::item_to_nbt(&stack, &Default::default());
+        let restored = crate::item_nbt::item_from_persistent_nbt(&saved).unwrap();
+        assert!(items.correct_for_drops(Some(&restored), "minecraft:dirt"));
+        assert_eq!(items.mining_speed(Some(&restored), "minecraft:stone"), 1.0);
         fs::remove_dir_all(root).unwrap();
     }
 

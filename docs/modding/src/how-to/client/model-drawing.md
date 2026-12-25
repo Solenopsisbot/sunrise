@@ -408,6 +408,95 @@ fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent)
 }
 ```
 
+## Per-position block tint data
+
+A block whose world colour comes from its block entity rather than its block state (a dyed chest,
+tinted glass, a painted pipe) publishes per-position `u32` values on the client with
+`host.set_block_tint_data(pos, &values)` and reads them inside its `BlockTintSource` (or
+`SectionGeometry`) callback with `level.block_tint_data(pos)`.
+
+Use a mutable-host callback such as `client_chunk_load` to populate initial values when a chunk
+arrives. For later block-entity sync packets, `block_entity_data_received` only lends a read-only
+`&dyn ClientHost` through `event.subject.host()`, so schedule the write on
+[`ClientExecutor::execute`](networking.md#moving-work-to-the-client-thread) and revalidate the
+level and block entity handle before writing:
+
+```rust,ignore
+use mod_api::{
+    BlockAndTintGetter, BlockEntityDataReceivedEvent, BlockMetadata, BlockState, BlockTintSource,
+    ClientChunkLoadEvent, ClientHost, Tag,
+};
+
+// Initial load: `client_chunk_load` provides `&mut dyn ClientHost` directly.
+fn client_chunk_load(&self, host: &mut dyn ClientHost, event: &mut ClientChunkLoadEvent<'_>) {
+    let Some(level) = host.level(event.dimension) else {
+        return;
+    };
+    for pos in self.tracked_positions_in_chunk(event.chunk) {
+        if let Some(entity) = host.block_entity(level, pos)
+            && let Some(data) = entity.data(host)
+            && let Some(Tag::Int(rgb)) = data.get(&"color".into())
+        {
+            let _ = host.set_block_tint_data(pos, &[*rgb as u32]);
+        }
+    }
+}
+
+// Later sync packets: `block_entity_data_received` lends `&dyn ClientHost`, so defer via `ClientExecutor`.
+fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+    let Some((level, handle, pos, rgb)) = event.subject.with_view(|view| {
+        let Some(Tag::Int(rgb)) = view.nbt().get(&"color".into()) else {
+            return None;
+        };
+        Some((view.level(), view.handle(), view.position(), *rgb as u32))
+    }).flatten() else {
+        return;
+    };
+    if let Some(exec) = event.subject.host().client_executor() {
+        exec.execute(Box::new(move |host| {
+            // Revalidate level and block entity in case the chunk unloaded or the block changed.
+            if host.block_entity(level, pos) == Some(handle) {
+                let _ = host.set_block_tint_data(pos, &[rgb]);
+            }
+        }));
+    }
+}
+
+// In the block's BlockTintSource (runs on meshing workers, no block-entity access needed):
+struct DyedChestTint;
+impl BlockTintSource for DyedChestTint {
+    fn color(&self, _: &BlockState, _: &dyn BlockMetadata) -> u32 {
+        0xFF_FFFF
+    }
+
+    fn color_in_world(
+        &self,
+        _: &BlockState,
+        _: &dyn BlockMetadata,
+        level: &dyn BlockAndTintGetter,
+        pos: [i32; 3],
+    ) -> u32 {
+        level.block_tint_data(pos).first().copied().unwrap_or(0xFF_FFFF)
+    }
+}
+```
+
+- `data` replaces the position's previous values; an empty slice clears them. Only a real change
+  schedules remeshing: the block's own section is dirtied, together with adjacent sections across
+  any 1-block section or chunk border that `pos` touches (if a tint source reads more than one
+  block across a section border, call `set_section_dirty` or `set_blocks_dirty`). Update values
+  when the colour changes, not every frame.
+- `NotLoaded` means the position is outside a resident column or the level's height; `Unavailable`
+  means the host cannot borrow a live client world (for example a restricted callback host such as
+  `entity_entering_section`). A refused call changes nothing. The reload and setup contexts do not
+  expose this setter.
+- Values are client-only, never saved or sent, and need no block entity. A resend of a resident
+  column preserves tint data at unchanged cells; unloading the column clears it (and dirties
+  adjacent border sections). A block state or level change also clears the affected cells.
+- `level.block_tint_data(pos)` returns an empty slice when no data was set for `pos` or when
+  `pos` is outside the mesher's 3×3 chunk region. `ClientHost::block_tint_color` and
+  `BlockTintSource::color_as_terrain_particle` read the same per-position values.
+
 ## Persistent groups
 
 Group methods take either the live client host or the scoped client setup or published
@@ -442,8 +531,9 @@ reload context. The scoped contexts do not lend a world.
   lends `&WorldRenderView<'_>` (camera, world partial tick, game time, improved-transparency state,
   and visible `RenderableSection`s) and `&dyn ClientHost` so mods can update retained
   `InstanceGroups` before the render passes execute.
-  To draw at a specific stage, prepare engine lines or quads with `event.context.lines(stage, &lines)`
-  or `.quads(stage, &quads)`. Keep the returned `PreparedWorldDraw` for this view. At the matching
+  To draw at a specific stage, prepare engine lines or quads with `event.context.lines(stage, &lines)`,
+  `.quads(stage, &quads)` or `.sprites(stage, &sprite_quads)` (atlas-textured, see
+  [Textured quads](#textured-quads)). Keep the returned `PreparedWorldDraw` for this view. At the matching
   `render_level_stage` callback, call `draw(batch)` on `event.context.world_pass()` or
   `event.context.oit_pass()` as appropriate. Draws run in call order, without uploading from the
   pass; handles cannot be used in a different view or stage. With a classic pack that owns feature
@@ -764,10 +854,98 @@ in the texture's own unit square (0 to 1), not texels of 16. The same texture gi
 type, so keep it. Light and `unlit` apply as for `quad`. Both calls return `true` when they append
 the quad to the current draw; `false` appends nothing. `textured_quad` returns false for an id that
 is not a live dynamic texture, a first-person hand or arm draw (`render_hand`, `render_arm`), a
-coordinate that is not finite or a batch with no room left. A texture released after the quad was submitted draws the missing texture. Resource-stack
-textures are not accepted. Under a shader pack these quads are drawn by the
+coordinate that is not finite or a batch with no room left. A texture released after the quad was submitted draws the missing texture. A texture file of
+the mod's own is `textured_quad_file`'s. Under a shader pack these quads are drawn by the
 pack's entity program (the block entity program in a block entity's draw) with the texture bound
 as the entity texture.
+
+## Textured quads
+
+`BlockEntityDrawContext::quad_uv(sprite, corners, uv, tint)` draws an atlas sprite on an arbitrary
+quad under the current pose, with one UV per corner in the order of `corners`, in texels of 16 per
+side as a model face's UVs are. A face that narrows from one edge to the other — a pipe stub's tier
+rings, a tapered side — takes the UVs its trapezoid maps to, which no single rectangle expresses.
+`quad` is the same call with one rectangle for all four corners, and stays the shorter one for a
+face that is already a rectangle. Both answer whether they appended the quad: `false`, with
+nothing appended, for an unknown sprite, a coordinate that is not finite, or a batch with no room.
+
+`WorldDrawContext::sprites(&[WorldSpriteQuad])` draws sprite quads anywhere in the world, not only
+in a block entity: from `submit_custom_geometry`, a registered debug renderer or a
+`render_level_stage` pass, and `PrepareRenderBuffersContext::sprites(stage, &quads)` prepares the
+same batch for a stage that has a render pass. Each quad carries its sprite's name, a UV per corner
+in the sprite's own unit square, its `0xAARRGGBB` colour and its `WorldDepth`. They are unlit and
+alpha-blended, drawn in submission order with the world's primitive quads, out of the game's atlas.
+A non-finite corner or UV refuses the whole batch, as `quads` does; a quad whose sprite the loaded
+resources do not hold is skipped and the rest still draw. A mod drawing one every frame keeps its
+vertex table in its renderer rather than building it in the hook.
+
+```rust,ignore
+let face = WorldSpriteQuad::new(
+    "mymod:block/transmission",
+    corners, // four world positions, in blocks
+    [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+    0xC0FF_FFFF,
+    WorldDepth::Tested,
+);
+draw.sprites(&[face])?;
+```
+
+## Textured quads
+
+`BlockEntityDrawContext::quad_uv(sprite, corners, uv, tint)` draws an atlas sprite on an arbitrary
+quad under the current pose, with one UV per corner in the order of `corners`, in texels of 16 per
+side as a model face's UVs are. A face that narrows from one edge to the other — a pipe stub's tier
+rings, a tapered side — takes the UVs its trapezoid maps to, which no single rectangle expresses.
+`quad` is the same call with one rectangle for all four corners, and stays the shorter one for a
+face that is already a rectangle. Both answer whether they appended the quad: `false`, with
+nothing appended, for an unknown sprite, a coordinate that is not finite, or a batch with no room.
+
+`WorldDrawContext::sprites(&[WorldSpriteQuad])` draws sprite quads anywhere in the world, not only
+in a block entity: from `submit_custom_geometry`, a registered debug renderer or a
+`render_level_stage` pass, and `PrepareRenderBuffersContext::sprites(stage, &quads)` prepares the
+same batch for a stage that has a render pass. Each quad carries its sprite's name, a UV per corner
+in the sprite's own unit square, its `0xAARRGGBB` colour and its `WorldDepth`. They are unlit and
+alpha-blended, drawn in submission order with the world's primitive quads, out of the game's atlas.
+A non-finite corner or UV refuses the whole batch, as `quads` does; a quad whose sprite the loaded
+resources do not hold is skipped and the rest still draw. A mod drawing one every frame keeps its
+vertex table in its renderer rather than building it in the hook.
+
+```rust,ignore
+let face = WorldSpriteQuad::new(
+    "mymod:block/transmission",
+    corners, // four world positions, in blocks
+    [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+    0xC0FF_FFFF,
+    WorldDepth::Tested,
+);
+draw.sprites(&[face])?;
+```
+
+`BlockEntityDrawContext::textured_quad_file(texture, corners, uv, tint)` draws a texture file of
+the mod's own on a quad, for what is not a model: a billboarded flame, a beam's ribbon, a laser's
+flare. `texture` is a texture id as `model_part` takes it — `mymod:render/flame` is
+`assets/mymod/textures/render/flame.png` — and the UVs are unit ones as `textured_quad`'s. The file
+needs no atlas entry, so its folder, size, frames and `.png.mcmeta` are the mod's own. The image is
+read from the active pack stack, packs over it included, the first frame it is drawn in a resource
+load and again after every reload: that frame draws nothing, the next draws the file. The engine
+makes its mip chain (the `.mcmeta`'s `mipmap_strategy` applied), and the quad is cut out, blended,
+two-sided and depth writing, as vanilla's `RenderType.entityCutoutNoCull(texture)` draws. A file
+the stack does not hold is never drawn, and is logged once per resource load with the mod's name.
+
+```rust,ignore
+let flame = [
+    [-0.2, 0.0, 0.0],
+    [-0.2, 1.0, 0.0],
+    [0.2, 1.0, 0.0],
+    [0.2, 0.0, 0.0],
+];
+draw.textured_quad_file(
+    "mymod:render/flame",
+    flame,
+    [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+    0xFFFF_B0B0,
+);
+```
 
 ## Copycat faces
 

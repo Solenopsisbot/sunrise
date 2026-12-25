@@ -55,7 +55,7 @@ use sunrise_sim::{
         playerdata,
         track::ConnIncarnation,
     },
-    mobs::{Mob, Species},
+    mobs::Mob,
     store::occupant::ServerOccupant,
 };
 use sunrise_world::block_collision::BlockCollisionRegistry;
@@ -517,7 +517,7 @@ impl crate::game::ServerGame<'_> {
                 })
                 .clone(),
         );
-        self.lan_update_tag_sources(&mut encoder);
+        self.lan_update_tag_sources(lp, &mut encoder);
         let lan = super::lan_configuration_tasks::start(sync.clone(), net)?;
         #[cfg(feature = "net-trace")]
         lan.shared.set_capture_tick(self.level_data.game_time);
@@ -558,6 +558,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         let port = hub.lan.port;
+        clear_damage_events(&mut lp.common.lv.bodies);
         lp.common.lv.world.open_block_log();
         lp.common.lv.world.connection_group_log = Some(Default::default());
         lp.common.lv.world.light_log = Some(Default::default());
@@ -839,6 +840,7 @@ impl crate::game::ServerGame<'_> {
         self.server.lan_songs.clear();
         lp.lv.lan_queues.critical_hits.clear();
         self.server.lan_cushion_breaks.clear();
+        clear_damage_events(&mut lp.common.lv.bodies);
         lp.lv.streaming.extra.clear();
         if announce {
             self.server_system_message(
@@ -2204,22 +2206,6 @@ impl crate::game::ServerGame<'_> {
                 HostEvent::Flight { conn, flying } => {
                     self.lan_flight_toggled(lp, conn, flying);
                 }
-                HostEvent::Sneak { conn, sneaking } => {
-                    if !mod_api::__private::listened(mod_api::HookId::PlayerToggleSneak) {
-                        continue;
-                    }
-                    if let Some(g) = self
-                        .server
-                        .lan
-                        .as_ref()
-                        .and_then(|host| host.hub.guest(conn))
-                    {
-                        let (uuid, name) = (g.uuid, g.name.clone());
-                        self.as_player(lp, conn, |game, lp| {
-                            game.native_player_toggle_sneak(lp, uuid, &name, sneaking);
-                        });
-                    }
-                }
                 HostEvent::Kicked {
                     conn,
                     player,
@@ -2245,20 +2231,51 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
                 HostEvent::PlayerMove(conn) => self.lan_player_move(lp, conn),
-                HostEvent::Input { conn, flags } => {
-                    if !mod_api::__private::listened(mod_api::HookId::PlayerInput) {
+                HostEvent::Input {
+                    conn,
+                    flags,
+                    loaded,
+                } => {
+                    let Some(key) = self.server.lan.as_mut().and_then(|host| {
+                        host.hub.update_guest(conn, |g| {
+                            g.input = flags;
+                            g.player
+                        })
+                    }) else {
+                        continue;
+                    };
+                    if !loaded {
                         continue;
                     }
-                    if let Some(g) = self
-                        .server
-                        .lan
-                        .as_ref()
-                        .and_then(|host| host.hub.guest(conn))
+                    let mut players =
+                        ServerPlayers::new(&mut self.server.players, &mut lp.common.pl, &mut lp.pl);
+                    let Some(mut body) = players.body_parts(key) else {
+                        continue;
+                    };
+                    let sneaking = flags & 32 != 0;
+                    let changed = body.presence.sneaking != sneaking;
+                    body.set_sneaking(sneaking);
+                    let input = mod_api::__private::listened(mod_api::HookId::PlayerInput);
+                    let toggle =
+                        changed && mod_api::__private::listened(mod_api::HookId::PlayerToggleSneak);
+                    if (input || toggle)
+                        && let Some(g) = self
+                            .server
+                            .lan
+                            .as_ref()
+                            .and_then(|host| host.hub.guest(conn))
                     {
                         let (uuid, name) = (g.uuid, g.name.clone());
-                        self.as_player(lp, conn, |game, lp| {
-                            game.native_player_input(lp, uuid, &name, flags);
-                        });
+                        if input {
+                            self.as_player(lp, conn, |game, lp| {
+                                game.native_player_input(lp, uuid, &name, i32::from(flags));
+                            });
+                        }
+                        if toggle {
+                            self.as_player(lp, conn, |game, lp| {
+                                game.native_player_toggle_sneak(lp, uuid, &name, sneaking);
+                            });
+                        }
                     }
                 }
                 HostEvent::ClientInformation(conn, old, new) => {
@@ -2338,6 +2355,7 @@ impl crate::game::ServerGame<'_> {
     /// `MinecraftServer.processQueuedPackets` once per server tick before any level: poll, each connection's packets in its own level, then handshakes and configuration; joins land in the turn's level.
     pub fn tick_lan_ingress(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         let _rng = crate::rng_count::guard_consumer(crate::rng_count::Consumer::LanPackets);
+        self.sync_encoder_send_level(lp);
         let Some(mut host) = self.server.lan.take() else {
             return;
         };
@@ -2550,6 +2568,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
     ) -> Option<usize> {
+        self.sync_encoder_send_level(lp);
         if let Some(host) = self.server.lan.as_mut() {
             let level = lp.lv.hub_level();
             host.hub.broadcast_changes(level, &mut lp.common.lv.world);
@@ -2944,6 +2963,7 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()
                 .is_some_and(|host| !host.hub.guests.is_empty());
             self.fill_move_solids(lp, &mut solids, guests);
+            self.sync_encoder_send_level(lp);
             let rest = lp.common.lv.store.level_at_rest();
             let inputs = match rest {
                 Some(_) => self.lan_live_inputs(lp),
@@ -3546,6 +3566,7 @@ impl crate::game::ServerGame<'_> {
                 }};
             }
             let joining = {
+                game.sync_encoder_send_level(lp);
                 let ctx = join_ctx!();
                 let mut players =
                     ServerPlayers::new(&mut game.server.players, &mut lp.common.pl, &mut lp.pl);
@@ -3557,6 +3578,7 @@ impl crate::game::ServerGame<'_> {
             };
             if joining {
                 game.send_player_command_tree(lp, conn);
+                game.sync_encoder_send_level(lp);
                 let ctx = join_ctx!();
                 let mut players =
                     ServerPlayers::new(&mut game.server.players, &mut lp.common.pl, &mut lp.pl);
@@ -3827,6 +3849,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         if host.hub.guests.is_empty() {
+            clear_damage_events(&mut lp.common.lv.bodies);
             host.anim_epoch = next_lan_anim_epoch();
             return;
         }
@@ -3841,19 +3864,39 @@ impl crate::game::ServerGame<'_> {
                 dragons,
                 ..
             } = &mut lv.bodies;
-            for (key, m) in mobs.iter() {
-                let Some(base) = store.base(key) else {
+            // A mutable column walk would mark every mob dirty for tracking.
+            for index in 0..mobs.dense_keys().len() {
+                let key = mobs.dense_keys()[index];
+                let base = store.base(key);
+                let synced = sunrise_sim::mobs::mob_synced_ref(store, key);
+                if !mobs.dense_values()[index].pending_damage_events.is_empty() {
+                    let events = &mut mobs
+                        .value_at_dense_mut(index)
+                        .expect("live mob row")
+                        .pending_damage_events;
+                    if let Some(base) = base
+                        && synced.is_some()
+                    {
+                        let pos = base.position();
+                        flush_damage_events(
+                            &host.hub,
+                            hub_level,
+                            &players,
+                            base.id.get() as i32,
+                            [pos.x, pos.y, pos.z],
+                            events,
+                        );
+                    } else {
+                        events.clear();
+                    }
+                }
+                let (Some(base), Some(synced)) = (base, synced) else {
                     if let Some(cold) = living.get_mut(key) {
                         cold.previous = None;
                     }
                     continue;
                 };
-                let Some(synced) = sunrise_sim::mobs::mob_synced_ref(store, key) else {
-                    if let Some(cold) = living.get_mut(key) {
-                        cold.previous = None;
-                    }
-                    continue;
-                };
+                let m = &mobs.dense_values()[index];
                 let id = base.id.get();
                 let dead = !synced.alive();
                 let old = living
@@ -3861,25 +3904,6 @@ impl crate::game::ServerGame<'_> {
                     .and_then(|cold| cold.previous)
                     .filter(|anim| anim.epoch == epoch);
                 let at = [base.position().x, base.position().y, base.position().z];
-                if m.species() != Species::Villager
-                    && m.hurt_time > old.map_or(0, |o| o.hurt)
-                    && !dead
-                    && let Some((source, _)) = m.last_damage
-                {
-                    use sunrise_sim::mobs::Who;
-                    let kind = sunrise_gameplay_common::game::creatures::source_damage_type(source);
-                    let cause = source.attacker.and_then(|who| match who {
-                        Who::Player => living
-                            .get(key)
-                            .and_then(|cold| cold.selected)
-                            .and_then(|inc| host.hub.guests.by_incarnation(inc))
-                            .map(|g| g.entity_id),
-                        Who::Mob(id) => Some(id as i32),
-                    });
-                    let direct = cause.filter(|_| super::combat::melee(source.kind));
-                    host.hub
-                        .damage_event(hub_level, id as i32, kind, cause, direct, at, &players);
-                }
                 if dead && !old.is_some_and(|o| o.dead) {
                     host.tracked_out.push((
                         key,
@@ -3903,12 +3927,7 @@ impl crate::game::ServerGame<'_> {
                         &players,
                     );
                 }
-                let anim = LanAnim {
-                    epoch,
-                    hurt: m.hurt_time,
-                    dead,
-                    swing,
-                };
+                let anim = LanAnim { epoch, dead, swing };
                 if let Some(cold) = living.get_mut(key) {
                     cold.previous = Some(anim);
                 } else {
@@ -3921,24 +3940,21 @@ impl crate::game::ServerGame<'_> {
                     );
                 }
             }
-            if let Some((key, d)) = dragons.iter().next() {
+            if let Some((key, d)) = dragons.iter_mut().next() {
                 if let Some(base) = store.base(key) {
                     let id = base.id.get();
                     let dead = !d.alive();
-                    let old = living
-                        .get(key)
-                        .and_then(|cold| cold.previous)
-                        .filter(|anim| anim.epoch == epoch);
                     let at = [base.position().x, base.position().y, base.position().z];
-                    if d.hurt_time > old.map_or(0, |o| o.hurt) && !dead {
-                        let (kind, cause, direct) =
-                            d.last_source.unwrap_or(("minecraft:generic", None, None));
-                        host.hub
-                            .damage_event(hub_level, id as i32, kind, cause, direct, at, &players);
-                    }
+                    flush_damage_events(
+                        &host.hub,
+                        hub_level,
+                        &players,
+                        id as i32,
+                        at,
+                        &mut d.pending_damage_events,
+                    );
                     let anim = LanAnim {
                         epoch,
-                        hurt: d.hurt_time,
                         dead,
                         swing: None,
                     };
@@ -3953,8 +3969,11 @@ impl crate::game::ServerGame<'_> {
                             },
                         );
                     }
-                } else if let Some(cold) = living.get_mut(key) {
-                    cold.previous = None;
+                } else {
+                    d.pending_damage_events.clear();
+                    if let Some(cold) = living.get_mut(key) {
+                        cold.previous = None;
+                    }
                 }
             }
         }
@@ -4257,6 +4276,36 @@ impl crate::game::ServerGame<'_> {
             item: held.map(|s| Arc::clone(&s.item)),
             block: block.map(|(pos, face)| (self.block_name(lp, pos), pos, face)),
         })
+    }
+}
+
+/// A new audience must never receive hits from an earlier session.
+fn clear_damage_events(bodies: &mut LevelBodies) {
+    let mobs = &mut bodies.mobs;
+    for index in 0..mobs.dense_values().len() {
+        if !mobs.dense_values()[index].pending_damage_events.is_empty() {
+            mobs.value_at_dense_mut(index)
+                .expect("live mob row")
+                .pending_damage_events
+                .clear();
+        }
+    }
+    for (_, dragon) in bodies.dragons.iter_mut() {
+        dragon.pending_damage_events.clear();
+    }
+}
+
+/// The accepted hit owns its source identities, even when a later hit changed the target.
+fn flush_damage_events(
+    hub: &Hub,
+    level: sunrise_sim::lan::hub::levels::HubLevelId,
+    players: &impl sunrise_sim::lan::PlayerBodies,
+    id: i32,
+    at: [f64; 3],
+    events: &mut Vec<(&'static str, Option<i32>, Option<i32>)>,
+) {
+    for (kind, cause, direct) in events.drain(..) {
+        hub.damage_event(level, id, kind, cause, direct, at, players);
     }
 }
 
@@ -6125,6 +6174,220 @@ pub(in crate::game) mod sources_tests {
         assert_eq!(key(&files), key(&files.clone()));
         assert_ne!(key(&files), key(&changed));
         assert_ne!(key(&files), key(&[]));
+    }
+    #[test]
+    fn mob_damage_events_flush_enabled_hits_in_order_without_leaking_suppressed_source() {
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use sunrise_core::geometry::Vec3;
+        use sunrise_protocol::packets::play::Clientbound;
+        use sunrise_sim::{
+            health::{Attack, DamageHooks, DamageLevel, Hurting, TestLevel},
+            lan::{
+                Joined, Lan, NetConfig, Out, PlayerSender,
+                chunks::ChunkEncoder,
+                data::SyncData,
+                guest::Guest,
+                hub::{Hub, HubConfig},
+            },
+            mobs::{Damage, DamageKind, Mob, Who},
+        };
+        use sunrise_world::living_damage::DamageContainer;
+
+        let mut sync = SyncData::empty();
+        sync.builtin.registries.insert(
+            "minecraft:damage_type".to_owned(),
+            sunrise_protocol::registry::Ids::from_names(vec![
+                "minecraft:mob_attack".to_owned(),
+                "minecraft:magic".to_owned(),
+                "minecraft:arrow".to_owned(),
+            ]),
+        );
+        let mob_attack_id = sync
+            .id("minecraft:damage_type", "minecraft:mob_attack")
+            .unwrap();
+        let magic_id = sync.id("minecraft:damage_type", "minecraft:magic").unwrap();
+        let arrow_id = sync.id("minecraft:damage_type", "minecraft:arrow").unwrap();
+        sync.add_vanilla_dimension_types();
+        let sync = Arc::new(sync);
+        let net = NetConfig {
+            listen: false,
+            announce: false,
+            ..NetConfig::loopback(0, String::new(), 2)
+        };
+        let lan = Lan::start_with(sync.clone(), net).unwrap();
+        let encoder = ChunkEncoder::new(
+            [] as [(Arc<str>, bool); 0],
+            &sunrise_protocol::registry::Builtin::default(),
+            &[],
+            &[],
+            Default::default(),
+        );
+        let config = HubConfig {
+            default_game_mode: 0,
+            guest_commands: false,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 10,
+            simulation_distance: 10,
+            allow_flight: false,
+            seed: 0,
+            max_players: 20,
+            integrated: false,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        };
+        let mut hub = Hub::new(
+            lan,
+            sync,
+            encoder,
+            config,
+            Arc::new(
+                sunrise_gameplay_common::game::test_server_load()
+                    .loop_context(sunrise_world::native_load_context::LoopSide::Server, []),
+            ),
+        );
+        let (tx, rx) = mpsc::channel();
+        let level = hub.register_level(sunrise_core::level_key::LevelKey::OVERWORLD);
+        let mut players = sunrise_sim::lan::TestSlab::new();
+        let at = [0.5, 4.0, 0.5];
+        let mut guest = Guest::new(
+            players.alloc_at(at),
+            Joined {
+                conn: 1,
+                uuid: 2,
+                name: "Listener".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(8),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:1".parse().unwrap(),
+                expected: false,
+            },
+            1,
+            [0.5, 4.0, 0.5],
+            8,
+        );
+        guest.placed = true;
+        guest.dimension = "minecraft:overworld".into();
+        hub.guests.push(guest, &mut players);
+        let decode_damage = || {
+            let mut out = Vec::new();
+            for msg in rx.try_iter() {
+                let Out::Packet(body) = msg else {
+                    continue;
+                };
+                let mut reader = sunrise_protocol::buf::Reader::new(&body);
+                let id = reader.varint().unwrap();
+                if let Clientbound::DamageEvent(p) = Clientbound::decode(id, reader.rest()).unwrap()
+                {
+                    out.push((p.id, p.source_type, p.cause, p.direct));
+                }
+            }
+            out
+        };
+
+        let mut mob = Mob::new(sunrise_sim::mobs::sensor_scan_tests::kind(), 0.0);
+        let mut base = sunrise_sim::store::base::EntityBase::new(
+            mod_api::EntityId::new(77).unwrap(),
+            mob.kind.type_key,
+            [0, 0, 0, 77],
+            Vec3::new(at[0], at[1], at[2]),
+            sunrise_sim::store::base::DEFAULT_MAX_AIR,
+        );
+        let mut synced = sunrise_sim::mobs::MobSyncedWork::for_mob(&mob, None);
+        let flush = |mob: &mut Mob| {
+            super::flush_damage_events(
+                &hub,
+                level,
+                &players,
+                77,
+                at,
+                &mut mob.pending_damage_events,
+            )
+        };
+        let hit_a = Damage::mob(78, at);
+        let hit_b = Damage {
+            kind: DamageKind::Magic,
+            attacker: Some(Who::Mob(79)),
+            direct: None,
+            from: Some(at),
+            direct_on_fire: false,
+            attacker_species: None,
+        };
+
+        // Enabled hit A followed by a stronger suppressed cooldown hit B before one flush.
+        let mut plain = TestLevel::with_hooks(0, DamageHooks::NONE);
+        assert!(mob.damage(&mut base, &mut synced, &mut plain.level(), 2.0, hit_a));
+        assert!(mob.damage(&mut base, &mut synced, &mut plain.level(), 6.0, hit_b));
+        assert_eq!(
+            mob.last_damage
+                .map(|(source, _)| (source.kind, source.attacker)),
+            Some((DamageKind::Magic, Some(Who::Mob(79))))
+        );
+        flush(&mut mob);
+        assert_eq!(
+            decode_damage(),
+            vec![(77, mob_attack_id, Some(78), Some(78))]
+        );
+        flush(&mut mob);
+        assert!(decode_damage().is_empty());
+
+        // Enabled hit A followed by a stronger cooldown hit B re-enabled in Pre before one flush.
+        fn reenable_in_pre(_: DamageLevel<'_>, _: Hurting<'_>, container: &mut DamageContainer) {
+            assert!(!container.should_cause_side_effects());
+            container.record_should_cause_side_effects(true);
+        }
+        synced.set_health(20.0);
+        mob.invulnerable = 0;
+        mob.hurt_time = 0;
+        mob.hurt_animation_time = 0;
+        assert!(mob.damage(&mut base, &mut synced, &mut plain.level(), 2.0, hit_a));
+        let mut reenable = TestLevel::with_hooks(
+            0,
+            DamageHooks {
+                pre: Some(reenable_in_pre),
+                ..DamageHooks::NONE
+            },
+        );
+        assert!(mob.damage(&mut base, &mut synced, &mut reenable.level(), 6.0, hit_b));
+        flush(&mut mob);
+        assert_eq!(
+            decode_damage(),
+            vec![
+                (77, mob_attack_id, Some(78), Some(78)),
+                (77, magic_id, Some(79), None),
+            ]
+        );
+        flush(&mut mob);
+        assert!(decode_damage().is_empty());
+
+        // An ownerless arrow is its own cause and direct entity even if a later, suppressed player hit changes the mob's target.
+        synced.set_health(20.0);
+        mob.invulnerable = 0;
+        let arrow = Attack {
+            projectile: Some(80),
+            ..Attack::default()
+        };
+        assert!(mob.damage(
+            &mut base,
+            &mut synced,
+            &mut plain.level().attacked_by(&arrow),
+            2.0,
+            Damage::of(DamageKind::Arrow),
+        ));
+        assert!(mob.damage(
+            &mut base,
+            &mut synced,
+            &mut plain.level(),
+            6.0,
+            Damage {
+                attacker: Some(Who::Player),
+                ..hit_b
+            }
+        ));
+        flush(&mut mob);
+        assert_eq!(decode_damage(), vec![(77, arrow_id, Some(80), Some(80))]);
     }
     include!("sulfur_cube_meta_tests.rs");
 }

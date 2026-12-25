@@ -1,0 +1,3 @@
+ids = ["method:client::widgets::ScreenWidget::tick", "method:client::widgets::ScreenWidget::removed"]
+why = "Screen widgets receive client-tick and screen-removed callbacks."
+migrate = "Rebuild against this SDK and implement tick and removed when a widget needs lifecycle callbacks."

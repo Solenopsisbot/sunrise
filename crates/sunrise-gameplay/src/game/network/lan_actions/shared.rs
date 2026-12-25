@@ -118,6 +118,7 @@ pub mod tests {
                     id: "test:menu",
                     owner: "test",
                     slots: 27,
+                    player_slots: Vec::new(),
                     player_inventory: true,
                     player_equipment: false,
                     data_slots: 0,

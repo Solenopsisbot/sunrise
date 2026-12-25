@@ -76,7 +76,7 @@ pub mod tests {
             crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
             crate::RuntimeEnvironment::new(
                 crate::Dist::Client,
-                "26.3".into(),
+                sunrise_core::version::VERSION_ID.into(),
                 "test".into(),
                 false,
             ),
@@ -115,8 +115,10 @@ pub mod tests {
         });
     }
 
+    /// A reference hidden under a map key is still a reference: a feature config decodes the
+    /// nested kinds (a map included) but resolves no reference, so registration refuses it.
     #[test]
-    fn a_nested_config_is_refused_without_adding_the_feature() {
+    fn a_reference_below_a_nested_kind_is_refused_without_adding_the_feature() {
         use mod_api::{DatapackField, DatapackFieldKind, DatapackKeyKind};
         let mut registrar = PartRegistrar::new("test");
         registrar.add_feature_type(
@@ -133,7 +135,39 @@ pub mod tests {
             Arc::new(Tree),
         );
         assert_eq!(registrar.refused.len(), 1);
+        assert!(registrar.refused[0].contains("holds a Reference"));
         assert!(registrar.feature_types.is_empty());
+    }
+
+    #[test]
+    fn feature_configs_reject_registry_dependent_kinds_inside_lists() {
+        use mod_api::{DatapackField, DatapackFieldKind, DatapackVariants, RegistryKey};
+        for (kind, reason) in [
+            (DatapackFieldKind::TextComponent, "TextComponent"),
+            (
+                DatapackFieldKind::Dispatch {
+                    key: "type".into(),
+                    variants: DatapackVariants::Registry(RegistryKey::new("test:variants")),
+                },
+                "registry-backed Dispatch",
+            ),
+        ] {
+            let mut registrar = PartRegistrar::new("test");
+            registrar.add_feature_type(
+                "nested",
+                vec![DatapackField::required(
+                    "entries",
+                    DatapackFieldKind::List {
+                        of: Box::new(kind),
+                        min_len: 0,
+                        max_len: None,
+                    },
+                )],
+                Arc::new(Tree),
+            );
+            assert!(registrar.feature_types.is_empty());
+            assert!(registrar.refused.iter().any(|error| error.contains(reason)));
+        }
     }
 
     /// Explicit namespaces succeed. A placement modifier type registered twice or without a name
@@ -199,6 +233,260 @@ pub mod tests {
         assert!(errors[0].contains("test registered placement modifier type test:below_sea twice"));
         assert!(errors[1].contains("invalid identifier \"test:\""));
     }
+
+    /// Explicit namespaces succeed. Duplicates, malformed names and built-in
+    /// provider type IDs refuse registration, naming the mod and kind.
+    #[test]
+    pub(crate) fn int_and_height_provider_types_validate_registration() {
+        #[derive(Debug)]
+        struct ConstInt(i32);
+        impl mod_api::IntProvider for ConstInt {
+            fn sample(&self, _: &mut dyn mod_api::RandomSource) -> i32 {
+                self.0
+            }
+            fn bounds(&self) -> [i32; 2] {
+                [self.0, self.0]
+            }
+        }
+        struct ConstIntType;
+        impl mod_api::IntProviderType for ConstIntType {
+            fn decode(
+                &self,
+                _: &dyn mod_api::IntProviderDecodeContext,
+                _: &sunrise_core::nbt::Tag,
+            ) -> Result<std::sync::Arc<dyn mod_api::IntProvider>, mod_api::FeatureError>
+            {
+                Ok(std::sync::Arc::new(ConstInt(3)))
+            }
+        }
+        #[derive(Debug)]
+        struct ConstHeight(i32);
+        impl mod_api::HeightProvider for ConstHeight {
+            fn sample(
+                &self,
+                _: &mut dyn mod_api::RandomSource,
+                _: mod_api::WorldGenerationContext,
+            ) -> i32 {
+                self.0
+            }
+        }
+        struct ConstHeightType;
+        impl mod_api::HeightProviderType for ConstHeightType {
+            fn decode(
+                &self,
+                _: &dyn mod_api::HeightProviderDecodeContext,
+                _: &sunrise_core::nbt::Tag,
+            ) -> Result<std::sync::Arc<dyn mod_api::HeightProvider>, mod_api::FeatureError>
+            {
+                Ok(std::sync::Arc::new(ConstHeight(32)))
+            }
+        }
+
+        struct Valid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Valid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_int_provider_type("configurable", ConstIntType);
+                r.register_int_provider_type("other:configurable", ConstIntType);
+                r.register_height_provider_type("band", ConstHeightType);
+                r.register_height_provider_type("other:band", ConstHeightType);
+            }
+        }
+        struct Invalid;
+        #[mod_api::__subscriptions]
+        impl Hooks for Invalid {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_int_provider_type("configurable", ConstIntType);
+                r.register_int_provider_type("configurable", ConstIntType);
+                r.register_int_provider_type("", ConstIntType);
+                r.register_int_provider_type("minecraft:uniform", ConstIntType);
+                r.register_height_provider_type("band", ConstHeightType);
+                r.register_height_provider_type("band", ConstHeightType);
+                r.register_height_provider_type("", ConstHeightType);
+                r.register_height_provider_type("minecraft:trapezoid", ConstHeightType);
+            }
+        }
+
+        let data = mod_vocab::__private::RegistrationData::new(
+            [
+                (
+                    "minecraft:int_provider_type".into(),
+                    vec!["minecraft:uniform".into()],
+                ),
+                (
+                    "minecraft:height_provider_type".into(),
+                    vec!["minecraft:trapezoid".into()],
+                ),
+            ]
+            .into(),
+            Default::default(),
+            crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
+            crate::RuntimeEnvironment::new(
+                crate::Dist::Client,
+                sunrise_core::version::VERSION_ID.into(),
+                "test".into(),
+                false,
+            ),
+        );
+        crate::load_state::with_test_registration_data(data, || {
+            crate::parts::tests::install_parts_fixture(&[ModEntry::new("test", Box::new(Valid))])
+                .unwrap();
+            let int_types = crate::__private::int_provider_type_declarations();
+            assert_eq!(
+                int_types
+                    .iter()
+                    .map(|(id, owner, _)| (id.as_str(), *owner))
+                    .collect::<Vec<_>>(),
+                [
+                    ("test:configurable", "test"),
+                    ("other:configurable", "test")
+                ]
+            );
+            let height_types = crate::__private::height_provider_type_declarations();
+            assert_eq!(
+                height_types
+                    .iter()
+                    .map(|(id, owner, _)| (id.as_str(), *owner))
+                    .collect::<Vec<_>>(),
+                [("test:band", "test"), ("other:band", "test")]
+            );
+
+            let errors = install_parts(
+                &[ModEntry::new("test", Box::new(Invalid))],
+                &crate::parts::tests::rule_schema(),
+                |_| false,
+            )
+            .unwrap_err();
+            assert_eq!(errors.len(), 6, "{errors:?}");
+            assert!(
+                errors[0].contains("test registered int provider type test:configurable twice")
+            );
+            assert!(errors[1].contains("invalid identifier \"test:\""));
+            assert!(
+                errors[2].contains("test registered built-in int provider type minecraft:uniform")
+            );
+            assert!(errors[3].contains("test registered height provider type test:band twice"));
+            assert!(errors[4].contains("invalid identifier \"test:\""));
+            assert!(
+                errors[5]
+                    .contains("test registered built-in height provider type minecraft:trapezoid")
+            );
+        });
+    }
+}
+
+const VANILLA_INT_PROVIDER_TYPES: &[&str] = &[
+    "minecraft:biased_to_bottom",
+    "minecraft:clamped",
+    "minecraft:clamped_normal",
+    "minecraft:constant",
+    "minecraft:trapezoid",
+    "minecraft:uniform",
+    "minecraft:very_biased_to_bottom",
+    "minecraft:weighted_list",
+];
+
+const VANILLA_HEIGHT_PROVIDER_TYPES: &[&str] = &[
+    "minecraft:biased_to_bottom",
+    "minecraft:constant",
+    "minecraft:trapezoid",
+    "minecraft:uniform",
+    "minecraft:very_biased_to_bottom",
+    "minecraft:weighted_list",
+];
+
+/// A configured feature's config decodes through the same schema machinery a datapack registry
+/// entry does, so lists, maps, records, optionals, dispatch and the vanilla value kinds
+/// (`IntProvider`, `BlockState`, `RuleTest`) all decode. Some kinds can't, because a feature runs
+/// on a worldgen worker with no `Host` and no level view of its own: a
+/// [`Reference`](crate::DatapackFieldKind::Reference) (a feature config is not a registry entry,
+/// so nothing resolves one), a [`HolderSet`](crate::DatapackFieldKind::HolderSet) (queried by
+/// block key through a `Host`), a
+/// [`BlockStateProvider`](crate::DatapackFieldKind::BlockStateProvider) and a
+/// [`BlockPredicate`](crate::DatapackFieldKind::BlockPredicate) (each evaluated against a level
+/// view). Text components and registry-backed dispatch also need registries unavailable here.
+/// Registration refuses unsupported kinds at any depth and names the top-level field.
+fn feature_config_refusal(field: &crate::DatapackField) -> Option<String> {
+    let name = field.name.as_str();
+    let (what, at_depth) = unsupported_config_kind(&field.kind)?;
+    let holds = if at_depth { "holds a" } else { "is a" };
+    Some(match what {
+        UnsupportedConfigKind::TextComponent => {
+            format!("config field {name:?} {holds} TextComponent, which needs component registries")
+        }
+        UnsupportedConfigKind::RegistryDispatch => format!(
+            "config field {name:?} {holds} registry-backed Dispatch; declare its variants inline"
+        ),
+        UnsupportedConfigKind::Reference => format!(
+            "config field {name:?} {holds} Reference, which feature configs don't resolve; use Identifier"
+        ),
+        UnsupportedConfigKind::HolderSet => format!(
+            "config field {name:?} {holds} HolderSet, which needs a Host a feature doesn't have; test a block tag with FeatureContext::block_in_tag"
+        ),
+        UnsupportedConfigKind::BlockStateProvider => format!(
+            "config field {name:?} {holds} BlockStateProvider, which needs a level view a feature has no route to; use BlockState"
+        ),
+        UnsupportedConfigKind::BlockPredicate => format!(
+            "config field {name:?} {holds} BlockPredicate, which needs a level view a feature has no route to; use RuleTest"
+        ),
+    })
+}
+
+#[derive(Clone, Copy)]
+enum UnsupportedConfigKind {
+    Reference,
+    HolderSet,
+    BlockStateProvider,
+    BlockPredicate,
+    TextComponent,
+    RegistryDispatch,
+}
+
+/// The first kind in `kind` a feature config can't decode, and whether it sits below the
+/// top-level field.
+fn unsupported_config_kind(
+    kind: &crate::DatapackFieldKind,
+) -> Option<(UnsupportedConfigKind, bool)> {
+    use crate::DatapackFieldKind;
+    let below = |found: Option<(UnsupportedConfigKind, bool)>| found.map(|(what, _)| (what, true));
+    match kind {
+        DatapackFieldKind::Reference { .. } => Some((UnsupportedConfigKind::Reference, false)),
+        DatapackFieldKind::HolderSet { .. } => Some((UnsupportedConfigKind::HolderSet, false)),
+        DatapackFieldKind::BlockStateProvider => {
+            Some((UnsupportedConfigKind::BlockStateProvider, false))
+        }
+        DatapackFieldKind::BlockPredicate => Some((UnsupportedConfigKind::BlockPredicate, false)),
+        DatapackFieldKind::List { of, .. } | DatapackFieldKind::Optional { of } => {
+            below(unsupported_config_kind(of))
+        }
+        DatapackFieldKind::Map { key, value } => {
+            if matches!(key, crate::DatapackKeyKind::Reference { .. }) {
+                Some((UnsupportedConfigKind::Reference, true))
+            } else {
+                below(unsupported_config_kind(value))
+            }
+        }
+        DatapackFieldKind::Record { fields } => below(
+            fields
+                .iter()
+                .find_map(|field| unsupported_config_kind(&field.kind)),
+        ),
+        DatapackFieldKind::TextComponent => Some((UnsupportedConfigKind::TextComponent, false)),
+        DatapackFieldKind::Dispatch {
+            variants: crate::DatapackVariants::Registry(_),
+            ..
+        } => Some((UnsupportedConfigKind::RegistryDispatch, false)),
+        DatapackFieldKind::Dispatch {
+            variants: crate::DatapackVariants::Declared(variants),
+            ..
+        } => below(variants.iter().find_map(|variant| {
+            variant
+                .fields
+                .iter()
+                .find_map(|field| unsupported_config_kind(&field.kind))
+        })),
+        _ => None,
+    }
 }
 
 impl FeaturesRegistrar for PartRegistrar {
@@ -227,35 +515,8 @@ impl FeaturesRegistrar for PartRegistrar {
                 "{} registered built-in feature type {id}",
                 self.mod_id
             ))
-        } else if let Some(field) = config
-            .iter()
-            .find(|field| matches!(field.kind, crate::DatapackFieldKind::Reference { .. }))
-        {
-            Some(refuse(format!(
-                "config field {:?} is a Reference, which feature configs don't resolve; use Identifier",
-                field.name
-            )))
-        } else if let Some(field) = config.iter().find(|field| {
-            matches!(
-                field.kind,
-                crate::DatapackFieldKind::List { .. }
-                    | crate::DatapackFieldKind::Map { .. }
-                    | crate::DatapackFieldKind::Record { .. }
-                    | crate::DatapackFieldKind::Optional { .. }
-                    | crate::DatapackFieldKind::Dispatch { .. }
-                    | crate::DatapackFieldKind::IntProvider { .. }
-                    | crate::DatapackFieldKind::BlockStateProvider
-                    | crate::DatapackFieldKind::BlockPredicate
-                    | crate::DatapackFieldKind::HolderSet { .. }
-                    | crate::DatapackFieldKind::TextComponent
-            )
-        }) {
-            // A feature config is a flat record of scalars: nested kinds (and the references
-            // they could hide, a reference map key's included) are a datapack registry's.
-            Some(refuse(format!(
-                "config field {:?} is nested, and a feature config is a flat record of scalars",
-                field.name
-            )))
+        } else if let Some(refusal) = config.iter().find_map(feature_config_refusal) {
+            Some(refuse(refusal))
         } else {
             mod_vocab::__private::parts_installation::normalize_datapack_defaults(&mut config)
                 .and_then(|()| {
@@ -296,5 +557,65 @@ impl FeaturesRegistrar for PartRegistrar {
         }
         self.placement_modifier_types
             .push(PlacementModifierTypeInfo { id: id.into(), ty });
+    }
+    fn add_int_provider_type(&mut self, name: &str, ty: Arc<dyn crate::IntProviderType>) {
+        let id = match self.declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        if self.int_provider_types.iter().any(|t| *t.id == *id) {
+            self.refused.push(format!(
+                "{} registered int provider type {id} twice",
+                self.mod_id
+            ));
+            return;
+        }
+        if VANILLA_INT_PROVIDER_TYPES.contains(&id.as_str())
+            || self.has_builtin_entry("minecraft:int_provider_type", &id)
+        {
+            self.refused.push(format!(
+                "{} registered built-in int provider type {id}",
+                self.mod_id
+            ));
+            return;
+        }
+        self.int_provider_types.push(IntProviderTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
+    }
+    fn add_height_provider_type(&mut self, name: &str, ty: Arc<dyn crate::HeightProviderType>) {
+        let id = match self.declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        if self.height_provider_types.iter().any(|t| *t.id == *id) {
+            self.refused.push(format!(
+                "{} registered height provider type {id} twice",
+                self.mod_id
+            ));
+            return;
+        }
+        if VANILLA_HEIGHT_PROVIDER_TYPES.contains(&id.as_str())
+            || self.has_builtin_entry("minecraft:height_provider_type", &id)
+        {
+            self.refused.push(format!(
+                "{} registered built-in height provider type {id}",
+                self.mod_id
+            ));
+            return;
+        }
+        self.height_provider_types.push(HeightProviderTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            ty,
+        });
     }
 }

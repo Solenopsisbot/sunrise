@@ -356,11 +356,19 @@ pub fn species_entries(
 ) -> Vec<(String, &'static species::Def, &Value)> {
     // A content mod's living type (its row names a vanilla `template`) is
     // its template's mob under its own id: the template's model, sounds
-    // and behaviour, with the attributes its row has.
+    // and behaviour, with the attributes its row has. A row with no template
+    // names its `base` instead: a code mod's template-less living type, whose
+    // only base is vanilla's `PathfinderMob`.
     let mod_types = types.iter().filter_map(|(id, row)| {
-        let template = row["template"].as_str()?.strip_prefix("minecraft:")?;
-        let def = species::ALL.iter().find(|d| d.name == template)?;
-        Some((id.clone(), def))
+        if let Some(template) = row["template"].as_str() {
+            let template = template.strip_prefix("minecraft:")?;
+            let def = species::ALL.iter().find(|d| d.name == template)?;
+            return Some((id.clone(), def));
+        }
+        match row["base"].as_str()? {
+            "pathfinder" => Some((id.clone(), &species::PATHFINDER)),
+            _ => None,
+        }
     });
     let vanilla = species::ALL
         .iter()
@@ -581,6 +589,8 @@ pub struct Attrs {
 /// Species-specific persistent state (variants, colours, taming, ageing...).
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
+    /// Pending sprint dust from this replica’s base tick.
+    pub client_sprint_particle: bool,
     pub client_side: bool, // `Level.isClientSide`: a client copy, which `Entity.hurt` leaves alone.
     /// Tags a mod gave the mob before it joined a level (`finalize_spawn`'s
     /// `UnspawnedMobEditor`): the level keeps a joined entity's tags with its
@@ -1062,6 +1072,10 @@ pub struct Mob {
     /// Footstep, splash and landing bookkeeping, retained across teleports.
     pub movement_emission: Option<MovementEmission>,
     pub hurt_time: i32,
+    /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
+    pub hurt_animation_time: i32,
+    /// Enabled damage-event hits waiting for the LAN flush, in hit order.
+    pub pending_damage_events: Vec<(&'static str, Option<i32>, Option<i32>)>,
     /// `LivingEntity.damageCooldownTime`: 20 after a hit, counting down;
     /// while it is above 10 a weaker hit does only the difference.
     pub invulnerable: i32,
@@ -4020,6 +4034,8 @@ impl Mob {
             vertical_collision_below: false,
             movement_emission: None,
             hurt_time: 0,
+            hurt_animation_time: 0,
+            pending_damage_events: Vec::new(),
             invulnerable: 0,
             invulnerable_time: 0,
             death_time: 0,
@@ -4494,7 +4510,6 @@ impl Mob {
         // LivingEntity.applyItemBlocking: no mob raises a blocking item, but a native
         // mod may block for it.
         let mut blocked = 0.0;
-        let mut blocked_hit = false;
         if amount > 0.0
             && let Some(b) = level.shield_block(
                 crate::health::Hurting::Mob(self, base, synced.read(), &source),
@@ -4503,7 +4518,6 @@ impl Mob {
             )
         {
             blocked = b.blocked_damage;
-            blocked_hit = b.blocked;
             if b.blocked {
                 container.record_shield_damage(b.shield_damage.max(0) as f32);
             }
@@ -4534,13 +4548,13 @@ impl Mob {
         // `#bypasses_cooldown` skips the comparison.
         let cooldown =
             self.invulnerable as f32 > 10.0 && !source.has(DamageTypeTag::BypassesCooldown, tags);
-        container.record_should_cause_side_effects(!cooldown);
         let actually_hurt_argument = if cooldown {
             if incoming <= self.last_hurt {
                 // `Ghast.hurtServer` returns true for a reflected large fireball
                 // even when `super.hurtServer` refuses it on hurt cooldown.
                 return reflected;
             }
+            container.record_should_cause_side_effects(false);
             container.record_post_attack_invulnerability_ticks(self.invulnerable);
             let difference = incoming - self.last_hurt;
             amount = container.reduce(
@@ -4564,7 +4578,6 @@ impl Mob {
         let mut reduced = ReducedHurt {
             amount,
             blocked,
-            blocked_hit,
             incoming,
             cooldown,
             absorbed,
@@ -4685,7 +4698,6 @@ impl Mob {
         let ReducedHurt {
             mut amount,
             blocked,
-            blocked_hit,
             incoming,
             cooldown,
             absorbed,
@@ -4775,16 +4787,14 @@ impl Mob {
             through = self.soak_hit(dealt, &source, &mut container);
             synced.set_health(synced.health() - through);
         }
-        let mut knock = true;
         let window = cooldown;
         // The outer damage, not what `actuallyHurt` left, sets `lastHurt`.
         self.last_hurt = incoming;
         self.invulnerable = container.post_attack_invulnerability_ticks();
-        if window {
-            knock = false;
-        } else {
+        if !window {
             self.hurt_time = 10;
         }
+        let knock = container.should_cause_side_effects();
         // LivingEntity.actuallyHurt: a hit that reaches the health is
         // recorded (`CombatTracker.recordDamage`), with the fall it ends;
         // Wolf.actuallyHurt keeps a hit its armor takes out of it.
@@ -4828,14 +4838,21 @@ impl Mob {
         self.last_direct = None;
         hurt_by::resolve(self, base, &source, level.damage_tags());
         level.accepted_mob_hit(self, base, synced.read(), &source);
-        if knock && !blocked_hit && self.species() == Species::Villager {
-            let attacker = level.attack().attacker;
-            let cause = match source.attacker {
-                Some(Who::Mob(id)) => Some(id as i32),
-                Some(Who::Player) if attacker != 0 => Some(attacker),
-                _ => None,
-            };
-            villager::ext_mut(self).pending_hurt_damage = Some((source, cause));
+        // `onBlocked` requires a raised `BlocksAttacks` item (no mob has one), so synthetic blocks still broadcast.
+        if knock {
+            self.hurt_animation_time = 10;
+            let hit = crate::health::mob_source(&source, level.attack());
+            let cause = (hit.causing != 0).then_some(hit.causing);
+            if self.species() == Species::Villager {
+                villager::ext_mut(self).pending_hurt_damage = Some((source, cause));
+            } else {
+                // Capture both identities while the attack is lent. The mob may target a different guest by the flush.
+                self.pending_damage_events.push((
+                    crate::health::source_damage_type(source),
+                    cause,
+                    (hit.direct != 0).then_some(hit.direct),
+                ));
+            }
         }
         // dealDefaultKnockback, unless the damage type is tagged no_knockback or
         // the hit was blocked whole; a source without a position knocks in a
@@ -5393,6 +5410,64 @@ impl Mob {
         self.effects_dirty |= changed;
         changed
     }
+    /// `MobEffectInstance.tickDownDuration` for the effect at `slot` of `extra.effects`: its own
+    /// time comes off, and the instance it hides counts down in step. Nothing ticks the effect.
+    pub fn tick_down_effect(&mut self, slot: usize) {
+        let Some(effect) = self.extra.effects.get(slot).map(|e| e.id) else {
+            return;
+        };
+        if let Some(hidden) = self.extra.effect_chains.iter_mut().find(|e| e.id == effect) {
+            hidden.tick_down();
+        }
+        let stored = &mut self.extra.effects[slot];
+        if stored.duration != 0 && stored.duration != -1 {
+            stored.duration = stored.duration.wrapping_sub(1);
+        }
+    }
+
+    /// `LivingEntity.tickEffects`' promotion for the effect at `slot`: once its own time is used
+    /// up, the instance it hides takes over (`MobEffectInstance.setDetailsFrom`), with that
+    /// amplifier's attribute modifiers, ambient and particle lists, and absorption's cap.
+    /// Returns whether an instance took over.
+    pub fn promote_hidden_effect(&mut self, synced: &mut MobSyncedWork, slot: usize) -> bool {
+        let Some(effect) = self
+            .extra
+            .effects
+            .get(slot)
+            .filter(|e| e.duration == 0)
+            .map(|e| e.id)
+        else {
+            return false;
+        };
+        let Some(chain) = self.extra.effect_chains.iter().position(|e| e.id == effect) else {
+            return false;
+        };
+        let mut hidden = self.extra.effect_chains.remove(chain);
+        if effect == "minecraft:absorption" {
+            self.absorption = self.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
+        }
+        self.extra.effects[slot].update_from_instance(&hidden);
+        // `tickServer`'s onExpire: `onEffectUpdated(instance, true, null)`, the modifiers of the
+        // amplifier that is active now.
+        let def = self.extra.effects[slot]
+            .registry_index
+            .and_then(sunrise_game_data::potions::effect_by_index);
+        self.set_effect_modifiers(synced, effect, def, Some(hidden.amplifier));
+        self.extra.ambient_effects.retain(|e| *e != effect);
+        if hidden.ambient {
+            self.extra.ambient_effects.push(effect);
+        }
+        self.extra.hidden_effects.retain(|e| *e != effect);
+        if !hidden.visible {
+            self.extra.hidden_effects.push(effect);
+        }
+        if let Some(next) = hidden.hidden.take() {
+            self.extra.effect_chains.push(*next);
+        }
+        self.effects_dirty = true;
+        true
+    }
+
     /// Loads an effect as `LivingEntity.readAdditionalSaveData` does: straight
     /// into the list, with no `onEffectAdded`, so it adds no attribute
     /// modifier (the saved `attributes` hold one the effect was given with).
@@ -7287,6 +7362,99 @@ mod magic_absorb_tests {
         assert_eq!(m.extra.effects[0].duration, 900);
     }
 
+    /// The countdown without the effect tick (`MobEffectInstance.tickDownDuration`) and the
+    /// promotion at zero land where the entity's own effect tick does: the instance behind a
+    /// stronger one keeps counting down beside it, takes over with its own amplifier, and the
+    /// attribute refresh `onEffectUpdated` runs there applies that amplifier's cap. Nothing the
+    /// effect does each tick happens, and an infinite or used-up effect is left as it is.
+    #[test]
+    fn an_effects_countdown_lands_where_the_effect_tick_does() {
+        let speed = "minecraft:speed";
+        let mut counted = witch();
+        counted.add_effect_with(speed, 600, 0, false, true);
+        counted.add_effect_with(speed, 90, 1, false, true);
+        assert_eq!(counted.extra.effects[0].duration, 90);
+        assert_eq!(counted.extra.effect_chains[0].duration, 600);
+        assert_eq!(counted.extra.effect_chains[0].amplifier, 0);
+
+        // Ten ticks come off both instances; the strong one still shows.
+        for _ in 0..10 {
+            counted.tick_down_effect(0);
+            assert!(!counted.mob.promote_hidden_effect(&mut counted.synced, 0));
+        }
+        assert_eq!(
+            (
+                counted.extra.effects[0].duration,
+                counted.extra.effects[0].amplifier
+            ),
+            (80, 1)
+        );
+        assert_eq!(counted.extra.effect_chains[0].duration, 590);
+
+        // The last eighty use the strong one up, and the 510 ticks left of level I
+        // take over, as the entity's own effect tick promotes them.
+        for _ in 0..80 {
+            counted.tick_down_effect(0);
+        }
+        assert!(counted.mob.promote_hidden_effect(&mut counted.synced, 0));
+        assert_eq!(
+            counted.extra.effects,
+            vec![crate::mobs::StoredEffect::new(speed, 510, 0)]
+        );
+        assert!(counted.extra.effect_chains.is_empty());
+
+        // The same two instances through `tickEffects`: the pass and the mod's own
+        // countdown leave the same effect, chain and absorption cap.
+        let mut ticked = witch();
+        for m in [&mut counted, &mut ticked] {
+            m.add_effect_with("minecraft:absorption", 600, 0, false, true);
+            m.add_effect_with("minecraft:absorption", 90, 1, false, true);
+        }
+        assert_eq!((counted.absorption, ticked.absorption), (8.0, 8.0));
+        let slot = counted.extra.effects.len() - 1;
+        for _ in 0..90 {
+            counted.tick_down_effect(slot);
+            counted.mob.promote_hidden_effect(&mut counted.synced, slot);
+            ai::tick_effects(
+                &mut ticked.mob,
+                &mut ticked.base,
+                &mut ticked.synced,
+                crate::test_resources::server_loop_context(),
+                &mut crate::health::TestLevel::new(0).level(),
+                None,
+            );
+        }
+        assert_eq!(
+            counted.extra.effects[slot],
+            crate::mobs::StoredEffect::new("minecraft:absorption", 510, 0)
+        );
+        assert_eq!(counted.extra.effects[slot], ticked.extra.effects[0]);
+        // `onEffectUpdated`'s refresh: level I's +4 hearts cap, not level II's +8.
+        assert_eq!((counted.absorption, ticked.absorption), (4.0, 4.0));
+
+        // Poison counts down without hurting: no `applyEffectTick` runs.
+        counted.add_effect_with("poison", 100, 0, false, true);
+        let health = counted.synced.health();
+        let slot = counted.extra.effects.len() - 1;
+        for _ in 0..50 {
+            counted.tick_down_effect(slot);
+            counted.mob.promote_hidden_effect(&mut counted.synced, slot);
+        }
+        assert_eq!(counted.extra.effects[slot].duration, 50);
+        assert_eq!(counted.synced.health(), health);
+
+        // Infinite and used-up durations stay put, and a zero duration with nothing
+        // behind it promotes nothing.
+        counted.extra.effects[slot].duration = -1;
+        counted.tick_down_effect(slot);
+        assert_eq!(counted.extra.effects[slot].duration, -1);
+        counted.extra.effects[slot].duration = 0;
+        counted.tick_down_effect(slot);
+        assert_eq!(counted.extra.effects[slot].duration, 0);
+        assert!(!counted.mob.promote_hidden_effect(&mut counted.synced, slot));
+        assert_eq!(counted.extra.effects[slot].duration, 0);
+    }
+
     #[test]
     fn absorption_refills_on_equal_and_weaker_adds() {
         let mut m = witch();
@@ -8285,6 +8453,54 @@ mod effect_refusal_tests {
         assert_eq!(aquatic::dark_ticks(&struck), 100);
     }
 }
+#[cfg(test)]
+#[test]
+fn a_template_less_living_row_is_a_pathfinder_mob() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("entity-types.json"),
+        json!({
+            "mymod:robit": {
+                "base": "pathfinder",
+                "category": "monster",
+                "width": 0.8, "height": 1.6, "eye_height": 1.36,
+                "attributes": {
+                    "minecraft:max_health": 40.0,
+                    "minecraft:movement_speed": 0.3,
+                },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let attributes = sunrise_world::attributes::entity::Catalog::from_json(&json!({
+        "data_version": sunrise_core::version::DATA_VERSION,
+        "attributes": [], "entities": {},
+    }))
+    .unwrap();
+    let types = MobTypes::load_for_server(root, &Arc::new(attributes)).unwrap();
+    let robit = &types.types["mymod:robit"];
+    // Vanilla's `PathfinderMob` itself, under the mod's own id: no template
+    // class to save or sync as.
+    assert_eq!(robit.species, Species::Pathfinder);
+    assert_eq!(robit.class_id(), "mymod:robit");
+    // Its declared box and spawn category.
+    assert_eq!(
+        (robit.width, robit.height, robit.eye_height),
+        (0.8, 1.6, 1.36)
+    );
+    assert_eq!(robit.category, "monster");
+    // Its declared attribute bases.
+    assert_eq!(robit.max_health, 40.0);
+    assert_eq!(robit.speed, 0.3);
+    // A bare `Mob` is no `Animal`, and it keeps `Mob.getAmbientSoundInterval`'s 80.
+    assert!(!robit.flags.animal);
+    assert_eq!(robit.ambient_interval, 80);
+}
+
 #[cfg(test)]
 #[test]
 fn content_mob_tag_slot_uses_the_entity_registry_index() {
@@ -9801,6 +10017,94 @@ mod live_damage_reduction_tests {
             Damage::of(DamageKind::Generic)
         ));
         assert_eq!(RAN.with_borrow(Clone::clone), vec![(Reduction::Armor, 0.0)]);
+    }
+
+    #[test]
+    fn clearing_side_effects_lands_mob_hit_without_animation_knockback_or_sound() {
+        fn incoming(
+            _: DamageLevel<'_>,
+            _: Hurting<'_>,
+            _: Victim,
+            container: &mut DamageContainer,
+        ) -> bool {
+            assert!(container.should_cause_side_effects());
+            container.record_should_cause_side_effects(false);
+            false
+        }
+        fn post(_: DamageLevel<'_>, _: Hurting<'_>, container: &DamageContainer) {
+            POST.with_borrow_mut(|slot| {
+                *slot = Some(PostSample {
+                    inflicted: container.inflicted(),
+                    health_damage: container.health_damage(),
+                    absorption: container.reduction(Reduction::Absorption),
+                    side_effects: container.should_cause_side_effects(),
+                    post_ticks: container.post_attack_invulnerability_ticks(),
+                });
+            });
+        }
+        POST.with_borrow_mut(|slot| *slot = None);
+        let hooks = DamageHooks {
+            incoming: Some(incoming),
+            post: Some(post),
+            ..DamageHooks::NONE
+        };
+        let mut test_level = TestLevel::with_hooks(0, hooks);
+        let mut mob = TestMob::new(4140, sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        let health = mob.synced.health();
+        let source = Damage {
+            kind: DamageKind::Thorns,
+            attacker: Some(Who::Player),
+            direct: None,
+            from: Some([3.0, 0.0, 0.0]),
+            direct_on_fire: false,
+            attacker_species: None,
+        };
+        assert!(mob.damage(&mut test_level.level(), 4.0, source));
+        assert_eq!(mob.synced.health(), health - 4.0);
+        assert_eq!(mob.hurt_time, 10);
+        assert_eq!(mob.hurt_animation_time, 0);
+        assert_eq!(mob.base.velocity, Vec3::ZERO);
+        assert!(
+            !mob.outbox
+                .iter()
+                .any(|e| matches!(e, MobEvent::Sound(..) | MobEvent::SoundId(..))),
+            "no hurt or thorns sound should be queued when side effects are cleared"
+        );
+        assert_eq!(
+            POST.with_borrow(|slot| slot.as_ref().map(|p| (p.health_damage, p.side_effects))),
+            Some((4.0, false))
+        );
+    }
+
+    #[test]
+    fn synthetic_partial_block_with_default_side_effects_broadcasts_animation() {
+        fn shield(
+            _: DamageLevel<'_>,
+            _: Hurting<'_>,
+            _: f32,
+            _: bool,
+            block: &mut crate::health::ShieldBlock,
+        ) {
+            block.blocked = true;
+            block.blocked_damage = 2.0;
+        }
+        let hooks = DamageHooks {
+            shield: Some(shield),
+            ..DamageHooks::NONE
+        };
+        let mut test_level = TestLevel::with_hooks(0, hooks);
+        let mut mob = TestMob::new(4141, sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        let health = mob.synced.health();
+        let source = Damage::mob(77, [3.0, 0.0, 0.0]);
+        assert!(mob.damage(&mut test_level.level(), 6.0, source));
+        assert_eq!(mob.synced.health(), health - 4.0);
+        assert_eq!(mob.hurt_time, 10);
+        assert_eq!(mob.hurt_animation_time, 10);
+        assert_eq!(
+            mob.pending_damage_events,
+            [("minecraft:mob_attack", Some(77), Some(77))]
+        );
+        assert!(mob.base.velocity.x < 0.0);
     }
 }
 

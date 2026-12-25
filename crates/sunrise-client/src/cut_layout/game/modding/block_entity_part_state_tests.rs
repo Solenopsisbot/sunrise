@@ -229,12 +229,6 @@ fn press_with_item_slot(
     pos: (i32, i32, i32),
 ) -> BlockEntityRef {
     // The save fixture never runs the block-entity tick that binds these declarations.
-    let containers = game.native_containers();
-    lp.common
-        .lv
-        .world
-        .block_entities
-        .set_mod_containers(containers);
     press(game, lp, pos)
 }
 

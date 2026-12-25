@@ -349,8 +349,7 @@ impl crate::game::ServerGame<'_> {
         // Outputs land inside the guard too, so writing them reports nothing again.
         let outcome = self.with_slot_changed_guard(lp, menu.target(), |game, lp| {
             let writes = game.fire_slot_changed_for_guest(lp, menu, &changed, &context)?;
-            game.apply_slot_writes(lp, menu, &writes, live);
-            Some(())
+            game.apply_slot_writes(lp, menu, &writes, live)
         });
         // A listener writing the menu it hears is reported once, by the outer call.
         outcome.is_none_or(|fired| fired.is_some())
@@ -514,7 +513,7 @@ impl crate::game::ServerGame<'_> {
         menu: &SlotChangedMenu,
         writes: &[(usize, Option<ItemStack>)],
         live: Option<&mut Menu>,
-    ) {
+    ) -> Option<()> {
         let slots = menu.layout.slots;
         let stored = match menu.backing {
             SlotChangedBacking::Owned { generation } => {
@@ -522,16 +521,16 @@ impl crate::game::ServerGame<'_> {
                     self.journal_menus(lp, player);
                 }
                 let Some(host) = self.server.lan.as_mut() else {
-                    return;
+                    return Some(());
                 };
                 let Some(gi) = host.hub.guests.connection_index(menu.conn) else {
-                    return;
+                    return Some(());
                 };
                 let guest = &host.hub.guests[gi];
                 if guest.menu_generation != generation
                     || guest.menu.as_ref().is_none_or(|m| m.window != menu.window)
                 {
-                    return;
+                    return Some(());
                 }
                 // Host writes the listener made to the transient slots, then its outputs.
                 let mut stored = resized_items(&guest.native_menu, slots);
@@ -545,31 +544,52 @@ impl crate::game::ServerGame<'_> {
             }
             SlotChangedBacking::Block { pos, generation } => {
                 if generation != lp.common.lv.world.block_entities.generation(&pos) {
-                    return;
+                    return Some(());
                 }
                 if !writes.is_empty() {
                     self.journal_block_entity(lp, pos);
                 }
-                let Some(BlockEntity::Mod(entity)) =
-                    lp.common.lv.world.block_entities.get_mut(&pos)
-                else {
-                    return;
-                };
-                if entity.items.len() < slots {
-                    entity.items.resize(slots, None);
-                }
-                let mut mutated = false;
-                for (slot, stack) in writes {
-                    if entity.items[*slot] != *stack {
-                        entity.items[*slot] = stack.clone();
-                        mutated = true;
+                if !sunrise_level::containers::mod_menu_block_slots(menu.layout.id).is_empty() {
+                    let mut stored = self.mapped_menu_contents(lp, menu.conn, menu.window)?;
+                    let mut mutated = false;
+                    for (slot, stack) in writes {
+                        if stored[*slot] != *stack {
+                            stored[*slot].clone_from(stack);
+                            mutated = true;
+                        }
                     }
+                    if mutated {
+                        self.write_mapped_menu_contents(
+                            lp,
+                            menu.conn,
+                            menu.window,
+                            stored.clone(),
+                        )?;
+                        self.after_commit(lp, After::Changed(pos));
+                    }
+                    stored
+                } else {
+                    let Some(BlockEntity::Mod(entity)) =
+                        lp.common.lv.world.block_entities.get_mut(&pos)
+                    else {
+                        return Some(());
+                    };
+                    if entity.items.len() < slots {
+                        entity.items.resize(slots, None);
+                    }
+                    let mut mutated = false;
+                    for (slot, stack) in writes {
+                        if entity.items[*slot] != *stack {
+                            entity.items[*slot] = stack.clone();
+                            mutated = true;
+                        }
+                    }
+                    let stored = entity.items.clone();
+                    if mutated {
+                        self.after_commit(lp, After::Changed(pos));
+                    }
+                    stored
                 }
-                let stored = entity.items.clone();
-                if mutated {
-                    self.after_commit(lp, After::Changed(pos));
-                }
-                stored
             }
         };
         if let Some(live) = live {
@@ -582,6 +602,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.record_slot_changed_seen(lp, menu);
+        Some(())
     }
 
     /// Remember what `menu`'s own storage holds now as its last reported snapshot (every listening
@@ -674,7 +695,28 @@ impl crate::game::ServerGame<'_> {
         };
         for (conn, slots) in viewers {
             if let Some(gi) = host.hub.guests.connection_index(conn) {
-                let seen = resized_items(items, slots);
+                let guest = &host.hub.guests[gi];
+                let Some(open) = guest.menu.as_ref() else {
+                    continue;
+                };
+                let seen = if open.mapped_block_slots().is_empty() {
+                    resized_items(items, slots)
+                } else {
+                    let Some(seen) = open.slots.read(
+                        &lp.common.lv.world,
+                        sunrise_sim::lan::GuestView {
+                            row: guest,
+                            player: super::lan_crafting::record_view(
+                                &self.server.players,
+                                lp,
+                                guest.player,
+                            ),
+                        },
+                    ) else {
+                        continue;
+                    };
+                    seen
+                };
                 host.hub.guests.update(gi, |g| {
                     if let Some(open) = g.menu.as_mut()
                         && open.slots == Slots::Block(pos)
@@ -739,7 +781,7 @@ impl crate::game::ServerGame<'_> {
     /// nobody has a listening menu open on costs one lookup in the open-menu index: no container
     /// snapshot, no `fallback_before`, no menu context. `fallback_before` gives what the block
     /// held before a committed transaction, for viewers with nothing reported yet.
-    pub(in crate::game::server_side) fn notify_block_menu_slot_changed(
+    pub(in crate::game) fn notify_block_menu_slot_changed(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         pos: Pos,
@@ -772,11 +814,34 @@ impl crate::game::ServerGame<'_> {
         };
         #[cfg(any(test, feature = "test-support"))]
         probe::snapshot();
-        let after = resized_items(&entity.items, rep.layout.slots);
+        let block_slots = sunrise_level::containers::mod_menu_block_slots(rep.layout.id);
+        // A menu that names where each slot lives reports in menu order: its named slots are
+        // the container's at those positions, and the slots it keeps itself are the guest's.
+        let after = if block_slots.is_empty() {
+            resized_items(&entity.items, rep.layout.slots)
+        } else {
+            let Some(items) = self.mapped_menu_contents(lp, rep.conn, rep.window) else {
+                return;
+            };
+            items
+        };
         let before = match &rep.seen {
             Some(seen) => seen.clone(),
             None => match fallback_before(self, lp) {
-                Some(fallback) => resized_items(&fallback, rep.layout.slots),
+                Some(fallback) if block_slots.is_empty() => {
+                    resized_items(&fallback, rep.layout.slots)
+                }
+                Some(fallback) => {
+                    // The block journal contains only block storage. Other slots retain
+                    // the values shown in this opening.
+                    let mut previous = after.clone();
+                    for (slot, block) in block_slots.iter().enumerate() {
+                        if let Some(block) = block {
+                            previous[slot] = fallback.get(*block).cloned().flatten();
+                        }
+                    }
+                    previous
+                }
                 None if !rep.sent.is_empty() => resized_items(&rep.sent, rep.layout.slots),
                 None => {
                     self.record_block_slot_changed_seen(lp, pos, &after);
@@ -960,6 +1025,7 @@ mod tests {
                 id: "test:machine",
                 owner: "test",
                 slots: 4,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -999,6 +1065,7 @@ mod tests {
                 id: "test:processor",
                 owner: "test",
                 slots: 4,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1058,6 +1125,7 @@ mod tests {
                 id: "test:owned",
                 owner: "test",
                 slots: 3,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1071,6 +1139,7 @@ mod tests {
                 id: "test:block",
                 owner: "test",
                 slots: 4,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1174,6 +1243,7 @@ mod tests {
                 id: "test:crafter",
                 owner: "test",
                 slots: 6,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1221,6 +1291,7 @@ mod tests {
                 id: "test:processor",
                 owner: "test",
                 slots: 3,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1316,6 +1387,7 @@ mod tests {
                 id,
                 owner: "test",
                 slots: 2,
+                player_slots: Vec::new(),
                 player_inventory: true,
                 player_equipment: false,
                 data_slots: 0,
@@ -1340,6 +1412,7 @@ mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
             mod_type: Some(layout),
             craft: None,

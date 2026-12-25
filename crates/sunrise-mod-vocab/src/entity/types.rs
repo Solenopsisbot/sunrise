@@ -443,11 +443,18 @@ pub struct ActiveEffect {
     /// `MobEffectInstance.showIcon`: whether the HUD and the inventory list
     /// it. Vanilla keeps it apart from `visible`.
     pub show_icon: bool,
+    /// `MobEffectInstance.hiddenEffect`: the instance this one falls back to
+    /// when its own time runs out, with what is left of that one, and the one
+    /// behind it, until the chain ends. A re-add that is stronger but shorter
+    /// pushes the instance it replaces here (`MobEffectInstance.update`), so
+    /// the effect comes back at the weaker amplifier when the strong one ends.
+    pub hidden: Option<Box<ActiveEffect>>,
 }
 
 impl ActiveEffect {
     /// Construct an effect with its duration, amplifier and visual flags, as
-    /// vanilla's six-argument `MobEffectInstance` constructor takes them.
+    /// vanilla's six-argument `MobEffectInstance` constructor takes them, and
+    /// no instance hiding behind it.
     pub fn new(
         id: EffectKey,
         duration: i32,
@@ -463,6 +470,7 @@ impl ActiveEffect {
             ambient,
             visible,
             show_icon,
+            hidden: None,
         }
     }
 }
@@ -517,11 +525,12 @@ pub enum MobFilter {
     Species(Vec<String>),
 }
 
-/// A vanilla AI goal, as a mob's `add_goal` and `add_target_goal` give one:
-/// only the kinds Sunrise's own species code runs, with the vanilla
-/// constructor's parameters (`MeleeAttackGoal(speed, followUnseen)`). Goals
-/// with behavior of their own (a `MoveToBlockGoal` subclass's block test)
-/// stay out: they take code, not parameters.
+/// A vanilla AI goal, as a mob handle's `add_goal` and `add_target_goal` and a
+/// part's `GoalRegistrar::vanilla_goal` give one: only the kinds Sunrise's own
+/// species code runs, with the vanilla constructor's parameters
+/// (`MeleeAttackGoal(speed, followUnseen)`). Goals with behavior of their own
+/// (a `MoveToBlockGoal` subclass's block test) stay out: they take code, not
+/// parameters.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
@@ -1560,8 +1569,6 @@ pub enum OpenMenuError {
     NotModMenu,
     /// A menu with `owned_slots` also declares a crafting grid.
     OwnedSlotsWithCrafting,
-    /// The menu type declares `player_equipment`, whose slots only a block's menu shows.
-    PlayerEquipmentWithoutBlock,
     /// A speculative quick move or merchant action still owns a window.
     /// An ordinary `menu_clicked` callback does not cause this refusal.
     ClickInProgress,
@@ -1702,9 +1709,7 @@ pub enum MenuItemsRefusal {
     Client,
     /// The menu's player is not online and placed.
     NoPlayer,
-    /// The handle does not name the player's open [`PlayerRef::open_chest_menu`] or
-    /// [`PlayerRef::open_mod_menu`] window: a stale handle, a menu the game opened (a chest, a
-    /// trade), or the inventory menu.
+    /// The handle is stale or the open menu is neither a native window nor a mapped block menu.
     NotOpen,
     /// One of the stacks was refused at the game's item conversion boundary: an item the world
     /// lacks, a count or damage the item does not allow.
