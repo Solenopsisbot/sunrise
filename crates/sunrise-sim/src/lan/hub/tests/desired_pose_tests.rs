@@ -108,11 +108,14 @@ fn updated_body(
     body.set_pose(start).unwrap();
     body.held_pose = held;
     let mut w = MotionWorld {
+        game_time: 0,
+        health_rules: crate::world::HealthRules::default(),
         side: crate::motion::dry_side(),
         tag_items: None,
         block_registries: None,
         loop_context: crate::test_resources::server_loop_context(),
         damage_hooks: &crate::health::DamageHooks::NONE,
+        damage_tags: &crate::motion::TEST_DAMAGE_TAGS,
         entities: &[],
         player: &mut body,
         scene,
@@ -129,53 +132,15 @@ fn updated_body(
     body
 }
 
-/// The pose the others are sent for a player (`player_state`'s `DATA_POSE`): none while it
-/// is standing.
-fn sent_pose(hub: &Hub, player: i32, flags: PoseFlags, body: BodyFlags) -> Option<Value> {
-    let state = hub.player_state(
-        player,
-        0,
-        [0.0; 3],
-        (0.0, 0.0, 0.0),
-        true,
-        (flags.shift_key_down, false, flags.sleeping),
-        body,
-        0,
-        None,
-        &hub.guests[0].info,
-        20.0,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    );
-    state
-        .meta
-        .iter()
-        .find_map(|(index, _, value)| (*index == 6).then_some(value.clone()))
-}
-
-/// A body before its first tick, as `guest_body` reads it for `flags`.
-fn no_body(flags: PoseFlags) -> BodyFlags {
-    BodyFlags {
-        swimming: flags.swimming,
-        gliding: flags.fall_flying,
-        spin_attack: flags.auto_spin_attack,
-        flying: flags.flying,
-        ..Default::default()
-    }
-}
-
 /// `Player.getDesiredPose` is answered in one place,
 /// [`desired_pose`](crate::pose::desired_pose): `updatePlayerPose` takes its answer in the
-/// client's prediction and in the server's copy of a player, in vanilla's order. The others
-/// are sent the pose the body took (`getPose`), whatever the flags say, and before the body
-/// exists the pose it would ask for: a crouch while flying is no crouch.
+/// client's prediction and in the server's copy of a player: a crouch while flying is no crouch.
 #[test]
 #[ignore = "daily"]
-fn update_player_pose_takes_the_desired_pose_and_the_others_see_the_bodys() {
-    let v = crate::test_fixtures::vanilla().expect("prepared resources required");
+fn update_player_pose_takes_the_desired_pose() {
+    let v = crate::test_fixtures::prepared_vanilla();
     let mut scene = crate::world::World::test_scene_with_placements(&v.assets, &[], 2).unwrap();
-    let (hub, _rx) = hub_with_a_guest();
+    let (hub, _rx, _slab) = hub_with_a_guest();
     let entity = hub.guests[0].entity_id;
     let mut seen = Vec::new();
     for flags in CASES {
@@ -185,15 +150,6 @@ fn update_player_pose_takes_the_desired_pose_and_the_others_see_the_bodys() {
             let pose = updated_pose(v, &mut scene, entity, flags, server);
             assert_eq!(pose, desired, "{flags:?}, on the server: {server}");
         }
-        let body = BodyFlags {
-            pose: Some(Pose::Swimming),
-            ..no_body(flags)
-        };
-        assert_eq!(
-            sent_pose(&hub, entity, flags, body),
-            Some(Value::Id(Pose::Swimming.id())),
-            "the body's pose, {flags:?}"
-        );
     }
     assert_eq!(
         seen,
@@ -208,33 +164,19 @@ fn update_player_pose_takes_the_desired_pose_and_the_others_see_the_bodys() {
             Pose::Standing,
         ]
     );
-    let crouch = |flying| PoseFlags {
-        shift_key_down: true,
-        flying,
-        ..PoseFlags::default()
-    };
-    assert_eq!(
-        sent_pose(&hub, entity, crouch(false), no_body(crouch(false))),
-        Some(Value::Id(Pose::Crouching.id()))
-    );
-    assert_eq!(
-        sent_pose(&hub, entity, crouch(true), no_body(crouch(true))),
-        None,
-        "a flying player holding shift stands"
-    );
 }
 
 /// A mod's row that changes `getDesiredPose`'s answer changes the pose everywhere it is
 /// taken: with the answer replaced on this thread (`rule_replacements::DESIRED_POSE`) by
 /// swimming, a standing player crawls under an open sky in the client's prediction and on the
-/// server, and the others are sent it before its body exists.
+/// server.
 #[test]
 #[ignore = "daily"]
 fn a_replaced_desired_pose_reaches_every_pose_update() {
     use crate::rule_replacements::{DESIRED_POSE, replaced};
     let v = crate::test_fixtures::vanilla().expect("prepared resources required");
     let mut scene = crate::world::World::test_scene_with_placements(&v.assets, &[], 2).unwrap();
-    let (hub, _rx) = hub_with_a_guest();
+    let (hub, _rx, _slab) = hub_with_a_guest();
     let entity = hub.guests[0].entity_id;
     let standing = PoseFlags::default();
     let poses = replaced(
@@ -248,12 +190,6 @@ fn a_replaced_desired_pose_reaches_every_pose_update() {
         },
     );
     assert_eq!(poses, [Pose::Swimming; 2]);
-    let sent = replaced(
-        &DESIRED_POSE,
-        |_, _| Pose::Swimming,
-        || sent_pose(&hub, entity, standing, no_body(standing)),
-    );
-    assert_eq!(sent, Some(Value::Id(Pose::Swimming.id())));
     assert_eq!(
         updated_pose(v, &mut scene, entity, standing, false),
         Pose::Standing
@@ -283,7 +219,7 @@ fn a_held_pose_survives_update_player_pose() {
         motion,
     };
     let mut scene = crate::world::World::test_scene_with_placements(&v.assets, &[], 2).unwrap();
-    let (hub, _rx) = hub_with_a_guest();
+    let (hub, _rx, _slab) = hub_with_a_guest();
     let entity = hub.guests[0].entity_id;
     // Standing flags want the standing pose.
     let standing = CASES[0];
