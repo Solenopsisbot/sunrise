@@ -1048,7 +1048,7 @@ impl ItemPlace {
             ItemPlace::MenuSlot { menu, .. } => {
                 let (handler, index) = match backing.ok_or(None)? {
                     MenuSlotBacking::Player(index) => {
-                        let player = menu.player.entity();
+                        let player = menu.player.body(host).ok_or(None)?.entity();
                         (player.capability(host, &ENTITY_ITEMS, ()), index)
                     }
                     MenuSlotBacking::BlockEntity { level, pos, slot } => {

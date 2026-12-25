@@ -9,6 +9,7 @@ impl crate::game::ClientGame<'_> {
     #[inline(never)]
     pub(in crate::game) fn native_should_cause_reequip_animation(
         &self,
+        lp: &crate::game::ClientTurn,
         stack: &ItemStack,
         old: &ItemStack,
         hand: Hand,
@@ -16,6 +17,6 @@ impl crate::game::ClientGame<'_> {
         slot_changed: bool,
         reequip: &mut bool,
     ) {
-        self.fire_should_cause_reequip_animation(stack, old, hand, slot, slot_changed, reequip);
+        self.fire_should_cause_reequip_animation(lp, stack, old, hand, slot, slot_changed, reequip);
     }
 }
