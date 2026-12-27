@@ -1,4 +1,5 @@
 use super::*;
+use sunrise_sim::lan::playerdata::{RecordWrite, SavedPlayer};
 use sunrise_sim::lan::{PlayerBodies as _, PlayerProgress as _, PlayerRecords as _};
 
 /// `computeNextAutosaveInterval`'s arithmetic: `Math.max(100, (int)(rate * 300.0F))`.
@@ -18,6 +19,47 @@ impl crate::game::ServerGame<'_> {
             .0
             .autosaves()
             .map_or_else(Vec::new, |writer| writer.completed(wait));
+        self.tell_player_saves(lp, saved);
+        self.server
+            .session
+            .0
+            .autosaves()
+            .map_or(Ok(true), |writer| writer.writes_finished())
+    }
+
+    /// Waits until no queued file of player `uuid` is left to write.
+    pub(in crate::game) fn finish_player_saves_of(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        uuid: u128,
+    ) {
+        let saved = self
+            .server
+            .session
+            .0
+            .autosaves()
+            .map_or_else(Vec::new, |writer| writer.completed_of(uuid));
+        self.tell_player_saves(lp, saved);
+    }
+
+    /// Hands players' statistics and advancements to the player writer.
+    pub(in crate::game) fn queue_player_records(
+        &mut self,
+        records: impl IntoIterator<Item = (u128, RecordWrite)>,
+    ) {
+        let Some(writer) = self.server.session.0.autosaves() else {
+            return;
+        };
+        for (uuid, write) in records {
+            writer.enqueue_record(uuid, write);
+        }
+    }
+
+    fn tell_player_saves(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        saved: Vec<SavedPlayer>,
+    ) {
         if !saved.is_empty()
             && let Some(directory) = self.with_world_dir(sunrise_sim::lan::playerdata::directory)
         {
@@ -25,11 +67,6 @@ impl crate::game::ServerGame<'_> {
                 self.native_player_save_to_file(lp, player.uuid, &player.name, &directory);
             }
         }
-        self.server
-            .session
-            .0
-            .autosaves()
-            .map_or(Ok(true), |writer| writer.writes_finished())
     }
     /// `MinecraftServer.computeNextAutosaveInterval`: three hundred seconds
     /// of ticks at the rate the server runs at now - its measured rate while
@@ -85,7 +122,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
     ) -> Result<()> {
-        let owner_saved = self.save_placed_players(lp);
+        let owner_saved = self.save_placed_players(lp, true);
         self.save_world_metadata(lp, owner_saved)
     }
 
@@ -168,9 +205,12 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
+    /// Saves every placed player. Without `wait` the guests' files reach the disk over the next ticks, all but
+    /// those that carry a vehicle: those are written here, before the vehicle can change hands.
     pub(in crate::game) fn save_placed_players(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
+        wait: bool,
     ) -> bool {
         let mut owner_saved = false;
         if self
@@ -180,6 +220,8 @@ impl crate::game::ServerGame<'_> {
             .writes_singleplayer_player()
             && !self.server.crash_save.keep_owner_file
         {
+            // An earlier save of the owner still in flight must not land after these writes.
+            let _ = self.finish_player_autosaves(lp, true);
             self.sync_owner_persistent_fields(lp);
             let stored_owner = self.store_owner(lp);
 
@@ -192,7 +234,6 @@ impl crate::game::ServerGame<'_> {
                     self.save_raid_omen_position();
                 }
 
-                let _ = self.finish_player_autosaves(lp, true);
                 match self.write_owner_player_with_root_vehicle_handoff() {
                     Ok(()) => {
                         owner_saved = true;
@@ -216,8 +257,7 @@ impl crate::game::ServerGame<'_> {
             let encode_context = self.attachment_codec_context(lp);
             let game_time = self.common.level_data.game_time;
             let root = self.server.session.0.root().ok().cloned();
-            let owner = if let (Some(host), Some(root)) = (self.server.lan.as_mut(), root) {
-                let owner = host.owner.as_ref().map(|owner| owner.uuid);
+            if let (Some(host), Some(root)) = (self.server.lan.as_mut(), root) {
                 host.hub.guests.update_all(|g| {
                     if let Some(vehicle) = saving.remove(&g.uuid) {
                         let records = crate::game::server_side::players::ServerPlayersRef::new(
@@ -269,23 +309,25 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                 });
-                Some(owner)
-            } else {
-                None
-            };
-            if let (Some(owner), Some(host)) = (owner, self.server.lan.as_ref()) {
-                self.save_connected_guest_statistics(host);
-                for guest in host.hub.guests.iter() {
-                    if Some(guest.uuid) != owner
-                        && self.server.players.contains_conn(host, guest.conn)
-                    {
-                        self.save_guest_advancements(host, guest);
-                    }
-                }
             }
+            let records = match self.server.lan.as_ref() {
+                Some(host) => self.connected_guest_records(host),
+                None => Vec::new(),
+            };
+            self.queue_player_records(records);
         }
 
-        let _ = self.finish_player_autosaves(lp, true);
+        if wait {
+            let _ = self.finish_player_autosaves(lp, true);
+        } else {
+            let saved = self
+                .server
+                .session
+                .0
+                .autosaves()
+                .map_or_else(Vec::new, |writer| writer.completed_vehicles());
+            self.tell_player_saves(lp, saved);
+        }
         owner_saved
     }
 

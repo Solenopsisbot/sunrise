@@ -158,12 +158,16 @@ impl crate::game::ServerGame<'_> {
             },
             "player-import" => self.player_import(lp, args),
             "player-confirm" => self.player_confirm(lp, args),
-            "player-release" => match self.server.lan.as_mut() {
-                Some(host) => {
-                    arrivals::release_request(&mut host.hub, args, &mut self.server.players)
+            "player-release" => {
+                // From here on the player's files are another server's to write.
+                let _ = self.finish_player_autosaves(lp, true);
+                match self.server.lan.as_mut() {
+                    Some(host) => {
+                        arrivals::release_request(&mut host.hub, args, &mut self.server.players)
+                    }
+                    None => json!({ "error": "the server is not open to players" }),
                 }
-                None => json!({ "error": "the server is not open to players" }),
-            },
+            }
             other => json!({ "error": format!("unknown request {other:?}") }),
         };
         reply.into()

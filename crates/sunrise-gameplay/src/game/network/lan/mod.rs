@@ -917,13 +917,14 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         guest: &mut sunrise_sim::lan::guest::Guest,
     ) -> bool {
+        // An autosave of this player still in flight must not land after these writes.
+        self.finish_player_saves_of(lp, guest.uuid);
         if !guest.participates_in_player_simulation() {
             return false;
         }
         // A proxy released this record to another server, which now owns saving it.
         let saved =
             if guest.joined() && !guest.released && !self.server.crash_save.excludes(guest.conn) {
-                let _ = self.finish_player_autosaves(lp, true);
                 let encode_context = self.attachment_codec_context(lp);
                 let root = match self.server.session.0.root() {
                     Ok(root) => root.clone(),
@@ -1306,32 +1307,6 @@ impl crate::game::ServerGame<'_> {
             Some(playerdata::uuid_ints(uuid))
         }
     }
-    /// `PlayerList.saveAll`: statistics belong to each connected player's
-    /// live record, independently of the dirty entries sent to their client.
-    pub fn save_connected_guest_statistics(&self, host: &LanHost) {
-        let Ok(root) = self.server.session.0.root() else {
-            return;
-        };
-        for guest in &host.hub.guests {
-            if !guest.joined() || guest.released || self.server.crash_save.excludes(guest.conn) {
-                continue;
-            }
-            let Some(uuid) = self.records_uuid(host, guest.uuid) else {
-                continue;
-            };
-            if let Some(play) = self.server.players.get(guest.player)
-                && let Err(error) = advancement_records::write_player_json(
-                    root,
-                    advancement_records::RecordDir::Stats,
-                    uuid,
-                    &play.common.stats.to_json(),
-                )
-            {
-                log::warn!("Sunrise: {error}");
-            }
-        }
-    }
-
     /// The advancements and statistics files of a held arrival, before it is placed
     /// (`player-confirm`): each through a new file, synced and renamed into place
     /// (`save::write_durable`), so the reply's `ok` means both are on the disk whole.
@@ -3260,6 +3235,8 @@ impl crate::game::ServerGame<'_> {
         spawn: [f64; 3],
         prepared: Option<PreparedSpawn>,
     ) -> bool {
+        // An autosave of this player may still be on its way to the disk.
+        self.finish_player_saves_of(lp, uuid);
         let motion = self.common.motion;
         if self
             .install_guest_body(conn, |g, _, body| {

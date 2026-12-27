@@ -23,6 +23,7 @@ use crate::{
     },
 };
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -1306,18 +1307,56 @@ fn write_snapshot(snapshot: Snapshot) -> PlayerWrite {
     }
 }
 
+/// The write of one of a player's other files, holding what the file will say.
+pub type RecordWrite = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// One file of a player for the writer.
+enum Job {
+    Player(Box<Snapshot>),
+    Record { uuid: u128, write: RecordWrite },
+}
+
+impl Job {
+    fn uuid(&self) -> u128 {
+        match self {
+            Self::Player(snapshot) => snapshot.uuid,
+            Self::Record { uuid, .. } => *uuid,
+        }
+    }
+
+    /// `None` for a record: its failure is only logged, and no hook hears of it.
+    fn run(self) -> Option<PlayerWrite> {
+        match self {
+            Self::Player(snapshot) => Some(write_snapshot(*snapshot)),
+            Self::Record { write, .. } => {
+                if let Err(error) = write() {
+                    log::warn!("Sunrise: {error}");
+                }
+                None
+            }
+        }
+    }
+}
+
 struct PlayerWriter {
-    send: std::sync::mpsc::Sender<Snapshot>,
-    done: std::sync::mpsc::Receiver<PlayerWrite>,
+    send: std::sync::mpsc::Sender<Job>,
+    done: std::sync::mpsc::Receiver<Option<PlayerWrite>>,
     thread: std::thread::JoinHandle<()>,
 }
 
-/// One FIFO writer for a server's player autosaves. Synchronous logout writes
-/// must follow a barrier, so an older autosave can never replace them later.
+/// One FIFO writer for a server's player files. Synchronous writes and reads of a player's
+/// files must follow a barrier, so an older queued write can never replace or miss them.
+///
+/// Queued files are held until the next drain, so they do not contend for the ownership log with
+/// the world data the same save writes next. A player file that carries a vehicle starts at once:
+/// its publication names the vehicle's owner as it is then, so the save waits for it
+/// (`completed_vehicles`) before the vehicle can change hands.
 #[derive(Default)]
 pub struct Autosaves {
     writer: Option<PlayerWriter>,
-    pending: usize,
+    held: Vec<Job>,
+    // The players of the started jobs, in the writer's order.
+    pending: VecDeque<u128>,
     error: Option<String>,
     ready: Vec<SavedPlayer>,
     failed: Vec<PlayerSaveFailure>,
@@ -1400,7 +1439,21 @@ impl Autosaves {
             vehicle,
         );
         let snapshot = self.snapshot(guest, world, tag);
-        self.enqueue_snapshot(snapshot);
+        let carries_vehicle = carried_tree(&snapshot.tag).is_some();
+        let job = Job::Player(Box::new(snapshot));
+        if !carries_vehicle {
+            self.held.push(job);
+            return;
+        }
+        if self.held.iter().any(|held| held.uuid() == job.uuid()) {
+            self.start_held();
+        }
+        self.start(job);
+    }
+
+    /// Queues another file of player `uuid` (statistics, advancements), written by `write`.
+    pub fn enqueue_record(&mut self, uuid: u128, write: RecordWrite) {
+        self.held.push(Job::Record { uuid, write });
     }
 
     fn snapshot(&self, guest: &Guest, world: &Path, tag: Tag) -> Snapshot {
@@ -1413,15 +1466,21 @@ impl Autosaves {
         }
     }
 
-    fn enqueue_snapshot(&mut self, snapshot: Snapshot) {
+    fn start_held(&mut self) {
+        for job in std::mem::take(&mut self.held) {
+            self.start(job);
+        }
+    }
+
+    fn start(&mut self, job: Job) {
         if self.writer.is_none() {
-            let (send, receive) = std::sync::mpsc::channel::<Snapshot>();
+            let (send, receive) = std::sync::mpsc::channel::<Job>();
             let (complete, done) = std::sync::mpsc::channel();
             match std::thread::Builder::new()
                 .name("sunrise-player-writer".into())
                 .spawn(move || {
-                    for snapshot in receive {
-                        let _ = complete.send(write_snapshot(snapshot));
+                    for job in receive {
+                        let _ = complete.send(job.run());
                     }
                 }) {
                 Ok(thread) => self.writer = Some(PlayerWriter { send, done, thread }),
@@ -1430,23 +1489,25 @@ impl Autosaves {
                 }
             }
         }
-        let snapshot = if let Some(writer) = &self.writer {
-            match writer.send.send(snapshot) {
+        let job = if let Some(writer) = &self.writer {
+            let uuid = job.uuid();
+            match writer.send.send(job) {
                 Ok(()) => {
-                    self.pending += 1;
+                    self.pending.push_back(uuid);
                     return;
                 }
                 Err(error) => {
-                    let completed = self.completed(true);
-                    self.ready.extend(completed);
+                    self.drain(|pending| !pending.is_empty());
                     self.retire_writer();
                     error.0
                 }
             }
         } else {
-            snapshot
+            job
         };
-        self.settle(write_snapshot(snapshot));
+        if let Some(write) = job.run() {
+            self.settle(write);
+        }
     }
 
     fn settle(&mut self, write: PlayerWrite) {
@@ -1465,42 +1526,60 @@ impl Autosaves {
         std::mem::take(&mut self.failed)
     }
 
-    /// Drain completions on the tick thread; `wait` is the durability barrier
-    /// for explicit saves, logout, and shutdown. Failures remain visible.
+    /// Start the held files and drain completions on the tick thread; `wait` is the durability
+    /// barrier for explicit saves and shutdown. Failures remain visible.
     pub fn completed(&mut self, wait: bool) -> Vec<SavedPlayer> {
-        let mut saved = std::mem::take(&mut self.ready);
-        while self.pending > 0 {
+        self.start_held();
+        self.drain(|pending| wait && !pending.is_empty());
+        std::mem::take(&mut self.ready)
+    }
+
+    /// [`Self::completed`] waiting only until every queued file of player `uuid` is written: the
+    /// barrier before that player's files are written or read on the tick thread.
+    pub fn completed_of(&mut self, uuid: u128) -> Vec<SavedPlayer> {
+        self.start_held();
+        self.drain(|pending| pending.contains(&uuid));
+        std::mem::take(&mut self.ready)
+    }
+
+    /// Waits for the started files, which hold every one that carries a vehicle; the held ones stay held.
+    pub fn completed_vehicles(&mut self) -> Vec<SavedPlayer> {
+        self.drain(|pending| !pending.is_empty());
+        std::mem::take(&mut self.ready)
+    }
+
+    /// Takes in what the writer finished, waiting for more while `wait` asks for it.
+    fn drain(&mut self, wait: impl Fn(&VecDeque<u128>) -> bool) {
+        while !self.pending.is_empty() {
             let done = &self.writer.as_ref().unwrap().done;
-            let result = if wait {
+            let result = if wait(&self.pending) {
                 done.recv()
                     .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
             } else {
                 done.try_recv()
             };
             match result {
-                Ok(result) => {
-                    self.pending -= 1;
-                    match result {
-                        Ok(player) => saved.push(player),
-                        Err(failure) => self.settle(Err(failure)),
+                Ok(write) => {
+                    self.pending.pop_front();
+                    if let Some(write) = write {
+                        self.settle(write);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.error = Some("the player writer stopped".into());
                     log::warn!("Sunrise: the player writer stopped");
-                    self.pending = 0;
+                    self.pending.clear();
                     self.retire_writer();
                 }
             }
         }
-        saved
     }
 
     pub fn writes_finished(&mut self) -> crate::Result<bool> {
         match self.error.take() {
             Some(error) => Err(error.into()),
-            None => Ok(self.pending == 0),
+            None => Ok(self.pending.is_empty() && self.held.is_empty()),
         }
     }
     fn retire_writer(&mut self) {
@@ -1519,12 +1598,14 @@ impl Autosaves {
 
     /// `join_writer` reporting a gone or panicked writer (Core B6); the session closes the shared ownership log once every writer has joined.
     pub fn try_join_writer(&mut self) -> Result<(), WriterFailed> {
+        self.start_held();
         let mut failed = None;
         if let Some(writer) = self.writer.take() {
             drop(writer.send);
-            while self.pending > 0 {
+            while !self.pending.is_empty() {
                 match writer.done.recv() {
-                    Ok(write) => self.settle(write),
+                    Ok(Some(write)) => self.settle(write),
+                    Ok(None) => {}
                     Err(_) => {
                         failed = Some(WriterFailed {
                             kind: std::io::ErrorKind::BrokenPipe,
@@ -1532,9 +1613,9 @@ impl Autosaves {
                         break;
                     }
                 }
-                self.pending -= 1;
+                self.pending.pop_front();
             }
-            self.pending = 0;
+            self.pending.clear();
             if writer.thread.join().is_err() {
                 failed.get_or_insert(WriterFailed {
                     kind: std::io::ErrorKind::Other,
@@ -1547,6 +1628,7 @@ impl Autosaves {
 
 impl Drop for Autosaves {
     fn drop(&mut self) {
+        self.start_held();
         self.retire_writer();
     }
 }
@@ -2271,6 +2353,52 @@ mod tests {
     }
 
     #[test]
+    fn a_save_waits_only_for_the_files_that_carry_a_vehicle() {
+        let dir = world("vehicles-first");
+        let mut saves = Autosaves::default();
+        let (release, held_up) = std::sync::mpsc::channel::<()>();
+        let record = dir.join("record.json");
+        let written = record.clone();
+        saves.enqueue_record(
+            1,
+            Box::new(move || {
+                held_up.recv().map_err(|e| e.to_string())?;
+                std::fs::write(&written, "{}").map_err(|e| e.to_string())
+            }),
+        );
+        holding(1, "minecraft:diamond", 5).enqueue_to(&mut saves, &dir);
+        let horse = Tag::compound([
+            ("id", Tag::String("minecraft:horse".into())),
+            ("UUID", Tag::IntArray(vec![0, 0, 0, 9])),
+        ]);
+        let rider = holding(2, "minecraft:emerald", 9);
+        saves.enqueue_with_vehicle(
+            &rider.guest,
+            rider.record.view(),
+            rider.record.body_view(),
+            rider.record.progress_view(),
+            rider.record.mode_view(),
+            &dir,
+            &Default::default(),
+            CodecContext::empty(),
+            Some(build_root_vehicle_tag([0, 0, 0, 9], Some(horse))),
+        );
+        let uuids = |saved: Vec<SavedPlayer>| saved.iter().map(|p| p.uuid).collect::<Vec<_>>();
+        assert_eq!(uuids(saves.completed_vehicles()), [2]);
+        assert!(path(&dir, 2).is_file() && !path(&dir, 1).exists());
+
+        // The next drain starts the rest without waiting for it.
+        assert!(uuids(saves.completed(false)).is_empty());
+        assert!(!saves.writes_finished().unwrap());
+        assert!(!record.exists());
+        release.send(()).unwrap();
+        assert_eq!(uuids(saves.completed_of(1)), [1]);
+        assert!(path(&dir, 1).is_file() && record.exists());
+        assert!(saves.writes_finished().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn autosave_failures_recover_and_drop_drains_writes() {
         let dir = world("async-error");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2345,13 +2473,13 @@ mod tests {
             done,
             thread: std::thread::spawn(|| {}),
         });
-        saves.pending = 1;
+        saves.pending.push_back(3);
         holding(1, "minecraft:diamond", 5).enqueue_to(&mut saves, &dir);
         assert_eq!(saves.completed(true).len(), 1);
         assert!(saves.writes_finished().is_err());
         holding(2, "minecraft:emerald", 9).enqueue_to(&mut saves, &dir);
-        assert!(saves.writer.is_some());
         assert_eq!(saves.completed(true).len(), 1);
+        assert!(saves.writer.is_some());
         assert!(saves.writes_finished().unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }

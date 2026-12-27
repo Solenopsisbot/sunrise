@@ -1,5 +1,6 @@
 use super::*;
 use sunrise_core::uuid::uuid_text;
+use sunrise_sim::lan::playerdata::RecordWrite;
 use sunrise_sim::save::root::{RelPath, RootHandle};
 
 /// The `players/<dir>` folder a player's JSON record lives in.
@@ -97,60 +98,86 @@ pub(in crate::game) fn read_located_stats(
     }
 }
 
+fn record_write(
+    root: &RootHandle,
+    dir: RecordDir,
+    uuid: [i32; 4],
+    json: impl serde::Serialize + Send + 'static,
+) -> RecordWrite {
+    let root = root.clone();
+    Box::new(move || write_player_json(&root, dir, uuid, &json))
+}
+
 impl crate::game::ServerGame<'_> {
-    /// `PlayerAdvancements.save`: the existing network player's advancement file.
-    pub(in crate::game::server_side) fn save_guest_advancements(
+    /// `PlayerAdvancements.save`: a network player's advancement file as it is now.
+    fn guest_advancements(
         &self,
         host: &LanHost,
         guest: &sunrise_sim::lan::guest::Guest,
-    ) {
+    ) -> Option<RecordWrite> {
         if !guest.joined()
             || self.server.crash_save.excludes(guest.conn)
             || guest.released
             || !guest.participates_in_player_simulation()
             || self.common.adv.tree.list.is_empty()
         {
-            return;
+            return None;
         }
-        let Some(uuid) = self.records_uuid(host, guest.uuid) else {
-            return;
-        };
-        let Some(play) = self.server.players.get(guest.player) else {
-            return;
-        };
-        let Ok(root) = self.server.session.0.root() else {
-            return;
-        };
+        let uuid = self.records_uuid(host, guest.uuid)?;
+        let play = self.server.players.get(guest.player)?;
+        let root = self.server.session.0.root().ok()?;
         let json = play
             .common
             .adv_progress
             .to_ordered_json(&self.common.adv.tree, sunrise_world::DATA_VERSION);
-        if let Err(error) = write_player_json(root, RecordDir::Advancements, uuid, &json) {
-            log::warn!("Sunrise: {error}");
-        }
+        Some(record_write(root, RecordDir::Advancements, uuid, json))
     }
-    /// `PlayerAdvancements.save` and `ServerStatsCounter.save` of a network player.
-    pub fn save_guest_records(&self, host: &LanHost, guest: &sunrise_sim::lan::guest::Guest) {
-        if !guest.joined()
-            || self.server.crash_save.excludes(guest.conn)
-            || guest.released
-            || !guest.participates_in_player_simulation()
-            || self.common.adv.tree.list.is_empty()
-        {
-            return;
+
+    /// `ServerStatsCounter.save`: a network player's statistics file as it is now.
+    fn guest_statistics(
+        &self,
+        host: &LanHost,
+        guest: &sunrise_sim::lan::guest::Guest,
+    ) -> Option<RecordWrite> {
+        if !guest.joined() || guest.released || self.server.crash_save.excludes(guest.conn) {
+            return None;
         }
-        let Some(uuid) = self.records_uuid(host, guest.uuid) else {
+        let uuid = self.records_uuid(host, guest.uuid)?;
+        let play = self.server.players.get(guest.player)?;
+        let root = self.server.session.0.root().ok()?;
+        let json = play.common.stats.to_json();
+        Some(record_write(root, RecordDir::Stats, uuid, json))
+    }
+
+    /// `PlayerList.saveAll`'s records of every connected player, statistics first: each belongs to
+    /// the live record, independently of the dirty entries sent to its client.
+    pub fn connected_guest_records(&self, host: &LanHost) -> Vec<(u128, RecordWrite)> {
+        let owner = host.owner.as_ref().map(|owner| owner.uuid);
+        let statistics = host
+            .hub
+            .guests
+            .iter()
+            .filter_map(|guest| Some((guest.uuid, self.guest_statistics(host, guest)?)));
+        let advancements = host
+            .hub
+            .guests
+            .iter()
+            .filter(|guest| {
+                Some(guest.uuid) != owner && self.server.players.contains_conn(host, guest.conn)
+            })
+            .filter_map(|guest| Some((guest.uuid, self.guest_advancements(host, guest)?)));
+        statistics.chain(advancements).collect()
+    }
+
+    /// `PlayerAdvancements.save` and `ServerStatsCounter.save` of a network player, written before returning.
+    pub fn save_guest_records(&self, host: &LanHost, guest: &sunrise_sim::lan::guest::Guest) {
+        let Some(advancements) = self.guest_advancements(host, guest) else {
             return;
         };
-        self.save_guest_advancements(host, guest);
-        let Ok(root) = self.server.session.0.root() else {
-            return;
-        };
-        if let Some(play) = self.server.players.get(guest.player)
-            && let Err(error) =
-                write_player_json(root, RecordDir::Stats, uuid, &play.common.stats.to_json())
-        {
-            log::warn!("Sunrise: {error}");
+        for write in std::iter::once(advancements).chain(self.guest_statistics(host, guest)) {
+            if let Err(error) = write() {
+                log::warn!("Sunrise: {error}");
+            }
         }
     }
 }

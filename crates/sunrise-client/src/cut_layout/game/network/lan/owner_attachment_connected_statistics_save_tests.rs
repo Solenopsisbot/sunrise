@@ -302,12 +302,16 @@ mod connected_statistics_save_exclusion_tests {
                 .stats
                 .add("used", "minecraft:diamond_sword", 1);
             host.hub.guests.update(0, |guest| guest.placed = false);
-            game.save_connected_guest_statistics(&host);
-            assert!(!path.exists(), "not placed: no statistics file");
+            assert!(
+                game.connected_guest_records(&host).is_empty(),
+                "not placed: no statistics file"
+            );
             host.hub.guests.update(0, |guest| guest.placed = true);
             host.hub.guests.update(0, |guest| guest.released = true);
-            game.save_connected_guest_statistics(&host);
-            assert!(!path.exists(), "released: no statistics file");
+            assert!(
+                game.connected_guest_records(&host).is_empty(),
+                "released: no statistics file"
+            );
             host.hub.guests.update(0, |guest| guest.released = false);
             game.server.lan = Some(host);
             // An integrated server saves its connected guests too: `IntegratedPlayerList.save`

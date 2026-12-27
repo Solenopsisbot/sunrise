@@ -609,7 +609,15 @@ impl crate::game::ServerGame<'_> {
             "save_game_with called on Client role"
         );
         self.begin_world_save(lp, wait)?;
-        let owner_saved = self.save_placed_players(lp);
+        // Mods are promised every player's file, and its notice, before the first level's save.
+        let promised = [
+            mod_api::HookId::PlayerSaveToFile,
+            mod_api::HookId::LevelSave,
+            mod_api::HookId::WorldSaved,
+        ]
+        .into_iter()
+        .any(mod_api::__private::enabled_listened);
+        let owner_saved = self.save_placed_players(lp, wait || promised);
         self.write_world(lp, wait, owner_saved)
     }
 

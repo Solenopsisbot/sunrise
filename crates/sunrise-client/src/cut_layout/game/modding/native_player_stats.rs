@@ -313,7 +313,9 @@ mod tests {
                             ),
                         ]]
                     );
-                    game.save_connected_guest_statistics(host);
+                    for (_, write) in game.connected_guest_records(host) {
+                        write().unwrap();
+                    }
                     let path = sunrise_gameplay::game::server_side::stats::player_json(
                         world.path(),
                         "stats",

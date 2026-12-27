@@ -328,6 +328,8 @@ impl crate::game::ServerGame<'_> {
                                 g.save_game_with(lp, false),
                                 format_args!("the pause save"),
                             )?;
+                            // A paused server runs no ticks to finish the players' files in.
+                            let _ = g.finish_player_autosaves(lp, true);
                         }
                         was_paused = paused;
                         if paused {
