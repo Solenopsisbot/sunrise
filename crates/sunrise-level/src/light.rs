@@ -503,7 +503,10 @@ impl LightScratch {
     /// Clear queues and shrink scratch buffers if capacity exceeds retention caps.
     fn clear_queues(&mut self) {
         const MAX_BUCKET_CAPACITY: usize = 8_192;
-        const MAX_GRID_CAPACITY: usize = 98 * SY;
+        // Retain space for the band from bedrock lava to the surface plus
+        // both propagation margins. A smaller cap can force each worker
+        // to shrink and regrow both buffers on every generated column.
+        const MAX_GRID_CAPACITY: usize = (12 * 16 + 2) * SY;
         const MAX_CENTER_SKY_CAPACITY: usize = 256 * 128;
         const MAX_EMITTERS_CAPACITY: usize = 4_096;
         const MAX_SHAPED_POOL: usize = 32;
@@ -1086,6 +1089,31 @@ fn compute_chunk_sky_lowest(
     }
 }
 
+/// Project each source's reachable cells onto the vertical axis of the
+/// centre chunk. Every face crossing costs at least one, so an emitter
+/// needs to pay its horizontal Manhattan distance before it can light
+/// even one centre cell. A detour outside this band cannot reach it either.
+fn reachable_emitters(emitters: &mut Vec<Emitter>, world_h: usize) -> (usize, usize) {
+    let (mut start, mut end) = (world_h, 0);
+    emitters.retain(|e| {
+        let distance = |v: u8| v.abs_diff(v.clamp(16, 31));
+        let horizontal = distance(e.gx) + distance(e.gz);
+        if horizontal >= e.emission {
+            return false;
+        }
+        let radius = usize::from(e.emission - horizontal - 1);
+        let y = usize::from(e.y);
+        start = start.min(y.saturating_sub(radius));
+        end = end.max(y + radius + 1);
+        true
+    });
+    if emitters.is_empty() {
+        (0, 0)
+    } else {
+        (start, end.min(world_h))
+    }
+}
+
 /// Discover block-light emitters in chunk `(dx, dz)` within its active horizontal bounds.
 /// Non-emitting sections (the vast majority) are skipped in O(palette_len).
 fn discover_chunk_emitters(
@@ -1095,8 +1123,6 @@ fn discover_chunk_emitters(
     chunk_top: usize,
     tables: &LightTables,
     emitters: &mut Vec<Emitter>,
-    emit_y_min: &mut usize,
-    emit_y_max: &mut usize,
     scratch: &mut SectionScratch,
 ) {
     let (lx_lo, lx_hi, lz_lo, lz_hi) = chunk_active_bounds(dx, dz);
@@ -1117,8 +1143,6 @@ fn discover_chunk_emitters(
                     continue;
                 }
                 let sec_y = si * 16;
-                *emit_y_min = (*emit_y_min).min(sec_y);
-                *emit_y_max = (*emit_y_max).max(sec_y + 15);
                 for ly in 0..16 {
                     let y = (sec_y + ly) as u16;
                     for lz in lz_lo..lz_hi {
@@ -1143,8 +1167,6 @@ fn discover_chunk_emitters(
                             let i = (ly << 8) | (lz << 4) | lx;
                             let e = cell_emission(dynamic, si, info, i);
                             if e > 0 {
-                                *emit_y_min = (*emit_y_min).min(y);
-                                *emit_y_max = (*emit_y_max).max(y);
                                 emitters.push(Emitter {
                                     gx: (x_base + lx) as u8,
                                     gz,
@@ -1188,8 +1210,6 @@ fn discover_chunk_emitters(
                 let e = cell_emission(dynamic, si, info, i);
                 if e > 0 {
                     let y = sec_y + (i >> 8);
-                    *emit_y_min = (*emit_y_min).min(y);
-                    *emit_y_max = (*emit_y_max).max(y);
                     emitters.push(Emitter {
                         gx: (x_base + lx) as u8,
                         gz: (z_base + lz) as u8,
@@ -1222,8 +1242,8 @@ fn unpack_band_cells(
 ) -> BandInfo {
     let band_h = band_y_max - band_y_min;
     let total = (band_h + 2) * SY;
+    scratch.cells.clear();
     scratch.cells.resize(total, 1);
-    scratch.cells[..total].fill(1);
 
     let sec_min = band_y_min >> 4;
     let sec_max = ((band_y_max - 1) >> 4) + 1;
@@ -1453,6 +1473,16 @@ fn unpack_band_cells(
         sec_min,
         sec_count,
     }
+}
+
+/// Both passes overwrite all active cells and walls. Keep the initialized
+/// length so switching from a short sky band to a tall block band doesn't
+/// zero the same storage again.
+fn light_grid(grid: &mut Vec<u8>, total: usize) -> &mut [u8] {
+    if grid.len() < total {
+        grid.resize(total, 0);
+    }
+    &mut grid[..total]
 }
 
 /// Stamp sentinel walls (`OPAQUE_LIGHT`) on all 6 outer boundaries of
@@ -1906,8 +1936,7 @@ fn run_sky_pass(
         return false;
     }
 
-    scratch.light.resize(total, 0);
-    let light = &mut scratch.light[..total];
+    let light = light_grid(&mut scratch.light, total);
     // Border sentinels (`OPAQUE_LIGHT`); the top-down sequential Y-sweep below overwrites every
     // interior cell unconditionally (`15` for sky sources, `OPAQUE_LIGHT` for `damp == 15`,
     // `a_lit.saturating_sub(c)` for transparent cells).
@@ -2153,8 +2182,7 @@ fn run_block_pass(
 ) {
     let block_h = block_y_max - block_y_min;
     let total = (block_h + 2) * SY;
-    scratch.light.resize(total, 0);
-    let light = &mut scratch.light[..total];
+    let light = light_grid(&mut scratch.light, total);
     let cells_shift = (block_y_min - cells_y_base) * SY;
     let block_cells = &scratch.cells[cells_shift..cells_shift + total];
 
@@ -2376,8 +2404,6 @@ fn light_chunk_with_scratch(
 
     // 2. Fast SWAR sky-ray + O(palette) block-emitter discovery across all 9 chunks.
     scratch.emitters.clear();
-    let mut emit_y_min = usize::MAX;
-    let mut emit_y_max = 0usize;
 
     let mut l_min = usize::MAX;
     let mut l_max = 0usize;
@@ -2411,8 +2437,6 @@ fn light_chunk_with_scratch(
                     c_top,
                     tables,
                     &mut scratch.emitters,
-                    &mut emit_y_min,
-                    &mut emit_y_max,
                     &mut scratch.section,
                 );
             }
@@ -2420,26 +2444,18 @@ fn light_chunk_with_scratch(
     }
 
     let sky_needed = sky_light && l_max > 0;
-    let block_needed = !scratch.emitters.is_empty();
+    let world_h = sections * 16;
+    let (block_y_min, block_y_max) = reachable_emitters(&mut scratch.emitters, world_h);
+    let block_needed = block_y_min < block_y_max;
     if !sky_needed && !block_needed {
         return vec![Light::Uniform(open); sections];
     }
 
-    let world_h = sections * 16;
     let (sky_y_min, sky_y_max) = if sky_needed {
         (l_min.saturating_sub(14), (l_max + 1).min(world_h))
     } else {
         (0, 0)
     };
-    let (block_y_min, block_y_max) = if block_needed {
-        (
-            emit_y_min.saturating_sub(14),
-            (emit_y_max + 15).min(world_h),
-        )
-    } else {
-        (0, 0)
-    };
-
     let result = match (sky_needed, block_needed) {
         (true, false) => {
             let band =
@@ -5530,10 +5546,141 @@ pub mod tests {
         pack_lighting(sections, h, sky, block, sky_light)
     }
 
+    /// Default to `server_bench`'s seed. Keep generation and light verification
+    /// outside the timed passes. Sliding the window exercises scratch reuse as
+    /// the heights, palettes and distributions of emitters change between jobs.
+    #[cfg(test)]
+    fn benchmark_generated_terrain(root: &Path) {
+        use crate::{assets::Assets, chunk::block_strategy};
+        use std::{hint::black_box, time::Instant};
+        use sunrise_core::{paletted::PalettedContainer, position::ChunkPos};
+        use sunrise_world::{
+            chunk::SectionColumnParts,
+            worldgen::generator::{GeneratorData, OverworldGenerator},
+        };
+        let registry = Assets::load(root).unwrap().registry;
+        let facts = BlockFacts::load(root, registry).unwrap();
+        let tables = LightTables::load(root, registry, &facts).unwrap();
+        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let seed = std::env::var("SUNRISE_LIGHT_BENCH_SEED")
+            .map(|s| s.parse::<i64>().expect("invalid SUNRISE_LIGHT_BENCH_SEED"))
+            .unwrap_or(12345);
+        let generator = OverworldGenerator::new(data, seed).unwrap();
+        let origin = generator.origin().unwrap();
+        let mut worker = generator.worker();
+        const WIDTH: usize = 12;
+        let mut protos: Vec<_> = (0..WIDTH * WIDTH)
+            .map(|i| {
+                let pos = ChunkPos::new(
+                    origin.x + (i % WIDTH) as i32 - (WIDTH / 2) as i32,
+                    origin.z + (i / WIDTH) as i32 - (WIDTH / 2) as i32,
+                );
+                Some(worker.generate_proto(pos).unwrap())
+            })
+            .collect();
+        // Decorate a one-column apron around all the measured neighbourhoods.
+        let indices = |i: usize| -> [usize; 9] {
+            std::array::from_fn(|j| i - WIDTH - 1 + (j / 3) * WIDTH + j % 3)
+        };
+        for z in 1..WIDTH - 1 {
+            for x in 1..WIDTH - 1 {
+                let cells = indices(z * WIDTH + x);
+                let mut region = cells.map(|i| protos[i].take().unwrap());
+                worker.decorate(&mut region).unwrap();
+                for (i, proto) in cells.into_iter().zip(region) {
+                    protos[i] = Some(proto);
+                }
+            }
+        }
+        let chunks: Vec<_> = protos
+            .into_iter()
+            .flatten()
+            .map(|mut proto| {
+                let pos = proto.position();
+                let mut chunk = Chunk::with_layout(pos.x, pos.z, ColumnLayout::VANILLA);
+                let min = chunk.min_y();
+                // ORDER-FREE: chunk.sections is a Vec
+                for (si, section) in chunk.sections.iter_mut().enumerate() {
+                    let y = min + 16 * si as i32;
+                    let blocks = match proto.terrain.take_section_column_parts(y).unwrap() {
+                        SectionColumnParts::Uniform(0) => continue,
+                        SectionColumnParts::Uniform(state) => {
+                            PalettedContainer::new(block_strategy(), state)
+                        }
+                        SectionColumnParts::List {
+                            palette,
+                            bits,
+                            words,
+                        } => PalettedContainer::from_list_words(
+                            block_strategy(),
+                            palette,
+                            bits,
+                            words,
+                        )
+                        .unwrap(),
+                        SectionColumnParts::Fallback => {
+                            let mut values = [0; 4096];
+                            assert!(proto.terrain.section_states(y, &mut values));
+                            Section::from_blocks(&values)
+                        }
+                    };
+                    Arc::make_mut(section).blocks = blocks;
+                }
+                chunk
+            })
+            .collect();
+        let mut regions = Vec::new();
+        for z in 2..WIDTH - 2 {
+            for x in 2..WIDTH - 2 {
+                let cells = indices(z * WIDTH + x);
+                regions.push(std::array::from_fn(|dz| {
+                    std::array::from_fn(|dx| Some(&chunks[cells[dz * 3 + dx]]))
+                }));
+            }
+        }
+        let mut old = BaselineScratch::new();
+        let mut new = LightScratch::new();
+        for region in &regions {
+            assert_bit_exact_parity("generated", region, &tables, true, &mut old, &mut new);
+        }
+        let mut times = [[0.0; 12]; 2];
+        for round in 0..times[0].len() {
+            for current in [round % 2 == 0, round % 2 != 0] {
+                let start = Instant::now();
+                for region in &regions {
+                    black_box(if current {
+                        light_chunk_with_scratch(black_box(region), &tables, true, &mut new)
+                    } else {
+                        baseline_light_chunk_with_scratch(
+                            black_box(region),
+                            &tables,
+                            true,
+                            &mut old,
+                        )
+                    });
+                }
+                times[current as usize][round] =
+                    start.elapsed().as_secs_f64() * 1e6 / regions.len() as f64;
+            }
+        }
+        let [before, after] = times.map(|mut t| {
+            t.sort_by(f64::total_cmp);
+            let mid = t.len() / 2;
+            (t[mid - 1] + t[mid]) / 2.0
+        });
+        println!(
+            "Generated Overworld (seed {seed}, {} centres): baseline {before:.1} µs, branch {after:.1} µs per chunk",
+            regions.len()
+        );
+    }
+
     #[cfg(test)]
     #[test]
     #[ignore = "benchmark"]
     fn benchmark_light_chunk() {
+        if let Some(root) = std::env::var_os("SUNRISE_TEST_RESOURCES") {
+            benchmark_generated_terrain(Path::new(&root));
+        }
         use std::{hint::black_box, time::Instant};
         // Rich vanilla-like block palette:
         // 0: air, 1: stone (unshaped opaque), 2: dirt (unshaped opaque), 3: grass (unshaped opaque),
@@ -6024,8 +6171,6 @@ pub mod tests {
                 let mut scratch = LightScratch::new();
                 unpack_band_cells(&region, &chunk_tops, &tables, 0, 16, &mut scratch);
 
-                let mut emit_y_min = usize::MAX;
-                let mut emit_y_max = 0usize;
                 discover_chunk_emitters(
                     &chunk,
                     1,
@@ -6033,8 +6178,6 @@ pub mod tests {
                     1,
                     &tables,
                     &mut scratch.emitters,
-                    &mut emit_y_min,
-                    &mut emit_y_max,
                     &mut scratch.section,
                 );
 
@@ -6673,6 +6816,37 @@ pub mod tests {
             &mut old_s,
             &mut new_s,
         );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn diagonal_emitter_reaches_only_the_last_lit_corner() {
+        // The NW neighbour's source is seven blocks from each edge.
+        // Its last light level reaches the corner at the source height.
+        let tables = parity_tables();
+        let mut northwest = Chunk::empty(-1, -1);
+        let north = Chunk::empty(0, -1);
+        let west = Chunk::empty(-1, 0);
+        let center = Chunk::empty(0, 0);
+        let mut scratch = LightScratch::new();
+        let y = 31;
+        for (x, expected) in [(9, 1), (8, 0), (10, 2)] {
+            northwest.set(x, y, 9, 9);
+            let region = [
+                [Some(&northwest), Some(&north), None],
+                [Some(&west), Some(&center), None],
+                [None; 3],
+            ];
+            let lit = light_chunk_with_scratch(&region, &tables, false, &mut scratch);
+            for dy in [-1i32, 0, 1] {
+                let section = center.section_index(y + dy).unwrap();
+                assert_eq!(
+                    lit[section].get(index(0, y + dy, 0)),
+                    u8::saturating_sub(expected, dy.unsigned_abs() as u8)
+                );
+            }
+            northwest.set(x, y, 9, 0);
+        }
     }
 
     #[cfg(test)]
